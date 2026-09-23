@@ -1,10 +1,11 @@
 # Model routing (AD-2, AD-3): every LlmRole maps to exactly one row, read and validated at boot.
 #
 # Keys per [roles.<ROLE>] row:
-#   provider     "ollama" (local, on the host at OLLAMA_BASE_URL) or "anthropic" (cloud)
+#   provider     "lmstudio" (local, LM Studio on the host at LMSTUDIO_BASE_URL), "ollama" (local,
+#                on the host at OLLAMA_BASE_URL) or "anthropic" (cloud)
 #   model        the provider's model name
 #   effort       anthropic rows only, required: "low", "medium" or "high", sent as
-#                output_config.effort; optional and ignored on ollama rows
+#                output_config.effort; optional and ignored on local rows
 #   timeout_s    the most one attempt may take, in seconds
 #   max_retries  extra attempts after a schema violation or a transient failure; the caller's
 #                timeout is the budget for all attempts together, fallback included
@@ -18,65 +19,66 @@
 #   max_output_tokens
 #                anthropic rows: the most a reply may hold, sent as max_tokens; 16000 when
 #                absent. The cost projection prices all of it (pricing.toml), so a lower
-#                value lets calls through closer to the monthly cap. Ignored on ollama rows.
+#                value lets calls through closer to the monthly cap. Ignored on local rows.
 #
 # Anthropic rows must not set temperature or seed: current Claude models reject sampling
 # parameters with a 400, so pinning only applies to local rows.
 #
-# Edit every local `model` below to one you have pulled (`ollama list`), for example
-# `ollama pull qwen3:14b`.
+# Every local `model` below must be the identifier LM Studio shows for a model you have loaded
+# (the Developer tab, or `lms ps`), for example `qwen/qwen3-14b`. To use Ollama instead, set
+# provider = "ollama" and a model you have pulled (`ollama list`), for example `qwen3:14b`.
 
 [roles.SCORER]
-provider = "ollama"
-model = "qwen3:14b"
+provider = "lmstudio"
+model = "qwen/qwen3-14b"
 timeout_s = 120
 max_retries = 2
 temperature = 0.0
 seed = 42
 
 [roles.CV_ADAPTER]
-provider = "ollama"
-model = "qwen3:14b"
+provider = "lmstudio"
+model = "qwen/qwen3-14b"
 timeout_s = 300
 max_retries = 2
 temperature = 0.0
 seed = 42
 
 [roles.CLAIM_EXTRACTOR]
-provider = "ollama"
-model = "qwen3:14b"
+provider = "lmstudio"
+model = "qwen/qwen3-14b"
 timeout_s = 120
 max_retries = 2
 temperature = 0.0
 seed = 42
 
 [roles.ENSEMBLE_ATS]
-provider = "ollama"
-model = "qwen3:14b"
+provider = "lmstudio"
+model = "qwen/qwen3-14b"
 timeout_s = 300
 max_retries = 2
 temperature = 0.0
 seed = 42
 
 [roles.ENSEMBLE_RECRUITER]
-provider = "ollama"
-model = "qwen3:14b"
+provider = "lmstudio"
+model = "qwen/qwen3-14b"
 timeout_s = 300
 max_retries = 2
 temperature = 0.0
 seed = 42
 
 [roles.ENSEMBLE_BALANCED]
-provider = "ollama"
-model = "qwen3:14b"
+provider = "lmstudio"
+model = "qwen/qwen3-14b"
 timeout_s = 300
 max_retries = 2
 temperature = 0.0
 seed = 42
 
 [roles.JUDGE]
-provider = "ollama"
-model = "qwen3:14b"
+provider = "lmstudio"
+model = "qwen/qwen3-14b"
 timeout_s = 180
 max_retries = 2
 temperature = 0.0
@@ -93,16 +95,16 @@ max_retries = 1
 max_output_tokens = 16000
 
 [roles.ANSWER_DRAFTER]
-provider = "ollama"
-model = "qwen3:14b"
+provider = "lmstudio"
+model = "qwen/qwen3-14b"
 timeout_s = 180
 max_retries = 2
 temperature = 0.0
 seed = 42
 
 [roles.CV_IMPORTER]
-provider = "ollama"
-model = "qwen3:14b"
+provider = "lmstudio"
+model = "qwen/qwen3-14b"
 timeout_s = 300
 max_retries = 2
 temperature = 0.0

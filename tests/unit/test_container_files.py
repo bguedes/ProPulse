@@ -131,7 +131,12 @@ def test_no_container_file_runs_alembic() -> None:
         assert "alembic" not in path.read_text(encoding="utf-8").lower()
 
 
-GATE_PASSED_THROUGH = ("PROPULSE_KEYCHAIN_STATUS", "OLLAMA_BASE_URL", "PROPULSE_CV_SOURCE")
+GATE_PASSED_THROUGH = (
+    "PROPULSE_KEYCHAIN_STATUS",
+    "OLLAMA_BASE_URL",
+    "LMSTUDIO_BASE_URL",
+    "PROPULSE_CV_SOURCE",
+)
 
 
 def test_compose_passes_the_gate_variables_by_name_only() -> None:
@@ -149,6 +154,8 @@ def test_the_default_inference_address_is_the_mapped_host_gateway() -> None:
 
     assert '- "host.docker.internal:host-gateway"' in lines
     assert default == "http://host.docker.internal:11434"
+    lmstudio = Settings.model_fields["lmstudio_base_url"].default
+    assert lmstudio == "http://host.docker.internal:1234"
     assert launcher.CONTAINER_HOST == "host.docker.internal"
 
 
@@ -156,6 +163,7 @@ def test_env_example_documents_the_gate_settings_without_values() -> None:
     names = [line.partition("=")[0] for line in _content(ENV_EXAMPLE)]
 
     assert "OLLAMA_BASE_URL" in names
+    assert "LMSTUDIO_BASE_URL" in names
     assert "PROPULSE_CV_SOURCE" in names
 
 

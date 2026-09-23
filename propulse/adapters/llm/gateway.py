@@ -302,7 +302,7 @@ class Gateway:
     ) -> T:
         """One attempt on ``row``: a cloud one is counted and reserved before it is sent."""
         timeout_s = min(deadline - self._clock(), row.timeout_s)
-        if row.provider is not Provider.ANTHROPIC:  # local: never counted, never blocked
+        if row.provider.is_local:  # never counted, never blocked
             return self._send(call, provider, row, messages, schema, timeout_s)
         counted = self._count(call, provider, row, messages, schema, timeout_s)
         projection = self._meter.project(row, counted)

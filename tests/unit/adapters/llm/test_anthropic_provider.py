@@ -186,7 +186,7 @@ def test_the_gateway_reports_the_missing_keychain_item_on_the_cloud_path(no_sink
             raise LlmUnavailable("local down", transient=True)
 
     providers: dict[Provider, ProviderClient] = {
-        Provider.OLLAMA: DownLocal(),
+        Provider.LMSTUDIO: DownLocal(),
         Provider.ANTHROPIC: AnthropicProvider(None),
     }
     gateway = Gateway(

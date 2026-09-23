@@ -6,7 +6,7 @@ by a scripted fake. Each scenario runs inside ``serve``, while the audit sink is
 
 import json
 import shutil
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -32,7 +32,7 @@ type Scenario = Callable[[TestClient], None]
 
 
 class Probe:
-    def __call__(self, url: str) -> bool:
+    def __call__(self, url: str, paths: Sequence[str]) -> bool:
         return True
 
 

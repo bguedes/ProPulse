@@ -23,6 +23,7 @@ services:
       - PROPULSE_ANTHROPIC_API_KEY
       # Non-secret first-run settings; unset means the defaults (story 1.7).
       - OLLAMA_BASE_URL
+      - LMSTUDIO_BASE_URL
       - PROPULSE_CV_SOURCE
     volumes:
       # The encrypted store lives in the host data directory the companion resolves and creates.

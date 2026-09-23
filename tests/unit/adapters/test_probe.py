@@ -5,7 +5,12 @@ from collections.abc import Callable, Iterator
 import httpx
 import pytest
 
-from propulse.adapters.llm.probe import PROBE_PATHS, PROBE_TIMEOUT_SECONDS, probe_inference
+from propulse.adapters.llm.probe import (
+    LMSTUDIO_PROBE_PATHS,
+    OLLAMA_PROBE_PATHS,
+    PROBE_TIMEOUT_SECONDS,
+    probe_inference,
+)
 
 BASE = "http://host.docker.internal:11434"
 
@@ -25,23 +30,40 @@ def _transport(
 
 
 def test_the_paths_and_the_timeout_are_named() -> None:
-    assert PROBE_PATHS == ("/api/tags", "/v1/models")
+    assert OLLAMA_PROBE_PATHS == ("/api/tags", "/v1/models")
     assert PROBE_TIMEOUT_SECONDS == 2.0
 
 
 def test_ollama_answering_passes_after_one_request() -> None:
     transport, seen = _transport({"/api/tags": 200})
 
-    assert probe_inference(BASE, transport=transport)
+    assert probe_inference(BASE, OLLAMA_PROBE_PATHS, transport=transport)
 
     assert [str(request.url) for request in seen] == [f"{BASE}/api/tags"]
     assert all(request.method == "GET" for request in seen)
 
 
+def test_the_lm_studio_paths_try_only_its_listing() -> None:
+    transport, seen = _transport({"/api/tags": 200, "/v1/models": 200})
+
+    assert LMSTUDIO_PROBE_PATHS == ("/v1/models",)
+    assert probe_inference(f"{BASE}/v1", LMSTUDIO_PROBE_PATHS, transport=transport)
+
+    assert [request.url.path for request in seen] == ["/v1/models"]
+
+
+def test_the_lm_studio_paths_fail_when_only_ollamas_listing_answers() -> None:
+    transport, seen = _transport({"/api/tags": 200})
+
+    assert not probe_inference(BASE, LMSTUDIO_PROBE_PATHS, transport=transport)
+
+    assert [request.url.path for request in seen] == ["/v1/models"]
+
+
 def test_lm_studio_only_passes() -> None:
     transport, seen = _transport({"/api/tags": 404, "/v1/models": 200})
 
-    assert probe_inference(f"{BASE}/", transport=transport)
+    assert probe_inference(f"{BASE}/", OLLAMA_PROBE_PATHS, transport=transport)
 
     assert [request.url.path for request in seen] == ["/api/tags", "/v1/models"]
 
@@ -50,7 +72,7 @@ def test_lm_studio_only_passes() -> None:
 def test_any_other_status_fails(status: int) -> None:
     transport, seen = _transport({"/api/tags": status, "/v1/models": status})
 
-    assert not probe_inference(BASE, transport=transport)
+    assert not probe_inference(BASE, OLLAMA_PROBE_PATHS, transport=transport)
     assert len(seen) == 2
 
 
@@ -67,7 +89,7 @@ def test_refused_or_timed_out_fails(make_error: Callable[[httpx.Request], Except
     error = make_error(httpx.Request("GET", BASE))
     transport, seen = _transport(error=error)
 
-    assert not probe_inference(BASE, transport=transport)
+    assert not probe_inference(BASE, OLLAMA_PROBE_PATHS, transport=transport)
     assert len(seen) == 2
 
 
@@ -75,7 +97,7 @@ def test_refused_or_timed_out_fails(make_error: Callable[[httpx.Request], Except
 def test_an_unusable_url_fails_without_raising(url: str) -> None:
     transport, _ = _transport({"/api/tags": 200})
 
-    assert not probe_inference(url, transport=transport)
+    assert not probe_inference(url, OLLAMA_PROBE_PATHS, transport=transport)
 
 
 class FakeClock:
@@ -96,7 +118,9 @@ def test_each_request_gets_only_what_is_left_of_one_deadline() -> None:
         return httpx.Response(404)
 
     transport = httpx.MockTransport(handle)
-    assert not probe_inference(BASE, timeout=2.0, transport=transport, clock=clock)
+    assert not probe_inference(
+        BASE, OLLAMA_PROBE_PATHS, timeout=2.0, transport=transport, clock=clock
+    )
 
     assert [timeout["read"] for timeout in timeouts] == [2.0, 0.5]
 
@@ -111,7 +135,9 @@ def test_a_spent_deadline_skips_the_second_path() -> None:
         return httpx.Response(404)
 
     transport = httpx.MockTransport(handle)
-    assert not probe_inference(BASE, timeout=2.0, transport=transport, clock=clock)
+    assert not probe_inference(
+        BASE, OLLAMA_PROBE_PATHS, timeout=2.0, transport=transport, clock=clock
+    )
 
     assert seen == ["/api/tags"]
 
@@ -123,7 +149,7 @@ def test_a_spent_deadline_skips_the_second_path() -> None:
 def test_a_path_in_the_base_url_is_ignored(url: str) -> None:
     transport, seen = _transport({"/v1/models": 200})
 
-    assert probe_inference(url, transport=transport)
+    assert probe_inference(url, OLLAMA_PROBE_PATHS, transport=transport)
 
     assert [str(request.url) for request in seen] == [
         "http://host.docker.internal:1234/api/tags",
@@ -139,4 +165,4 @@ def test_the_body_is_never_read() -> None:
     def handle(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, content=endless())
 
-    assert probe_inference(BASE, transport=httpx.MockTransport(handle))
+    assert probe_inference(BASE, OLLAMA_PROBE_PATHS, transport=httpx.MockTransport(handle))

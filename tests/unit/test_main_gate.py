@@ -1,7 +1,7 @@
 """Without a well-formed key the app serves only its error page, and never makes a key up."""
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 import pytest
@@ -40,7 +40,7 @@ class NeverServe:
         self.apps.append(app)
 
 
-def _no_probe(url: str) -> bool:
+def _no_probe(url: str, paths: Sequence[str]) -> bool:
     raise AssertionError("the inference probe must not run")
 
 

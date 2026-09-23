@@ -1,8 +1,8 @@
 """Unit-test isolation for the first-run gate's settings.
 
-The host's own ``OLLAMA_BASE_URL``, CV source and companion variables never reach a test, and
-the CV source points at a file that does not exist, so the inference probe stays blocked
-unless a test opts in.
+The host's own ``OLLAMA_BASE_URL``, ``LMSTUDIO_BASE_URL``, CV source and companion variables
+never reach a test, and the CV source points at a file that does not exist, so the inference
+probe stays blocked unless a test opts in.
 """
 
 from pathlib import Path
@@ -11,6 +11,7 @@ import pytest
 
 GATE_VARS = (
     "OLLAMA_BASE_URL",
+    "LMSTUDIO_BASE_URL",
     "PROPULSE_CV_SOURCE",
     "PROPULSE_KEYCHAIN_STATUS",
     "PROPULSE_HOST_DATA_DIR",

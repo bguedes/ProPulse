@@ -112,7 +112,7 @@ Only the composition root knows a concrete adapter exists. Every other arrow int
 
   | Destination | Purpose | Owner | Permitted |
   | --- | --- | --- | --- |
-  | `OLLAMA_BASE_URL` (host loopback) | local inference | `adapters/llm/local` | GET, POST |
+  | `OLLAMA_BASE_URL`, `LMSTUDIO_BASE_URL` (host loopback) | local inference: Ollama (`/api/chat`; probed on `/api/tags` and `/v1/models`) and LM Studio (`/v1/chat/completions`; probed on `/v1/models`) | `adapters/llm/ollama_provider.py`, `adapters/llm/lmstudio_provider.py`, `adapters/llm/probe.py` | GET, POST |
   | `api.anthropic.com` | cloud inference | `adapters/llm/cloud` | POST |
   | the configured IMAP host | Offer discovery | `adapters/mailbox` | IMAP read-only, no SMTP, no message mutation |
   | hosts on the employer-ATS allowlist | read a posting, read a form, pre-fill a form | the host companion's form driver (AD-30) | a **visible** browser only: navigate, read, type. Never submit. |
@@ -196,7 +196,7 @@ Only the composition root knows a concrete adapter exists. Every other arrow int
 
 - **Binds:** FR-2, FR-4, FR-5, FR-6, the latency NFR, the cross-platform NFR
 - **Prevents:** someone containerizing Ollama for consistency and losing Metal acceleration on the M3, which turns a 45-second Brief into a multi-minute one and breaks the 90-second median target outright.
-- **Rule:** Ollama and LM Studio stay native on Bruno's machine. The container reaches them over HTTP at `OLLAMA_BASE_URL`, defaulting to `http://host.docker.internal:11434`; the Compose service declares `extra_hosts` with `host.docker.internal:host-gateway` so the same value resolves on Docker Desktop for Windows and macOS and on Linux Engine. This destination is row one of the AD-5 allowlist: it is loopback to the host, not egress. A boot-time health check probes the endpoint; unreachable means the Onboarding surface blocks with a named remedy, matching the FR-13 fail-fast pattern.
+- **Rule:** Ollama and LM Studio stay native on Bruno's machine. The container reaches them over HTTP at `OLLAMA_BASE_URL`, defaulting to `http://host.docker.internal:11434`, and `LMSTUDIO_BASE_URL`, defaulting to `http://host.docker.internal:1234`; `config/models.toml` says which one each role uses; the Compose service declares `extra_hosts` with `host.docker.internal:host-gateway` so the same value resolves on Docker Desktop for Windows and macOS and on Linux Engine. This destination is row one of the AD-5 allowlist: it is loopback to the host, not egress. A boot-time health check probes the endpoint; unreachable means the Onboarding surface blocks with a named remedy, matching the FR-13 fail-fast pattern.
 
 ### AD-17 — The server owns every domain fact; the frontend re-derives none
 
@@ -367,7 +367,7 @@ graph LR
   subgraph HOST["Bruno's machine: Windows 11 or macOS 14+ M3"]
     COMP["companion: key custody + Playwright form driver + token-guarded loopback"]
     KC[("OS Keychain / Credential Manager")]
-    OLL["Ollama or LM Studio, port 11434 — native, GPU or Metal"]
+    OLL["Ollama (OLLAMA_BASE_URL, port 11434) and LM Studio (LMSTUDIO_BASE_URL, port 1234, /v1/chat/completions and /v1/models) — native, GPU or Metal"]
     BR["His browser on 127.0.0.1 — owns the Clipboard API"]
     PW["Visible browser window, driven — he watches it"]
     DATA[("host data dir — bind mount")]
@@ -456,7 +456,7 @@ propulse/
   ensemble/        # the ONE agentic component: LangGraph subgraph + README (FR-5, FR-11)
   adapters/
     mailbox/       # IMAP digest reader and parser, fixture-backed
-    llm/           # gateway, local (Ollama) and cloud (Anthropic) providers, cost ledger
+    llm/           # gateway, local (Ollama, LM Studio) and cloud (Anthropic) providers, cost ledger
     store/         # SQLCipher engine, repositories, unit of work, audit session, Alembic
     export/        # clipboard block assembly, path translation, ZIP bundle
     render/        # CvDocument to .docx and .pdf

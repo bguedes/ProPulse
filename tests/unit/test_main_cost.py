@@ -77,6 +77,17 @@ def test_the_report_names_total_cap_percentage_and_each_role(
     ]
 
 
+def test_lm_studio_spend_is_labelled_local(
+    data_dir: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _ledger(data_dir, _entry("SCORER", "2026-09", 0, (120, 40), provider="lmstudio"))
+
+    assert entry.main(argv=["cost", "--month", "2026-09"]) == entry.EXIT_OK
+
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[1] == "  SCORER local 1 calls 120 in 40 out €0.00"
+
+
 def test_an_empty_month_shows_zero(data_dir: Path, capsys: pytest.CaptureFixture[str]) -> None:
     _ledger(data_dir, _entry("JUDGE", "2026-08", 9_000_000))
 
@@ -208,7 +219,7 @@ def test_an_unpriced_cloud_model_exits_5_naming_it_before_any_store(
     served: list[object] = []
     routing = _unpriced_routing(tmp_path_factory.mktemp("routing"))
 
-    code = entry.main(served.append, probe=lambda url: True, models_path=routing)
+    code = entry.main(served.append, probe=lambda url, paths: True, models_path=routing)
 
     assert code == entry.EXIT_MODEL_CONFIG_INVALID
     err = capsys.readouterr().err
@@ -230,7 +241,7 @@ def test_boot_wires_the_store_ledger_into_the_gateway(
 
     monkeypatch.setattr(entry, "build_gateway", tracking_build)
 
-    assert entry.main(lambda app: None, probe=lambda url: True) == entry.EXIT_OK
+    assert entry.main(lambda app: None, probe=lambda url, paths: True) == entry.EXIT_OK
 
     [wiring] = wired
     assert isinstance(wiring["ledger"], StoreCostLedger)

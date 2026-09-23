@@ -19,10 +19,12 @@ DEFAULT_DATA_DIR: Final = Path("/data")
 DEFAULT_CV_SOURCE: Final = DEFAULT_DATA_DIR / "inbox" / "cv.docx"
 DEFAULT_OLLAMA_BASE_URL: Final = "http://host.docker.internal:11434"
 OLLAMA_BASE_URL_VAR: Final = "OLLAMA_BASE_URL"
+DEFAULT_LMSTUDIO_BASE_URL: Final = "http://host.docker.internal:1234"
+LMSTUDIO_BASE_URL_VAR: Final = "LMSTUDIO_BASE_URL"
 
 
 class Settings(BaseSettings):
-    """Settings under the ``PROPULSE_`` prefix, plus ``OLLAMA_BASE_URL``.
+    """Settings under the ``PROPULSE_`` prefix, plus ``OLLAMA_BASE_URL`` and ``LMSTUDIO_BASE_URL``.
 
     Attributes:
         db_key: The database key (``PROPULSE_DB_KEY``): 64 hexadecimal characters, or ``None``
@@ -31,8 +33,10 @@ class Settings(BaseSettings):
             mounted; ``/data`` by default. The database file inside it is ``DB_FILE_NAME``.
         cv_source: Where the master CV is expected (``PROPULSE_CV_SOURCE``), inside the
             container; ``/data/inbox/cv.docx`` by default.
-        ollama_base_url: The local inference server (``OLLAMA_BASE_URL``, no prefix), Ollama
-            or LM Studio on the host.
+        ollama_base_url: Ollama on the host (``OLLAMA_BASE_URL``, no prefix), for rows whose
+            provider is ``ollama``.
+        lmstudio_base_url: LM Studio on the host (``LMSTUDIO_BASE_URL``, no prefix), for rows
+            whose provider is ``lmstudio``. Only its scheme, host and port are used.
         keychain_status: Why the companion could not provide the key
             (``PROPULSE_KEYCHAIN_STATUS``): ``unavailable``, ``unsafe_backend`` or
             ``key_missing_for_existing_db``; ``None`` when it did not say.
@@ -52,6 +56,9 @@ class Settings(BaseSettings):
     cv_source: Path = DEFAULT_CV_SOURCE
     ollama_base_url: str = Field(
         default=DEFAULT_OLLAMA_BASE_URL, validation_alias=AliasChoices(OLLAMA_BASE_URL_VAR)
+    )
+    lmstudio_base_url: str = Field(
+        default=DEFAULT_LMSTUDIO_BASE_URL, validation_alias=AliasChoices(LMSTUDIO_BASE_URL_VAR)
     )
     keychain_status: str | None = None
     host_data_dir: str | None = None

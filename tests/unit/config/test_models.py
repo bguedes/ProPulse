@@ -58,15 +58,16 @@ def _fails(tmp_path: Path, text: str, *names: str) -> str:
     return message
 
 
-def test_the_shipped_file_maps_every_role_to_local_qwen() -> None:
+def test_the_shipped_file_maps_every_role_to_qwen_on_lm_studio() -> None:
     config = load_model_config()
 
     for role in LlmRole:
         row = config.for_role(role)
-        assert row.provider is Provider.OLLAMA
-        assert row.model == "qwen3:14b"
+        assert row.provider is Provider.LMSTUDIO
+        assert row.model == "qwen/qwen3-14b"
         assert row.temperature is not None
         assert row.seed is not None
+    assert config.local_providers() == (Provider.LMSTUDIO,)
 
 
 def test_the_shipped_judge_falls_back_to_the_cloud_row() -> None:
@@ -86,7 +87,8 @@ def test_the_shipped_judge_falls_back_to_the_cloud_row() -> None:
 
 def test_the_shipped_file_documents_the_sampling_rule_and_the_local_model() -> None:
     assert "reject sampling" in SHIPPED
-    assert "ollama pull" in SHIPPED
+    assert "the identifier LM Studio shows for a model you have loaded" in SHIPPED
+    assert "ollama list" in SHIPPED
 
 
 def test_the_shipped_local_rows_carry_no_effort() -> None:
@@ -136,11 +138,13 @@ def test_sampling_on_an_anthropic_row_names_the_role_and_key(tmp_path: Path, key
     assert "anthropic" in message
 
 
+@pytest.mark.parametrize("provider", ["ollama", "lmstudio"])
 @pytest.mark.parametrize("key", ["temperature", "seed"])
-def test_a_local_row_must_pin_sampling(tmp_path: Path, key: str) -> None:
-    text = _document(SCORER=_row("SCORER", **{key: None}))
+def test_a_local_row_must_pin_sampling(tmp_path: Path, key: str, provider: str) -> None:
+    text = _document(SCORER=_row("SCORER", provider=provider, **{key: None}))
 
-    _fails(tmp_path, text, "SCORER", key)
+    message = _fails(tmp_path, text, "SCORER", key)
+    assert f"on an {provider} row" in message
 
 
 @pytest.mark.parametrize(
@@ -167,8 +171,32 @@ def test_a_missing_required_key_is_named(tmp_path: Path) -> None:
     assert "required" in message
 
 
-def test_effort_is_optional_on_a_local_row(tmp_path: Path) -> None:
-    _load(tmp_path, _document(SCORER=_row("SCORER", effort=None)))
+@pytest.mark.parametrize("provider", ["ollama", "lmstudio"])
+def test_effort_is_optional_on_a_local_row(tmp_path: Path, provider: str) -> None:
+    _load(tmp_path, _document(SCORER=_row("SCORER", provider=provider, effort=None)))
+
+
+def test_an_lmstudio_row_loads_with_pinned_sampling_and_no_effort(tmp_path: Path) -> None:
+    path = tmp_path / "models.toml"
+    row = _row("SCORER", provider="lmstudio", model="qwen/qwen3-14b", effort=None)
+    path.write_text(_document(SCORER=row), encoding="utf-8")
+
+    scorer = load_model_config(path).for_role(LlmRole.SCORER)
+
+    assert scorer.provider is Provider.LMSTUDIO
+    assert (scorer.temperature, scorer.seed, scorer.effort) == (0.0, 42, None)
+
+
+def test_the_local_providers_are_listed_once_in_enum_order(tmp_path: Path) -> None:
+    path = tmp_path / "models.toml"
+    providers = ["lmstudio", "ollama", "lmstudio"]  # lmstudio listed first, and repeated
+    rows = {
+        role.value: _row(role.value, provider=providers[index % len(providers)])
+        for index, role in enumerate(LlmRole)
+    }
+    path.write_text(_document(**rows), encoding="utf-8")
+
+    assert load_model_config(path).local_providers() == (Provider.OLLAMA, Provider.LMSTUDIO)
 
 
 def test_effort_is_required_on_an_anthropic_row(tmp_path: Path) -> None:

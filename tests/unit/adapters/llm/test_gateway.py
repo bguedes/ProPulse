@@ -19,6 +19,7 @@ from propulse.adapters.llm.gateway import (
     ProviderClient,
     input_hash,
 )
+from propulse.adapters.llm.lmstudio_provider import LmStudioProvider
 from propulse.adapters.llm.ollama_provider import OllamaProvider
 from propulse.config.models import ModelRow, load_model_config
 from propulse.config.pricing import load_pricing
@@ -151,7 +152,7 @@ def _gateway(
     ledger: InMemoryLedger | None = None,
 ) -> Gateway:
     providers: dict[Provider, ProviderClient] = {
-        Provider.OLLAMA: local,
+        Provider.LMSTUDIO: local,
         Provider.ANTHROPIC: cloud or ScriptedProvider(),
     }
     return Gateway(
@@ -186,8 +187,8 @@ def test_local_success_returns_a_typed_instance_and_one_completed_entry(
     [entry] = sink.entries
     assert entry.event == COMPLETED_EVENT
     assert entry.component == "gateway"
-    assert entry.provider == "ollama"
-    assert entry.model == "qwen3:14b"
+    assert entry.provider == "lmstudio"
+    assert entry.model == "qwen/qwen3-14b"
     assert entry.status == "ok"
     assert entry.cost_micro_eur == 0
     assert entry.duration_ms == 1000
@@ -280,10 +281,10 @@ def test_a_non_transient_failure_skips_the_retries(sink: RecordingSink) -> None:
 
 
 def test_a_non_transient_local_failure_never_reaches_the_cloud(sink: RecordingSink) -> None:
-    local = ScriptedProvider(LlmUnavailable("model not pulled: run `ollama pull qwen3:14b`"))
+    local = ScriptedProvider(LlmUnavailable("model not loaded: load it in LM Studio"))
     cloud = ScriptedProvider(VALID)
 
-    with pytest.raises(LlmUnavailable, match="ollama pull"):
+    with pytest.raises(LlmUnavailable, match="load it in LM Studio"):
         _gateway(local, cloud).complete(LlmRole.JUDGE, MESSAGES, Verdict, timeout_s=30)
 
     assert len(local.calls) == 1
@@ -362,7 +363,7 @@ def test_a_disabled_cloud_fallback_is_skipped_and_the_local_error_kept(
     assert cloud.calls == []
     [entry] = sink.entries
     assert entry.cost_micro_eur == 0
-    assert entry.provider == "ollama"
+    assert entry.provider == "lmstudio"
     assert dict(entry.payload or {})["fallback_used"] is False
 
 
@@ -477,7 +478,7 @@ def test_neither_stdout_nor_the_audit_row_holds_prompt_or_output_text(
 def test_build_gateway_wires_the_url_and_the_cloud_key(
     sink: RecordingSink, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("OLLAMA_BASE_URL", "http://ollama.test:9999")
+    monkeypatch.setenv("LMSTUDIO_BASE_URL", "http://lmstudio.test:9999/v1")
     monkeypatch.setenv("PROPULSE_ANTHROPIC_API_KEY", "  sk-ant-wired \n")
     local_seen: list[httpx.Request] = []
     cloud_seen: list[httpx2.Request] = []
@@ -508,7 +509,7 @@ def test_build_gateway_wires_the_url_and_the_cloud_key(
     gateway = build_gateway(
         Settings(),
         ledger=ledger,
-        ollama_transport=httpx.MockTransport(local),
+        lmstudio_transport=httpx.MockTransport(local),
         anthropic_http_client=httpx2.Client(transport=httpx2.MockTransport(cloud)),
     )
 
@@ -516,7 +517,7 @@ def test_build_gateway_wires_the_url_and_the_cloud_key(
     assert gateway.complete(LlmRole.JUDGE, MESSAGES, Verdict, timeout_s=30).score == 91
     assert len(local_seen) == 3
     assert {(r.url.host, r.url.port, r.url.path) for r in local_seen} == {
-        ("ollama.test", 9999, "/api/chat")
+        ("lmstudio.test", 9999, "/v1/chat/completions")
     }
     count, request = cloud_seen
     assert count.url.path == "/v1/messages/count_tokens"
@@ -528,11 +529,15 @@ def test_build_gateway_wires_the_url_and_the_cloud_key(
 
 def test_build_gateway_without_a_key_disables_the_cloud(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OLLAMA_BASE_URL", "http://ollama.test:9999")
+    monkeypatch.setenv("LMSTUDIO_BASE_URL", "http://lmstudio.test:1234")
 
     gateway = build_gateway(Settings(), ledger=InMemoryLedger())
 
     assert not gateway.provider(Provider.ANTHROPIC).enabled
-    local = gateway.provider(Provider.OLLAMA)
-    assert isinstance(local, OllamaProvider)
-    assert local.base_url == "http://ollama.test:9999"
+    ollama = gateway.provider(Provider.OLLAMA)
+    assert isinstance(ollama, OllamaProvider)
+    assert ollama.base_url == "http://ollama.test:9999"
+    lmstudio = gateway.provider(Provider.LMSTUDIO)
+    assert isinstance(lmstudio, LmStudioProvider)
+    assert lmstudio.base_url == "http://lmstudio.test:1234"
     gateway.close()

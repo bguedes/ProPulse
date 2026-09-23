@@ -136,7 +136,8 @@ def test_an_unpriced_anthropic_model_is_named(tmp_path: Path) -> None:
 
 def test_local_models_need_no_pricing(tmp_path: Path) -> None:
     pricing = load_pricing_from(tmp_path, "eur_per_usd = 1\n")
-    rows = {k: v for k, v in load_model_config().rows.items() if v.provider.value == "ollama"}
+    rows = {k: v for k, v in load_model_config().rows.items() if v.provider.is_local}
+    assert rows
     rows_config = ModelConfig(rows=rows)
 
     pricing.require_models(rows_config)

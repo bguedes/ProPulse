@@ -27,10 +27,16 @@ class LlmRole(StrEnum):
 
 @unique
 class Provider(StrEnum):
-    """Where a model runs: local Ollama on the host, or the Anthropic cloud."""
+    """Where a model runs: Ollama or LM Studio on the host (local), or the Anthropic cloud."""
 
     OLLAMA = "ollama"
+    LMSTUDIO = "lmstudio"
     ANTHROPIC = "anthropic"
+
+    @property
+    def is_local(self) -> bool:
+        """Whether the model runs on the host: cost 0, never counted or blocked."""
+        return self is not Provider.ANTHROPIC
 
 
 type MessageRole = Literal["system", "user", "assistant"]

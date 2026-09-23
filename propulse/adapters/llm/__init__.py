@@ -10,6 +10,7 @@ import httpx2
 
 from propulse.adapters.llm.anthropic_provider import AnthropicProvider
 from propulse.adapters.llm.gateway import Gateway, ProviderClient
+from propulse.adapters.llm.lmstudio_provider import LmStudioProvider
 from propulse.adapters.llm.metering import CostMeter
 from propulse.adapters.llm.ollama_provider import OllamaProvider
 from propulse.config.models import ModelConfig, load_model_config
@@ -26,19 +27,24 @@ def build_gateway(
     ledger: CostLedger,
     pricing: Pricing | None = None,
     ollama_transport: httpx.BaseTransport | None = None,
+    lmstudio_transport: httpx.BaseTransport | None = None,
     anthropic_http_client: httpx2.Client | None = None,
 ) -> Gateway:
-    """Build the gateway ``main`` injects: Ollama at ``OLLAMA_BASE_URL``, and Anthropic.
+    """Build the gateway ``main`` injects: Ollama, LM Studio and Anthropic.
+
+    Ollama is called at ``OLLAMA_BASE_URL`` and LM Studio at ``LMSTUDIO_BASE_URL``.
 
     The cloud provider is disabled when ``PROPULSE_ANTHROPIC_API_KEY`` is absent. Nothing is
     called here.
 
     Args:
-        settings: The settings, for the Ollama URL and the optional cloud key.
+        settings: The settings, for the local servers' URLs and the optional cloud key.
         config: The validated routing; the shipped ``models.toml`` by default.
         ledger: The cost ledger the gateway reads before and appends to after each request.
         pricing: The validated pricing; the shipped ``pricing.toml`` by default.
         ollama_transport: The Ollama HTTP transport; the network by default, a fake in tests.
+        lmstudio_transport: The LM Studio HTTP transport; the network by default, a fake in
+            tests.
         anthropic_http_client: The Anthropic HTTP client; the SDK's by default, a fake in tests.
 
     Returns:
@@ -54,6 +60,9 @@ def build_gateway(
     )
     providers: dict[Provider, ProviderClient] = {
         Provider.OLLAMA: OllamaProvider(settings.ollama_base_url, transport=ollama_transport),
+        Provider.LMSTUDIO: LmStudioProvider(
+            settings.lmstudio_base_url, transport=lmstudio_transport
+        ),
         Provider.ANTHROPIC: cloud,
     }
     routing = load_model_config() if config is None else config
@@ -65,6 +74,7 @@ __all__ = [
     "AnthropicProvider",
     "CostMeter",
     "Gateway",
+    "LmStudioProvider",
     "OllamaProvider",
     "ProviderClient",
     "build_gateway",

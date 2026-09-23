@@ -9,9 +9,9 @@ import pytest
 from pydantic import BaseModel
 
 from propulse.adapters.llm.ollama_provider import OllamaProvider
-from propulse.config.models import load_model_config
+from propulse.config.models import ModelRow
 from propulse.domain.cost import TokenUsage
-from propulse.domain.llm import ChatMessage, LlmRole
+from propulse.domain.llm import ChatMessage, Provider
 from propulse.ports.errors import LlmSchemaViolation, LlmUnavailable
 from tests.unit.adapters.llm.support import ignore_usage
 
@@ -20,7 +20,15 @@ MESSAGES = (
     ChatMessage(role="system", content="Score it."),
     ChatMessage(role="user", content="An offer"),
 )
-ROW = load_model_config().for_role(LlmRole.SCORER)
+ROW = ModelRow(
+    name="SCORER",
+    provider=Provider.OLLAMA,
+    model="qwen3:14b",
+    timeout_s=120,
+    max_retries=2,
+    temperature=0.0,
+    seed=42,
+)
 
 
 class Verdict(BaseModel):

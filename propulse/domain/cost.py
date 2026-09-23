@@ -160,7 +160,7 @@ class CostEntry(BaseModel):
         occurred_at: When the request completed, timezone-aware.
         month: Its UTC month, ``YYYY-MM``.
         role: The role the call was made for.
-        provider: ``ollama`` or ``anthropic``; ``None`` for a cache hit.
+        provider: ``ollama``, ``lmstudio`` or ``anthropic``; ``None`` for a cache hit.
         model: The provider's model name; ``None`` for a cache hit.
         run_key: The caller's run key, if any.
         input_tokens: Every input token, cached or not.
@@ -198,7 +198,7 @@ class RoleSpend(BaseModel):
 
     Attributes:
         role: The role.
-        provider: ``anthropic`` or ``ollama``; ``None`` for stage-cache hits.
+        provider: ``anthropic``, ``ollama`` or ``lmstudio``; ``None`` for stage-cache hits.
         calls: How many ledger entries it has.
         input_tokens: Their input tokens.
         output_tokens: Their output tokens.

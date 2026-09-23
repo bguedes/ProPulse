@@ -38,7 +38,7 @@ class ModelRow(BaseModel):
         provider: Where the model runs.
         model: The provider's model name.
         effort: ``low``, ``medium`` or ``high``; required on anthropic rows, optional and
-            unused on ollama rows.
+            unused on local (ollama, lmstudio) rows.
         timeout_s: The most one attempt may take, in seconds.
         max_retries: Extra attempts after a schema violation or a transient failure.
         fallback: The row tried once after this one is exhausted, if any.
@@ -75,6 +75,11 @@ class ModelConfig:
     def for_role(self, role: LlmRole) -> ModelRow:
         """The row configured for ``role``; validation guarantees it exists."""
         return self.rows[role.value]
+
+    def local_providers(self) -> tuple[Provider, ...]:
+        """The local providers some row routes to, in :class:`Provider` order."""
+        used = {row.provider for row in self.rows.values()}
+        return tuple(provider for provider in Provider if provider.is_local and provider in used)
 
     def chain(self, role: LlmRole) -> Iterator[ModelRow]:
         """Yield the role's row, then each fallback row in turn."""
@@ -124,8 +129,10 @@ def _row(path: Path, name: str, raw: object) -> ModelRow:
                 f"{where} key {key!r} is not allowed on an anthropic row (Claude rejects "
                 "sampling parameters): remove it",
             )
-        if row.provider is Provider.OLLAMA and value is None:
-            raise _fail(path, f"{where} key {key!r} is required on an ollama row: pin it")
+        if row.provider.is_local and value is None:
+            raise _fail(
+                path, f"{where} key {key!r} is required on an {row.provider.value} row: pin it"
+            )
     return row
 
 

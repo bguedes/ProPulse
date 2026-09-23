@@ -74,7 +74,7 @@ def _gateway(
     config: ModelConfig | None = None,
 ) -> Gateway:
     providers: dict[Provider, ProviderClient] = {
-        Provider.OLLAMA: local or ScriptedProvider(),
+        Provider.LMSTUDIO: local or ScriptedProvider(),
         Provider.ANTHROPIC: cloud,
     }
     return Gateway(
@@ -238,7 +238,7 @@ def test_local_calls_are_never_counted_or_blocked_and_record_zero(sink: Recordin
     assert ledger.reads == []
     assert local.counts == []
     [entry] = ledger.entries
-    assert (entry.provider, entry.cost_micro_eur) == ("ollama", 0)
+    assert (entry.provider, entry.cost_micro_eur) == ("lmstudio", 0)
     assert (entry.input_tokens, entry.output_tokens) == (120, 40)
     assert sink.entries[-1].cost_micro_eur == 0
 
@@ -517,7 +517,7 @@ def test_a_count_that_spends_the_budget_sends_nothing(sink: RecordingSink) -> No
     clock = Clock()
     cloud = ScriptedProvider(VALID, count=COUNT, clock=clock, count_step=50.0)
     providers: dict[Provider, ProviderClient] = {
-        Provider.OLLAMA: ScriptedProvider(),
+        Provider.LMSTUDIO: ScriptedProvider(),
         Provider.ANTHROPIC: cloud,
     }
     gateway = Gateway(
@@ -563,7 +563,7 @@ def test_any_failure_reading_the_spend_fails_closed(sink: RecordingSink, broken:
     cloud = ScriptedProvider(VALID, count=COUNT)
     ledger = ExplodingLedger() if broken == "ledger" else InMemoryLedger()
     providers: dict[Provider, ProviderClient] = {
-        Provider.OLLAMA: ScriptedProvider(),
+        Provider.LMSTUDIO: ScriptedProvider(),
         Provider.ANTHROPIC: cloud,
     }
     gateway = Gateway(

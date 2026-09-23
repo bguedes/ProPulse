@@ -49,7 +49,9 @@ KEPT_REASONS: Final = {
     "outside_inbox": "it is outside the inbox",
     "delete_failed": "it could not be deleted",
 }
-PROVIDER_LABELS: Final = {Provider.ANTHROPIC.value: "cloud", Provider.OLLAMA.value: "local"}
+PROVIDER_LABELS: Final = {
+    provider.value: "local" if provider.is_local else "cloud" for provider in Provider
+}
 CACHE_LABEL: Final = "cache"
 COST_REPORT_FAILED: Final = "observability: the cost report could not be written to stdout"
 GATE_REPORT_FAILED: Final = "observability: the gate report could not be written to stdout"
@@ -379,7 +381,7 @@ def render_cost_report(spend: MonthSpend) -> list[str]:
 
 
 def _provider_label(provider: str | None) -> str:
-    """``cloud`` for Anthropic, ``local`` for Ollama, ``cache`` for stage-cache hits."""
+    """``cloud`` for Anthropic, ``local`` for Ollama or LM Studio, ``cache`` for cache hits."""
     if provider is None:
         return CACHE_LABEL
     return PROVIDER_LABELS.get(provider, _escape(provider))

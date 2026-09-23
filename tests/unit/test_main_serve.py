@@ -1,6 +1,7 @@
 """Boot serves the gate: keychain, CV location, then local inference; and the ``gate`` command."""
 
 import json
+from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
@@ -12,17 +13,22 @@ from propulse import main as entry
 from propulse import observability
 from propulse.api import app as app_module
 from propulse.api.server import ServerStartError
-from propulse.config.settings import DB_FILE_NAME, DEFAULT_OLLAMA_BASE_URL, Settings
+from propulse.config.settings import (
+    DB_FILE_NAME,
+    DEFAULT_LMSTUDIO_BASE_URL,
+    DEFAULT_OLLAMA_BASE_URL,
+    Settings,
+)
 from propulse.domain.llm import LlmRole
 from propulse.domain.preconditions import CheckOutcome, CheckResult, Precondition
 from propulse.ports.errors import StoreUnavailable
 
 VALID_KEY = "0123456789abcdef" * 4
 OTHER_KEY = "fedcba9876543210" * 4
-OLLAMA = "http://inference.test:11434"
+INFERENCE = "http://inference.test:1234"
 INFERENCE_REMEDY = (
-    "start Ollama or LM Studio on the host, or set OLLAMA_BASE_URL "
-    f"(LM Studio: http://host.docker.internal:1234); ProPulse tried {OLLAMA}"
+    "start LM Studio's local server on the host, or set LMSTUDIO_BASE_URL, or set "
+    f'provider = "ollama" in models.toml to use Ollama instead; ProPulse tried {INFERENCE}'
 )
 
 
@@ -41,14 +47,16 @@ class Serve:
 
 
 class Probe:
-    """Stands in for the inference probe: records the URLs it was asked about."""
+    """Stands in for the inference probe: records the URLs and paths it was asked about."""
 
     def __init__(self, answers: bool = True) -> None:
         self.answers = answers
         self.urls: list[str] = []
+        self.paths: list[tuple[str, ...]] = []
 
-    def __call__(self, url: str) -> bool:
+    def __call__(self, url: str, paths: Sequence[str]) -> bool:
         self.urls.append(url)
+        self.paths.append(tuple(paths))
         return self.answers
 
 
@@ -58,7 +66,7 @@ def data_dir(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     monkeypatch.setenv("PROPULSE_DB_KEY", VALID_KEY)
     monkeypatch.setenv("PROPULSE_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("PROPULSE_CV_SOURCE", str(tmp_path / "inbox" / "cv.docx"))
-    monkeypatch.setenv("OLLAMA_BASE_URL", OLLAMA)
+    monkeypatch.setenv("LMSTUDIO_BASE_URL", INFERENCE)
     return tmp_path
 
 
@@ -90,7 +98,7 @@ def test_all_green_serves_the_ready_page_and_a_healthy_api(
     assert page.status_code == 200
     assert "ProPulse is ready" in page.text
     assert client.get("/api/health").status_code == 200
-    assert probe.urls[0] == OLLAMA
+    assert probe.urls[0] == INFERENCE
     [event] = _gate_events(capsys.readouterr().out)
     assert event["component"] == "api"
     assert event["payload"] == {
@@ -132,7 +140,7 @@ def test_inference_down_fails_with_the_url_tried_and_guards_the_api(data_dir: Pa
     client = serve.client()
     check = client.get("/api/gate").json()["data"]["checks"][2]
     assert check["outcome"] == "fail"
-    assert check["resolved"] == OLLAMA
+    assert check["resolved"] == INFERENCE
     assert check["remedy"] == INFERENCE_REMEDY
     assert client.get("/api/offers").status_code == 503
     assert client.get("/api/health").status_code == 503
@@ -351,6 +359,11 @@ def test_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     assert (
         settings.ollama_base_url == DEFAULT_OLLAMA_BASE_URL == "http://host.docker.internal:11434"
     )
+    assert (
+        settings.lmstudio_base_url
+        == DEFAULT_LMSTUDIO_BASE_URL
+        == "http://host.docker.internal:1234"
+    )
     assert settings.keychain_status is None
     assert settings.host_data_dir is None
     assert settings.db_key is None
@@ -358,12 +371,14 @@ def test_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_empty_values_count_as_unset(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OLLAMA_BASE_URL", "")
+    monkeypatch.setenv("LMSTUDIO_BASE_URL", "")
     monkeypatch.setenv("PROPULSE_CV_SOURCE", "")
     monkeypatch.setenv("PROPULSE_DB_KEY", "")
 
     settings = Settings()
 
     assert settings.ollama_base_url == DEFAULT_OLLAMA_BASE_URL
+    assert settings.lmstudio_base_url == DEFAULT_LMSTUDIO_BASE_URL
     assert settings.cv_source == Path("/data/inbox/cv.docx")
     assert settings.db_key is None
 
@@ -417,7 +432,7 @@ def test_gate_prints_three_passes_with_their_values_and_exits_0(
     assert captured.out.splitlines() == [
         f"keychain: pass - {entry.KEYCHAIN_RESOLVED}",
         f"cv_location: pass - {(booted / 'inbox' / 'cv.docx').as_posix()}",
-        f"local_inference: pass - {OLLAMA}",
+        f"local_inference: pass - {INFERENCE}",
     ]
     assert captured.err == ""
 
@@ -444,7 +459,7 @@ def test_gate_with_inference_down_exits_1(booted: Path, capsys: pytest.CaptureFi
     assert _gate(Probe(answers=False)) == entry.EXIT_NOT_GREEN
 
     last = capsys.readouterr().out.splitlines()[-1]
-    assert last == (f"local_inference: fail - {OLLAMA}; remedy: {INFERENCE_REMEDY}")
+    assert last == (f"local_inference: fail - {INFERENCE}; remedy: {INFERENCE_REMEDY}")
 
 
 def test_gate_without_a_key_reports_the_keychain_and_opens_nothing(
@@ -597,7 +612,7 @@ def test_a_raising_check_fails_with_only_the_exception_type(
 ) -> None:
     _drop_cv(data_dir)
 
-    def exploding(url: str) -> bool:
+    def exploding(url: str, paths: Sequence[str]) -> bool:
         raise RuntimeError(f"secret detail {data_dir}")
 
     serve = Serve()
@@ -607,7 +622,7 @@ def test_a_raising_check_fails_with_only_the_exception_type(
     assert response.status_code == 200
     check = response.json()["data"]["checks"][2]
     assert check["outcome"] == "fail"
-    assert check["resolved"] == OLLAMA
+    assert check["resolved"] == INFERENCE
     assert "RuntimeError" in check["remedy"]
     assert "secret detail" not in response.text
 
