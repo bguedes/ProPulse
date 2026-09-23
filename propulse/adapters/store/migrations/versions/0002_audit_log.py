@@ -39,6 +39,7 @@ from alembic import op
 from propulse.adapters.store.append_only import (
     RECENT_DELETE_REJECTED,
     REPLACE_REJECTED,
+    RETENTION_CUTOFF_SQL,
     UPDATE_REJECTED,
 )
 
@@ -61,7 +62,7 @@ TRIGGERS: Final = {
     ),
     "audit_log_no_recent_delete": (
         "CREATE TRIGGER audit_log_no_recent_delete BEFORE DELETE ON audit_log "
-        "WHEN OLD.inserted_at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-90 days') "
+        f"WHEN OLD.inserted_at >= {RETENTION_CUTOFF_SQL} "
         f"BEGIN SELECT RAISE(ABORT, '{RECENT_DELETE_REJECTED}'); END"
     ),
     "audit_log_no_replace": (

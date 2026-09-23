@@ -196,7 +196,7 @@ def test_wait_runs_only_after_the_migration_committed(
 
     assert entry.main(wait) == entry.EXIT_OK
 
-    assert wait.versions == [["0002"]]
+    assert wait.versions == [["0003"]]
     assert capsys.readouterr().err == ""
 
 
@@ -363,11 +363,11 @@ def test_first_boot_records_the_migration_on_stdout_and_in_the_audit_log(
     assert line["event"] == "store.migrated"
     assert line["component"] == "store"
     assert line["actor"] == "system"
-    assert line["payload"] == {"from_revision": None, "to_revision": "0002"}
+    assert line["payload"] == {"from_revision": None, "to_revision": "0003"}
     [row] = _audit_rows(tmp_path / DB_FILE_NAME)
     assert row.id == line["id"]
     assert row.event == "store.migrated"
-    assert json.loads(row.payload) == {"from_revision": None, "to_revision": "0002"}
+    assert json.loads(row.payload) == {"from_revision": None, "to_revision": "0003"}
 
 
 def test_a_second_boot_records_the_unchanged_revision(
@@ -380,7 +380,7 @@ def test_a_second_boot_records_the_unchanged_revision(
     assert entry.main(NeverWait()) == entry.EXIT_OK
 
     [line] = _stdout_entries(capsys.readouterr().out)
-    assert line["payload"] == {"from_revision": "0002", "to_revision": "0002"}
+    assert line["payload"] == {"from_revision": "0003", "to_revision": "0003"}
     assert len(_audit_rows(tmp_path / DB_FILE_NAME)) == 2
 
 

@@ -28,6 +28,7 @@ BUSY_TIMEOUT_MS: Final = 5000
 PROBE_SQL: Final = "SELECT count(*) FROM sqlite_master"
 WAL_SQL: Final = "PRAGMA journal_mode=WAL"
 FOREIGN_KEYS_SQL: Final = "PRAGMA foreign_keys=ON"
+QUERY_ONLY_SQL: Final = "PRAGMA query_only = 1"
 WAL: Final = "wal"
 BEGIN_SQL: Final = "BEGIN"
 
@@ -49,17 +50,18 @@ def key_statement(key: str) -> str:
     return f"PRAGMA key = \"x'{key}'\""
 
 
-def _open_keyed(db_path: Path, key: str, busy_timeout_ms: int) -> Any:  # noqa: ANN401
+def _open_keyed(db_path: Path, key: str, busy_timeout_ms: int, read_only: bool = False) -> Any:  # noqa: ANN401 - sqlcipher3 is untyped
     """Open a DBAPI connection, key it, probe it and switch it to WAL.
 
     Args:
         db_path: The database file.
         key: The raw key: 64 hexadecimal characters.
         busy_timeout_ms: How long a statement waits on another connection's lock.
+        read_only: Refuse every write on this connection, after the setup statements.
 
     Returns:
         A keyed ``sqlcipher3`` connection with WAL and foreign keys enabled, and the driver's
-        implicit transaction handling switched off.
+        implicit transaction handling switched off; with ``read_only``, ``query_only`` too.
 
     Raises:
         StoreKeyRejected: The key does not open the file, or it is not a SQLCipher database.
@@ -75,6 +77,8 @@ def _open_keyed(db_path: Path, key: str, busy_timeout_ms: int) -> Any:  # noqa: 
         _probe(connection)
         _enable_wal(connection)
         _enable_foreign_keys(connection)
+        if read_only:
+            _enable_query_only(connection)
         connection.isolation_level = None  # SQLAlchemy emits BEGIN itself, see _emit_begin
     except BaseException as err:
         _close_quietly(connection, err)
@@ -128,6 +132,14 @@ def _enable_foreign_keys(connection: Any) -> None:  # noqa: ANN401 - sqlcipher3 
         raise StoreUnavailable(_SETUP_FAILED) from err
 
 
+def _enable_query_only(connection: Any) -> None:  # noqa: ANN401 - sqlcipher3 is untyped
+    """Make SQLite refuse every write on this connection."""
+    try:
+        connection.execute(QUERY_ONLY_SQL)
+    except sqlcipher3.dbapi2.Error as err:
+        raise StoreUnavailable(_SETUP_FAILED) from err
+
+
 def _close_quietly(connection: Any, primary: BaseException) -> None:  # noqa: ANN401
     """Close a connection whose setup failed, without masking the setup failure."""
     try:
@@ -142,16 +154,16 @@ def _emit_begin(connection: Connection) -> None:
 
 
 def _raise_append_only_violation(context: ExceptionContext) -> None:
-    """``handle_error`` listener: turn an ``audit_log`` trigger abort into a typed store error.
+    """``handle_error`` listener: turn an append-only trigger abort into a typed store error.
 
-    Only the three append-only trigger messages are recognised; every other error passes
-    through untouched. The raised error carries the trigger's message, which holds no SQL and
-    no row data. SQLAlchemy builds its SQL-bearing wrapper before calling this listener, but
-    does not chain it to the raised error: the chain holds only the bare driver error, whose
-    text is that same trigger message.
+    Only the append-only trigger messages of ``audit_log`` and ``audit_archive`` are
+    recognised; every other error passes through untouched. The raised error carries the
+    trigger's message, which holds no SQL and no row data. SQLAlchemy builds its SQL-bearing
+    wrapper before calling this listener, but does not chain it to the raised error: the chain
+    holds only the bare driver error, whose text is that same trigger message.
 
     Raises:
-        AuditAppendOnlyViolation: An ``audit_log`` trigger aborted the statement.
+        AuditAppendOnlyViolation: An append-only trigger aborted the statement.
     """
     original = context.original_exception
     if isinstance(original, sqlcipher3.dbapi2.IntegrityError):
@@ -160,7 +172,9 @@ def _raise_append_only_violation(context: ExceptionContext) -> None:
             raise AuditAppendOnlyViolation(message)
 
 
-def build_engine(db_path: Path, key: str, *, busy_timeout_ms: int = BUSY_TIMEOUT_MS) -> Engine:
+def build_engine(
+    db_path: Path, key: str, *, busy_timeout_ms: int = BUSY_TIMEOUT_MS, read_only: bool = False
+) -> Engine:
     """Build the store's engine; the only engine construction in the codebase.
 
     No connection is opened here: the first one is opened, and keyed, on first use.
@@ -170,6 +184,8 @@ def build_engine(db_path: Path, key: str, *, busy_timeout_ms: int = BUSY_TIMEOUT
         key: The raw database key: 64 hexadecimal characters. No KDF is applied.
         busy_timeout_ms: How long a statement waits on another connection's lock before
             failing with ``StoreUnavailable``; a non-negative integer.
+        read_only: Every connection also runs ``PRAGMA query_only = 1`` after its setup
+            statements, so SQLite refuses any write; for the ``audit`` command's reader.
 
     Returns:
         An engine whose every pooled connection is keyed before any other statement.
@@ -184,7 +200,7 @@ def build_engine(db_path: Path, key: str, *, busy_timeout_ms: int = BUSY_TIMEOUT
         raise ValueError("busy_timeout_ms must not be negative")
 
     def creator() -> Any:  # noqa: ANN401 - sqlcipher3 is untyped
-        return _open_keyed(db_path, key, busy_timeout_ms)
+        return _open_keyed(db_path, key, busy_timeout_ms, read_only)
 
     engine = create_engine(
         URL.create("sqlite+pysqlite", database=str(db_path)),

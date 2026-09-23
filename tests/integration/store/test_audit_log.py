@@ -3,7 +3,6 @@
 import json
 import uuid
 from collections.abc import Callable, Iterator
-from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -26,14 +25,12 @@ from propulse.adapters.store.append_only import (
     TRIGGER_MESSAGES,
     UPDATE_REJECTED,
 )
-from propulse.adapters.store.audit_log import to_row
 from propulse.adapters.store.migrate import migration_config
 from propulse.domain.components import Component
-from propulse.domain.ids import uuid7
-from propulse.observability import AuditEntry, format_timestamp
+from propulse.observability import AuditEntry
 from propulse.observability.emitter import AUDIT_WRITE_FAILED
 from propulse.ports.errors import AuditAppendOnlyViolation, StoreError
-from tests.integration.store.support import Note, note_bodies
+from tests.integration.store.support import Note, aged_entry, insert_aged, note_bodies
 
 RUN_KEY = "0123456789abcdef"
 ALL_TRIGGERS = {"audit_log_no_update", "audit_log_no_recent_delete", "audit_log_no_replace"}
@@ -94,29 +91,11 @@ def _row_dict(row: AuditLogRow) -> dict[str, Any]:
 
 def _insert_aged(engine: Engine, days: int) -> str:
     """Insert one row, by raw SQL, as if SQLite had written it ``days`` ago; return its id."""
-    row = to_row(_old_entry(days))
-    columns = {name: getattr(row, name) for name in (*ROW_FIELDS, "payload", "detail")}
-    inserted_at = format_timestamp(datetime.now(UTC) - timedelta(days=days))
-    names = ", ".join((*columns, "inserted_at"))
-    values = ", ".join(f":{name}" for name in (*columns, "inserted_at"))
-    with engine.begin() as connection:
-        connection.execute(
-            text(f"INSERT INTO audit_log ({names}) VALUES ({values})"),
-            {**columns, "inserted_at": inserted_at},
-        )
-    return str(columns["id"])
+    return insert_aged(engine, days)
 
 
 def _old_entry(days: int) -> AuditEntry:
-    moment = datetime.now(UTC) - timedelta(days=days)
-    return AuditEntry(
-        id=uuid7(),
-        timestamp=format_timestamp(moment),
-        component=Component.STORE,
-        level="info",
-        event="test.aged",
-        actor="system",
-    )
+    return aged_entry(days)
 
 
 def test_one_call_writes_one_line_and_one_equal_row(
@@ -416,7 +395,9 @@ def test_a_lost_deferred_entry_is_reported_and_the_rest_survive(
 
 def _triggers(engine: Engine) -> set[str]:
     with engine.connect() as connection:
-        rows = connection.execute(text("SELECT name FROM sqlite_master WHERE type = 'trigger'"))
+        rows = connection.execute(
+            text("SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'audit_log'")
+        )
         return set(rows.scalars())
 
 
@@ -428,8 +409,12 @@ def test_0002_downgrades_to_0001_and_upgrades_again(migrated: Engine) -> None:
     assert set(inspect(migrated).get_table_names()) == {"alembic_version"}
     assert _triggers(migrated) == set()
 
-    assert run_migrations(migrated) == ("0001", "0002")
-    assert set(inspect(migrated).get_table_names()) == {"alembic_version", "audit_log"}
+    assert run_migrations(migrated) == ("0001", "0003")
+    assert set(inspect(migrated).get_table_names()) == {
+        "alembic_version",
+        "audit_log",
+        "audit_archive",
+    }
     assert _triggers(migrated) == ALL_TRIGGERS
 
 
@@ -448,16 +433,12 @@ def test_the_same_entry_cannot_be_recorded_twice(migrated: Engine, sink: StoreAu
 
 def test_the_migration_creates_the_indexes_and_triggers(migrated: Engine) -> None:
     indexes = {index["name"] for index in inspect(migrated).get_indexes("audit_log")}
-    with migrated.connect() as connection:
-        triggers = set(
-            connection.execute(
-                text("SELECT name FROM sqlite_master WHERE type = 'trigger'")
-            ).scalars()
-        )
+    triggers = _triggers(migrated)
 
     assert indexes == {
         "ix_audit_log_timestamp",
         "ix_audit_log_component",
         "ix_audit_log_offer_id",
+        "ix_audit_log_inserted_at",  # from 0003, for retention
     }
     assert triggers == ALL_TRIGGERS

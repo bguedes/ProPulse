@@ -17,4 +17,4 @@ class StoreUnavailable(StoreError):  # noqa: N818 - name fixed by the spec
 
 
 class AuditAppendOnlyViolation(StoreError):  # noqa: N818 - name fixed by the spec
-    """The database refused to update, replace or delete a recent ``audit_log`` row."""
+    """The database refused to change a recent ``audit_log`` row or any ``audit_archive`` row."""

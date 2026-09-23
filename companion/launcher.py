@@ -1,15 +1,20 @@
-"""``start``: fetch the key, mint the token, serve the protocol, run Docker Compose (AD-14, AD-29).
+"""``start`` and ``audit``: the companion's two commands around Docker Compose (AD-14, AD-29).
 
-The three secrets travel only in the ``env`` of the Compose child process, which is started
-from an argv list with no shell. Nothing is written to a file, and no message carries a secret.
+``start`` fetches the key, mints the token, serves the protocol and runs Docker Compose. The
+three secrets travel only in the ``env`` of the Compose child process, which is started from
+an argv list with no shell. Nothing is written to a file, and no message carries a secret.
 The one filesystem write is creating the empty host data directory that Compose mounts at
 ``/data``; the companion never writes anything inside it.
+
+``audit`` runs the read-only query inside the running container with ``docker compose exec``,
+so the key never leaves the container's own environment: its child environment carries the
+host data directory, which Compose interpolation needs, and never the key or the token.
 """
 
 import os
 import secrets
 import subprocess
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Final
 
@@ -32,6 +37,15 @@ TOKEN_BYTES: Final = 32
 CONTAINER_HOST: Final = "host.docker.internal"
 # --exit-code-from makes Compose exit with the app's own code (2 or 3 on a boot failure).
 COMPOSE_ARGV: Final = ("docker", "compose", "up", "--build", "--exit-code-from", "propulse")
+RUNNING_ARGV: Final = ("docker", "compose", "ps", "--status", "running", "-q", "propulse")
+# -T: no TTY, so the report pipes cleanly and the query's own exit code comes back.
+AUDIT_EXEC_ARGV: Final = (
+    *("docker", "compose", "exec", "-T", "propulse"),
+    *("python", "-m", "propulse.main", "audit"),
+)
+SECRET_VARS: Final = frozenset({DB_KEY_VAR, TOKEN_VAR, URL_VAR})
+NOT_RUNNING: Final = "ProPulse is not running: start it with `uv run python -m companion start`"
+PROBE_TIMEOUT_SECONDS: Final = 30
 PROJECT_ROOT: Final = Path(__file__).resolve().parents[1]
 
 EXIT_FAILURE: Final = 1
@@ -47,7 +61,10 @@ _DATA_DIR_FIX: Final = (
     "data directory writable, then start again"
 )
 
+_DOCKER_FIX: Final = "start Docker Desktop and make sure you may run docker, then try again"
+
 type ComposeRunner = Callable[[list[str], dict[str, str]], int]
+type ComposeProbe = Callable[[list[str], dict[str, str]], tuple[int, str]]
 type BackendFactory = Callable[[], KeyringBackend]
 
 
@@ -113,6 +130,104 @@ def run_compose(argv: list[str], env: dict[str, str]) -> int:
                 return child.wait()
             except KeyboardInterrupt:
                 continue
+
+
+def capture_compose(argv: list[str], env: dict[str, str]) -> tuple[int, str]:
+    """Run a short Compose query in the project root, without a shell, and capture stdout.
+
+    Docker's own stderr is passed through, so its reason for a failure reaches the terminal.
+
+    Args:
+        argv: The command, as an argv list.
+        env: The child's complete environment.
+
+    Returns:
+        The child's exit code and its standard output.
+
+    Raises:
+        subprocess.TimeoutExpired: The query ran longer than ``PROBE_TIMEOUT_SECONDS``.
+    """
+    completed = subprocess.run(
+        argv,
+        env=env,
+        cwd=PROJECT_ROOT,
+        stdout=subprocess.PIPE,
+        text=True,
+        check=False,
+        timeout=PROBE_TIMEOUT_SECONDS,
+    )
+    return completed.returncode, completed.stdout
+
+
+def audit_env(base: Mapping[str, str]) -> dict[str, str]:
+    """Build the ``audit`` children's environment: the parent's, minus every secret.
+
+    Args:
+        base: The environment to start from (normally ``os.environ``), which is not modified.
+
+    Returns:
+        A new mapping with ``PROPULSE_HOST_DATA_DIR`` set, which Compose interpolation needs,
+        and without the key, the token or the protocol URL, even when ``base`` had them.
+
+    Raises:
+        RuntimeError: The home directory could not be resolved.
+        OSError: The host data directory could not be resolved.
+    """
+    kept = {name: value for name, value in base.items() if name not in SECRET_VARS}
+    return {**kept, HOST_DATA_DIR_VAR: str(resolve_host_data_dir(base))}
+
+
+def audit(
+    args: Sequence[str],
+    *,
+    runner: ComposeRunner = run_compose,
+    probe: ComposeProbe = capture_compose,
+    base_env: Mapping[str, str] | None = None,
+) -> int:
+    """Run the read-only ``audit`` query inside the running app container.
+
+    Args:
+        args: The arguments for ``propulse.main audit``, passed through verbatim.
+        runner: Runs ``docker compose exec`` with an argv list and a child environment.
+        probe: Runs ``docker compose ps`` and returns its exit code and output.
+        base_env: The environment the children inherit; ``os.environ`` by default.
+
+    Returns:
+        The query's own exit code; 1 when the data directory cannot be resolved, Docker
+        Compose fails or does not answer, or ProPulse is not running; 130 when interrupted.
+    """
+    try:
+        try:
+            env = audit_env(os.environ if base_env is None else base_env)
+        except (RuntimeError, OSError) as error:
+            problem = f"the ProPulse data directory could not be resolved ({type(error).__name__})"
+            console.remedy(problem, _DATA_DIR_FIX)
+            return EXIT_FAILURE
+        try:
+            code, running = probe(list(RUNNING_ARGV), env)
+        except subprocess.TimeoutExpired:
+            console.remedy(
+                f"Docker Compose did not answer within {PROBE_TIMEOUT_SECONDS} seconds",
+                _DOCKER_FIX,
+            )
+            return EXIT_FAILURE
+        if code != 0:
+            console.remedy(f"Docker Compose could not run (exit code {code})", _DOCKER_FIX)
+            return EXIT_FAILURE
+        if not running.strip():
+            console.say(NOT_RUNNING)
+            return EXIT_FAILURE
+        return runner([*AUDIT_EXEC_ARGV, *args], env)
+    except FileNotFoundError:
+        console.remedy(
+            "the docker command was not found", "install Docker Desktop and make sure it is on PATH"
+        )
+        return EXIT_FAILURE
+    except OSError as error:
+        console.remedy(f"Docker Compose could not run ({type(error).__name__})", _DOCKER_FIX)
+        return EXIT_FAILURE
+    except KeyboardInterrupt:
+        return EXIT_INTERRUPTED
 
 
 def compose_env(
