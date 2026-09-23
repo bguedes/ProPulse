@@ -1,7 +1,7 @@
 """The gateway: routing, validation, retries, fallback, typed errors, one audit entry a call."""
 
 import json
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 
 import httpx
 import httpx2
@@ -21,12 +21,15 @@ from propulse.adapters.llm.gateway import (
 )
 from propulse.adapters.llm.ollama_provider import OllamaProvider
 from propulse.config.models import ModelRow, load_model_config
+from propulse.config.pricing import load_pricing
 from propulse.config.settings import Settings
+from propulse.domain.cost import TokenUsage
 from propulse.domain.hashing import short_hash
 from propulse.domain.llm import ChatMessage, LlmRole, Provider
 from propulse.observability import AuditEntry
 from propulse.ports.errors import LlmRefused, LlmSchemaViolation, LlmUnavailable
 from propulse.ports.llm import LLMGateway
+from tests.unit.adapters.llm.support import InMemoryLedger
 
 SECRET_PROMPT = "Bruno's CV says: led the RAG platform at ACME"
 SECRET_OUTPUT = "matches RAG and OCI"
@@ -56,17 +59,51 @@ class Clock:
 
 
 class ScriptedProvider:
-    """A provider that plays back scripted replies, records each call and spends time."""
+    """A provider that plays back scripted replies, records each call and spends time.
+
+    ``count`` is what ``count_tokens`` answers (or raises), after ``count_step`` seconds;
+    ``usage``, when given, is handed to ``on_usage`` before each scripted reply, as a real
+    provider does, and ``unmetered`` hands ``None`` instead (sent, no usage came back).
+    """
 
     def __init__(
-        self, *replies: Reply, clock: Clock | None = None, step: float = 0.0, enabled: bool = True
+        self,
+        *replies: Reply,
+        clock: Clock | None = None,
+        step: float = 0.0,
+        enabled: bool = True,
+        count: int | Exception = 1000,
+        usage: TokenUsage | None = None,
+        unmetered: bool = False,
+        count_step: float = 0.0,
     ) -> None:
         self.replies = list(replies)
         self.calls: list[tuple[str, float]] = []
+        self.counts: list[str] = []
+        self.count_timeouts: list[float] = []
+        self.unmetered = unmetered
+        self.count_step = count_step
         self.clock = clock
         self.step = step
         self.enabled = enabled
+        self.count = count
+        self.usage = usage
         self.requests_sent = 0
+
+    def count_tokens(
+        self,
+        row: ModelRow,
+        messages: Sequence[ChatMessage],
+        schema: type[BaseModel],
+        timeout_s: float,
+    ) -> int:
+        self.counts.append(row.name)
+        self.count_timeouts.append(timeout_s)
+        if self.clock is not None:
+            self.clock.now += self.count_step
+        if isinstance(self.count, Exception):
+            raise self.count
+        return self.count
 
     def complete(
         self,
@@ -74,12 +111,18 @@ class ScriptedProvider:
         messages: Sequence[ChatMessage],
         schema: type[BaseModel],
         timeout_s: float,
+        *,
+        on_usage: Callable[[TokenUsage | None], None],
     ) -> str:
         self.calls.append((row.name, timeout_s))
         self.requests_sent += 1
         if self.clock is not None:
             self.clock.now += self.step
         reply = self.replies.pop(0)
+        if self.unmetered:
+            on_usage(None)
+        elif self.usage is not None:
+            on_usage(self.usage)
         if isinstance(reply, Exception):
             raise reply
         return reply
@@ -102,13 +145,22 @@ def sink() -> Iterator[RecordingSink]:
 
 
 def _gateway(
-    local: ProviderClient, cloud: ProviderClient | None = None, clock: Clock | None = None
+    local: ProviderClient,
+    cloud: ProviderClient | None = None,
+    clock: Clock | None = None,
+    ledger: InMemoryLedger | None = None,
 ) -> Gateway:
     providers: dict[Provider, ProviderClient] = {
         Provider.OLLAMA: local,
         Provider.ANTHROPIC: cloud or ScriptedProvider(),
     }
-    return Gateway(load_model_config(), providers, clock=clock or Clock())
+    return Gateway(
+        load_model_config(),
+        providers,
+        pricing=load_pricing(),
+        ledger=ledger or InMemoryLedger(),
+        clock=clock or Clock(),
+    )
 
 
 def _transient(count: int) -> list[Reply]:
@@ -255,7 +307,7 @@ def test_exhausted_local_falls_back_to_the_cloud(sink: RecordingSink) -> None:
     assert entry.event == COMPLETED_EVENT
     assert entry.provider == "anthropic"
     assert entry.model == "claude-opus-5"
-    assert entry.cost_micro_eur is None
+    assert entry.cost_micro_eur == 0  # the scripted cloud reported no usage
     assert dict(entry.payload or {}) == {"role": "JUDGE", "attempts": 4, "fallback_used": True}
 
 
@@ -291,7 +343,7 @@ def test_a_failing_fallback_raises_its_own_typed_error(
     [entry] = sink.entries
     assert entry.event == FAILED_EVENT
     assert entry.status == status
-    assert entry.cost_micro_eur is None
+    assert entry.cost_micro_eur == 0
     assert dict(entry.payload or {})["fallback_used"] is True
 
 
@@ -356,7 +408,7 @@ def test_an_unexpected_provider_exception_is_reported_by_type_only(sink: Recordi
     assert SECRET_PROMPT not in entry.model_dump_json()
 
 
-def test_the_cost_is_unmetered_only_once_a_cloud_request_was_sent(sink: RecordingSink) -> None:
+def test_a_badly_shaped_conversation_is_refused_before_the_count(sink: RecordingSink) -> None:
     sent: list[httpx2.Request] = []
 
     def handle(request: httpx2.Request) -> httpx2.Response:
@@ -436,6 +488,8 @@ def test_build_gateway_wires_the_url_and_the_cloud_key(
 
     def cloud(request: httpx2.Request) -> httpx2.Response:
         cloud_seen.append(request)
+        if request.url.path == "/v1/messages/count_tokens":
+            return httpx2.Response(200, json={"input_tokens": 12})
         return httpx2.Response(
             200,
             json={
@@ -450,8 +504,10 @@ def test_build_gateway_wires_the_url_and_the_cloud_key(
             },
         )
 
+    ledger = InMemoryLedger()
     gateway = build_gateway(
         Settings(),
+        ledger=ledger,
         ollama_transport=httpx.MockTransport(local),
         anthropic_http_client=httpx2.Client(transport=httpx2.MockTransport(cloud)),
     )
@@ -462,15 +518,18 @@ def test_build_gateway_wires_the_url_and_the_cloud_key(
     assert {(r.url.host, r.url.port, r.url.path) for r in local_seen} == {
         ("ollama.test", 9999, "/api/chat")
     }
-    [request] = cloud_seen
+    count, request = cloud_seen
+    assert count.url.path == "/v1/messages/count_tokens"
     assert request.headers["x-api-key"] == "sk-ant-wired"
+    [entry] = ledger.entries
+    assert (entry.provider, entry.input_tokens, entry.output_tokens) == ("anthropic", 1, 1)
     gateway.close()
 
 
 def test_build_gateway_without_a_key_disables_the_cloud(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OLLAMA_BASE_URL", "http://ollama.test:9999")
 
-    gateway = build_gateway(Settings())
+    gateway = build_gateway(Settings(), ledger=InMemoryLedger())
 
     assert not gateway.provider(Provider.ANTHROPIC).enabled
     local = gateway.provider(Provider.OLLAMA)

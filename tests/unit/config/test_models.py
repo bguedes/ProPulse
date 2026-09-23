@@ -246,3 +246,21 @@ def test_invalid_toml_fails(tmp_path: Path) -> None:
 def test_a_missing_file_fails(tmp_path: Path) -> None:
     with pytest.raises(ModelConfigError, match="could not be read"):
         load_model_config(tmp_path / "models.toml")
+
+
+@pytest.mark.parametrize("value", [0, -5, 1.5, '"many"'])
+def test_an_invalid_output_budget_is_named(tmp_path: Path, value: object) -> None:
+    text = _document(SCORER=_row("SCORER") + f"max_output_tokens = {value}\n")
+
+    _fails(tmp_path, text, "SCORER", "max_output_tokens")
+
+
+def test_the_output_budget_defaults_and_can_be_set(tmp_path: Path) -> None:
+    text = _document(SCORER=_row("SCORER") + "max_output_tokens = 4096\n")
+    path = tmp_path / "models.toml"
+    path.write_text(text, encoding="utf-8")
+
+    config = load_model_config(path)
+
+    assert config.rows["SCORER"].max_output_tokens == 4096
+    assert config.rows["JUDGE"].max_output_tokens == 16000

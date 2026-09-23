@@ -22,6 +22,8 @@ class LLMGateway(Protocol):
         messages: Sequence[ChatMessage],
         schema: type[T],
         timeout_s: float,
+        *,
+        run_key: str | None = None,
     ) -> T:
         """Ask the model configured for ``role`` for an output matching ``schema``.
 
@@ -29,8 +31,10 @@ class LLMGateway(Protocol):
             role: The job being done; the configuration picks the provider and the model.
             messages: The conversation, in order.
             schema: The Pydantic model the output is validated into.
-            timeout_s: The caller's budget for one attempt, in seconds; the configured
-                timeout caps it.
+            timeout_s: The caller's budget for the whole call, every attempt included, in
+                seconds; the configured timeout caps each attempt.
+            run_key: The caller's run key (16 lowercase hex characters), carried to the cost
+                ledger and the audit entry.
 
         Returns:
             The validated output.
@@ -39,5 +43,8 @@ class LLMGateway(Protocol):
             LlmUnavailable: No configured model answered.
             LlmRefused: The model refused; not retried and not rerouted.
             LlmSchemaViolation: No answer matched ``schema``.
+            CostCapExceeded: A cloud request could overshoot the monthly cap, so it was not
+                sent; not retried and not rerouted. Its message names the amounts in EUR.
+            ValueError: ``timeout_s`` or ``run_key`` is malformed; nothing was called.
         """
         ...

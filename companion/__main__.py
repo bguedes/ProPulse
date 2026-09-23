@@ -1,8 +1,8 @@
-"""Command line: ``uv run python -m companion start``, ``... audit``, ``... gate``, ``... cv``.
+"""Command line: ``uv run python -m companion start|audit|gate|cost|cv``.
 
-Everything after ``audit``, ``gate`` or ``cv`` is handed, verbatim, to the same ``propulse.main``
-command inside the running container, which parses and validates it; the companion never
-interprets it.
+Everything after ``audit``, ``gate``, ``cost`` or ``cv`` is handed, verbatim, to the same
+``propulse.main`` command inside the running container, which parses and validates it; the
+companion never interprets it.
 """
 
 import argparse
@@ -14,8 +14,9 @@ from companion import launcher
 
 AUDIT: Final = launcher.AUDIT_COMMAND
 GATE: Final = launcher.GATE_COMMAND
+COST: Final = launcher.COST_COMMAND
 CV: Final = launcher.CV_COMMAND
-PASSTHROUGH: Final = (AUDIT, GATE, CV)
+PASSTHROUGH: Final = (AUDIT, GATE, COST, CV)
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -35,6 +36,11 @@ def _parser() -> argparse.ArgumentParser:
         add_help=False,
     )
     commands.add_parser(
+        COST,
+        help="print the running app's model spend, cap and per-role breakdown; see `cost --help`",
+        add_help=False,
+    )
+    commands.add_parser(
         CV,
         help="import your CV (`cv import`) or manage its claims; see `cv --help`",
         add_help=False,
@@ -45,8 +51,9 @@ def _parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     """Parse the command line and run the chosen command.
 
-    The command is chosen by argparse. For ``audit``, ``gate`` and ``cv``, every argument after the
-    command token is passed on verbatim, including ``--help``; the container validates them.
+    The command is chosen by argparse. For ``audit``, ``gate``, ``cost`` and ``cv``, every
+    argument after the command token is passed on verbatim, including ``--help``; the container
+    validates them.
 
     Args:
         argv: The arguments after the program name; ``sys.argv[1:]`` by default.
@@ -59,7 +66,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     parsed, extras = parser.parse_known_args(arguments)
     if parsed.command in PASSTHROUGH:
         rest = arguments[arguments.index(parsed.command) + 1 :]
-        handlers = {AUDIT: launcher.audit, GATE: launcher.gate, CV: launcher.cv}
+        handlers = {
+            AUDIT: launcher.audit,
+            GATE: launcher.gate,
+            COST: launcher.cost,
+            CV: launcher.cv,
+        }
         return handlers[parsed.command](rest)
     if extras:
         parser.error(f"unrecognized arguments: {' '.join(extras)}")

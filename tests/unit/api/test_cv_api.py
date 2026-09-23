@@ -15,8 +15,10 @@ from propulse.domain.inputs import ConfirmResult, DraftStarted, KeptFile
 from propulse.domain.preconditions import CheckOutcome, CheckResult, GateReport, Precondition
 from propulse.ports.errors import (
     AmbiguousSource,
+    CostCapExceeded,
     DraftNotFound,
     ImportInProgress,
+    LlmUnavailable,
     StoreUnavailable,
 )
 
@@ -90,6 +92,24 @@ def test_conflicts_are_409(error: Exception, code: str) -> None:
     response = _client(error).post("/api/cv/import")
 
     assert (response.status_code, response.json()["error"]["code"]) == (409, code)
+
+
+def test_a_cap_refusal_has_its_own_code_and_the_eur_message() -> None:
+    refusal = CostCapExceeded(month_to_date=9_800_000, projection=410_000, cap=10_000_000)
+
+    response = _client(refusal).post("/api/cv/import")
+
+    assert response.status_code == 503
+    error = response.json()["error"]
+    assert error["code"] == "cost_cap_exceeded"
+    assert error["message"] == str(refusal)
+    assert "€9.80" in error["message"] and "€10.00" in error["message"]
+
+
+def test_other_model_failures_stay_llm_unavailable() -> None:
+    response = _client(LlmUnavailable("down")).post("/api/cv/import")
+
+    assert (response.status_code, response.json()["error"]["code"]) == (503, "llm_unavailable")
 
 
 def test_a_malformed_fingerprint_never_reaches_the_service() -> None:

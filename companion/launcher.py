@@ -1,4 +1,4 @@
-"""``start``, ``audit``, ``gate`` and ``cv``: the companion's commands around Compose.
+"""``start``, ``audit``, ``gate``, ``cost`` and ``cv``: the companion's commands around Compose.
 
 ``start`` fetches the key, mints the token, serves the protocol and runs Docker Compose. The
 optional Anthropic API key is read from the keychain too, when present, and passed as
@@ -10,7 +10,7 @@ writes anything inside it. When the keychain step fails, the
 remedy is printed and Compose still runs, without a key and with ``PROPULSE_KEYCHAIN_STATUS``
 naming the failure, so the app can serve the page that explains it.
 
-``audit``, ``gate`` and ``cv`` run their ``propulse.main`` commands inside the running
+``audit``, ``gate``, ``cost`` and ``cv`` run their ``propulse.main`` commands inside the running
 container with ``docker compose exec``, so the key never leaves the container's own
 environment: their child environment carries the host data directory, which Compose
 interpolation needs, and never the key or the token. The child inherits the companion's stdin
@@ -71,6 +71,7 @@ EXEC_ARGV: Final = (
 )
 AUDIT_COMMAND: Final = "audit"
 GATE_COMMAND: Final = "gate"
+COST_COMMAND: Final = "cost"
 CV_COMMAND: Final = "cv"
 # Must equal propulse.api.server.APP_URL; a test keeps the two in sync.
 APP_URL: Final = "http://127.0.0.1:8000"
@@ -304,6 +305,27 @@ def gate(
         As :func:`exec_in_app`: 0 when every check is green, 1 otherwise.
     """
     return exec_in_app(GATE_COMMAND, args, runner=runner, probe=probe, base_env=base_env)
+
+
+def cost(
+    args: Sequence[str],
+    *,
+    runner: ComposeRunner = run_compose,
+    probe: ComposeProbe = capture_compose,
+    base_env: Mapping[str, str] | None = None,
+) -> int:
+    """Print the month's model spend and the cap: ``propulse.main cost`` in the container.
+
+    Args:
+        args: The arguments for ``propulse.main cost``, passed through verbatim.
+        runner: Runs ``docker compose exec`` with an argv list and a child environment.
+        probe: Runs ``docker compose ps`` and returns its exit code and output.
+        base_env: The environment the children inherit; ``os.environ`` by default.
+
+    Returns:
+        As :func:`exec_in_app`.
+    """
+    return exec_in_app(COST_COMMAND, args, runner=runner, probe=probe, base_env=base_env)
 
 
 def cv(

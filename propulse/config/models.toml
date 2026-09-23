@@ -15,6 +15,10 @@
 #                row's fallback.
 #   temperature  local rows only, required: pinned so the same inputs give the same output
 #   seed         local rows only, required: pinned for the same reason
+#   max_output_tokens
+#                anthropic rows: the most a reply may hold, sent as max_tokens; 16000 when
+#                absent. The cost projection prices all of it (pricing.toml), so a lower
+#                value lets calls through closer to the monthly cap. Ignored on ollama rows.
 #
 # Anthropic rows must not set temperature or seed: current Claude models reject sampling
 # parameters with a 400, so pinning only applies to local rows.
@@ -86,6 +90,7 @@ model = "claude-opus-5"
 effort = "medium"
 timeout_s = 180
 max_retries = 1
+max_output_tokens = 16000
 
 [roles.ANSWER_DRAFTER]
 provider = "ollama"

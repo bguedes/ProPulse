@@ -52,7 +52,7 @@ class Serve:
 @pytest.fixture
 def gateway(monkeypatch: pytest.MonkeyPatch) -> FakeGateway:
     fake = FakeGateway()
-    monkeypatch.setattr(entry, "build_gateway", lambda settings, config: fake)
+    monkeypatch.setattr(entry, "build_gateway", lambda settings, config, **wiring: fake)
     return fake
 
 

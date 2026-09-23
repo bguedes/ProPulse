@@ -21,6 +21,7 @@ DEFAULT_MODELS_PATH: Final = Path(__file__).with_name("models.toml")
 ROLES_TABLE: Final = "roles"
 SAMPLING_KEYS: Final = ("temperature", "seed")
 MAX_RETRIES_LIMIT: Final = 10
+DEFAULT_MAX_OUTPUT_TOKENS: Final = 16000
 
 type Effort = Literal["low", "medium", "high"]
 
@@ -43,6 +44,8 @@ class ModelRow(BaseModel):
         fallback: The row tried once after this one is exhausted, if any.
         temperature: The pinned sampling temperature; local rows only.
         seed: The pinned sampling seed; local rows only.
+        max_output_tokens: The most a reply may hold, sent as ``max_tokens`` and priced whole
+            by the cost projection; used on anthropic rows only.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -56,6 +59,7 @@ class ModelRow(BaseModel):
     fallback: Annotated[str, Field(min_length=1)] | None = None
     temperature: Annotated[float, Field(ge=0, allow_inf_nan=False)] | None = None
     seed: StrictInt | None = None
+    max_output_tokens: Annotated[StrictInt, Field(ge=1)] = DEFAULT_MAX_OUTPUT_TOKENS
 
 
 @dataclass(frozen=True)

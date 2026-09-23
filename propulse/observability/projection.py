@@ -19,6 +19,9 @@ The ``cv`` command's output is written here too: the import summary, the confirm
 question, the saved version and the claims listing. It is display to Bruno, like the
 decrypted audit query, so it may show CV text; control characters are escaped so each item
 stays on one line.
+
+The ``cost`` command's report is written here too: the month, its spend, the cap and the share
+spent, then one line per role with its calls, tokens and cost. Amounts are shown in euros.
 """
 
 import json
@@ -29,8 +32,10 @@ from collections.abc import Sequence
 from typing import Final, TextIO
 
 from propulse.domain.claims import ClaimStatus
+from propulse.domain.cost import MonthSpend, format_eur
 from propulse.domain.cv import CvSummary
 from propulse.domain.inputs import ConfirmResult, DraftStarted
+from propulse.domain.llm import Provider
 from propulse.domain.preconditions import CheckOutcome, CheckResult, GateReport
 from propulse.observability.envelope import AuditEntry
 
@@ -44,6 +49,9 @@ KEPT_REASONS: Final = {
     "outside_inbox": "it is outside the inbox",
     "delete_failed": "it could not be deleted",
 }
+PROVIDER_LABELS: Final = {Provider.ANTHROPIC.value: "cloud", Provider.OLLAMA.value: "local"}
+CACHE_LABEL: Final = "cache"
+COST_REPORT_FAILED: Final = "observability: the cost report could not be written to stdout"
 GATE_REPORT_FAILED: Final = "observability: the gate report could not be written to stdout"
 _SEPARATORS: Final = (",", ":")
 _BARE_TOKEN: Final = re.compile(r"[\x21-\x7e]+")
@@ -342,3 +350,47 @@ def ask_yes_no(
     except Exception:  # a closed or missing stream: no answer is a no
         return False
     return line.strip().lower() in YES_ANSWERS
+
+
+def render_cost_report(spend: MonthSpend) -> list[str]:
+    """Render the ``cost`` command: the month's total against the cap, then one line per role.
+
+    Args:
+        spend: The month's spend.
+
+    Returns:
+        ``month <YYYY-MM> spent €x.xx cap €y.yy <n>%``, then per role and provider
+        ``  <ROLE> <cloud|local|cache> <n> calls <n> in <n> out €x.xx``; control characters in
+        a role are escaped.
+    """
+    header = (
+        f"month {spend.month} spent {format_eur(spend.spent_micro_eur)} "
+        f"cap {format_eur(spend.cap_micro_eur)} {spend.percent}%"
+    )
+    return [
+        header,
+        *(
+            f"  {_escape(role.role)} {_provider_label(role.provider)} {role.calls} calls "
+            f"{role.input_tokens} in "
+            f"{role.output_tokens} out {format_eur(role.cost_micro_eur)}"
+            for role in spend.roles
+        ),
+    ]
+
+
+def _provider_label(provider: str | None) -> str:
+    """``cloud`` for Anthropic, ``local`` for Ollama, ``cache`` for stage-cache hits."""
+    if provider is None:
+        return CACHE_LABEL
+    return PROVIDER_LABELS.get(provider, _escape(provider))
+
+
+def write_cost_report(spend: MonthSpend, *, stream: TextIO | None = None) -> bool:
+    """Write the ``cost`` command's report to stdout (or ``stream``).
+
+    Failures are handled as in :func:`write_report`.
+
+    Returns:
+        ``True`` when every line was written, ``False`` otherwise.
+    """
+    return _write_lines(render_cost_report(spend), COST_REPORT_FAILED, stream)

@@ -28,6 +28,7 @@ from propulse.domain.inputs import ConfirmResult, DraftStarted
 from propulse.ports.errors import (
     AmbiguousSource,
     ClaimNotFound,
+    CostCapExceeded,
     CvNotFaithful,
     DocumentUnreadable,
     DraftNotFound,
@@ -93,6 +94,7 @@ ERRORS: Final[tuple[tuple[type[Exception], str, int], ...]] = (
     (AmbiguousSource, "ambiguous_source", 409),
     (CvNotFaithful, "cv_not_faithful", 422),
     (ImportInProgress, "import_in_progress", 409),
+    (CostCapExceeded, "cost_cap_exceeded", 503),
     (LlmError, "llm_unavailable", 503),
     (DraftNotFound, "draft_not_found", 404),
     (NoCvImported, "no_cv_imported", 404),

@@ -35,6 +35,8 @@ class FakeGateway:
         messages: Sequence[ChatMessage],
         schema: type[T],
         timeout_s: float,
+        *,
+        run_key: str | None = None,
     ) -> T:
         self.calls.append((role, list(messages), schema, timeout_s))
         reply = self.replies.pop(0)

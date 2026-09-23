@@ -7,22 +7,32 @@ or :class:`InvalidConversation` is raised before any request. No sampling parame
 sent, since current Claude models reject them. The SDK's own retries are off; the gateway
 owns retrying. Errors are mapped most specific first: a
 refusal, a truncation, then connection errors, 429 and 5xx (transient), then any other 4xx.
+
+:meth:`AnthropicProvider.count_tokens` counts the input of exactly the request
+:meth:`AnthropicProvider.complete` would send (model, system, messages and output format), for
+the gateway's cost projection. ``max_tokens`` is the row's ``max_output_tokens``. Every
+response's usage (input, output with thinking, cache read and cache creation tokens) is handed
+to ``on_usage`` before the reply is checked, so a refusal or a truncation is metered too. A
+request that may have reached the API but brought back no usage (a timeout or a dropped
+connection after connecting, a 5xx) reports ``None``, so the gateway records its projection;
+one that never connected, a 429 or another 4xx is not billed and reports nothing.
 """
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from typing import Final
 
 import anthropic
 import httpx2
-from anthropic.types import MessageParam
+from anthropic.types import MessageParam, OutputConfigParam, Usage
 from pydantic import BaseModel
 
 from propulse.adapters.llm.conversation import check_conversation
 from propulse.config.models import ModelRow
+from propulse.domain.cost import TokenUsage
 from propulse.domain.llm import ChatMessage
 from propulse.ports.errors import LlmRefused, LlmSchemaViolation, LlmUnavailable
 
-MAX_TOKENS: Final = 16000
 NO_KEY: Final = "no Anthropic API key in the keychain"
 HTTP_TOO_MANY_REQUESTS: Final = 429
 HTTP_SERVER_ERROR: Final = 500
@@ -69,20 +79,61 @@ class AnthropicProvider:
         if self._client is not None:
             self._client.close()
 
+    def count_tokens(
+        self,
+        row: ModelRow,
+        messages: Sequence[ChatMessage],
+        schema: type[BaseModel],
+        timeout_s: float,
+    ) -> int:
+        """Count the input tokens of the request :meth:`complete` would send; nothing is generated.
+
+        Args:
+            row: The configured row: model and effort.
+            messages: The conversation.
+            schema: The expected output, counted as the json_schema output format.
+            timeout_s: The most the count may take, in seconds.
+
+        Returns:
+            The input tokens.
+
+        Raises:
+            LlmUnavailable: No key, or the count failed.
+            InvalidConversation: The turns are out of order; nothing was sent.
+        """
+        client = self._require_client()
+        request = _request(row, messages, schema)
+        where = f"anthropic model {row.model}"
+        try:
+            counted = client.messages.count_tokens(
+                model=request.model,
+                messages=request.messages,
+                system=request.system,
+                output_config=request.output_config,
+                timeout=timeout_s,
+            )
+        except anthropic.AnthropicError as err:
+            raise _api_error(where, err) from None
+        return counted.input_tokens
+
     def complete(
         self,
         row: ModelRow,
         messages: Sequence[ChatMessage],
         schema: type[BaseModel],
         timeout_s: float,
+        *,
+        on_usage: Callable[[TokenUsage | None], None],
     ) -> str:
         """Ask the row's model for JSON matching ``schema``.
 
         Args:
-            row: The configured row: model and effort.
+            row: The configured row: model, effort and ``max_output_tokens``.
             messages: The conversation; ``system`` turns become the system prompt.
             schema: The expected output, sent as a json_schema output format.
             timeout_s: The most this attempt may take, in seconds.
+            on_usage: Receives the response's usage, before the reply is checked; ``None``
+                when the request may have been billed but no usage came back.
 
         Returns:
             The first text block, not yet validated.
@@ -93,50 +144,24 @@ class AnthropicProvider:
             LlmSchemaViolation: The reply was cut off or has no text block.
             InvalidConversation: The turns are out of order; nothing was sent.
         """
-        if self._client is None:
-            raise LlmUnavailable(NO_KEY)
-        check_conversation(messages)
+        client = self._require_client()
+        request = _request(row, messages, schema)
         where = f"anthropic model {row.model}"
-        try:
-            output_schema = anthropic.transform_schema(schema)
-        except Exception as err:  # the SDK rejects the schema: nothing can be sent
-            raise LlmUnavailable(
-                f"{schema.__name__} cannot be sent as a structured output schema "
-                f"({type(err).__name__})"
-            ) from None
-        system = "\n\n".join(m.content for m in messages if m.role == "system")
-        turns: list[MessageParam] = [
-            {"role": m.role, "content": m.content} for m in messages if m.role != "system"
-        ]
         self.requests_sent += 1
         try:
-            reply = self._client.messages.create(
-                model=row.model,
-                max_tokens=MAX_TOKENS,
-                messages=turns,
-                system=system or anthropic.omit,
-                output_config={
-                    "format": {
-                        "type": "json_schema",
-                        "schema": output_schema,
-                    },
-                    "effort": row.effort,
-                },
+            reply = client.messages.create(
+                model=request.model,
+                max_tokens=row.max_output_tokens,
+                messages=request.messages,
+                system=request.system,
+                output_config=request.output_config,
                 timeout=timeout_s,
             )
-        except anthropic.APIConnectionError as err:  # timeouts included
-            raise LlmUnavailable(
-                f"{where} could not be reached ({type(err).__name__})", transient=True
-            ) from None
-        except anthropic.APIStatusError as err:
-            transient = (
-                err.status_code == HTTP_TOO_MANY_REQUESTS or err.status_code >= HTTP_SERVER_ERROR
-            )
-            raise LlmUnavailable(
-                f"{where} answered HTTP {err.status_code}", transient=transient
-            ) from None
         except anthropic.AnthropicError as err:
-            raise LlmUnavailable(f"{where} failed ({type(err).__name__})") from None
+            if _may_be_billed(err):
+                on_usage(None)
+            raise _api_error(where, err) from None
+        on_usage(_usage(reply.usage))
         if reply.stop_reason == REFUSAL:
             raise LlmRefused(f"{where} refused")
         if reply.stop_reason == TRUNCATED:
@@ -145,3 +170,78 @@ class AnthropicProvider:
             if block.type == TEXT_BLOCK:
                 return block.text
         raise LlmSchemaViolation(f"{where} returned no text block")
+
+    def _require_client(self) -> anthropic.Anthropic:
+        if self._client is None:
+            raise LlmUnavailable(NO_KEY)
+        return self._client
+
+
+@dataclass(frozen=True)
+class _Request:
+    """What the count and the request share: model, system, turns and output format."""
+
+    model: str
+    system: str | anthropic.Omit
+    messages: list[MessageParam]
+    output_config: OutputConfigParam
+
+
+def _request(row: ModelRow, messages: Sequence[ChatMessage], schema: type[BaseModel]) -> _Request:
+    """Build what the count and the request share.
+
+    Raises:
+        InvalidConversation: The turns are out of order.
+        LlmUnavailable: The SDK cannot turn ``schema`` into an output format.
+    """
+    check_conversation(messages)
+    try:
+        output_schema = anthropic.transform_schema(schema)
+    except Exception as err:  # the SDK rejects the schema: nothing can be sent
+        raise LlmUnavailable(
+            f"{schema.__name__} cannot be sent as a structured output schema ({type(err).__name__})"
+        ) from None
+    system = "\n\n".join(m.content for m in messages if m.role == "system")
+    turns: list[MessageParam] = [
+        {"role": m.role, "content": m.content} for m in messages if m.role != "system"
+    ]
+    return _Request(
+        model=row.model,
+        system=system or anthropic.omit,
+        messages=turns,
+        output_config={
+            "format": {"type": "json_schema", "schema": output_schema},
+            "effort": row.effort,
+        },
+    )
+
+
+def _api_error(where: str, err: anthropic.AnthropicError) -> LlmUnavailable:
+    """Map an SDK error: connection errors, 429 and 5xx are transient; the rest are not."""
+    if isinstance(err, anthropic.APIConnectionError):  # timeouts included
+        return LlmUnavailable(
+            f"{where} could not be reached ({type(err).__name__})", transient=True
+        )
+    if isinstance(err, anthropic.APIStatusError):
+        transient = (
+            err.status_code == HTTP_TOO_MANY_REQUESTS or err.status_code >= HTTP_SERVER_ERROR
+        )
+        return LlmUnavailable(f"{where} answered HTTP {err.status_code}", transient=transient)
+    return LlmUnavailable(f"{where} failed ({type(err).__name__})")
+
+
+def _may_be_billed(err: anthropic.AnthropicError) -> bool:
+    """Whether a failed request may still have been processed: sent, then no reply or a 5xx."""
+    if isinstance(err, anthropic.APIConnectionError):
+        return not isinstance(err.__cause__, httpx2.ConnectError | httpx2.ConnectTimeout)
+    return isinstance(err, anthropic.APIStatusError) and err.status_code >= HTTP_SERVER_ERROR
+
+
+def _usage(usage: Usage) -> TokenUsage:
+    """The billed tokens of one response; the cache counts are absent when nothing was cached."""
+    return TokenUsage(
+        input_tokens=usage.input_tokens,
+        output_tokens=usage.output_tokens,
+        cache_read_tokens=usage.cache_read_input_tokens or 0,
+        cache_write_tokens=usage.cache_creation_input_tokens or 0,
+    )

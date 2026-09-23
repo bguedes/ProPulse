@@ -3,6 +3,8 @@
 Messages never carry a secret: no database key, no credential, no user data.
 """
 
+from propulse.domain.cost import format_eur
+
 
 class StoreError(Exception):
     """Base error for every failure of the encrypted store."""
@@ -22,6 +24,10 @@ class AuditAppendOnlyViolation(StoreError):  # noqa: N818 - name fixed by the sp
 
 class InputsAppendOnlyViolation(StoreError):  # noqa: N818 - named like its audit sibling
     """The database refused to change or delete an ``input_versions`` row."""
+
+
+class CostLedgerAppendOnlyViolation(StoreError):  # noqa: N818 - named like its siblings
+    """The database refused to change or delete a ``cost_ledger`` row."""
 
 
 class InputsError(Exception):
@@ -99,3 +105,27 @@ class LlmRefused(LlmUnavailable):  # noqa: N818 - name fixed by the spec
     def __init__(self, message: str) -> None:
         """Build the error; a refusal is never transient."""
         super().__init__(message, transient=False)
+
+
+class CostCapExceeded(LlmError):  # noqa: N818 - name fixed by the spec
+    """The cloud call was refused before it was sent: it could overshoot the monthly cap.
+
+    Never retried and never rerouted. All amounts are integer micro-euros.
+
+    Attributes:
+        month_to_date: What the month's ledger already holds, plus open reservations.
+        projection: The upper bound of the refused call.
+        cap: The monthly cap.
+    """
+
+    def __init__(self, *, month_to_date: int, projection: int, cap: int) -> None:
+        """Build the error; the message names the three amounts in EUR."""
+        super().__init__(
+            f"the monthly cost cap would be exceeded: {format_eur(month_to_date)} spent this "
+            f"month plus {format_eur(projection)} projected is over the {format_eur(cap)} cap: "
+            "edit monthly_cap_eur in propulse/config/pricing.toml, then restart with "
+            "`uv run python -m companion start` (which rebuilds the image)"
+        )
+        self.month_to_date = month_to_date
+        self.projection = projection
+        self.cap = cap

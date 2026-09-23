@@ -2,12 +2,14 @@
 
 Sampling is pinned from the row (``temperature`` and ``seed``), so the same inputs give the
 same output. The reply's text is returned as-is for the gateway to validate; nothing here
-parses it. Connection errors, timeouts, 429, 5xx and in-stream errors become a transient
+parses it. The response's ``prompt_eval_count`` and ``eval_count`` are handed to ``on_usage``,
+for the ledger's zero-cost entry; local calls are never counted before they are sent. Connection
+errors, timeouts, 429, 5xx and in-stream errors become a transient
 :class:`LlmUnavailable`; a bad URL, a rejected request or a reply that is not an Ollama chat
 response become a non-transient one, which the gateway never reroutes to the cloud.
 """
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Final
 
 import httpx
@@ -15,6 +17,7 @@ import ollama
 from pydantic import BaseModel
 
 from propulse.config.models import ModelRow
+from propulse.domain.cost import TokenUsage
 from propulse.domain.llm import ChatMessage
 from propulse.ports.errors import LlmSchemaViolation, LlmUnavailable
 
@@ -57,6 +60,20 @@ class OllamaProvider:
         self._transport = transport
         self.requests_sent = 0
 
+    def count_tokens(
+        self,
+        row: ModelRow,
+        messages: Sequence[ChatMessage],
+        schema: type[BaseModel],
+        timeout_s: float,
+    ) -> int:
+        """Local calls cost nothing and are never counted; the gateway never asks.
+
+        Raises:
+            LlmUnavailable: Always.
+        """
+        raise LlmUnavailable(f"ollama model {row.model} is local: its tokens are not counted")
+
     @property
     def base_url(self) -> str:
         """The server this provider calls."""
@@ -68,6 +85,8 @@ class OllamaProvider:
         messages: Sequence[ChatMessage],
         schema: type[BaseModel],
         timeout_s: float,
+        *,
+        on_usage: Callable[[TokenUsage | None], None],
     ) -> str:
         """Ask the row's model for JSON matching ``schema``.
 
@@ -76,6 +95,7 @@ class OllamaProvider:
             messages: The conversation.
             schema: The expected output; its JSON Schema is sent as ``format``.
             timeout_s: The most this attempt may take, in seconds.
+            on_usage: Receives the reply's token counts, before the reply is checked.
 
         Returns:
             The reply's JSON text, not yet validated.
@@ -114,6 +134,12 @@ class OllamaProvider:
         finally:
             if client is not None:
                 client.close()  # type: ignore[no-untyped-call]  # ollama 0.6.2 leaves it unannotated
+        on_usage(
+            TokenUsage(
+                input_tokens=response.prompt_eval_count or 0,
+                output_tokens=response.eval_count or 0,
+            )
+        )
         if response.done_reason == TRUNCATED:
             raise LlmSchemaViolation(f"{where} stopped at its length limit")
         content = response.message.content

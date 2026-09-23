@@ -5,8 +5,9 @@ Adapters, the API and the Ensemble are wired here and nowhere else.
 With no arguments, ``main`` serves. Boot runs in a fixed order:
 
 1. the settings; without a well-formed ``PROPULSE_DB_KEY`` the app starts in error mode (below);
-   then the model routing, ``config/models.toml``: an invalid file exits 5 with one remedy line
-   naming the role or key, before any store is opened;
+   then the model routing, ``config/models.toml``, and the pricing, ``config/pricing.toml``: an
+   invalid file, or an anthropic model without pricing, exits 5 with one remedy line naming the
+   role, key or model, before any store is opened;
 2. the keyed engine on ``<data_dir>/propulse.db``;
 3. schema migrations to ``head``, in-process (AD-22);
 4. the audit sink is wired to the store, and ``store.migrated`` records the revision pair;
@@ -14,8 +15,9 @@ With no arguments, ``main`` serves. Boot runs in a fixed order:
    ``store.audit_compacted`` records how many, when there were any;
 6. the first-run gate: keychain, CV location, then local inference, a failure blocking the
    checks after it; ``app.gate_evaluated`` records the three outcomes;
-7. the LLM gateway is built and injected into the CV import service (story 1.8), then the API
-   server, through the injected ``serve``, until SIGTERM or SIGINT;
+7. the LLM gateway is built on the cost ledger (story 2.2) and injected into the CV import
+   service (story 1.8), then the API server, through the injected ``serve``, until SIGTERM or
+   SIGINT;
 8. on the way out the gateway is closed, the sink is unwired, then the engine is disposed.
 
 Error mode: a missing or malformed key, or one the database rejects, no longer exits. One
@@ -37,6 +39,11 @@ The CV location check passes when the CV file exists, or when a CV version was i
 directory, the DOCX winning when both exist; voice samples are the ``.txt``, ``.docx`` and
 ``.pdf`` files of the ``voice`` folder beside it.
 
+``cost [--month YYYY-MM]`` prints the month's model spend (the current UTC month by default),
+the cap from ``pricing.toml`` and the percentage, then one line per role and provider
+(``cloud``, ``local``, or ``cache`` for stage-cache hits). Like ``audit``, it
+reads through a ``query_only`` engine and emits nothing.
+
 ``cv import [--yes]``, ``cv claims`` and ``cv require|unrequire FINGERPRINT`` are clients of
 the serving app's CV endpoints on ``http://127.0.0.1:8000`` (AD-13): they never open the store.
 ``cv import`` prints the summary, then asks before saving; ``--yes`` skips the question.
@@ -51,10 +58,9 @@ import argparse
 import re
 import sys
 from collections.abc import Callable, Sequence
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Final
-from uuid import UUID
 
 from fastapi import FastAPI
 from pydantic import ValidationError
@@ -67,6 +73,7 @@ from propulse.adapters.render.inbox import Inbox, cv_candidates, resolve_cv_sour
 from propulse.adapters.store import (
     StoreAuditQuery,
     StoreAuditSink,
+    StoreCostLedger,
     StoreInputs,
     StoreSessions,
     build_engine,
@@ -76,13 +83,22 @@ from propulse.adapters.store import (
 )
 from propulse.api import server
 from propulse.api.app import create_app
+from propulse.api.audit_cli import (  # noqa: F401 - parse_moment and OUT_OF_RANGE re-exported
+    AUDIT_COMMAND,
+    OUT_OF_RANGE,
+    add_audit_parser,
+    parse_moment,
+)
+from propulse.api.cost_cli import COST_COMMAND, add_cost_parser, run_cost
 from propulse.api.cv import CvService
 from propulse.api.cv_cli import CV_COMMAND, CvClientFactory, add_cv_parser, run_cv
 from propulse.api.cv_client import CvClient
 from propulse.api.server import ServerStartError
 from propulse.config.models import DEFAULT_MODELS_PATH, ModelConfigError, load_model_config
+from propulse.config.pricing import DEFAULT_PRICING_PATH, load_pricing
 from propulse.config.settings import DB_FILE_NAME, Settings
 from propulse.domain.components import Component
+from propulse.domain.cost import MonthSpend, month_of
 from propulse.domain.preconditions import (
     CheckOutcome,
     CheckResult,
@@ -159,13 +175,9 @@ EXIT_MODEL_CONFIG_INVALID: Final = 5
 MIGRATED_EVENT: Final = "store.migrated"
 COMPACTED_EVENT: Final = "store.audit_compacted"
 GATE_EVENT: Final = "app.gate_evaluated"
-AUDIT_COMMAND: Final = "audit"
 GATE_COMMAND: Final = "gate"
 SINCE_BEFORE_UNTIL_USAGE: Final = "--since must come before --until"
 INVALID_CRITERIA: Final = "the audit filters are not valid"
-OUT_OF_RANGE: Final = "the date must fall between the years 1000 and 9999, in UTC"
-MIN_YEAR: Final = 1000
-BOUND_ROUNDING: Final = timedelta(milliseconds=1)
 COMPACTION_FAILED_EVENT: Final = "store.audit_compaction_failed"
 _WINDOWS_PATH: Final = re.compile(r"^(?:[A-Za-z]:[\\/]|\\\\)")
 
@@ -409,8 +421,9 @@ def _serve(
     *,
     malformed: bool = False,
     models_path: Path = DEFAULT_MODELS_PATH,
+    pricing_path: Path = DEFAULT_PRICING_PATH,
 ) -> int:
-    """Check the model routing, open, migrate and compact the store, then gate and serve.
+    """Check the model routing and pricing, open, migrate and compact the store, then serve.
 
     The gateway is built once the store is ready, and closed on the way out.
     The engine is always disposed. Without a key, or with one the database rejects, the app
@@ -423,15 +436,18 @@ def _serve(
         probe: Probes the local inference server.
         malformed: ``PROPULSE_DB_KEY`` was set but malformed.
         models_path: The model routing file; the shipped ``models.toml`` by default.
+        pricing_path: The pricing file; the shipped ``pricing.toml`` by default.
 
     Returns:
         0 after a clean shutdown, 3 when the data directory or the store is not usable,
-        retention included, 4 when the server could not start, 5 when the model routing is
-        not valid.
+        retention included, 4 when the server could not start, 5 when the model routing or
+        the pricing is not valid.
     """
     try:
         model_config = load_model_config(models_path)
-    except ModelConfigError as err:  # its message names the role or key, never a secret
+        pricing = load_pricing(pricing_path)
+        pricing.require_models(model_config)
+    except ModelConfigError as err:  # PricingError included; it names a key or model only
         return _refuse(str(err), EXIT_MODEL_CONFIG_INVALID)
     if settings.db_key is None:
         return _serve_error_mode(settings, _key_remedy(settings, malformed), serve, probe)
@@ -455,7 +471,9 @@ def _serve(
             )
             if not _compact(sessions):
                 return _refuse(DATA_DIR_REMEDY, EXIT_STORE_UNUSABLE)
-            gateway = build_gateway(settings, model_config)
+            gateway = build_gateway(
+                settings, model_config, ledger=StoreCostLedger(sessions), pricing=pricing
+            )
             try:
                 inputs = StoreInputs(sessions)
                 inbox = Inbox(settings)
@@ -565,13 +583,38 @@ def _gate_status(settings: Settings, probe: Probe, *, malformed: bool = False) -
     return EXIT_OK if report.green else EXIT_NOT_GREEN
 
 
+def _read_only[T](
+    settings: Settings, read: Callable[[StoreSessions], T], *, malformed: bool = False
+) -> tuple[T, None] | tuple[None, int]:
+    """Run ``read`` on a read-only engine, disposed afterwards; nothing is migrated or emitted.
+
+    A missing database file is refused before any connection, so the reader never creates one.
+
+    Returns:
+        What ``read`` returned, or the exit code after one stderr remedy line: 1 when the key
+        is missing, 2 when it does not open the database, 3 when the data directory or the
+        store is not usable.
+    """
+    if settings.db_key is None:
+        return None, _refuse(_key_remedy(settings, malformed), EXIT_NO_KEY)
+    db_path = settings.data_dir / DB_FILE_NAME
+    if not db_path.is_file():
+        return None, _refuse(DATA_DIR_REMEDY, EXIT_STORE_UNUSABLE)
+    engine = build_engine(db_path, settings.db_key.get_secret_value(), read_only=True)
+    try:
+        return read(StoreSessions(engine)), None
+    except StoreKeyRejected:
+        return None, _refuse(KEY_REJECTED_REMEDY, EXIT_KEY_REJECTED)
+    except StoreError:  # StoreUnavailable included
+        return None, _refuse(DATA_DIR_REMEDY, EXIT_STORE_UNUSABLE)
+    finally:
+        engine.dispose()
+
+
 def _query(
     settings: Settings, criteria: AuditCriteria, *, as_json: bool, malformed: bool = False
 ) -> int:
     """Read the matching audit entries on a read-only engine and write the report to stdout.
-
-    Never migrates, compacts or configures the emitter, and emits nothing. A missing database
-    file is refused before any connection, so the reader never creates one.
 
     Args:
         settings: The settings.
@@ -580,75 +623,56 @@ def _query(
         malformed: ``PROPULSE_DB_KEY`` was set but malformed.
 
     Returns:
-        0 once the report is written, 1 when the key is missing or stdout failed, 2 when the
-        key does not open the database, 3 when the data directory or the store is not usable.
+        0 once the report is written, 1 when stdout failed, otherwise as :func:`_read_only`.
     """
-    if settings.db_key is None:
-        return _refuse(_key_remedy(settings, malformed), EXIT_NO_KEY)
-    db_path = settings.data_dir / DB_FILE_NAME
-    if not db_path.is_file():
-        return _refuse(DATA_DIR_REMEDY, EXIT_STORE_UNUSABLE)
-    engine = build_engine(db_path, settings.db_key.get_secret_value(), read_only=True)
-    try:
-        entries = StoreAuditQuery(StoreSessions(engine)).find(criteria)
-    except StoreKeyRejected:
-        return _refuse(KEY_REJECTED_REMEDY, EXIT_KEY_REJECTED)
-    except StoreError:  # StoreUnavailable included
-        return _refuse(DATA_DIR_REMEDY, EXIT_STORE_UNUSABLE)
-    finally:
-        engine.dispose()
+    entries, refused = _read_only(
+        settings, lambda sessions: StoreAuditQuery(sessions).find(criteria), malformed=malformed
+    )
+    if entries is None:
+        return EXIT_STORE_UNUSABLE if refused is None else refused
     if not observability.write_report(entries, as_json=as_json):
         return EXIT_OUTPUT_FAILED
     return EXIT_OK
 
 
-def parse_moment(value: str) -> datetime:
-    """Parse ``YYYY-MM-DD`` (midnight UTC) or a full ISO-8601 datetime, as UTC.
-
-    A datetime without an offset is taken as UTC; one with an offset is converted to UTC.
+def _cost(
+    settings: Settings,
+    month: str | None,
+    *,
+    malformed: bool = False,
+    pricing_path: Path = DEFAULT_PRICING_PATH,
+) -> int:
+    """Print a month's spend, the cap and the per-role breakdown, read on a read-only engine.
 
     Args:
-        value: The command-line value.
+        settings: The settings.
+        month: The UTC month, ``YYYY-MM``; the current one when ``None``.
+        malformed: ``PROPULSE_DB_KEY`` was set but malformed.
+        pricing_path: The pricing file, for the cap; the shipped ``pricing.toml`` by default.
 
     Returns:
-        A timezone-aware UTC datetime.
-
-    Raises:
-        argparse.ArgumentTypeError: ``value`` is not an ISO-8601 date or datetime, or it falls
-            outside years 1000 to 9999 in UTC, where stored timestamps compare as text.
+        0 once the report is written, 1 when stdout failed, 5 when the pricing is not valid,
+        otherwise as :func:`_read_only`.
     """
     try:
-        moment = datetime.fromisoformat(value)
-    except ValueError as err:
-        raise argparse.ArgumentTypeError("expected YYYY-MM-DD or an ISO-8601 datetime") from err
-    try:
-        if moment.tzinfo is None or moment.utcoffset() is None:
-            utc = moment.replace(tzinfo=UTC)
-        else:
-            utc = moment.astimezone(UTC)
-        _ = utc + BOUND_ROUNDING  # the query rounds a bound up by less than this; it must fit
-    except OverflowError as err:
-        raise argparse.ArgumentTypeError(OUT_OF_RANGE) from err
-    if utc.year < MIN_YEAR:
-        raise argparse.ArgumentTypeError(OUT_OF_RANGE)
-    return utc
+        pricing = load_pricing(pricing_path)
+    except ModelConfigError as err:
+        return _refuse(str(err), EXIT_MODEL_CONFIG_INVALID)
+    chosen = month or month_of(datetime.now(UTC))
 
+    def read(sessions: StoreSessions) -> MonthSpend:
+        roles = StoreCostLedger(sessions).breakdown(chosen)  # one read: the total is its sum
+        return MonthSpend(
+            month=chosen,
+            spent_micro_eur=sum(role.cost_micro_eur for role in roles),
+            cap_micro_eur=pricing.cap_micro_eur,
+            roles=roles,
+        )
 
-def _component(value: str) -> Component:
-    """Parse a component name; argparse turns the failure into a usage error."""
-    try:
-        return Component(value)
-    except ValueError as err:
-        names = ", ".join(member.value for member in Component)
-        raise argparse.ArgumentTypeError(f"expected one of: {names}") from err
-
-
-def _offer(value: str) -> UUID:
-    """Parse an offer id; argparse turns the failure into a usage error."""
-    try:
-        return UUID(value)
-    except ValueError as err:
-        raise argparse.ArgumentTypeError("expected a UUID") from err
+    spend, refused = _read_only(settings, read, malformed=malformed)
+    if spend is None:
+        return EXIT_STORE_UNUSABLE if refused is None else refused
+    return run_cost(spend)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -657,27 +681,13 @@ def build_parser() -> argparse.ArgumentParser:
         prog="python -m propulse.main", description="ProPulse. Without a command, it serves."
     )
     commands = parser.add_subparsers(dest="command")
-    audit = commands.add_parser(
-        AUDIT_COMMAND,
-        help="print audit entries in chronological order (read-only)",
-        description="Print the matching audit entries in chronological order, then a count.",
-    )
-    audit.add_argument("--component", type=_component, metavar="NAME", help="only this one")
-    audit.add_argument(
-        "--since", type=parse_moment, metavar="DATE", help="from this UTC date or time, included"
-    )
-    audit.add_argument(
-        "--until", type=parse_moment, metavar="DATE", help="before this UTC date or time"
-    )
-    audit.add_argument("--offer", type=_offer, metavar="UUID", help="only this offer")
-    audit.add_argument(
-        "--json", action="store_true", help="one full JSON entry per line, detail included"
-    )
+    add_audit_parser(commands)
     commands.add_parser(
         GATE_COMMAND,
         help="print the first-run checks and the values they resolved (read-only)",
         description="Print each first-run check; exit 0 when all pass, 1 otherwise.",
     )
+    add_cost_parser(commands)
     add_cv_parser(commands)
     return parser
 
@@ -700,9 +710,10 @@ def main(
     argv: Sequence[str] | None = None,
     probe: Probe = probe_inference,
     models_path: Path = DEFAULT_MODELS_PATH,
+    pricing_path: Path = DEFAULT_PRICING_PATH,
     cv_client: CvClientFactory = CvClient,
 ) -> int:
-    """Serve, or run the ``audit``, ``gate`` or ``cv`` command.
+    """Serve, or run the ``audit``, ``gate``, ``cost`` or ``cv`` command.
 
     Arguments are parsed before anything else, so a usage error opens no store.
 
@@ -711,6 +722,7 @@ def main(
         argv: The arguments after the program name; none, which serves, by default.
         probe: Probes the local inference server; the ``httpx`` probe by default.
         models_path: The model routing file; the shipped ``models.toml`` by default.
+        pricing_path: The pricing file; the shipped ``pricing.toml`` by default.
         cv_client: Builds the ``cv`` command's client of the running app.
 
     Returns:
@@ -718,7 +730,7 @@ def main(
         when the settings are not valid, the ``audit`` key is missing, a report could not be
         written, the gate is not green or a ``cv`` action failed; 2 when the ``audit`` key
         does not open the database; 3 when the data directory or the store is not usable; 4
-        when the server could not start; 5 when the model routing is not valid.
+        when the server could not start; 5 when the model routing or the pricing is not valid.
 
     Raises:
         SystemExit: The arguments are invalid (code 2), or ``--help`` was asked (code 0).
@@ -735,7 +747,16 @@ def main(
         return _query(settings, criteria, as_json=args.json, malformed=malformed)
     if args.command == GATE_COMMAND:
         return _gate_status(settings, probe, malformed=malformed)
-    return _serve(settings, serve, probe, malformed=malformed, models_path=models_path)
+    if args.command == COST_COMMAND:
+        return _cost(settings, args.month, malformed=malformed, pricing_path=pricing_path)
+    return _serve(
+        settings,
+        serve,
+        probe,
+        malformed=malformed,
+        models_path=models_path,
+        pricing_path=pricing_path,
+    )
 
 
 if __name__ == "__main__":

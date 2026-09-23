@@ -1,4 +1,4 @@
-"""LLM adapter: the gateway and its local and cloud providers.
+"""LLM adapter: the gateway, its cost meter, and its local and cloud providers.
 
 Imported only by ``propulse.main``. It calls model SDKs directly and never through a
 LangChain model client, LangGraph, ``keyring``, ``playwright`` or ``companion``. It is the only
@@ -10,16 +10,21 @@ import httpx2
 
 from propulse.adapters.llm.anthropic_provider import AnthropicProvider
 from propulse.adapters.llm.gateway import Gateway, ProviderClient
+from propulse.adapters.llm.metering import CostMeter
 from propulse.adapters.llm.ollama_provider import OllamaProvider
 from propulse.config.models import ModelConfig, load_model_config
+from propulse.config.pricing import Pricing, load_pricing
 from propulse.config.settings import Settings
 from propulse.domain.llm import Provider
+from propulse.ports.cost import CostLedger
 
 
 def build_gateway(
     settings: Settings,
     config: ModelConfig | None = None,
     *,
+    ledger: CostLedger,
+    pricing: Pricing | None = None,
     ollama_transport: httpx.BaseTransport | None = None,
     anthropic_http_client: httpx2.Client | None = None,
 ) -> Gateway:
@@ -31,6 +36,8 @@ def build_gateway(
     Args:
         settings: The settings, for the Ollama URL and the optional cloud key.
         config: The validated routing; the shipped ``models.toml`` by default.
+        ledger: The cost ledger the gateway reads before and appends to after each request.
+        pricing: The validated pricing; the shipped ``pricing.toml`` by default.
         ollama_transport: The Ollama HTTP transport; the network by default, a fake in tests.
         anthropic_http_client: The Anthropic HTTP client; the SDK's by default, a fake in tests.
 
@@ -38,7 +45,8 @@ def build_gateway(
         The gateway.
 
     Raises:
-        ModelConfigError: ``config`` was not given and the shipped file is invalid.
+        ModelConfigError: ``config`` or ``pricing`` was not given and the shipped file is
+            invalid, or an anthropic model has no pricing (a ``PricingError``).
     """
     key = settings.anthropic_api_key
     cloud = AnthropicProvider(
@@ -49,7 +57,15 @@ def build_gateway(
         Provider.ANTHROPIC: cloud,
     }
     routing = load_model_config() if config is None else config
-    return Gateway(routing, providers, on_close=cloud.close)
+    rates = load_pricing() if pricing is None else pricing
+    return Gateway(routing, providers, pricing=rates, ledger=ledger, on_close=cloud.close)
 
 
-__all__ = ["AnthropicProvider", "Gateway", "OllamaProvider", "ProviderClient", "build_gateway"]
+__all__ = [
+    "AnthropicProvider",
+    "CostMeter",
+    "Gateway",
+    "OllamaProvider",
+    "ProviderClient",
+    "build_gateway",
+]

@@ -1,0 +1,24 @@
+# Model pricing (AD-4): the pinned rates the LLM gateway projects and records cost with.
+#
+# All money in the store is integer micro-euros. A cloud request is refused before it is sent
+# when month-to-date spend plus open reservations plus its projection would exceed the cap.
+# The projection is an upper bound: the counted input tokens plus the row's full
+# max_output_tokens (models.toml). The recorded cost comes from the response usage.
+#
+# Top-level keys:
+#   eur_per_usd       the pinned USD -> EUR rate every USD price below is converted with
+#   monthly_cap_eur   the monthly cap, in EUR; 10 when absent. Raise it here to allow more.
+#
+# One [models."<model>"] table per anthropic model named in models.toml (boot exits 5 when
+# one is missing), with its USD rates per million tokens:
+#   input_per_mtok, output_per_mtok, cache_read_per_mtok, cache_write_per_mtok
+
+# Pinned 2026-09-23: approximate EUR per USD reference rate. Update it by hand, with the date.
+eur_per_usd = 0.86
+monthly_cap_eur = 10
+
+[models."claude-opus-5"]
+input_per_mtok = 5
+output_per_mtok = 25
+cache_read_per_mtok = 0.5
+cache_write_per_mtok = 6.25

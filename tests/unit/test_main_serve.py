@@ -316,8 +316,8 @@ def test_boot_builds_the_gateway_and_closes_it_on_the_way_out(
     built: list[object] = []
     real_build = entry.build_gateway
 
-    def tracking_build(settings: Settings, config: object) -> object:
-        gateway = real_build(settings, config)  # type: ignore[arg-type]
+    def tracking_build(settings: Settings, config: object, **wiring: object) -> object:
+        gateway = real_build(settings, config, **wiring)  # type: ignore[arg-type]
         closes: list[bool] = []
         real_close = gateway.close
 
