@@ -1,0 +1,59 @@
+# ADR-0008 — A visible browser may fill the form. Only a hand may submit it.
+
+- **Status:** Accepted
+- **Date:** 2026-09-22
+- **Binds:** FR-3, FR-6, FR-8, FR-13 · **Spine invariants:** AD-5, AD-6, AD-7, AD-29, AD-30
+- **Supersedes:** [ADR-0004](0004-propulse-never-connects-to-a-recruiter-system.md)
+
+## Context
+
+[ADR-0004](0004-propulse-never-connects-to-a-recruiter-system.md) held that ProPulse opens no connection to any recruiter system, for any purpose. Field anticipation therefore came from a static registry of applicant tracking system templates, keyed on the apply URL's host, and the full job posting arrived by paste.
+
+The user read that design and made an objection the architecture had no answer to.
+
+A static registry knows what Greenhouse asks in general. It cannot know what *this employer* added to *this posting* — "Why Mistral?", "Describe a GenAI system you took to production", "What is your experience with agent frameworks?" Those custom free-text questions are precisely the expensive ones to write, and they are the entire reason FR-6 exists. A registry-only field list makes the application's best moment — opening the review screen and finding a credible answer already drafted to a question you had not thought about — structurally impossible.
+
+The objection was correct, and it was not a small gap. The standard fields the registry does cover — name, email, profile link, salary expectation, availability — are the cheap ones. The architecture was confidently solving the easy half.
+
+Two fixes were available. The smaller one kept ADR-0004 intact: paste the form page as well as the posting, and extract the field list from the pasted text. The larger one was to promote submission model A2 — already specified as the intended v1.1 upgrade — into the first release. **The user chose A2**, with its consequences stated in advance: this record supersedes ADR-0004, four sections of the product requirements need amending, and the estimate is two to three days on a five-to-seven day budget.
+
+## Decision
+
+**A visible browser, driven by ProPulse and watched by the user, may read and fill an employer's application form. Nothing in the system can submit it.**
+
+The invariant that survives from ADR-0004 is not *no connection*. It is **no hidden connection, and never a submit**.
+
+- **Scope is employer applicant tracking systems only** — Greenhouse, Lever, Ashby, SmartRecruiters, Workday. These forms are generally public and unauthenticated. **LinkedIn and every other job board are excluded by name**, because they require an authenticated session on the account the user is job-hunting with, which is the exact risk [ADR-0003](0003-offer-discovery-via-job-alert-email-digests.md) declined for discovery. Offers that live only on LinkedIn keep the clipboard path.
+- **The driver's interface has three operations** — read a posting, read a form, fill a form — and **no operation that clicks, submits, or dispatches an event to a submit control.** The capability is absent from the interface, not guarded by a flag, because a pre-fill driver is a submit driver with one line commented out and that difference must be structural.
+- **The browser is visible and never headless.** The user watches it work. It never answers or bypasses a CAPTCHA, never fills a credential field, never creates an account, and stops with a named status at an authentication wall.
+- **The field list is now observed, with the registry as fallback.** Observed fields carry their real labels, types and required flags, custom questions included. Where no drive happened, the registry supplies an anticipated list with the existing warning. The two are the same shape and are distinguished by confidence, never silently merged.
+- **A pre-fill reads a frozen package snapshot, never live state** — requesting one on an unfrozen package freezes it first, so the file on disk and the text in the browser always describe the same version.
+- **A visible browser cannot live in a container**, so the launcher becomes a full host companion holding key custody and the driver, talking to the container over a loopback port guarded by a per-start token.
+
+## Alternatives considered
+
+**Keep ADR-0004; add a second paste of the form page.** Preserves the no-connection position exactly, costs about half a day, and yields an exact field list including custom questions. Genuinely good, and the recommended option at the time. Rejected by the user in favour of removing the manual step entirely.
+
+**Keep the registry alone and accept the gap.** Cheapest, and defensible on the argument that custom questions are written once and reused. Rejected: the reuse argument is weak, because the questions that differ between employers are the ones worth tailoring.
+
+**Include LinkedIn Easy Apply in scope.** Maximum coverage, including postings that never leave the platform. Rejected as scope: it needs an authenticated session on the user's professional account, and automating that account is the risk this project already refused once. Declined rather than deferred — revisiting it means answering the risk, not writing an adapter.
+
+**Run the driver headless and show a screenshot.** Simpler to deploy, since it could stay in the container. Rejected on principle and on compliance: an invisible automated session is exactly the pattern the project's compliance position rejects, and the user's ability to watch the form being filled is part of what keeps the human in the loop rather than merely nominally responsible.
+
+**Drop Docker and run everything natively**, since key custody, local inference and now a browser all live on the host. A real option, and it would simplify the quickstart. Rejected by the user in favour of keeping the container and adding the companion, which preserves the documented deployment model and keeps the host/container boundary explicit.
+
+## Consequences
+
+**Good.** The original objection is fully answered. The field list is what the form actually asks, so drafted answers address real questions. The manual paste of the posting disappears too, because the driver reading an allowlisted page makes it redundant. The flow becomes the one the user wanted from the start.
+
+**Good.** The human-in-the-loop guarantee is arguably *stronger* than under the clipboard model. Under A1 the user pasted values he might not re-read. Under A2 he watches the form being filled and then reads the completed form before submitting.
+
+**Costly, and the estimate is the honest one.** Two to three days on a five-to-seven day budget: the host companion and its protocol, form introspection, field mapping, the submit guard, and the failure paths for authentication walls, CAPTCHAs and multi-page flows. The Kill Switch order already covers an overrun — A2 drops back to Copy Package, which remains a complete path and needs no rework to re-expose.
+
+**Costly.** A third host-side component. The supported entry point was already the launcher rather than a bare compose command; it is now a process that stays running, and the public quickstart has to explain it.
+
+**A new exposure, named rather than glossed.** The companion can drive a browser and holds the database key, on a loopback port. Any other process running as the user could talk to it, so the protocol is token-guarded per start and exposes a closed set of named operations with no general navigate-or-execute call.
+
+**The weakest link is field mapping.** Matching "salary expectation" to a control whose label is whatever the employer wrote is the part most likely to be quietly wrong, and a wrong mapping types a right answer into a wrong box. Below a confidence threshold the driver leaves the field empty and says so rather than guessing. Where that threshold sits is unresolved.
+
+**The compliance position is now a narrower claim, and has to be stated as one.** "We never connect to a recruiter's system" was simple and absolute. "We drive a visible browser as the user, on public employer forms, and never submit" is more defensible in substance and requires more care in how it is described — including in the public README, where overclaiming would be worse than the original limitation.
