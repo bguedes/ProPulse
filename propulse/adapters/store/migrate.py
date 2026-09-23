@@ -1,0 +1,62 @@
+"""Boot-time schema migrations on the one keyed engine (AD-22).
+
+The Alembic configuration is built here, in code, and carries the keyed connection to
+``migrations/env.py``; no URL and no second engine are ever involved. There is no separate
+migration command: :func:`run_migrations` is called by the composition root at boot.
+"""
+
+from pathlib import Path
+from typing import Final
+
+from alembic import command
+from alembic.config import Config
+from sqlalchemy import Connection, Engine
+from sqlalchemy.exc import OperationalError
+
+from propulse.ports.errors import StoreError, StoreUnavailable
+
+MIGRATIONS_DIR: Final = Path(__file__).resolve().parent / "migrations"
+HEAD: Final = "head"
+CONNECTION_ATTRIBUTE: Final = "connection"
+_FAILED: Final = "the schema migration failed"
+
+
+def migration_config(connection: Connection, script_location: Path = MIGRATIONS_DIR) -> Config:
+    """Build the Alembic configuration in code, with the keyed connection injected.
+
+    Args:
+        connection: A connection from the keyed engine, already in a transaction.
+        script_location: The migrations directory; the store's own by default.
+
+    Returns:
+        A configuration with no URL, whose ``env.py`` runs on ``connection``.
+    """
+    config = Config()
+    config.set_main_option("script_location", str(script_location))
+    config.set_main_option("path_separator", "os")
+    config.attributes[CONNECTION_ATTRIBUTE] = connection
+    return config
+
+
+def run_migrations(engine: Engine, *, script_location: Path = MIGRATIONS_DIR) -> None:
+    """Upgrade the store's schema to ``head`` inside one ``engine.begin()`` block.
+
+    Args:
+        engine: The keyed engine from :func:`propulse.adapters.store.engine.build_engine`.
+        script_location: The migrations directory; the store's own by default.
+
+    Raises:
+        StoreKeyRejected: The key does not open the database.
+        StoreUnavailable: The database file cannot be opened, read or written.
+        StoreError: Any other failure, from Alembic, SQLAlchemy or a revision itself;
+            nothing was committed.
+    """
+    try:
+        with engine.begin() as connection:
+            command.upgrade(migration_config(connection, script_location), HEAD)
+    except StoreError:
+        raise
+    except OperationalError as err:
+        raise StoreUnavailable(_FAILED) from err
+    except Exception as err:  # Alembic, SQLAlchemy, or anything a revision itself raises
+        raise StoreError(_FAILED) from err

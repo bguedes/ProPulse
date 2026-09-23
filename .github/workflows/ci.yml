@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   checks:
-    name: ruff, mypy, import-linter, pytest
+    name: ruff, mypy, import-linter, alembic heads, pytest
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -38,6 +38,14 @@ jobs:
 
       - name: import-linter
         run: uv run --locked lint-imports
+
+      - name: single Alembic head
+        shell: bash
+        run: |
+          heads="$(uv run --locked alembic -c propulse/adapters/store/alembic.ini heads)"
+          echo "$heads"
+          test "$(grep -c . <<< "$heads")" -eq 1
+          grep -Eq '^[^ ]+ \(head\)$' <<< "$heads"
 
       - name: pytest
         run: uv run --locked pytest

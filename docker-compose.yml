@@ -12,6 +12,12 @@ services:
       - PROPULSE_DB_KEY
       - PROPULSE_COMPANION_TOKEN
       - PROPULSE_COMPANION_URL
+      # The host path prefix the app writes into clipboard blocks and export confirmations (AD-15).
+      - PROPULSE_HOST_DATA_DIR
+    volumes:
+      # The encrypted store lives in the host data directory the companion resolves and creates.
+      # A single bind mount, no named volume; a bare `docker compose up` stops here with a remedy.
+      - "${PROPULSE_HOST_DATA_DIR:?start ProPulse with uv run python -m companion start}:/data"
     ports:
       # Loopback only: the app has no authentication because nothing else can reach it (AD-25).
       - "127.0.0.1:8000:8000"

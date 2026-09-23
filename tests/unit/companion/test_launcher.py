@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import keyring
+import platformdirs
 import pytest
 from keyring.backend import KeyringBackend
 from keyring.backends import fail
@@ -19,6 +20,7 @@ from companion import __main__ as cli
 from companion import launcher
 from companion.keys import DB_KEY_ACCOUNT, SERVICE
 from companion.protocol import LOOPBACK
+from propulse.config.settings import DB_FILE_NAME
 
 URL = re.compile(r"http://host\.docker\.internal:(\d+)")
 BASE_ENV = {"PATH": "/usr/bin", "UNRELATED": "kept"}
@@ -81,7 +83,7 @@ def test_first_start_creates_the_key_and_passes_it_in_env(
     assert len(memory_keyring.items) == 1
     [(argv, env)] = runner.calls
     assert type(argv) is list
-    assert argv == ["docker", "compose", "up", "--build"]
+    assert argv == ["docker", "compose", "up", "--build", "--exit-code-from", "propulse"]
     assert env[launcher.DB_KEY_VAR] == key
     assert len(env[launcher.TOKEN_VAR]) >= 43
     assert URL.fullmatch(env[launcher.URL_VAR])
@@ -326,3 +328,139 @@ def test_cli_requires_a_command() -> None:
         cli.main([])
 
     assert raised.value.code == 2
+
+
+REAL_DEFAULT_HOST_DATA_DIR = launcher.default_host_data_dir
+
+
+def test_default_host_data_dir_is_the_platformdirs_user_data_dir() -> None:
+    expected = Path(platformdirs.user_data_dir("ProPulse", appauthor=False))
+
+    assert REAL_DEFAULT_HOST_DATA_DIR() == expected
+
+
+def test_host_data_dir_defaults_to_platformdirs_and_is_created(
+    memory_keyring: MemoryKeyring, default_host_data_dir: Path
+) -> None:
+    runner = RecordingRunner()
+    assert not default_host_data_dir.exists()
+
+    assert _start(runner) == 0
+
+    [(_, env)] = runner.calls
+    assert env[launcher.HOST_DATA_DIR_VAR] == str(default_host_data_dir)
+    assert default_host_data_dir.is_dir()
+    assert list(default_host_data_dir.iterdir()) == []
+
+
+def test_host_data_dir_override_wins(
+    memory_keyring: MemoryKeyring, default_host_data_dir: Path, tmp_path: Path
+) -> None:
+    override = tmp_path / "nested" / "data"
+    runner = RecordingRunner()
+
+    code = launcher.start(
+        runner=runner, base_env={**BASE_ENV, launcher.HOST_DATA_DIR_VAR: str(override)}
+    )
+
+    assert code == 0
+    [(_, env)] = runner.calls
+    assert env[launcher.HOST_DATA_DIR_VAR] == str(override)
+    assert env[launcher.DB_KEY_VAR] == memory_keyring.items[(SERVICE, DB_KEY_ACCOUNT)]
+    assert override.is_dir()
+    assert list(override.iterdir()) == []
+    assert not default_host_data_dir.exists()
+
+
+@pytest.mark.parametrize("blank", ["", "   ", "\t \n"], ids=["empty", "spaces", "whitespace"])
+def test_blank_override_falls_back_to_the_default(default_host_data_dir: Path, blank: str) -> None:
+    resolved = launcher.resolve_host_data_dir({launcher.HOST_DATA_DIR_VAR: blank})
+
+    assert resolved == default_host_data_dir
+
+
+def test_relative_override_is_made_absolute(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+
+    resolved = launcher.resolve_host_data_dir({launcher.HOST_DATA_DIR_VAR: " rel/data "})
+
+    assert resolved.is_absolute()
+    assert resolved == (tmp_path / "rel" / "data").resolve()
+
+
+def test_home_override_is_expanded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+
+    resolved = launcher.resolve_host_data_dir({launcher.HOST_DATA_DIR_VAR: "~/propulse-data"})
+
+    assert resolved == (tmp_path / "propulse-data").resolve()
+
+
+def test_db_file_name_matches_the_app_settings() -> None:
+    assert launcher.DB_FILE_NAME == DB_FILE_NAME
+
+
+def test_existing_host_data_dir_is_reused_untouched(
+    memory_keyring: MemoryKeyring, tmp_path: Path
+) -> None:
+    memory_keyring.items[(SERVICE, DB_KEY_ACCOUNT)] = "ab" * 32
+    existing = tmp_path / "data"
+    existing.mkdir()
+    (existing / DB_FILE_NAME).write_bytes(b"ciphertext")
+    runner = RecordingRunner()
+
+    code = launcher.start(
+        runner=runner, base_env={**BASE_ENV, launcher.HOST_DATA_DIR_VAR: str(existing)}
+    )
+
+    assert code == 0
+    assert runner.calls[0][1][launcher.DB_KEY_VAR] == "ab" * 32
+    assert (existing / DB_FILE_NAME).read_bytes() == b"ciphertext"
+
+
+def test_missing_key_over_an_existing_database_never_mints_one(
+    memory_keyring: MemoryKeyring, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    existing = tmp_path / "data"
+    existing.mkdir()
+    (existing / DB_FILE_NAME).write_bytes(b"ciphertext")
+    runner = RecordingRunner()
+
+    code = launcher.start(
+        runner=runner, base_env={**BASE_ENV, launcher.HOST_DATA_DIR_VAR: str(existing)}
+    )
+
+    assert code == launcher.EXIT_FAILURE
+    assert runner.calls == []
+    assert memory_keyring.items == {}
+    assert memory_keyring.writes == 0
+    err = capsys.readouterr().err
+    assert (
+        "Remedy: restore the original propulse/db-key keychain item; ProPulse will not create "
+        "a new key over an existing database"
+    ) in err
+    assert str(tmp_path) not in err
+    assert (existing / DB_FILE_NAME).read_bytes() == b"ciphertext"
+
+
+def test_uncreatable_host_data_dir_never_invokes_compose(
+    memory_keyring: MemoryKeyring, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    blocker = tmp_path / "a-file"
+    blocker.write_text("", encoding="utf-8")
+    runner = RecordingRunner()
+
+    code = launcher.start(
+        runner=runner, base_env={**BASE_ENV, launcher.HOST_DATA_DIR_VAR: str(blocker / "data")}
+    )
+
+    assert code == launcher.EXIT_FAILURE
+    assert runner.calls == []
+    err = capsys.readouterr().err
+    assert "Remedy:" in err
+    assert launcher.HOST_DATA_DIR_VAR in err
+    assert str(tmp_path) not in err
+    assert "stopped" not in err

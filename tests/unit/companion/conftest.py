@@ -1,13 +1,14 @@
 """Companion fixtures: an in-memory keyring replaces the OS keychain for every test here."""
 
 from collections.abc import Callable, Iterator
+from pathlib import Path
 
 import keyring.core
 import pytest
 from keyring.backend import KeyringBackend
 from keyring_double import MemoryKeyring
 
-from companion import keys
+from companion import keys, launcher
 
 type AllowBackend = Callable[[type[KeyringBackend]], None]
 
@@ -29,3 +30,13 @@ def memory_keyring(monkeypatch: pytest.MonkeyPatch) -> Iterator[MemoryKeyring]:
     backend = MemoryKeyring()
     monkeypatch.setattr(keyring.core, "_keyring_backend", backend)
     yield backend
+
+
+@pytest.fixture(autouse=True)
+def default_host_data_dir(
+    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
+) -> Path:
+    """Point the platformdirs default at a throwaway directory, so no test writes to the host."""
+    target = tmp_path_factory.mktemp("platformdirs") / "ProPulse"
+    monkeypatch.setattr(launcher, "default_host_data_dir", lambda: target)
+    return target

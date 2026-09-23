@@ -4,6 +4,11 @@ Every DBAPI connection is opened by :func:`_open_keyed`, the engine's ``creator`
 it before SQLAlchemy ever sees it. Keying in the creator, rather than in a ``connect`` event
 listener, matters: SQLAlchemy runs its ``first_connect`` initialisation before ``connect``
 listeners, so a listener would let unkeyed statements reach the file.
+
+Transactions follow SQLAlchemy's documented pysqlite recipe: once the keyed setup is done, the
+driver's own transaction handling is switched off (``isolation_level = None``) and the engine
+emits ``BEGIN`` itself on every transaction start. Without it the driver runs DDL outside any
+transaction, so a failed migration would leave half its schema behind.
 """
 
 import re
@@ -11,7 +16,7 @@ from pathlib import Path
 from typing import Any, Final
 
 import sqlcipher3.dbapi2
-from sqlalchemy import Engine, create_engine
+from sqlalchemy import Connection, Engine, create_engine, event
 from sqlalchemy.engine import URL
 
 from propulse.ports.errors import StoreKeyRejected, StoreUnavailable
@@ -23,6 +28,7 @@ PROBE_SQL: Final = "SELECT count(*) FROM sqlite_master"
 WAL_SQL: Final = "PRAGMA journal_mode=WAL"
 FOREIGN_KEYS_SQL: Final = "PRAGMA foreign_keys=ON"
 WAL: Final = "wal"
+BEGIN_SQL: Final = "BEGIN"
 
 _KEY_MALFORMED: Final = "the database key must be 64 hexadecimal characters"
 _KEY_REJECTED: Final = "the database key was rejected, or the file is not a SQLCipher database"
@@ -51,7 +57,8 @@ def _open_keyed(db_path: Path, key: str, busy_timeout_ms: int) -> Any:  # noqa: 
         busy_timeout_ms: How long a statement waits on another connection's lock.
 
     Returns:
-        A keyed ``sqlcipher3`` connection with WAL and foreign keys enabled.
+        A keyed ``sqlcipher3`` connection with WAL and foreign keys enabled, and the driver's
+        implicit transaction handling switched off.
 
     Raises:
         StoreKeyRejected: The key does not open the file, or it is not a SQLCipher database.
@@ -67,6 +74,7 @@ def _open_keyed(db_path: Path, key: str, busy_timeout_ms: int) -> Any:  # noqa: 
         _probe(connection)
         _enable_wal(connection)
         _enable_foreign_keys(connection)
+        connection.isolation_level = None  # SQLAlchemy emits BEGIN itself, see _emit_begin
     except BaseException as err:
         _close_quietly(connection, err)
         raise
@@ -127,6 +135,11 @@ def _close_quietly(connection: Any, primary: BaseException) -> None:  # noqa: AN
         primary.add_note("closing the half-open database connection also failed")
 
 
+def _emit_begin(connection: Connection) -> None:
+    """``begin`` listener: open a real SQLite transaction, so DDL is transactional too."""
+    connection.exec_driver_sql(BEGIN_SQL)
+
+
 def build_engine(db_path: Path, key: str, *, busy_timeout_ms: int = BUSY_TIMEOUT_MS) -> Engine:
     """Build the store's engine; the only engine construction in the codebase.
 
@@ -153,8 +166,10 @@ def build_engine(db_path: Path, key: str, *, busy_timeout_ms: int = BUSY_TIMEOUT
     def creator() -> Any:  # noqa: ANN401 - sqlcipher3 is untyped
         return _open_keyed(db_path, key, busy_timeout_ms)
 
-    return create_engine(
+    engine = create_engine(
         URL.create("sqlite+pysqlite", database=str(db_path)),
         module=sqlcipher3.dbapi2,
         creator=creator,
     )
+    event.listen(engine, "begin", _emit_begin)
+    return engine

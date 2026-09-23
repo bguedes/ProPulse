@@ -3,6 +3,9 @@
 import re
 from pathlib import Path
 
+from companion import launcher
+from propulse.config.settings import DEFAULT_DATA_DIR, Settings
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 COMPOSE = REPO_ROOT / "docker-compose.yml"
 DOCKERFILE = REPO_ROOT / "Dockerfile"
@@ -79,3 +82,47 @@ def test_compose_drops_capabilities_and_privilege_escalation() -> None:
 
     assert lines[lines.index("cap_drop:") + 1] == "- ALL"
     assert lines[lines.index("security_opt:") + 1] == '- "no-new-privileges:true"'
+
+
+HOST_DATA_MOUNT = (
+    '- "${PROPULSE_HOST_DATA_DIR:?start ProPulse with uv run python -m companion start}:/data"'
+)
+
+
+def test_compose_bind_mounts_the_host_data_dir_at_data() -> None:
+    lines = _content(COMPOSE)
+    volumes = lines[lines.index("volumes:") + 1 :]
+    mounts = [line for line in volumes if line.startswith("- ") and ":/" in line]
+
+    assert lines.count("volumes:") == 1
+    assert mounts == [HOST_DATA_MOUNT]
+
+
+MOUNT_PATTERN = re.compile(r'- "\$\{(?P<name>\w+):\?[^}]+\}:(?P<target>/[^"]*)"')
+
+
+def test_compose_mount_matches_the_launcher_and_the_settings() -> None:
+    matches = [m for line in _content(COMPOSE) if (m := MOUNT_PATTERN.fullmatch(line))]
+    assert len(matches) == 1
+    [match] = matches
+    assert match.group("name") == launcher.HOST_DATA_DIR_VAR
+    assert match.group("target") == DEFAULT_DATA_DIR.as_posix()
+    assert Settings.model_fields["data_dir"].default == DEFAULT_DATA_DIR
+
+
+def test_compose_defines_no_named_volume() -> None:
+    text = COMPOSE.read_text(encoding="utf-8")
+
+    assert re.search(r"^volumes:", text, flags=re.MULTILINE) is None
+
+
+def test_compose_passes_the_host_data_dir_by_name() -> None:
+    lines = _content(COMPOSE)
+
+    assert "- PROPULSE_HOST_DATA_DIR" in lines
+    assert not any(re.search(r"PROPULSE_HOST_DATA_DIR\s*=", line) for line in lines)
+
+
+def test_no_container_file_runs_alembic() -> None:
+    for path in (COMPOSE, DOCKERFILE):
+        assert "alembic" not in path.read_text(encoding="utf-8").lower()

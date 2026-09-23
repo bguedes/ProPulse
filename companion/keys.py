@@ -122,11 +122,13 @@ def _create(backend: KeyringBackend) -> str:
     return key
 
 
-def get_or_create_db_key(backend: KeyringBackend) -> str:
+def get_or_create_db_key(backend: KeyringBackend, *, may_create: bool = True) -> str:
     """Return the database key, creating it exactly once when the keychain has none.
 
     Args:
         backend: The backend ``keyring.get_keyring()`` resolved.
+        may_create: ``False`` when a database already exists, so a missing item is an error:
+            a new key could never open that database.
 
     Returns:
         The key: 32 random bytes, hex-encoded (64 characters).
@@ -135,11 +137,18 @@ def get_or_create_db_key(backend: KeyringBackend) -> str:
         UnsafeBackendError: The backend is not an allowlisted OS keychain.
         KeychainUnavailableError: The keychain raised an error, or the stored item is not a
             well-formed key. A malformed item is never overwritten, because that would lock
-            the existing database for good.
+            the existing database for good. Also raised when the item is missing and
+            ``may_create`` is ``False``.
     """
     ensure_safe_backend(backend)
     existing = _read(backend)
     if existing is None:
+        if not may_create:
+            raise KeychainUnavailableError(
+                f"the keychain has no {SERVICE}/{DB_KEY_ACCOUNT} item, but a database exists",
+                f"restore the original {SERVICE}/{DB_KEY_ACCOUNT} keychain item; ProPulse will "
+                "not create a new key over an existing database",
+            )
         return _create(backend)
     if DB_KEY_PATTERN.fullmatch(existing) is None:
         raise KeychainUnavailableError(
