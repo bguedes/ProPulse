@@ -34,10 +34,32 @@ jobs:
         run: uv run --locked ruff format --check .
 
       - name: mypy
-        run: uv run --locked mypy --strict propulse/domain propulse/pipeline propulse/ensemble
+        run: uv run --locked mypy --strict propulse/domain propulse/pipeline propulse/ensemble companion propulse/config propulse/main.py
 
       - name: import-linter
         run: uv run --locked lint-imports
 
       - name: pytest
         run: uv run --locked pytest
+
+      - name: docker build
+        run: docker build -t propulse:ci .
+
+      - name: container without a key exits 1 with the remedy
+        shell: bash
+        run: |
+          set +e
+          docker run --rm propulse:ci 2> "$RUNNER_TEMP/stderr.txt"
+          code=$?
+          set -e
+          cat "$RUNNER_TEMP/stderr.txt"
+          test "$code" -eq 1
+          test "$(cat "$RUNNER_TEMP/stderr.txt")" = 'PROPULSE_DB_KEY is not set: start ProPulse with `uv run python -m companion start`, not `docker compose up`'
+
+      - name: keyring is not importable in the image
+        shell: bash
+        run: |
+          if docker run --rm --entrypoint python propulse:ci -c "import keyring"; then
+            echo "keyring must not be installed in the image" >&2
+            exit 1
+          fi

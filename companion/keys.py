@@ -1,0 +1,150 @@
+"""Key custody: get or create the database key in the OS keychain (AD-14, FR-13).
+
+This is the only module in the repository that talks to ``keyring``. It never branches per
+operating system: it takes whatever ``keyring.get_keyring()`` resolved and accepts it only when it
+is one of the OS keychains on the allowlist (matched by module and class name, so no platform
+module is imported). It then reads the key, creating it exactly once when it is absent. There is
+no fallback of any kind.
+"""
+
+import re
+import secrets
+from typing import Final
+
+from keyring.backend import KeyringBackend
+from keyring.backends import chainer
+
+SERVICE: Final = "propulse"
+DB_KEY_ACCOUNT: Final = "db-key"
+DB_KEY_BYTES: Final = 32
+DB_KEY_PATTERN: Final = re.compile(r"[0-9a-fA-F]{64}")
+
+# The OS keychains allowed to hold the key, as "module.QualifiedName". Tests extend it for their
+# in-memory double; nothing else should.
+SAFE_BACKENDS: frozenset[str] = frozenset(
+    {
+        "keyring.backends.Windows.WinVaultKeyring",
+        "keyring.backends.macOS.Keyring",
+    }
+)
+
+_KEYCHAIN_FIX: Final = (
+    "make sure the OS keychain is available and unlocked (Windows Credential Manager, or the "
+    "macOS login keychain), and remove any PYTHON_KEYRING_BACKEND or keyringrc.cfg override "
+    "that selects another backend"
+)
+
+
+class CustodyError(Exception):
+    """The key cannot be held safely; the companion must stop before starting Compose.
+
+    Attributes:
+        problem: What went wrong, safe to display (never contains a secret).
+        remedy: The action that resolves it.
+    """
+
+    def __init__(self, problem: str, remedy: str) -> None:
+        """Build the error from a displayable problem and its remedy."""
+        super().__init__(f"{problem}. Remedy: {remedy}")
+        self.problem = problem
+        self.remedy = remedy
+
+
+class UnsafeBackendError(CustodyError):
+    """The resolved keyring backend would fail, discard, or write the key to a file."""
+
+
+class KeychainUnavailableError(CustodyError):
+    """The keychain raised an error, or holds a value that is not a database key."""
+
+
+def _backend_name(backend: KeyringBackend) -> str:
+    kind = type(backend)
+    return f"{kind.__module__}.{kind.__qualname__}"
+
+
+def _is_allowed(backend: KeyringBackend) -> bool:
+    return _backend_name(backend) in SAFE_BACKENDS
+
+
+def ensure_safe_backend(backend: KeyringBackend) -> None:
+    """Accept only an allowlisted OS keychain, directly or as every member of a chainer.
+
+    A chainer is refused when it chains nothing, or when any chained backend is not on the
+    allowlist, because a chainer may write to whichever backend accepts.
+
+    Args:
+        backend: The backend ``keyring.get_keyring()`` resolved.
+
+    Raises:
+        UnsafeBackendError: The backend, or one it chains, is not an allowlisted OS keychain.
+    """
+    if isinstance(backend, chainer.ChainerBackend):
+        chained: list[KeyringBackend] = list(backend.backends)
+        refused = [item for item in chained if not _is_allowed(item)]
+        if not chained or refused:
+            names = ", ".join(_backend_name(item) for item in refused) or "no backend"
+            raise UnsafeBackendError(
+                f"the keyring chains a backend that is not an OS keychain ({names})",
+                _KEYCHAIN_FIX,
+            )
+        return
+    if not _is_allowed(backend):
+        raise UnsafeBackendError(
+            f"the keyring backend {_backend_name(backend)} is not an OS keychain that can hold "
+            "the database key safely",
+            _KEYCHAIN_FIX,
+        )
+
+
+def _read(backend: KeyringBackend) -> str | None:
+    try:
+        return backend.get_password(SERVICE, DB_KEY_ACCOUNT)
+    except Exception as error:  # any backend failure, e.g. pywintypes.error from CredRead
+        raise KeychainUnavailableError(
+            f"the keychain could not be read ({type(error).__name__})", _KEYCHAIN_FIX
+        ) from error
+
+
+def _create(backend: KeyringBackend) -> str:
+    key = secrets.token_hex(DB_KEY_BYTES)
+    try:
+        backend.set_password(SERVICE, DB_KEY_ACCOUNT, key)
+    except Exception as error:  # any backend failure, e.g. pywintypes.error from CredWrite
+        raise KeychainUnavailableError(
+            f"the database key could not be stored in the keychain ({type(error).__name__})",
+            _KEYCHAIN_FIX,
+        ) from error
+    if _read(backend) != key:
+        raise KeychainUnavailableError(
+            "the keychain did not return the database key it was just given", _KEYCHAIN_FIX
+        )
+    return key
+
+
+def get_or_create_db_key(backend: KeyringBackend) -> str:
+    """Return the database key, creating it exactly once when the keychain has none.
+
+    Args:
+        backend: The backend ``keyring.get_keyring()`` resolved.
+
+    Returns:
+        The key: 32 random bytes, hex-encoded (64 characters).
+
+    Raises:
+        UnsafeBackendError: The backend is not an allowlisted OS keychain.
+        KeychainUnavailableError: The keychain raised an error, or the stored item is not a
+            well-formed key. A malformed item is never overwritten, because that would lock
+            the existing database for good.
+    """
+    ensure_safe_backend(backend)
+    existing = _read(backend)
+    if existing is None:
+        return _create(backend)
+    if DB_KEY_PATTERN.fullmatch(existing) is None:
+        raise KeychainUnavailableError(
+            f"the keychain item {SERVICE}/{DB_KEY_ACCOUNT} is not a 64-character hex key",
+            "restore the original key into that item; ProPulse will not overwrite it, because "
+            "the existing database can only be opened with the original key",
+        )
+    return existing

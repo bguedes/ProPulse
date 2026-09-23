@@ -1,0 +1,328 @@
+"""``start``: key, token and URL reach Compose through the child env only, and nowhere else."""
+
+import http.client
+import json
+import os
+import re
+import sys
+from pathlib import Path
+from typing import Any
+
+import keyring
+import pytest
+from keyring.backend import KeyringBackend
+from keyring.backends import fail
+from keyring.errors import KeyringError
+from keyring_double import MemoryKeyring
+
+from companion import __main__ as cli
+from companion import launcher
+from companion.keys import DB_KEY_ACCOUNT, SERVICE
+from companion.protocol import LOOPBACK
+
+URL = re.compile(r"http://host\.docker\.internal:(\d+)")
+BASE_ENV = {"PATH": "/usr/bin", "UNRELATED": "kept"}
+
+
+class RecordingRunner:
+    """Stands in for Compose: records each call and probes the live protocol server."""
+
+    def __init__(self, exit_code: int = 0) -> None:
+        self.exit_code = exit_code
+        self.calls: list[tuple[Any, dict[str, str]]] = []
+        self.probes: list[tuple[int, dict[str, Any]]] = []
+
+    def __call__(self, argv: list[str], env: dict[str, str]) -> int:
+        self.calls.append((argv, env))
+        match = URL.fullmatch(env[launcher.URL_VAR])
+        assert match is not None
+        connection = http.client.HTTPConnection(LOOPBACK, int(match.group(1)), timeout=5)
+        try:
+            connection.request(
+                "GET",
+                "/ops/status",
+                headers={"Authorization": f"Bearer {env[launcher.TOKEN_VAR]}"},
+            )
+            response = connection.getresponse()
+            self.probes.append((response.status, json.loads(response.read())))
+        finally:
+            connection.close()
+        return self.exit_code
+
+
+class RaisingRunner:
+    def __init__(self, error: BaseException) -> None:
+        self.error = error
+        self.port: int | None = None
+
+    def __call__(self, argv: list[str], env: dict[str, str]) -> int:
+        match = URL.fullmatch(env[launcher.URL_VAR])
+        assert match is not None
+        self.port = int(match.group(1))
+        raise self.error
+
+
+def _start(
+    runner: launcher.ComposeRunner,
+    backend_factory: launcher.BackendFactory = keyring.get_keyring,
+) -> int:
+    return launcher.start(runner=runner, backend_factory=backend_factory, base_env=BASE_ENV)
+
+
+def test_first_start_creates_the_key_and_passes_it_in_env(
+    memory_keyring: MemoryKeyring, capsys: pytest.CaptureFixture[str]
+) -> None:
+    runner = RecordingRunner()
+
+    assert _start(runner) == 0
+
+    key = memory_keyring.items[(SERVICE, DB_KEY_ACCOUNT)]
+    assert re.fullmatch(r"[0-9a-f]{64}", key)
+    assert len(memory_keyring.items) == 1
+    [(argv, env)] = runner.calls
+    assert type(argv) is list
+    assert argv == ["docker", "compose", "up", "--build"]
+    assert env[launcher.DB_KEY_VAR] == key
+    assert len(env[launcher.TOKEN_VAR]) >= 43
+    assert URL.fullmatch(env[launcher.URL_VAR])
+    assert env["UNRELATED"] == "kept"
+    captured = capsys.readouterr()
+    for secret in (key, env[launcher.TOKEN_VAR]):
+        assert secret not in captured.out
+        assert secret not in captured.err
+    assert captured.out == ""
+
+
+def test_protocol_is_live_while_compose_runs(memory_keyring: MemoryKeyring) -> None:
+    runner = RecordingRunner()
+
+    _start(runner)
+
+    assert runner.probes == [
+        (
+            200,
+            {
+                "ok": True,
+                "data": {"status": "running"},
+                "error": None,
+                "meta": {"operation": "status"},
+            },
+        )
+    ]
+
+
+def test_later_start_reuses_key_and_mints_a_new_token(memory_keyring: MemoryKeyring) -> None:
+    runner = RecordingRunner()
+
+    _start(runner)
+    _start(runner)
+
+    (_, first), (_, second) = runner.calls
+    assert first[launcher.DB_KEY_VAR] == second[launcher.DB_KEY_VAR]
+    assert first[launcher.TOKEN_VAR] != second[launcher.TOKEN_VAR]
+    assert len(memory_keyring.items) == 1
+    assert memory_keyring.writes == 1
+
+
+def test_compose_exit_code_is_returned_and_base_env_untouched(
+    memory_keyring: MemoryKeyring,
+) -> None:
+    base = dict(BASE_ENV)
+
+    assert launcher.start(runner=RecordingRunner(exit_code=17), base_env=base) == 17
+    assert base == BASE_ENV
+
+
+def _raising_factory(error: BaseException) -> launcher.BackendFactory:
+    def factory() -> KeyringBackend:
+        raise error
+
+    return factory
+
+
+@pytest.mark.parametrize(
+    "backend_factory",
+    [
+        fail.Keyring,
+        _raising_factory(KeyringError("no backend")),
+        _raising_factory(ImportError("no module named nowhere")),
+        _raising_factory(AttributeError("module has no attribute Nope")),
+        _raising_factory(RuntimeError("no recommended backend")),
+    ],
+    ids=["fail-backend", "keyring-error", "import-error", "attribute-error", "runtime-error"],
+)
+def test_unusable_keychain_never_invokes_compose(
+    memory_keyring: MemoryKeyring,
+    capsys: pytest.CaptureFixture[str],
+    backend_factory: launcher.BackendFactory,
+) -> None:
+    runner = RecordingRunner()
+
+    assert _start(runner, backend_factory=backend_factory) != 0
+
+    assert runner.calls == []
+    assert memory_keyring.items == {}
+    assert "Remedy:" in capsys.readouterr().err
+
+
+class PyWinTypesError(Exception):
+    """Stands in for ``pywintypes.error``, which is not a ``KeyringError``."""
+
+
+@pytest.mark.parametrize(
+    "error",
+    [KeyringError("locked"), PyWinTypesError(1312, "CredRead", "detail")],
+    ids=["keyring-error", "pywintypes-error"],
+)
+def test_keyring_read_error_never_invokes_compose(
+    memory_keyring: MemoryKeyring,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    error: Exception,
+) -> None:
+    def broken(service: str, username: str) -> str | None:
+        raise error
+
+    monkeypatch.setattr(memory_keyring, "get_password", broken)
+    runner = RecordingRunner()
+
+    assert _start(runner) == 1
+    assert runner.calls == []
+    assert memory_keyring.writes == 0
+    assert "Remedy:" in capsys.readouterr().err
+
+
+def test_ctrl_c_stops_the_server(memory_keyring: MemoryKeyring) -> None:
+    runner = RaisingRunner(KeyboardInterrupt())
+
+    assert _start(runner) == launcher.EXIT_INTERRUPTED
+
+    assert runner.port is not None
+    with pytest.raises(OSError):
+        http.client.HTTPConnection(LOOPBACK, runner.port, timeout=2).connect()
+
+
+def test_missing_docker_names_a_remedy(
+    memory_keyring: MemoryKeyring, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _start(RaisingRunner(FileNotFoundError("docker"))) == 1
+
+    assert "Docker Desktop" in capsys.readouterr().err
+
+
+def test_ctrl_c_during_the_keychain_step_exits_130(capsys: pytest.CaptureFixture[str]) -> None:
+    runner = RecordingRunner()
+
+    code = _start(runner, backend_factory=_raising_factory(KeyboardInterrupt()))
+
+    assert code == launcher.EXIT_INTERRUPTED
+    assert runner.calls == []
+    assert "stopped" not in capsys.readouterr().err
+
+
+def test_bind_failure_names_a_remedy(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def refuse_bind(token: str) -> object:
+        raise OSError("address in use")
+
+    monkeypatch.setattr(launcher, "CompanionServer", refuse_bind)
+    runner = RecordingRunner()
+
+    assert _start(runner) == 1
+
+    assert runner.calls == []
+    err = capsys.readouterr().err
+    assert "Remedy:" in err
+    assert "stopped" not in err
+
+
+def test_compose_permission_error_names_a_remedy(capsys: pytest.CaptureFixture[str]) -> None:
+    runner = RaisingRunner(PermissionError("denied"))
+
+    assert _start(runner) == 1
+
+    assert runner.port is not None
+    assert "PermissionError" in capsys.readouterr().err
+    with pytest.raises(OSError):
+        http.client.HTTPConnection(LOOPBACK, runner.port, timeout=2).connect()
+
+
+class FakePopen:
+    """A context-manager Popen whose ``wait`` is interrupted ``interrupts`` times, then exits."""
+
+    instances: list["FakePopen"] = []
+    interrupts = 0
+
+    def __init__(self, argv: list[str], *, env: dict[str, str], cwd: Path) -> None:
+        self.argv = argv
+        self.env = env
+        self.cwd = cwd
+        self.waits = 0
+        FakePopen.instances.append(self)
+
+    def __enter__(self) -> "FakePopen":
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        return None
+
+    def wait(self) -> int:
+        self.waits += 1
+        if self.waits <= FakePopen.interrupts:
+            raise KeyboardInterrupt
+        return 0
+
+
+@pytest.mark.parametrize("interrupts", [0, 1, 2])
+def test_run_compose_keeps_waiting_through_ctrl_c(
+    monkeypatch: pytest.MonkeyPatch, interrupts: int
+) -> None:
+    monkeypatch.setattr(FakePopen, "instances", [])
+    monkeypatch.setattr(FakePopen, "interrupts", interrupts)
+    monkeypatch.setattr(launcher.subprocess, "Popen", FakePopen)
+
+    assert launcher.run_compose(["docker", "compose", "up"], {"K": "v"}) == 0
+
+    [child] = FakePopen.instances
+    assert child.waits == interrupts + 1
+    assert child.argv == ["docker", "compose", "up"]
+    assert child.env == {"K": "v"}
+    assert child.cwd == launcher.PROJECT_ROOT
+
+
+def test_start_writes_no_file(
+    memory_keyring: MemoryKeyring, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+
+    _start(RecordingRunner())
+
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_run_compose_passes_argv_and_env_without_a_shell() -> None:
+    probe = (
+        "import os, sys; "
+        "sys.exit(0 if os.environ.get('PROPULSE_DB_KEY') == 'k' and len(sys.argv) == 2 else 3)"
+    )
+
+    code = launcher.run_compose(
+        [sys.executable, "-c", probe, "a b; echo injected"],
+        {**os.environ, "PROPULSE_DB_KEY": "k"},
+    )
+
+    assert code == 0
+
+
+def test_cli_start_dispatches_to_the_launcher(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(launcher, "start", lambda: 5)
+
+    assert cli.main(["start"]) == 5
+
+
+def test_cli_requires_a_command() -> None:
+    with pytest.raises(SystemExit) as raised:
+        cli.main([])
+
+    assert raised.value.code == 2

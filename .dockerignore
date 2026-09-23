@@ -1,0 +1,8 @@
+# Allow-list: the build context carries only what the image needs. Everything else (.env,
+# data, the companion, tests, planning artifacts, virtualenvs, caches) stays out.
+*
+!pyproject.toml
+!uv.lock
+!propulse/
+**/__pycache__
+**/*.py[cod]

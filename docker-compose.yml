@@ -1,0 +1,24 @@
+# Start ProPulse with `uv run python -m companion start`, not `docker compose up`: the companion
+# fetches the database key from the OS keychain and passes it, with the per-start protocol token
+# and URL, in this process's environment only. The variables below are passed through by name;
+# no value is ever written here or in .env (AD-14). A bare `docker compose up` exits with a remedy.
+name: propulse
+
+services:
+  propulse:
+    build: .
+    image: propulse:local
+    environment:
+      - PROPULSE_DB_KEY
+      - PROPULSE_COMPANION_TOKEN
+      - PROPULSE_COMPANION_URL
+    ports:
+      # Loopback only: the app has no authentication because nothing else can reach it (AD-25).
+      - "127.0.0.1:8000:8000"
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    extra_hosts:
+      # Reaches the companion and host-native inference from the container (AD-16, AD-29).
+      - "host.docker.internal:host-gateway"
