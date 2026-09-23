@@ -1,0 +1,298 @@
+"""Every import-linter contract rejects a real violation, on a copy of the source tree."""
+
+import os
+import shutil
+import subprocess
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+DOMAIN = "Domain is pure"
+PORTS = "Ports depend only on domain"
+PIPELINE = "Pipeline and Ensemble depend only on domain, ports and observability"
+OBSERVABILITY = "Observability depends only on domain and ports"
+COMPOSITION_ROOT = "Only the composition root imports adapters"
+LANGGRAPH = "LangGraph is contained in the Ensemble"
+LANGCHAIN = "No LangChain model client anywhere"
+COMPANION_ONLY = "Keyring and Playwright are companion-only"
+NO_COMPANION = "ProPulse never imports the companion"
+CONTRACT_COUNT = 9
+LINT_TIMEOUT_SECONDS = 120
+
+ENSEMBLE_WITH_LANGGRAPH = {
+    "propulse/ensemble/graph.py": "import langgraph\n",
+    "propulse/ensemble/__init__.py": "\nfrom propulse.ensemble import graph\n",
+}
+
+
+@dataclass(frozen=True)
+class LintResult:
+    """Outcome of one ``lint-imports`` run."""
+
+    returncode: int
+    output: str
+
+
+def _lint_imports_executable() -> str:
+    found = shutil.which("lint-imports", path=str(Path(sys.executable).parent))
+    if found is None:
+        pytest.fail(f"lint-imports is not installed next to {sys.executable}")
+    return found
+
+
+def _lint(tmp_path: Path, additions: dict[str, str]) -> LintResult:
+    """Copy the tree into ``tmp_path``, append ``additions`` there and run ``lint-imports``."""
+    shutil.copytree(REPO_ROOT / "propulse", tmp_path / "propulse")
+    shutil.copytree(REPO_ROOT / "companion", tmp_path / "companion")
+    shutil.copy2(REPO_ROOT / "pyproject.toml", tmp_path / "pyproject.toml")
+    for relative, source in additions.items():
+        target = tmp_path / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with target.open("a", encoding="utf-8") as handle:
+            handle.write(source)
+
+    env = {**os.environ, "PYTHONPATH": str(tmp_path), "COLUMNS": "1000"}
+    completed = subprocess.run(
+        [_lint_imports_executable(), "--no-cache"],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=LINT_TIMEOUT_SECONDS,
+    )
+    return LintResult(completed.returncode, completed.stdout + completed.stderr)
+
+
+def _contract_line(result: LintResult, contract: str) -> str:
+    line = next(
+        (
+            candidate
+            for candidate in result.output.splitlines()
+            if candidate in (f"{contract} KEPT", f"{contract} BROKEN")
+        ),
+        None,
+    )
+    if line is None:
+        pytest.fail(f"no status line for contract {contract!r}\n\n{result.output}")
+    return line
+
+
+def _is_heading(lines: list[str], index: int) -> bool:
+    title = lines[index].strip()
+    underline = lines[index + 1].strip() if index + 1 < len(lines) else ""
+    return bool(title) and set(underline) == {"-"} and len(underline) == len(title)
+
+
+def _broken_section(result: LintResult, contract: str) -> str:
+    lines = result.output.splitlines()
+    marker = next(
+        (index for index, line in enumerate(lines) if line.strip() == "Broken contracts"),
+        None,
+    )
+    if marker is None:
+        pytest.fail(f"no 'Broken contracts' block\n\n{result.output}")
+    start = next(
+        (
+            index
+            for index in range(marker + 2, len(lines))
+            if lines[index].strip() == contract and _is_heading(lines, index)
+        ),
+        None,
+    )
+    if start is None:
+        pytest.fail(f"no broken section for contract {contract!r}\n\n{result.output}")
+    end = next(
+        (index for index in range(start + 2, len(lines)) if _is_heading(lines, index)),
+        len(lines),
+    )
+    return "\n".join(lines[start:end])
+
+
+def _assert_broken(result: LintResult, contract: str, importer: str) -> None:
+    assert result.returncode != 0, result.output
+    assert _contract_line(result, contract) == f"{contract} BROKEN", result.output
+    assert f"{importer} -> " in _broken_section(result, contract), result.output
+    summary = f"Contracts: {CONTRACT_COUNT - 1} kept, 1 broken."
+    assert summary in result.output, result.output
+
+
+def _assert_clean(result: LintResult) -> None:
+    assert result.returncode == 0, result.output
+    assert "BROKEN" not in result.output, result.output
+    assert f"Contracts: {CONTRACT_COUNT} kept, 0 broken." in result.output, result.output
+
+
+def test_clean_tree_keeps_every_contract(tmp_path: Path) -> None:
+    _assert_clean(_lint(tmp_path, {}))
+
+
+@pytest.mark.parametrize("statement", ["import httpx\n", "import urllib.request\n"])
+def test_io_in_domain_breaks_domain_contract(tmp_path: Path, statement: str) -> None:
+    result = _lint(tmp_path, {"propulse/domain/offer.py": statement})
+
+    _assert_broken(result, DOMAIN, "propulse.domain.offer")
+
+
+@pytest.mark.parametrize(
+    ("path", "importer"),
+    [
+        ("propulse/pipeline/runner.py", "propulse.pipeline.runner"),
+        ("propulse/ensemble/judge.py", "propulse.ensemble.judge"),
+    ],
+)
+def test_io_in_pipeline_or_ensemble_breaks_pipeline_contract(
+    tmp_path: Path, path: str, importer: str
+) -> None:
+    result = _lint(tmp_path, {path: "import httpx\n"})
+
+    _assert_broken(result, PIPELINE, importer)
+
+
+@pytest.mark.parametrize(
+    "statement",
+    ["import propulse.pipeline\n", "import propulse.observability\n", "import httpx\n"],
+)
+def test_ring_leak_in_ports_breaks_ports_contract(tmp_path: Path, statement: str) -> None:
+    result = _lint(tmp_path, {"propulse/ports/mailbox.py": statement})
+
+    _assert_broken(result, PORTS, "propulse.ports.mailbox")
+
+
+@pytest.mark.parametrize(
+    "statement",
+    ["import propulse.config\n", "import propulse.pipeline\n", "import sqlite3\n"],
+)
+def test_ring_leak_in_observability_breaks_observability_contract(
+    tmp_path: Path, statement: str
+) -> None:
+    result = _lint(tmp_path, {"propulse/observability/emitter.py": statement})
+
+    _assert_broken(result, OBSERVABILITY, "propulse.observability.emitter")
+
+
+@pytest.mark.parametrize(
+    ("path", "statement", "importer"),
+    [
+        ("propulse/pipeline/runner.py", "import propulse.ensemble\n", "propulse.pipeline.runner"),
+        ("propulse/ensemble/judge.py", "import propulse.pipeline\n", "propulse.ensemble.judge"),
+    ],
+)
+def test_pipeline_and_ensemble_do_not_import_each_other(
+    tmp_path: Path, path: str, statement: str, importer: str
+) -> None:
+    result = _lint(tmp_path, {path: statement})
+
+    _assert_broken(result, PIPELINE, importer)
+
+
+def test_intra_ring_imports_stay_allowed(tmp_path: Path) -> None:
+    result = _lint(
+        tmp_path,
+        {
+            "propulse/pipeline/stages.py": "import propulse.domain\n",
+            "propulse/pipeline/runner.py": "import propulse.pipeline.stages\n",
+        },
+    )
+
+    _assert_clean(result)
+
+
+@pytest.mark.parametrize(
+    ("path", "importer"),
+    [
+        ("propulse/pipeline/graph.py", "propulse.pipeline.graph"),
+        ("propulse/api/graph.py", "propulse.api.graph"),
+        ("propulse/adapters/llm/graph.py", "propulse.adapters.llm.graph"),
+    ],
+)
+def test_langgraph_outside_ensemble_breaks_containment(
+    tmp_path: Path, path: str, importer: str
+) -> None:
+    result = _lint(tmp_path, {path: "import langgraph\n"})
+
+    _assert_broken(result, LANGGRAPH, importer)
+
+
+def test_langchain_core_outside_ensemble_breaks_containment(tmp_path: Path) -> None:
+    result = _lint(tmp_path, {"propulse/api/x.py": "import langchain_core\n"})
+
+    _assert_broken(result, LANGGRAPH, "propulse.api.x")
+
+
+def test_langgraph_through_ensemble_breaks_containment(tmp_path: Path) -> None:
+    additions = {**ENSEMBLE_WITH_LANGGRAPH, "propulse/api/routes.py": "import propulse.ensemble\n"}
+
+    result = _lint(tmp_path, additions)
+
+    _assert_broken(result, LANGGRAPH, "propulse.api.routes")
+
+
+def test_langgraph_home_is_the_ensemble_wired_by_main(tmp_path: Path) -> None:
+    additions = {**ENSEMBLE_WITH_LANGGRAPH, "propulse/main.py": "\nimport propulse.ensemble\n"}
+
+    _assert_clean(_lint(tmp_path, additions))
+
+
+def test_main_may_import_an_ensemble_submodule_carrying_langgraph(tmp_path: Path) -> None:
+    additions = {
+        "propulse/ensemble/graph.py": "import langgraph\n",
+        "propulse/main.py": "\nfrom propulse.ensemble.graph import build\n",
+    }
+
+    _assert_clean(_lint(tmp_path, additions))
+
+
+@pytest.mark.parametrize(
+    ("path", "statement", "importer"),
+    [
+        ("propulse/pipeline/chat.py", "import langchain\n", "propulse.pipeline.chat"),
+        ("companion/model.py", "import langchain_anthropic\n", "companion.model"),
+    ],
+)
+def test_langchain_client_breaks_langchain_contract(
+    tmp_path: Path, path: str, statement: str, importer: str
+) -> None:
+    result = _lint(tmp_path, {path: statement})
+
+    _assert_broken(result, LANGCHAIN, importer)
+
+
+def test_adapter_import_outside_main_breaks_composition_root(tmp_path: Path) -> None:
+    result = _lint(tmp_path, {"propulse/api/deps.py": "from propulse.adapters import store\n"})
+
+    _assert_broken(result, COMPOSITION_ROOT, "propulse.api.deps")
+
+
+def test_keyring_in_store_adapter_breaks_companion_only(tmp_path: Path) -> None:
+    result = _lint(tmp_path, {"propulse/adapters/store/key.py": "import keyring\n"})
+
+    _assert_broken(result, COMPANION_ONLY, "propulse.adapters.store.key")
+
+
+def test_playwright_in_driver_adapter_breaks_companion_only(tmp_path: Path) -> None:
+    result = _lint(tmp_path, {"propulse/adapters/driver/form.py": "import playwright\n"})
+
+    _assert_broken(result, COMPANION_ONLY, "propulse.adapters.driver.form")
+
+
+def test_propulse_importing_companion_breaks_no_companion(tmp_path: Path) -> None:
+    result = _lint(tmp_path, {"propulse/adapters/driver/client.py": "import companion\n"})
+
+    _assert_broken(result, NO_COMPANION, "propulse.adapters.driver.client")
+
+
+def test_companion_may_import_keyring_and_playwright(tmp_path: Path) -> None:
+    result = _lint(
+        tmp_path,
+        {
+            "companion/custody.py": "import keyring\n",
+            "companion/driver.py": "import playwright\n",
+        },
+    )
+
+    _assert_clean(result)

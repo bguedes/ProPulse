@@ -31,3 +31,6 @@ htmlcov/
 .vscode/
 .DS_Store
 Thumbs.db
+
+# import-linter
+.import_linter_cache/

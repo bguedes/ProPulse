@@ -1,0 +1,199 @@
+[project]
+name = "propulse"
+version = "0.1.0"
+description = "Local-first, human-in-the-loop job application assistant."
+requires-python = ">=3.13,<3.14"
+dependencies = []
+
+[dependency-groups]
+dev = [
+    "ruff>=0.16.8",
+    "mypy>=2.3.1",
+    "import-linter==2.15",
+    "pytest>=9.1.1",
+    "pytest-cov>=7.1.0",
+]
+
+[tool.uv]
+package = false
+
+# --------------------------------------------------------------------------- ruff
+[tool.ruff]
+target-version = "py313"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "N", "UP", "B", "SIM", "T20", "D", "ANN"]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["D"]
+
+# --------------------------------------------------------------------------- mypy
+[tool.mypy]
+python_version = "3.13"
+strict = true
+
+# --------------------------------------------------------------------------- pytest
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+addopts = [
+    "--strict-markers",
+    "--cov=propulse.domain",
+    "--cov=propulse.pipeline",
+    "--cov=propulse.ensemble",
+    "--cov-report=term-missing",
+    "--cov-fail-under=80",
+]
+
+[tool.coverage.run]
+branch = true
+
+[tool.coverage.report]
+show_missing = true
+skip_empty = false
+
+# --------------------------------------------------------------------------- import-linter
+# AD-1 (one-way dependency rule) and AD-12 (LangGraph containment), enforced in CI.
+# The I/O list is shared verbatim by the four ring contracts (1-4); a unit test keeps them in sync.
+[tool.importlinter]
+root_packages = ["propulse", "companion"]
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "Domain is pure"
+type = "forbidden"
+source_modules = ["propulse.domain"]
+forbidden_modules = [
+    "propulse.ports",
+    "propulse.pipeline",
+    "propulse.ensemble",
+    "propulse.adapters",
+    "propulse.api",
+    "propulse.observability",
+    "propulse.config",
+    "propulse.main",
+    "companion",
+    # I/O
+    "httpx", "requests", "aiohttp", "socket", "urllib", "http", "ftplib", "subprocess",
+    "imaplib", "smtplib", "sqlcipher3", "sqlite3", "sqlalchemy", "alembic", "ollama",
+    "anthropic", "openai", "keyring", "playwright", "fastapi", "starlette", "uvicorn",
+    "sse_starlette", "apscheduler", "docx", "weasyprint",
+]
+
+[[tool.importlinter.contracts]]
+name = "Ports depend only on domain"
+type = "forbidden"
+source_modules = ["propulse.ports"]
+forbidden_modules = [
+    "propulse.pipeline",
+    "propulse.ensemble",
+    "propulse.adapters",
+    "propulse.api",
+    "propulse.observability",
+    "propulse.config",
+    "propulse.main",
+    "companion",
+    # I/O
+    "httpx", "requests", "aiohttp", "socket", "urllib", "http", "ftplib", "subprocess",
+    "imaplib", "smtplib", "sqlcipher3", "sqlite3", "sqlalchemy", "alembic", "ollama",
+    "anthropic", "openai", "keyring", "playwright", "fastapi", "starlette", "uvicorn",
+    "sse_starlette", "apscheduler", "docx", "weasyprint",
+]
+
+[[tool.importlinter.contracts]]
+# Listing pipeline and ensemble as both source and forbidden forbids each from importing the
+# other, while each may still import its own submodules.
+name = "Pipeline and Ensemble depend only on domain, ports and observability"
+type = "forbidden"
+source_modules = ["propulse.pipeline", "propulse.ensemble"]
+forbidden_modules = [
+    "propulse.pipeline",
+    "propulse.ensemble",
+    "propulse.adapters",
+    "propulse.api",
+    "propulse.config",
+    "propulse.main",
+    "companion",
+    # I/O
+    "httpx", "requests", "aiohttp", "socket", "urllib", "http", "ftplib", "subprocess",
+    "imaplib", "smtplib", "sqlcipher3", "sqlite3", "sqlalchemy", "alembic", "ollama",
+    "anthropic", "openai", "keyring", "playwright", "fastapi", "starlette", "uvicorn",
+    "sse_starlette", "apscheduler", "docx", "weasyprint",
+]
+
+[[tool.importlinter.contracts]]
+name = "Observability depends only on domain and ports"
+type = "forbidden"
+source_modules = ["propulse.observability"]
+forbidden_modules = [
+    "propulse.pipeline",
+    "propulse.ensemble",
+    "propulse.adapters",
+    "propulse.api",
+    "propulse.config",
+    "propulse.main",
+    "companion",
+    # I/O
+    "httpx", "requests", "aiohttp", "socket", "urllib", "http", "ftplib", "subprocess",
+    "imaplib", "smtplib", "sqlcipher3", "sqlite3", "sqlalchemy", "alembic", "ollama",
+    "anthropic", "openai", "keyring", "playwright", "fastapi", "starlette", "uvicorn",
+    "sse_starlette", "apscheduler", "docx", "weasyprint",
+]
+
+[[tool.importlinter.contracts]]
+name = "Only the composition root imports adapters"
+type = "protected"
+protected_modules = ["propulse.adapters"]
+allowed_importers = ["propulse.main"]
+
+[[tool.importlinter.contracts]]
+# Direct and indirect imports are both checked, so reaching LangGraph through propulse.ensemble
+# breaks the contract. The composition root's single edge into the Ensemble is the one exemption.
+name = "LangGraph is contained in the Ensemble"
+type = "forbidden"
+source_modules = [
+    "propulse.domain",
+    "propulse.ports",
+    "propulse.pipeline",
+    "propulse.adapters",
+    "propulse.api",
+    "propulse.observability",
+    "propulse.config",
+    "propulse.main",
+    "companion",
+]
+forbidden_modules = ["langgraph", "langchain_core"]
+ignore_imports = ["propulse.main -> propulse.ensemble", "propulse.main -> propulse.ensemble.**"]
+unmatched_ignore_imports_alerting = "none"
+
+[[tool.importlinter.contracts]]
+name = "No LangChain model client anywhere"
+type = "forbidden"
+source_modules = ["propulse", "companion"]
+forbidden_modules = [
+    "langchain",
+    "langchain_ollama",
+    "langchain_anthropic",
+    "langchain_openai",
+    "langchain_community",
+    "langchain_mistralai",
+    "langchain_google_genai",
+    "langchain_groq",
+    "langchain_huggingface",
+]
+
+[[tool.importlinter.contracts]]
+name = "Keyring and Playwright are companion-only"
+type = "forbidden"
+source_modules = ["propulse"]
+forbidden_modules = ["keyring", "playwright"]
+
+[[tool.importlinter.contracts]]
+name = "ProPulse never imports the companion"
+type = "forbidden"
+source_modules = ["propulse"]
+forbidden_modules = ["companion"]
