@@ -34,7 +34,7 @@ jobs:
         run: uv run --locked ruff format --check .
 
       - name: mypy
-        run: uv run --locked mypy --strict propulse/domain propulse/pipeline propulse/ensemble companion propulse/config propulse/main.py propulse/adapters/store propulse/ports propulse/observability
+        run: uv run --locked mypy --strict propulse/domain propulse/pipeline propulse/ensemble companion propulse/config propulse/main.py propulse/adapters/store propulse/adapters/llm propulse/ports propulse/observability propulse/api
 
       - name: import-linter
         run: uv run --locked lint-imports
@@ -53,16 +53,20 @@ jobs:
       - name: docker build
         run: docker build -t propulse:ci .
 
-      - name: container without a key exits 1 with the remedy
+      - name: container without a key serves the error page with the remedy
         shell: bash
         run: |
-          set +e
-          docker run --rm propulse:ci 2> "$RUNNER_TEMP/stderr.txt"
-          code=$?
-          set -e
-          cat "$RUNNER_TEMP/stderr.txt"
-          test "$code" -eq 1
-          test "$(cat "$RUNNER_TEMP/stderr.txt")" = 'PROPULSE_DB_KEY is not set: start ProPulse with `uv run python -m companion start`, not `docker compose up`'
+          docker run -d --name propulse-keyless -p 127.0.0.1:8000:8000 propulse:ci
+          trap 'docker logs propulse-keyless; docker rm -f propulse-keyless > /dev/null' EXIT
+          for attempt in $(seq 1 30); do
+            code="$(curl -s -o "$RUNNER_TEMP/page.html" -w '%{http_code}' http://127.0.0.1:8000/ || true)"
+            if [ "$code" != "000" ]; then break; fi
+            sleep 1
+          done
+          echo "HTTP $code"
+          test "$code" = "503"
+          grep -F 'PROPULSE_DB_KEY is not set: start ProPulse with `uv run python -m companion start`, not `docker compose up`' "$RUNNER_TEMP/page.html"
+          test "$(docker inspect -f '{{.State.Running}}' propulse-keyless)" = "true"
 
       - name: keyring is not importable in the image
         shell: bash

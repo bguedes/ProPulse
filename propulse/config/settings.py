@@ -1,38 +1,61 @@
 """Application settings, read from the process environment through ``pydantic-settings``.
 
 Secrets arrive only as environment variables set by the host companion (AD-14). No ``.env``
-file is read here, and nothing in this module ever generates a key.
+file is read here, and nothing in this module ever generates a key. The key is optional: the
+app still starts without one, in error mode, to serve the page that explains why. An empty
+variable counts as unset, so a copied ``.env.example`` changes nothing.
 """
 
 import re
 from pathlib import Path
 from typing import Final
 
-from pydantic import SecretStr, field_validator
+from pydantic import AliasChoices, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 DB_KEY_PATTERN: Final = re.compile(r"[0-9a-fA-F]{64}")
 DB_FILE_NAME: Final = "propulse.db"
 DEFAULT_DATA_DIR: Final = Path("/data")
+DEFAULT_CV_SOURCE: Final = DEFAULT_DATA_DIR / "inbox" / "cv.docx"
+DEFAULT_OLLAMA_BASE_URL: Final = "http://host.docker.internal:11434"
+OLLAMA_BASE_URL_VAR: Final = "OLLAMA_BASE_URL"
 
 
 class Settings(BaseSettings):
-    """Settings under the ``PROPULSE_`` prefix.
+    """Settings under the ``PROPULSE_`` prefix, plus ``OLLAMA_BASE_URL``.
 
     Attributes:
-        db_key: The database key (``PROPULSE_DB_KEY``): 64 hexadecimal characters.
+        db_key: The database key (``PROPULSE_DB_KEY``): 64 hexadecimal characters, or ``None``
+            when the companion could not provide one.
         data_dir: The data directory (``PROPULSE_DATA_DIR``), where the host data directory is
             mounted; ``/data`` by default. The database file inside it is ``DB_FILE_NAME``.
+        cv_source: Where the master CV is expected (``PROPULSE_CV_SOURCE``), inside the
+            container; ``/data/inbox/cv.docx`` by default.
+        ollama_base_url: The local inference server (``OLLAMA_BASE_URL``, no prefix), Ollama
+            or LM Studio on the host.
+        keychain_status: Why the companion could not provide the key
+            (``PROPULSE_KEYCHAIN_STATUS``): ``unavailable``, ``unsafe_backend`` or
+            ``key_missing_for_existing_db``; ``None`` when it did not say.
+        host_data_dir: The host path mounted at ``data_dir`` (``PROPULSE_HOST_DATA_DIR``),
+            used only to show Bruno host paths.
     """
 
-    model_config = SettingsConfigDict(env_prefix="PROPULSE_", frozen=True, extra="ignore")
+    model_config = SettingsConfigDict(
+        env_prefix="PROPULSE_", frozen=True, extra="ignore", env_ignore_empty=True
+    )
 
-    db_key: SecretStr
+    db_key: SecretStr | None = None
     data_dir: Path = DEFAULT_DATA_DIR
+    cv_source: Path = DEFAULT_CV_SOURCE
+    ollama_base_url: str = Field(
+        default=DEFAULT_OLLAMA_BASE_URL, validation_alias=AliasChoices(OLLAMA_BASE_URL_VAR)
+    )
+    keychain_status: str | None = None
+    host_data_dir: str | None = None
 
     @field_validator("db_key")
     @classmethod
-    def _db_key_is_64_hex(cls, value: SecretStr) -> SecretStr:
-        if DB_KEY_PATTERN.fullmatch(value.get_secret_value()) is None:
+    def _db_key_is_64_hex(cls, value: SecretStr | None) -> SecretStr | None:
+        if value is not None and DB_KEY_PATTERN.fullmatch(value.get_secret_value()) is None:
             raise ValueError("must be 64 hexadecimal characters")
         return value

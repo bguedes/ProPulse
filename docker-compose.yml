@@ -1,7 +1,9 @@
 # Start ProPulse with `uv run python -m companion start`, not `docker compose up`: the companion
 # fetches the database key from the OS keychain and passes it, with the per-start protocol token
 # and URL, in this process's environment only. The variables below are passed through by name;
-# no value is ever written here or in .env (AD-14). A bare `docker compose up` exits with a remedy.
+# no value is ever written here or in .env (AD-14). A bare `docker compose up` stops at the data
+# directory interpolation below. The app's error page on http://127.0.0.1:8000 is reached when the
+# companion's keychain step fails (it starts Compose without a key) or through a bare `docker run`.
 name: propulse
 
 services:
@@ -14,6 +16,11 @@ services:
       - PROPULSE_COMPANION_URL
       # The host path prefix the app writes into clipboard blocks and export confirmations (AD-15).
       - PROPULSE_HOST_DATA_DIR
+      # Why the key is missing, when the companion's keychain step failed (error mode).
+      - PROPULSE_KEYCHAIN_STATUS
+      # Non-secret first-run settings; unset means the defaults (story 1.7).
+      - OLLAMA_BASE_URL
+      - PROPULSE_CV_SOURCE
     volumes:
       # The encrypted store lives in the host data directory the companion resolves and creates.
       # A single bind mount, no named volume; a bare `docker compose up` stops here with a remedy.

@@ -11,7 +11,7 @@ from propulse.adapters.store.audit_log import (
     StoreAuditSink,
 )
 from propulse.adapters.store.engine import build_engine
-from propulse.adapters.store.migrate import run_migrations
+from propulse.adapters.store.migrate import SchemaState, run_migrations, schema_state
 from propulse.adapters.store.retention import Compaction, compact_audit_log
 from propulse.adapters.store.sessions import AuditSession, SqlAlchemyUnitOfWork, StoreSessions
 
@@ -20,6 +20,7 @@ __all__ = [
     "AuditLogRow",
     "AuditSession",
     "Compaction",
+    "SchemaState",
     "SqlAlchemyUnitOfWork",
     "StoreAuditQuery",
     "StoreAuditSink",
@@ -27,4 +28,5 @@ __all__ = [
     "build_engine",
     "compact_audit_log",
     "run_migrations",
+    "schema_state",
 ]

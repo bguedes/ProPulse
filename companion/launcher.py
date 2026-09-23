@@ -1,14 +1,17 @@
-"""``start`` and ``audit``: the companion's two commands around Docker Compose (AD-14, AD-29).
+"""``start``, ``audit`` and ``gate``: the companion's commands around Compose (AD-14, AD-29).
 
 ``start`` fetches the key, mints the token, serves the protocol and runs Docker Compose. The
 three secrets travel only in the ``env`` of the Compose child process, which is started from
 an argv list with no shell. Nothing is written to a file, and no message carries a secret.
 The one filesystem write is creating the empty host data directory that Compose mounts at
-``/data``; the companion never writes anything inside it.
+``/data``; the companion never writes anything inside it. When the keychain step fails, the
+remedy is printed and Compose still runs, without a key and with ``PROPULSE_KEYCHAIN_STATUS``
+naming the failure, so the app can serve the page that explains it.
 
-``audit`` runs the read-only query inside the running container with ``docker compose exec``,
-so the key never leaves the container's own environment: its child environment carries the
-host data directory, which Compose interpolation needs, and never the key or the token.
+``audit`` and ``gate`` run the read-only commands inside the running container with
+``docker compose exec``, so the key never leaves the container's own environment: their child
+environment carries the host data directory, which Compose interpolation needs, and never the
+key or the token.
 """
 
 import os
@@ -23,27 +26,46 @@ import platformdirs
 from keyring.backend import KeyringBackend
 
 from companion import console
-from companion.keys import CustodyError, get_or_create_db_key
+from companion.keys import (
+    CustodyError,
+    KeyMissingForExistingDbError,
+    UnsafeBackendError,
+    get_or_create_db_key,
+)
 from companion.protocol import CompanionServer
 
 DB_KEY_VAR: Final = "PROPULSE_DB_KEY"
 TOKEN_VAR: Final = "PROPULSE_COMPANION_TOKEN"
 URL_VAR: Final = "PROPULSE_COMPANION_URL"
 HOST_DATA_DIR_VAR: Final = "PROPULSE_HOST_DATA_DIR"
+KEYCHAIN_STATUS_VAR: Final = "PROPULSE_KEYCHAIN_STATUS"
+# The codes the app maps to a remedy; propulse.main.KEYCHAIN_STATUS_REMEDIES is kept in sync.
+STATUS_UNAVAILABLE: Final = "unavailable"
+STATUS_UNSAFE_BACKEND: Final = "unsafe_backend"
+STATUS_KEY_MISSING_FOR_EXISTING_DB: Final = "key_missing_for_existing_db"
+KEYCHAIN_STATUSES: Final = frozenset(
+    {STATUS_UNAVAILABLE, STATUS_UNSAFE_BACKEND, STATUS_KEY_MISSING_FOR_EXISTING_DB}
+)
 APP_NAME: Final = "ProPulse"
 # Must equal propulse.config.settings.DB_FILE_NAME; a test keeps the two in sync.
 DB_FILE_NAME: Final = "propulse.db"
 TOKEN_BYTES: Final = 32
 CONTAINER_HOST: Final = "host.docker.internal"
-# --exit-code-from makes Compose exit with the app's own code (2 or 3 on a boot failure).
+# --exit-code-from makes Compose exit with the app's own code (3 when the store is not usable,
+# 4 when the server could not start).
 COMPOSE_ARGV: Final = ("docker", "compose", "up", "--build", "--exit-code-from", "propulse")
 RUNNING_ARGV: Final = ("docker", "compose", "ps", "--status", "running", "-q", "propulse")
-# -T: no TTY, so the report pipes cleanly and the query's own exit code comes back.
-AUDIT_EXEC_ARGV: Final = (
+# -T: no TTY, so the report pipes cleanly and the command's own exit code comes back.
+EXEC_ARGV: Final = (
     *("docker", "compose", "exec", "-T", "propulse"),
-    *("python", "-m", "propulse.main", "audit"),
+    *("python", "-m", "propulse.main"),
 )
+AUDIT_COMMAND: Final = "audit"
+GATE_COMMAND: Final = "gate"
+# Must equal propulse.api.server.APP_URL; a test keeps the two in sync.
+APP_URL: Final = "http://127.0.0.1:8000"
 SECRET_VARS: Final = frozenset({DB_KEY_VAR, TOKEN_VAR, URL_VAR})
+_KEY_VARS: Final = frozenset({DB_KEY_VAR, KEYCHAIN_STATUS_VAR})
 NOT_RUNNING: Final = "ProPulse is not running: start it with `uv run python -m companion start`"
 PROBE_TIMEOUT_SECONDS: Final = 30
 PROJECT_ROOT: Final = Path(__file__).resolve().parents[1]
@@ -159,8 +181,8 @@ def capture_compose(argv: list[str], env: dict[str, str]) -> tuple[int, str]:
     return completed.returncode, completed.stdout
 
 
-def audit_env(base: Mapping[str, str]) -> dict[str, str]:
-    """Build the ``audit`` children's environment: the parent's, minus every secret.
+def exec_env(base: Mapping[str, str]) -> dict[str, str]:
+    """Build the ``audit`` and ``gate`` children's environment: the parent's, minus secrets.
 
     Args:
         base: The environment to start from (normally ``os.environ``), which is not modified.
@@ -177,28 +199,30 @@ def audit_env(base: Mapping[str, str]) -> dict[str, str]:
     return {**kept, HOST_DATA_DIR_VAR: str(resolve_host_data_dir(base))}
 
 
-def audit(
+def exec_in_app(
+    command: str,
     args: Sequence[str],
     *,
     runner: ComposeRunner = run_compose,
     probe: ComposeProbe = capture_compose,
     base_env: Mapping[str, str] | None = None,
 ) -> int:
-    """Run the read-only ``audit`` query inside the running app container.
+    """Run a read-only ``propulse.main`` command inside the running app container.
 
     Args:
-        args: The arguments for ``propulse.main audit``, passed through verbatim.
+        command: ``audit`` or ``gate``.
+        args: The command's arguments, passed through verbatim.
         runner: Runs ``docker compose exec`` with an argv list and a child environment.
         probe: Runs ``docker compose ps`` and returns its exit code and output.
         base_env: The environment the children inherit; ``os.environ`` by default.
 
     Returns:
-        The query's own exit code; 1 when the data directory cannot be resolved, Docker
+        The command's own exit code; 1 when the data directory cannot be resolved, Docker
         Compose fails or does not answer, or ProPulse is not running; 130 when interrupted.
     """
     try:
         try:
-            env = audit_env(os.environ if base_env is None else base_env)
+            env = exec_env(os.environ if base_env is None else base_env)
         except (RuntimeError, OSError) as error:
             problem = f"the ProPulse data directory could not be resolved ({type(error).__name__})"
             console.remedy(problem, _DATA_DIR_FIX)
@@ -217,7 +241,7 @@ def audit(
         if not running.strip():
             console.say(NOT_RUNNING)
             return EXIT_FAILURE
-        return runner([*AUDIT_EXEC_ARGV, *args], env)
+        return runner([*EXEC_ARGV, command, *args], env)
     except FileNotFoundError:
         console.remedy(
             "the docker command was not found", "install Docker Desktop and make sure it is on PATH"
@@ -230,28 +254,128 @@ def audit(
         return EXIT_INTERRUPTED
 
 
+def audit(
+    args: Sequence[str],
+    *,
+    runner: ComposeRunner = run_compose,
+    probe: ComposeProbe = capture_compose,
+    base_env: Mapping[str, str] | None = None,
+) -> int:
+    """Run the read-only ``audit`` query inside the running app container.
+
+    Args:
+        args: The arguments for ``propulse.main audit``, passed through verbatim.
+        runner: Runs ``docker compose exec`` with an argv list and a child environment.
+        probe: Runs ``docker compose ps`` and returns its exit code and output.
+        base_env: The environment the children inherit; ``os.environ`` by default.
+
+    Returns:
+        As :func:`exec_in_app`.
+    """
+    return exec_in_app(AUDIT_COMMAND, args, runner=runner, probe=probe, base_env=base_env)
+
+
+def gate(
+    args: Sequence[str],
+    *,
+    runner: ComposeRunner = run_compose,
+    probe: ComposeProbe = capture_compose,
+    base_env: Mapping[str, str] | None = None,
+) -> int:
+    """Print the running app's first-run checks: ``propulse.main gate`` in the container.
+
+    Args:
+        args: The arguments for ``propulse.main gate``, passed through verbatim.
+        runner: Runs ``docker compose exec`` with an argv list and a child environment.
+        probe: Runs ``docker compose ps`` and returns its exit code and output.
+        base_env: The environment the children inherit; ``os.environ`` by default.
+
+    Returns:
+        As :func:`exec_in_app`: 0 when every check is green, 1 otherwise.
+    """
+    return exec_in_app(GATE_COMMAND, args, runner=runner, probe=probe, base_env=base_env)
+
+
+def keychain_status(error: BaseException) -> str:
+    """Name a keychain failure with the code the app turns into a remedy.
+
+    Args:
+        error: What stopped the keychain step.
+
+    Returns:
+        ``unsafe_backend``, ``key_missing_for_existing_db`` or, for anything else,
+        ``unavailable``.
+    """
+    if isinstance(error, UnsafeBackendError):
+        return STATUS_UNSAFE_BACKEND
+    if isinstance(error, KeyMissingForExistingDbError):
+        return STATUS_KEY_MISSING_FOR_EXISTING_DB
+    return STATUS_UNAVAILABLE
+
+
 def compose_env(
-    base: Mapping[str, str], *, db_key: str, token: str, port: int, host_data_dir: Path
+    base: Mapping[str, str],
+    *,
+    db_key: str | None,
+    token: str,
+    port: int,
+    host_data_dir: Path,
+    status: str | None = None,
 ) -> dict[str, str]:
-    """Build the Compose child's environment: the parent's, plus the four companion variables.
+    """Build the Compose child's environment: the parent's, plus the companion variables.
 
     Args:
         base: The environment to extend (normally ``os.environ``), which is not modified.
-        db_key: The database key from the keychain.
+        db_key: The database key from the keychain; ``None`` when the keychain step failed.
         token: The per-start protocol token.
         port: The protocol server's ephemeral port.
         host_data_dir: The host directory Compose bind-mounts at ``/data``.
+        status: Why there is no key; given exactly when ``db_key`` is ``None``.
 
     Returns:
-        A new mapping for the child process only.
+        A new mapping for the child process only. With a key it carries ``PROPULSE_DB_KEY``
+        and no keychain status; without one, ``PROPULSE_KEYCHAIN_STATUS`` and no
+        ``PROPULSE_DB_KEY``, even when ``base`` had one.
+
+    Raises:
+        ValueError: ``status`` is missing without a key, given with one, or not a known code.
     """
-    return {
-        **base,
-        DB_KEY_VAR: db_key,
+    if (db_key is None) != (status is not None):
+        raise ValueError("a keychain status goes with a missing key, and only then")
+    kept = {name: value for name, value in base.items() if name not in _KEY_VARS}
+    companion = {
         TOKEN_VAR: token,
         URL_VAR: f"http://{CONTAINER_HOST}:{port}",
         HOST_DATA_DIR_VAR: str(host_data_dir),
     }
+    if db_key is not None:
+        return {**kept, **companion, DB_KEY_VAR: db_key}
+    if status not in KEYCHAIN_STATUSES:
+        raise ValueError(f"unknown keychain status: {status}")
+    return {**kept, **companion, KEYCHAIN_STATUS_VAR: str(status)}
+
+
+def _custody(backend_factory: BackendFactory, *, may_create: bool) -> tuple[str | None, str | None]:
+    """Fetch the key or, after printing the remedy, name why not.
+
+    Args:
+        backend_factory: Resolves the keyring backend.
+        may_create: ``False`` when a database exists, which a new key could never open.
+
+    Returns:
+        ``(key, None)`` on success, ``(None, status)`` when the keychain step failed.
+    """
+    try:
+        backend = backend_factory()
+    except Exception as error:  # a bad PYTHON_KEYRING_BACKEND raises almost anything
+        problem = f"the OS keychain could not be loaded ({type(error).__name__})"
+        console.remedy(problem, _LOAD_FIX)
+        return None, STATUS_UNAVAILABLE
+    try:
+        return get_or_create_db_key(backend, may_create=may_create), None
+    except CustodyError as error:
+        console.remedy(error.problem, error.remedy)
+        return None, keychain_status(error)
 
 
 def start(
@@ -262,41 +386,45 @@ def start(
 ) -> int:
     """Start ProPulse: data directory, key, token, protocol server, then Compose.
 
+    When the keychain step fails, its remedy is printed and Compose still runs, in error mode:
+    no key, and ``PROPULSE_KEYCHAIN_STATUS`` naming the failure for the app's gate page.
+
     Args:
         backend_factory: Resolves the keyring backend; ``keyring.get_keyring`` by default.
         runner: Runs Compose with an argv list and a child environment.
         base_env: The environment the child inherits; ``os.environ`` by default.
 
     Returns:
-        The process exit code: Compose's own, 1 when the companion refuses to start, or 130
-        when interrupted.
+        The process exit code: Compose's own, 1 when the companion refuses to start or when
+        Compose ran in error mode and exited 0, or 130 when interrupted.
     """
     server: CompanionServer | None = None
     try:
-        try:
-            backend = backend_factory()
-        except Exception as error:  # a bad PYTHON_KEYRING_BACKEND raises almost anything
-            problem = f"the OS keychain could not be loaded ({type(error).__name__})"
-            console.remedy(problem, _LOAD_FIX)
-            return EXIT_FAILURE
         base = os.environ if base_env is None else base_env
         host_data_dir = resolve_host_data_dir(base)
         # A new key could never open an existing database, so one is minted only when none exists.
         database_exists = (host_data_dir / DB_FILE_NAME).exists()
-        db_key = get_or_create_db_key(backend, may_create=not database_exists)
+        db_key, status = _custody(backend_factory, may_create=not database_exists)
         if not prepare_host_data_dir(host_data_dir):
             return EXIT_FAILURE
         token = secrets.token_urlsafe(TOKEN_BYTES)
         server = CompanionServer(token)
         server.start()
         env = compose_env(
-            base, db_key=db_key, token=token, port=server.port, host_data_dir=host_data_dir
+            base,
+            db_key=db_key,
+            token=token,
+            port=server.port,
+            host_data_dir=host_data_dir,
+            status=status,
         )
-        console.say(f"propulse companion: protocol on 127.0.0.1:{server.port}; starting Compose")
-        return runner(list(COMPOSE_ARGV), env)
-    except CustodyError as error:
-        console.remedy(error.problem, error.remedy)
-        return EXIT_FAILURE
+        mode = "" if status is None else f", without a key ({status}): see {APP_URL}"
+        console.say(
+            f"propulse companion: protocol on 127.0.0.1:{server.port}; starting Compose{mode}"
+        )
+        code = runner(list(COMPOSE_ARGV), env)
+        # An error-mode run never counts as a success, even after a clean stop.
+        return code if status is None or code != 0 else EXIT_FAILURE
     except FileNotFoundError:
         console.remedy(
             "the docker command was not found", "install Docker Desktop and make sure it is on PATH"

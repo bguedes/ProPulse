@@ -40,10 +40,11 @@ REMEDY_LINE = f"{entry.REMEDY}\n"
 KEY_REJECTED_LINE = f"{entry.KEY_REJECTED_REMEDY}\n"
 DATA_DIR_LINE = f"{entry.DATA_DIR_REMEDY}\n"
 SUBPROCESS_TIMEOUT_SECONDS = 60
-BOOT = -1  # stands for the boot's own store.migrated entry in expected index lists
+BOOT = -1  # stands for the boot's own two entries in expected index lists
+BOOT_EVENTS = ["store.migrated", "app.gate_evaluated"]
 
 
-def _never_wait() -> None:
+def _never_serve(app: object) -> None:
     return None
 
 
@@ -90,7 +91,7 @@ def booted(
 ) -> Path:
     """A migrated data directory, after one clean boot whose output is discarded."""
     _env(monkeypatch, tmp_path)
-    assert entry.main(_never_wait) == entry.EXIT_OK
+    assert entry.main(_never_serve) == entry.EXIT_OK
     capsys.readouterr()
     return tmp_path
 
@@ -110,7 +111,7 @@ def seeded(booted: Path) -> list[AuditEntry]:
 
 
 def _audit(*args: str) -> int:
-    return entry.main(_never_wait, argv=["audit", *args])
+    return entry.main(_never_serve, argv=["audit", *args])
 
 
 def _report(captured: str) -> tuple[list[str], str]:
@@ -147,10 +148,10 @@ def test_no_filter_prints_everything_in_chronological_order(
     assert _audit() == entry.EXIT_OK
 
     lines, count = _report(capsys.readouterr().out)
-    assert lines[:-1] == [render_line(item) for item in seeded]
-    assert lines[-1].split(" ")[3] == entry.MIGRATED_EVENT  # the boot's own entry, stamped now
+    assert lines[:-2] == [render_line(item) for item in seeded]
+    assert [line.split(" ")[3] for line in lines[-2:]] == BOOT_EVENTS  # the boot's, stamped now
     assert [line.split(" ")[0] for line in lines] == sorted(line.split(" ")[0] for line in lines)
-    assert count == "6 entries"
+    assert count == "7 entries"
 
 
 @pytest.mark.parametrize(
@@ -176,9 +177,10 @@ def test_each_filter_alone_prints_its_subset(
     lines, count = _report(capsys.readouterr().out)
     seeded_lines = [render_line(seeded[index]) for index in expected if index != BOOT]
     assert lines[: len(seeded_lines)] == seeded_lines
-    if BOOT in expected:  # the boot's own store.migrated entry, stamped now, comes last
-        assert lines[-1].split(" ")[3] == entry.MIGRATED_EVENT
-    assert count == f"{len(expected)} entries" == f"{len(lines)} entries"
+    boot_lines = len(BOOT_EVENTS) if BOOT in expected else 0
+    if boot_lines:  # the boot's own entries, stamped now, come last
+        assert [line.split(" ")[3] for line in lines[-boot_lines:]] == BOOT_EVENTS
+    assert count == f"{len(seeded_lines) + boot_lines} entries" == f"{len(lines)} entries"
 
 
 def test_filters_that_match_nothing_print_zero_entries(
@@ -508,7 +510,12 @@ def _archives(data_dir: Path) -> list[AuditArchiveRow]:
 
 
 def _stdout_events(captured: str) -> list[dict[str, Any]]:
-    return [json.loads(line) for line in captured.splitlines()]
+    """The store's boot events on stdout; the closing ``app.gate_evaluated`` is checked apart."""
+    events = [json.loads(line) for line in captured.splitlines()]
+    if events and events[-1]["event"] == entry.GATE_EVENT:
+        assert events[-1]["component"] == "api"
+        return events[:-1]
+    return events
 
 
 def test_boot_compacts_old_rows_and_records_it_after_the_migration(
@@ -517,7 +524,7 @@ def test_boot_compacts_old_rows_and_records_it_after_the_migration(
     old = _with_engine(booted, lambda engine: insert_aged(engine, days=91))
     young = _with_engine(booted, lambda engine: insert_aged(engine, days=89))
 
-    assert entry.main(_never_wait) == entry.EXIT_OK
+    assert entry.main(_never_serve) == entry.EXIT_OK
 
     migrated, compacted = _stdout_events(capsys.readouterr().out)
     assert migrated["event"] == entry.MIGRATED_EVENT
@@ -535,10 +542,10 @@ def test_a_second_boot_with_nothing_old_compacts_nothing(
     booted: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     _with_engine(booted, lambda engine: insert_aged(engine, days=91))
-    assert entry.main(_never_wait) == entry.EXIT_OK
+    assert entry.main(_never_serve) == entry.EXIT_OK
     capsys.readouterr()
 
-    assert entry.main(_never_wait) == entry.EXIT_OK
+    assert entry.main(_never_serve) == entry.EXIT_OK
 
     [line] = _stdout_events(capsys.readouterr().out)
     assert line["event"] == entry.MIGRATED_EVENT
@@ -548,7 +555,7 @@ def test_a_second_boot_with_nothing_old_compacts_nothing(
 def test_a_boot_with_nothing_old_emits_no_compaction(
     booted: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    assert entry.main(_never_wait) == entry.EXIT_OK
+    assert entry.main(_never_serve) == entry.EXIT_OK
 
     [line] = _stdout_events(capsys.readouterr().out)
     assert line["event"] == entry.MIGRATED_EVENT
@@ -562,7 +569,7 @@ def test_a_failed_retention_exits_3_and_changes_nothing(
     monkeypatch.setattr(retention, "encode_rows", lambda rows: None)  # the archive insert fails
     waited: list[bool] = []
 
-    assert entry.main(lambda: waited.append(True)) == entry.EXIT_STORE_UNUSABLE
+    assert entry.main(lambda app: waited.append(True)) == entry.EXIT_STORE_UNUSABLE
 
     captured = capsys.readouterr()
     assert captured.err == DATA_DIR_LINE
@@ -584,7 +591,7 @@ def test_the_compaction_payload_carries_no_content(
     secret = aged_entry(91, detail={"rationale": "Senior Data Architect at Acme"})
     _with_engine(booted, lambda engine: insert_aged(engine, 91, secret))
 
-    assert entry.main(_never_wait) == entry.EXIT_OK
+    assert entry.main(_never_serve) == entry.EXIT_OK
 
     out = capsys.readouterr().out
     assert "Senior Data Architect" not in out

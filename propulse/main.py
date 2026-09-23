@@ -4,37 +4,50 @@ Adapters, the API and the Ensemble are wired here and nowhere else.
 
 With no arguments, ``main`` serves. Boot runs in a fixed order:
 
-1. the key gate: without a well-formed ``PROPULSE_DB_KEY`` it exits with a named remedy and
-   never generates a key or opens a store;
+1. the settings; without a well-formed ``PROPULSE_DB_KEY`` the app starts in error mode (below);
 2. the keyed engine on ``<data_dir>/propulse.db``;
 3. schema migrations to ``head``, in-process (AD-22);
 4. the audit sink is wired to the store, and ``store.migrated`` records the revision pair;
 5. retention: ``audit_log`` rows older than 90 days move into one ``audit_archive`` row, and
    ``store.audit_compacted`` records how many, when there were any;
-6. the wait for SIGTERM or SIGINT, a placeholder that story 1.7 replaces with the API server;
-7. on the way out the sink is unwired, then the engine is disposed.
+6. the first-run gate: keychain, CV location, then local inference, a failure blocking the
+   checks after it; ``app.gate_evaluated`` records the three outcomes;
+7. the API server, through the injected ``serve``, until SIGTERM or SIGINT;
+8. on the way out the sink is unwired, then the engine is disposed.
+
+Error mode: a missing or malformed key, or one the database rejects, no longer exits. One
+stderr line names the remedy, and the app serves the gate page with keychain ``fail`` and the
+other checks ``blocked``, without opening or creating any store. A store that cannot be used
+still exits 3.
 
 ``audit [--component NAME] [--since DATE] [--until DATE] [--offer UUID] [--json]`` is the
-read-only query command, run inside the container where the key already is. It passes the
-same key gate, then reads through a ``query_only`` engine; it never migrates, compacts or
-configures the emitter, and emits nothing. Bad arguments are argparse's usage error (exit 2)
-and open no store.
+read-only query command, run inside the container where the key already is. It reads through
+a ``query_only`` engine; it never migrates, compacts or configures the emitter, and emits
+nothing. Bad arguments are argparse's usage error (exit 2) and open no store.
+
+``gate`` prints the three checks, one line each with the value it resolved, and exits 0 when
+all are green, 1 otherwise; the keychain line also reports a store that is missing, behind or
+ahead of this app. It opens the store read-only and emits nothing.
+
+A server that cannot start (the port is taken) exits 4 with a remedy.
 
 Each failure writes one stderr line naming a remedy, never the key and never a host path.
 """
 
 import argparse
-import signal
+import re
 import sys
-import threading
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Final
 from uuid import UUID
 
+from fastapi import FastAPI
 from pydantic import ValidationError
 
 from propulse import observability
+from propulse.adapters.llm.probe import probe_inference
 from propulse.adapters.store import (
     StoreAuditQuery,
     StoreAuditSink,
@@ -42,9 +55,20 @@ from propulse.adapters.store import (
     build_engine,
     compact_audit_log,
     run_migrations,
+    schema_state,
 )
+from propulse.api import server
+from propulse.api.app import create_app
+from propulse.api.server import ServerStartError
 from propulse.config.settings import DB_FILE_NAME, Settings
 from propulse.domain.components import Component
+from propulse.domain.preconditions import (
+    CheckOutcome,
+    CheckResult,
+    GateReport,
+    Precondition,
+    evaluate,
+)
 from propulse.observability import AuditCriteria
 from propulse.observability.query import SINCE_BEFORE_UNTIL
 from propulse.ports.errors import StoreError, StoreKeyRejected
@@ -60,55 +84,99 @@ KEY_REJECTED_REMEDY: Final = (
 DATA_DIR_REMEDY: Final = (
     "the data directory /data is not usable: start ProPulse with `uv run python -m companion start`"
 )
+MALFORMED_KEY_REMEDY: Final = (
+    "PROPULSE_DB_KEY is not a 64-character hexadecimal key: do not set it by hand; start "
+    "ProPulse with `uv run python -m companion start`, which passes the keychain's key"
+)
+SETTINGS_REMEDY: Final = (
+    "the ProPulse settings are not valid: check the PROPULSE_ and OLLAMA_BASE_URL variables in "
+    "the environment the companion or Docker Compose passes to the container"
+)
+NOT_MIGRATED_REMEDY: Final = (
+    "the store has not been migrated with this key: restart ProPulse with "
+    "`uv run python -m companion start`"
+)
+NO_STORE_REMEDY: Final = (
+    "the store has not been created yet: start ProPulse with `uv run python -m companion start`"
+)
+STORE_NEWER_REMEDY: Final = "the store is newer than this app: update ProPulse"
+PORT_REMEDY: Final = (
+    f"port {server.PORT} is not available inside the container: stop whatever else listens "
+    "on it, then start ProPulse again with `uv run python -m companion start`"
+)
+LM_STUDIO_URL: Final = "http://host.docker.internal:1234"
+CONTAINER_PATH_LABEL: Final = " (a path inside the container)"
+_RESTART: Final = "then start ProPulse again with `uv run python -m companion start`"
+# Keyed by the companion's PROPULSE_KEYCHAIN_STATUS codes; a test keeps the two in sync.
+KEYCHAIN_STATUS_REMEDIES: Final = {
+    "unavailable": (
+        "the companion could not read the database key from the OS keychain: make sure Windows "
+        f"Credential Manager or the macOS login keychain is available and unlocked, {_RESTART}"
+    ),
+    "unsafe_backend": (
+        "the companion's keyring backend is not an OS keychain that can hold the database key: "
+        f"remove any PYTHON_KEYRING_BACKEND or keyringrc.cfg override, {_RESTART}"
+    ),
+    "key_missing_for_existing_db": (
+        "the keychain has no propulse/db-key item, but a database exists: restore the original "
+        "propulse/db-key keychain item; ProPulse will not create a new key over an existing "
+        "database"
+    ),
+}
+KEYCHAIN_RESOLVED: Final = "PROPULSE_DB_KEY, from the propulse/db-key keychain item"
 EXIT_OK: Final = 0
 EXIT_NO_KEY: Final = 1
 EXIT_KEY_REJECTED: Final = 2
 EXIT_STORE_UNUSABLE: Final = 3
 EXIT_OUTPUT_FAILED: Final = 1
+EXIT_SETTINGS_INVALID: Final = 1
+EXIT_NOT_GREEN: Final = 1
+EXIT_SERVER_FAILED: Final = 4
 MIGRATED_EVENT: Final = "store.migrated"
 COMPACTED_EVENT: Final = "store.audit_compacted"
+GATE_EVENT: Final = "app.gate_evaluated"
 AUDIT_COMMAND: Final = "audit"
+GATE_COMMAND: Final = "gate"
 SINCE_BEFORE_UNTIL_USAGE: Final = "--since must come before --until"
 INVALID_CRITERIA: Final = "the audit filters are not valid"
 OUT_OF_RANGE: Final = "the date must fall between the years 1000 and 9999, in UTC"
 MIN_YEAR: Final = 1000
 BOUND_ROUNDING: Final = timedelta(milliseconds=1)
 COMPACTION_FAILED_EVENT: Final = "store.audit_compaction_failed"
-SHUTDOWN_SIGNALS: Final = (signal.SIGTERM, signal.SIGINT)
-_WAIT_POLL_SECONDS: Final = 0.5
+_WINDOWS_PATH: Final = re.compile(r"^(?:[A-Za-z]:[\\/]|\\\\)")
+
+type Serve = Callable[[FastAPI], None]
+type Probe = Callable[[str], bool]
+type Gate = Callable[[], GateReport]
 
 
 def load_settings() -> Settings | None:
-    """Read the settings, or return ``None`` when the key is missing or malformed.
+    """Read the settings; a malformed key is dropped, so the app can start in error mode.
+
+    Returns:
+        The settings, with ``db_key`` ``None`` when it was missing or malformed; ``None`` when
+        another setting is not valid.
+    """
+    return _load_settings()[0]
+
+
+def _load_settings() -> tuple[Settings | None, bool]:
+    """Read the settings, and tell whether a key was given but malformed.
 
     The validation error is deliberately dropped: its text can echo the rejected value.
+
+    Returns:
+        The settings (``None`` when a setting other than the key is not valid), and ``True``
+        when ``PROPULSE_DB_KEY`` was set but malformed.
     """
     try:
-        return Settings()
+        return Settings(), False
     except ValidationError:
-        return None
-
-
-def wait_for_shutdown(stop: threading.Event | None = None) -> None:
-    """Block until SIGTERM or SIGINT arrives, then restore the previous handlers.
-
-    Args:
-        stop: The event the handlers set; a fresh one by default. Setting it ends the wait.
-    """
-    event = threading.Event() if stop is None else stop
-    previous = {sig: signal.getsignal(sig) for sig in SHUTDOWN_SIGNALS}
-
-    def _handle(signum: int, frame: object) -> None:
-        event.set()
-
-    for sig in SHUTDOWN_SIGNALS:
-        signal.signal(sig, _handle)
-    try:
-        while not event.wait(_WAIT_POLL_SECONDS):
-            pass
-    finally:
-        for sig, handler in previous.items():
-            signal.signal(sig, handler)
+        pass
+    try:  # only the key differs, so this passing means the key alone was rejected
+        return Settings(db_key=None), True
+    except ValidationError:
+        return None, False
 
 
 def _refuse(remedy: str, code: int) -> int:
@@ -118,72 +186,325 @@ def _refuse(remedy: str, code: int) -> int:
     return code
 
 
-def _serve(settings: Settings, wait: Callable[[], None]) -> int:
-    """Open the keyed store, migrate it, compact old audit rows, then wait.
-
-    The engine is always disposed.
+def keychain_remedy(status: str | None) -> str:
+    """Name the remedy for a missing key, from the companion's ``PROPULSE_KEYCHAIN_STATUS``.
 
     Args:
-        settings: The validated settings.
-        wait: Blocks until shutdown; called only after the migrations and retention committed.
+        status: The companion's code, or ``None`` when it set none (a bare Compose).
 
     Returns:
-        0 after a clean shutdown, 2 when the key does not open the database, 3 when the data
-        directory or the store is not usable, retention included.
+        The matching remedy; the companion start command when the code is absent or unknown.
     """
+    return KEYCHAIN_STATUS_REMEDIES.get(status or "", REMEDY)
+
+
+def _key_remedy(settings: Settings, malformed: bool) -> str:
+    """The remedy for a key that is absent (by companion status) or malformed."""
+    return MALFORMED_KEY_REMEDY if malformed else keychain_remedy(settings.keychain_status)
+
+
+def _keychain(remedy: str | None) -> CheckResult:
+    """The keychain result: ``pass`` when ``remedy`` is ``None``, otherwise ``fail``."""
+    return CheckResult(
+        precondition=Precondition.KEYCHAIN,
+        outcome=CheckOutcome.PASS if remedy is None else CheckOutcome.FAIL,
+        resolved=KEYCHAIN_RESOLVED,
+        remedy=remedy,
+    )
+
+
+def host_path(settings: Settings, path: Path) -> str:
+    """Show ``path`` as Bruno sees it on the host, when it lies under the data directory.
+
+    Args:
+        settings: The settings, for the data directory and ``PROPULSE_HOST_DATA_DIR``.
+        path: A path inside the container.
+
+    Returns:
+        The host path, joined with the host's own separator; ``path`` itself when it lies
+        outside the data directory or the host data directory is unknown.
+    """
+    host = (settings.host_data_dir or "").strip()
+    if not host or not path.is_relative_to(settings.data_dir):
+        return path.as_posix()
+    separator = "\\" if _WINDOWS_PATH.match(host) else "/"
+    parts = path.relative_to(settings.data_dir).parts
+    return separator.join([host.rstrip("/\\"), *parts])
+
+
+def cv_path(settings: Settings) -> Path:
+    """``PROPULSE_CV_SOURCE``, a relative value being taken inside the data directory."""
+    source = settings.cv_source
+    if source.is_absolute() or source.root:
+        return source
+    return settings.data_dir / source
+
+
+def _on_host(settings: Settings, path: Path) -> bool:
+    """Whether :func:`host_path` can show ``path`` as a host path."""
+    return bool((settings.host_data_dir or "").strip()) and path.is_relative_to(settings.data_dir)
+
+
+def _cv_location(settings: Settings) -> CheckResult:
+    """Pass when the CV file named by ``PROPULSE_CV_SOURCE`` exists.
+
+    Story 1.8 adds the second way to pass: a CV already imported into the store.
+    """
+    path = cv_path(settings)
+    resolved = host_path(settings, path)
+    if path.is_file():
+        return CheckResult(
+            precondition=Precondition.CV_LOCATION, outcome=CheckOutcome.PASS, resolved=resolved
+        )
+    label = "" if _on_host(settings, path) else CONTAINER_PATH_LABEL
+    return CheckResult(
+        precondition=Precondition.CV_LOCATION,
+        outcome=CheckOutcome.FAIL,
+        resolved=resolved,
+        remedy=f"put your master CV at {resolved}{label}, or point PROPULSE_CV_SOURCE at it",
+    )
+
+
+def _local_inference(settings: Settings, probe: Probe) -> CheckResult:
+    """Pass when Ollama or LM Studio answers at ``OLLAMA_BASE_URL``."""
+    url = settings.ollama_base_url
+    if probe(url):
+        return CheckResult(
+            precondition=Precondition.LOCAL_INFERENCE, outcome=CheckOutcome.PASS, resolved=url
+        )
+    return CheckResult(
+        precondition=Precondition.LOCAL_INFERENCE,
+        outcome=CheckOutcome.FAIL,
+        resolved=url,
+        remedy=(
+            "start Ollama or LM Studio on the host, or set OLLAMA_BASE_URL "
+            f"(LM Studio: {LM_STUDIO_URL}); ProPulse tried {url}"
+        ),
+    )
+
+
+def build_gate(settings: Settings, keychain: CheckResult, probe: Probe) -> Gate:
+    """Build the gate: the keychain result settled at boot, then the checks that re-run.
+
+    Args:
+        settings: The settings.
+        keychain: The keychain result.
+        probe: Probes the local inference server.
+
+    Returns:
+        A callable that evaluates the three checks in order, afresh on every call.
+    """
+    checks = {
+        Precondition.KEYCHAIN: lambda: keychain,
+        Precondition.CV_LOCATION: _guarded(
+            Precondition.CV_LOCATION, lambda: _cv_location(settings)
+        ),
+        Precondition.LOCAL_INFERENCE: _guarded(
+            Precondition.LOCAL_INFERENCE,
+            lambda: _local_inference(settings, probe),
+            resolved=settings.ollama_base_url,
+        ),
+    }
+    return lambda: evaluate(checks)
+
+
+def _guarded(
+    precondition: Precondition, check: Callable[[], CheckResult], *, resolved: str = "unknown"
+) -> Callable[[], CheckResult]:
+    """Turn an exception raised by ``check`` into ``fail``, naming only the exception type."""
+
+    def run() -> CheckResult:
+        try:
+            return check()
+        except Exception as err:  # the message could carry a path or content: type only
+            return CheckResult(
+                precondition=precondition,
+                outcome=CheckOutcome.FAIL,
+                resolved=resolved,
+                remedy=(
+                    f"the {precondition.value} check raised {type(err).__name__}: fix the "
+                    "cause, then check again"
+                ),
+            )
+
+    return run
+
+
+def _emit_gate(report: GateReport) -> None:
+    """Record the three outcomes; no path and no URL."""
+    observability.emit(
+        GATE_EVENT,
+        component=Component.API,
+        level="info" if report.green else "warning",
+        payload={result.precondition.value: result.outcome.value for result in report.results},
+    )
+
+
+def _start_app(gate: Gate, serve: Serve) -> int:
+    """Evaluate the gate once, record the outcomes, then serve until shutdown."""
+    _emit_gate(gate())
+    try:
+        serve(create_app(gate))
+    except ServerStartError:
+        return _refuse(PORT_REMEDY, EXIT_SERVER_FAILED)
+    return EXIT_OK
+
+
+def _serve_error_mode(settings: Settings, remedy: str, serve: Serve, probe: Probe) -> int:
+    """Serve the gate page with keychain ``fail``, opening no store.
+
+    Args:
+        settings: The settings.
+        remedy: The keychain remedy, also written once to stderr.
+        serve: Runs the server until shutdown.
+        probe: Probes the local inference server; never called, since the check is blocked.
+
+    Returns:
+        0 after a clean shutdown, 4 when the server could not start.
+    """
+    _refuse(remedy, EXIT_OK)
+    return _start_app(build_gate(settings, _keychain(remedy), probe), serve)
+
+
+def _serve(settings: Settings, serve: Serve, probe: Probe, *, malformed: bool = False) -> int:
+    """Open the keyed store, migrate it, compact old audit rows, evaluate the gate, then serve.
+
+    The engine is always disposed. Without a key, or with one the database rejects, the app
+    serves in error mode instead.
+
+    Args:
+        settings: The settings.
+        serve: Runs the server until shutdown; called only after the migrations and retention
+            committed and the gate was evaluated.
+        probe: Probes the local inference server.
+        malformed: ``PROPULSE_DB_KEY`` was set but malformed.
+
+    Returns:
+        0 after a clean shutdown, 3 when the data directory or the store is not usable,
+        retention included, 4 when the server could not start.
+    """
+    if settings.db_key is None:
+        return _serve_error_mode(settings, _key_remedy(settings, malformed), serve, probe)
     engine = build_engine(settings.data_dir / DB_FILE_NAME, settings.db_key.get_secret_value())
     try:
         try:
             from_revision, to_revision = run_migrations(engine)
         except StoreKeyRejected:
-            return _refuse(KEY_REJECTED_REMEDY, EXIT_KEY_REJECTED)
+            key_rejected = True  # served below, once the engine is released; the file is untouched
         except StoreError:  # StoreUnavailable included
             return _refuse(DATA_DIR_REMEDY, EXIT_STORE_UNUSABLE)
-        sessions = StoreSessions(engine)  # the one instance: later wiring shares it too
-        observability.configure(StoreAuditSink(sessions))
-        observability.emit(
-            MIGRATED_EVENT,
-            component=Component.STORE,
-            payload={"from_revision": from_revision, "to_revision": to_revision},
-        )
-        try:
-            compaction = compact_audit_log(sessions)
-        except StoreError as err:  # nothing was archived or deleted
+        else:
+            key_rejected = False
+        if not key_rejected:
+            sessions = StoreSessions(engine)  # the one instance: later wiring shares it too
+            observability.configure(StoreAuditSink(sessions))
             observability.emit(
-                COMPACTION_FAILED_EVENT,
+                MIGRATED_EVENT,
                 component=Component.STORE,
-                level="error",
-                payload=observability.describe_error(err),
+                payload={"from_revision": from_revision, "to_revision": to_revision},
             )
-            return _refuse(DATA_DIR_REMEDY, EXIT_STORE_UNUSABLE)
-        if compaction.row_count > 0:
-            observability.emit(
-                COMPACTED_EVENT,
-                component=Component.STORE,
-                payload={"row_count": compaction.row_count, "archive_id": compaction.archive_id},
-            )
-        wait()
-        return EXIT_OK
+            if not _compact(sessions):
+                return _refuse(DATA_DIR_REMEDY, EXIT_STORE_UNUSABLE)
+            return _start_app(build_gate(settings, _keychain(None), probe), serve)
     finally:
         observability.configure(None)
         engine.dispose()
+    return _serve_error_mode(settings, KEY_REJECTED_REMEDY, serve, probe)
 
 
-def _query(settings: Settings, criteria: AuditCriteria, *, as_json: bool) -> int:
+def _compact(sessions: StoreSessions) -> bool:
+    """Run retention and record it.
+
+    Returns:
+        ``True`` once done, ``False`` after recording the failure; nothing was then archived
+        or deleted.
+    """
+    try:
+        compaction = compact_audit_log(sessions)
+    except StoreError as err:
+        observability.emit(
+            COMPACTION_FAILED_EVENT,
+            component=Component.STORE,
+            level="error",
+            payload=observability.describe_error(err),
+        )
+        return False
+    if compaction.row_count > 0:
+        observability.emit(
+            COMPACTED_EVENT,
+            component=Component.STORE,
+            payload={"row_count": compaction.row_count, "archive_id": compaction.archive_id},
+        )
+    return True
+
+
+_SCHEMA_REMEDIES: Final = {
+    "at_head": None,
+    "behind": NOT_MIGRATED_REMEDY,
+    "ahead": STORE_NEWER_REMEDY,
+}
+
+
+def _gate_keychain(settings: Settings, malformed: bool) -> CheckResult:
+    """Settle the keychain check on a read-only engine, for the ``gate`` command.
+
+    The store's own state is reported here too, since the key is only proven by opening it:
+    not created yet, not migrated, newer than this app, or unreadable.
+    """
+    if settings.db_key is None:
+        return _keychain(_key_remedy(settings, malformed))
+    db_path = settings.data_dir / DB_FILE_NAME
+    if not db_path.is_file():
+        return _keychain(NO_STORE_REMEDY)
+    engine = build_engine(db_path, settings.db_key.get_secret_value(), read_only=True)
+    try:
+        state = schema_state(engine)
+    except StoreKeyRejected:
+        return _keychain(KEY_REJECTED_REMEDY)
+    except StoreError:  # StoreUnavailable included
+        return _keychain(DATA_DIR_REMEDY)
+    finally:
+        engine.dispose()
+    return _keychain(_SCHEMA_REMEDIES[state])
+
+
+def _gate_status(settings: Settings, probe: Probe, *, malformed: bool = False) -> int:
+    """Print the three checks, one line each; emits nothing and writes nothing to the store.
+
+    Args:
+        settings: The settings.
+        probe: Probes the local inference server.
+        malformed: ``PROPULSE_DB_KEY`` was set but malformed.
+
+    Returns:
+        0 when all are green, 1 otherwise or when stdout failed.
+    """
+    report = build_gate(settings, _gate_keychain(settings, malformed), probe)()
+    if not observability.write_gate_report(report):
+        return EXIT_OUTPUT_FAILED
+    return EXIT_OK if report.green else EXIT_NOT_GREEN
+
+
+def _query(
+    settings: Settings, criteria: AuditCriteria, *, as_json: bool, malformed: bool = False
+) -> int:
     """Read the matching audit entries on a read-only engine and write the report to stdout.
 
     Never migrates, compacts or configures the emitter, and emits nothing. A missing database
     file is refused before any connection, so the reader never creates one.
 
     Args:
-        settings: The validated settings.
+        settings: The settings.
         criteria: The filters.
         as_json: Full JSON objects instead of human-readable lines.
+        malformed: ``PROPULSE_DB_KEY`` was set but malformed.
 
     Returns:
-        0 once the report is written, 1 when stdout failed, 2 when the key does not open the
-        database, 3 when the data directory or the store is not usable.
+        0 once the report is written, 1 when the key is missing or stdout failed, 2 when the
+        key does not open the database, 3 when the data directory or the store is not usable.
     """
+    if settings.db_key is None:
+        return _refuse(_key_remedy(settings, malformed), EXIT_NO_KEY)
     db_path = settings.data_dir / DB_FILE_NAME
     if not db_path.is_file():
         return _refuse(DATA_DIR_REMEDY, EXIT_STORE_UNUSABLE)
@@ -251,7 +572,7 @@ def _offer(value: str) -> UUID:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """Build the command line: no command serves, ``audit`` queries the audit log."""
+    """Build the command line: no command serves, ``audit`` queries, ``gate`` checks."""
     parser = argparse.ArgumentParser(
         prog="python -m propulse.main", description="ProPulse. Without a command, it serves."
     )
@@ -272,6 +593,11 @@ def build_parser() -> argparse.ArgumentParser:
     audit.add_argument(
         "--json", action="store_true", help="one full JSON entry per line, detail included"
     )
+    commands.add_parser(
+        GATE_COMMAND,
+        help="print the first-run checks and the values they resolved (read-only)",
+        description="Print each first-run check; exit 0 when all pass, 1 otherwise.",
+    )
     return parser
 
 
@@ -287,19 +613,26 @@ def _criteria(parser: argparse.ArgumentParser, args: argparse.Namespace) -> Audi
         parser.error(INVALID_CRITERIA)
 
 
-def main(wait: Callable[[], None] = wait_for_shutdown, *, argv: Sequence[str] | None = None) -> int:
-    """Serve, or run the ``audit`` query command.
+def main(
+    serve: Serve = server.serve,
+    *,
+    argv: Sequence[str] | None = None,
+    probe: Probe = probe_inference,
+) -> int:
+    """Serve, or run the ``audit`` or ``gate`` command.
 
     Arguments are parsed before anything else, so a usage error opens no store.
 
     Args:
-        wait: Blocks until shutdown; ``wait_for_shutdown`` by default.
+        serve: Runs the API server until shutdown; uvicorn on ``0.0.0.0:8000`` by default.
         argv: The arguments after the program name; none, which serves, by default.
+        probe: Probes the local inference server; the ``httpx`` probe by default.
 
     Returns:
-        0 after a clean shutdown or a written report, 1 when the key is missing or malformed
-        (or the report could not be written), 2 when the key does not open the database,
-        3 when the data directory or the store is not usable.
+        0 after a clean shutdown, a written report or a green gate; 1 when the settings are
+        not valid, the ``audit`` key is missing, a report could not be written or the gate is
+        not green; 2 when the ``audit`` key does not open the database; 3 when the data
+        directory or the store is not usable; 4 when the server could not start.
 
     Raises:
         SystemExit: The arguments are invalid (code 2), or ``--help`` was asked (code 0).
@@ -307,12 +640,14 @@ def main(wait: Callable[[], None] = wait_for_shutdown, *, argv: Sequence[str] | 
     parser = build_parser()
     args = parser.parse_args([] if argv is None else list(argv))
     criteria = _criteria(parser, args) if args.command == AUDIT_COMMAND else None
-    settings = load_settings()
+    settings, malformed = _load_settings()
     if settings is None:
-        return _refuse(REMEDY, EXIT_NO_KEY)
+        return _refuse(SETTINGS_REMEDY, EXIT_SETTINGS_INVALID)
     if criteria is not None:
-        return _query(settings, criteria, as_json=args.json)
-    return _serve(settings, wait)
+        return _query(settings, criteria, as_json=args.json, malformed=malformed)
+    if args.command == GATE_COMMAND:
+        return _gate_status(settings, probe, malformed=malformed)
+    return _serve(settings, serve, probe, malformed=malformed)
 
 
 if __name__ == "__main__":

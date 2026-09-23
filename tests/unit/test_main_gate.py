@@ -1,15 +1,12 @@
-"""The container refuses to start without a well-formed key, and never makes one up."""
+"""Without a well-formed key the app serves only its error page, and never makes a key up."""
 
 import json
-import os
-import signal
-import subprocess
-import sys
-import threading
 from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 from pydantic import ValidationError
 from sqlalchemy import Engine, select, text
 from sqlalchemy.orm import Session
@@ -20,62 +17,84 @@ from propulse.config.settings import DB_FILE_NAME, Settings
 from propulse.observability import emitter
 from propulse.ports.errors import StoreError, StoreKeyRejected
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
 VALID_KEY = "0123456789abcdef" * 4
 REMEDY_LINE = (
     "PROPULSE_DB_KEY is not set: start ProPulse with `uv run python -m companion start`, "
     "not `docker compose up`\n"
 )
-SUBPROCESS_TIMEOUT_SECONDS = 60
+MALFORMED_LINE = f"{entry.MALFORMED_KEY_REMEDY}\n"
 MALFORMED = ["", "abc", "g" * 64, VALID_KEY + "0", VALID_KEY[:-1], f" {VALID_KEY[1:]}"]
 
 
-class NeverWait:
+class NeverServe:
+    """Stands in for uvicorn: records the app instead of opening a socket."""
+
     def __init__(self) -> None:
-        self.calls = 0
+        self.apps: list[FastAPI] = []
 
-    def __call__(self) -> None:
-        self.calls += 1
+    @property
+    def calls(self) -> int:
+        return len(self.apps)
+
+    def __call__(self, app: FastAPI) -> None:
+        self.apps.append(app)
 
 
-def test_missing_key_exits_non_zero_with_the_remedy(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+def _no_probe(url: str) -> bool:
+    raise AssertionError("the inference probe must not run")
+
+
+def _error_page(serve: NeverServe) -> str:
+    [app] = serve.apps
+    response = TestClient(app).get("/")
+    assert response.status_code == 503
+    return response.text
+
+
+def test_missing_key_serves_the_error_page_with_the_remedy(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
     monkeypatch.delenv("PROPULSE_DB_KEY", raising=False)
-    wait = NeverWait()
+    monkeypatch.setenv("PROPULSE_DATA_DIR", str(tmp_path))
+    serve = NeverServe()
 
-    assert entry.main(wait) != 0
+    assert entry.main(serve, probe=_no_probe) == entry.EXIT_OK
 
     captured = capsys.readouterr()
     assert captured.err == REMEDY_LINE
-    assert captured.out == ""
-    assert wait.calls == 0
+    assert serve.calls == 1
+    assert "not `docker compose up`" in _error_page(serve)
+    assert list(tmp_path.iterdir()) == []
 
 
 @pytest.mark.parametrize("value", MALFORMED)
-def test_malformed_key_exits_non_zero_without_echoing_it(
+def test_malformed_key_serves_the_error_page_without_echoing_it(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], value: str
 ) -> None:
     monkeypatch.setenv("PROPULSE_DB_KEY", value)
-    wait = NeverWait()
+    serve = NeverServe()
 
-    assert entry.main(wait) != 0
+    assert entry.main(serve, probe=_no_probe) == entry.EXIT_OK
 
     captured = capsys.readouterr()
-    assert captured.err == REMEDY_LINE
-    assert wait.calls == 0
+    expected = REMEDY_LINE if value == "" else MALFORMED_LINE  # empty counts as unset
+    assert captured.err == expected
+    assert serve.calls == 1
+    if value.strip():
+        assert value not in captured.out
+        assert value not in _error_page(serve)
 
 
-def test_valid_key_waits_then_exits_zero(
+def test_valid_key_serves_then_exits_zero(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
     monkeypatch.setenv("PROPULSE_DB_KEY", VALID_KEY)
     monkeypatch.setenv("PROPULSE_DATA_DIR", str(tmp_path))
-    wait = NeverWait()
+    serve = NeverServe()
 
-    assert entry.main(wait) == 0
+    assert entry.main(serve) == 0
 
-    assert wait.calls == 1
+    assert serve.calls == 1
     assert capsys.readouterr().err == ""
 
 
@@ -101,48 +120,36 @@ def test_settings_ignore_a_dotenv_file(monkeypatch: pytest.MonkeyPatch, tmp_path
     monkeypatch.chdir(tmp_path)
     (tmp_path / ".env").write_text(f"PROPULSE_DB_KEY={VALID_KEY}\n", encoding="utf-8")
 
-    assert entry.load_settings() is None
-
-
-@pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGINT])
-def test_wait_ends_on_a_shutdown_signal_and_restores_handlers(signum: int) -> None:
-    before = {sig: signal.getsignal(sig) for sig in entry.SHUTDOWN_SIGNALS}
-    stop = threading.Event()
-
-    def deliver() -> None:
-        handler = signal.getsignal(signum)
-        assert callable(handler)
-        handler(signum, None)
-
-    timer = threading.Timer(0.2, deliver)
-    timer.start()
-    entry.wait_for_shutdown(stop)
-    timer.join()
-
-    assert stop.is_set()
-    assert {sig: signal.getsignal(sig) for sig in entry.SHUTDOWN_SIGNALS} == before
+    settings = entry.load_settings()
+    assert settings is not None
+    assert settings.db_key is None
 
 
 @pytest.mark.parametrize("value", [None, "not-a-key"], ids=["unset", "malformed"])
-def test_bare_compose_process_exits_with_the_remedy(value: str | None, tmp_path: Path) -> None:
-    env = {name: item for name, item in os.environ.items() if name != "PROPULSE_DB_KEY"}
-    if value is not None:
-        env["PROPULSE_DB_KEY"] = value
-    env["PYTHONPATH"] = str(REPO_ROOT)
+def test_bare_compose_boot_writes_nothing_and_records_the_gate(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    value: str | None,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PROPULSE_DATA_DIR", str(tmp_path))
+    if value is None:
+        monkeypatch.delenv("PROPULSE_DB_KEY", raising=False)
+    else:
+        monkeypatch.setenv("PROPULSE_DB_KEY", value)
 
-    completed = subprocess.run(
-        [sys.executable, "-m", "propulse.main"],
-        cwd=tmp_path,
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=SUBPROCESS_TIMEOUT_SECONDS,
-    )
+    assert entry.main(NeverServe(), probe=_no_probe) == entry.EXIT_OK
 
-    assert completed.returncode != 0
-    assert completed.stderr.strip() == REMEDY_LINE.strip()
-    assert completed.stdout == ""
+    captured = capsys.readouterr()
+    assert captured.err == (REMEDY_LINE if value is None else MALFORMED_LINE)
+    [line] = _stdout_entries(captured.out)
+    assert line["event"] == entry.GATE_EVENT
+    assert line["payload"] == {
+        "keychain": "fail",
+        "cv_location": "blocked",
+        "local_inference": "blocked",
+    }
     assert list(tmp_path.iterdir()) == []
 
 
@@ -157,15 +164,15 @@ DATA_DIR_LINE = (
 )
 
 
-class MigratedWhenWaiting:
-    """A spy ``wait`` that reads the store, on its own engine, when boot reaches it."""
+class MigratedWhenServing:
+    """A spy ``serve`` that reads the store, on its own engine, when boot reaches it."""
 
     def __init__(self, db_path: Path, key: str) -> None:
         self.db_path = db_path
         self.key = key
         self.versions: list[list[str]] = []
 
-    def __call__(self) -> None:
+    def __call__(self, app: FastAPI) -> None:
         engine = build_engine(self.db_path, self.key)
         try:
             with engine.connect() as connection:
@@ -188,15 +195,15 @@ def test_settings_default_the_data_dir_to_the_mount(monkeypatch: pytest.MonkeyPa
     assert DB_FILE_NAME == "propulse.db"
 
 
-def test_wait_runs_only_after_the_migration_committed(
+def test_serve_runs_only_after_the_migration_committed(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
     _boot(monkeypatch, tmp_path)
-    wait = MigratedWhenWaiting(tmp_path / DB_FILE_NAME, VALID_KEY)
+    serve = MigratedWhenServing(tmp_path / DB_FILE_NAME, VALID_KEY)
 
-    assert entry.main(wait) == entry.EXIT_OK
+    assert entry.main(serve) == entry.EXIT_OK
 
-    assert wait.versions == [["0003"]]
+    assert serve.versions == [["0003"]]
     assert capsys.readouterr().err == ""
 
 
@@ -215,7 +222,7 @@ def test_first_boot_leaves_only_an_encrypted_database(
     _boot(monkeypatch, tmp_path)
     seen_while_open: list[list[str]] = []
 
-    def scan_while_open() -> None:  # the engine is still open: the sidecars exist
+    def scan_while_open(app: FastAPI) -> None:  # the engine is still open: the sidecars exist
         seen_while_open.append(_assert_no_plaintext(tmp_path))
 
     assert entry.main(scan_while_open) == entry.EXIT_OK
@@ -224,24 +231,25 @@ def test_first_boot_leaves_only_an_encrypted_database(
     assert DB_FILE_NAME in _assert_no_plaintext(tmp_path)
 
 
-def test_wrong_key_exits_2_with_the_key_remedy_and_never_waits(
+def test_wrong_key_serves_the_key_remedy_and_leaves_the_database_untouched(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
     _boot(monkeypatch, tmp_path)
-    assert entry.main(NeverWait()) == entry.EXIT_OK
+    assert entry.main(NeverServe()) == entry.EXIT_OK
     db_file = tmp_path / DB_FILE_NAME
     before = db_file.read_bytes()
     capsys.readouterr()
     _boot(monkeypatch, tmp_path, OTHER_KEY)
-    wait = NeverWait()
+    serve = NeverServe()
 
-    assert entry.main(wait) == entry.EXIT_KEY_REJECTED
+    assert entry.main(serve, probe=_no_probe) == entry.EXIT_OK
 
-    assert wait.calls == 0
+    assert serve.calls == 1
     captured = capsys.readouterr()
     assert captured.err == KEY_REJECTED_LINE
     assert OTHER_KEY not in captured.err
     assert str(tmp_path) not in captured.err
+    assert "restore the original propulse/db-key keychain item" in _error_page(serve)
     assert db_file.read_bytes() == before
 
 
@@ -254,11 +262,11 @@ def test_unusable_data_dir_exits_3_with_the_data_dir_remedy(
 ) -> None:
     (tmp_path / "a-file").write_text("", encoding="utf-8")
     _boot(monkeypatch, tmp_path / unusable)
-    wait = NeverWait()
+    serve = NeverServe()
 
-    assert entry.main(wait) == entry.EXIT_STORE_UNUSABLE
+    assert entry.main(serve) == entry.EXIT_STORE_UNUSABLE
 
-    assert wait.calls == 0
+    assert serve.calls == 0
     captured = capsys.readouterr()
     assert captured.err == DATA_DIR_LINE
     assert str(tmp_path) not in captured.err
@@ -274,11 +282,11 @@ def test_any_other_store_error_exits_3(
 
     monkeypatch.setattr(entry, "run_migrations", fail)
     _boot(monkeypatch, tmp_path)
-    wait = NeverWait()
+    serve = NeverServe()
 
-    assert entry.main(wait) == entry.EXIT_STORE_UNUSABLE
+    assert entry.main(serve) == entry.EXIT_STORE_UNUSABLE
 
-    assert wait.calls == 0
+    assert serve.calls == 0
     assert capsys.readouterr().err == DATA_DIR_LINE
 
 
@@ -294,20 +302,20 @@ def _raise(error: Exception) -> Callable[..., None]:
 
 
 @pytest.mark.parametrize(
-    ("migrate_error", "wait_error", "expected"),
+    ("migrate_error", "serve_error", "expected"),
     [
         (None, None, entry.EXIT_OK),
-        (StoreKeyRejected("rejected"), None, entry.EXIT_KEY_REJECTED),
+        (StoreKeyRejected("rejected"), None, entry.EXIT_OK),
         (StoreError("failed"), None, entry.EXIT_STORE_UNUSABLE),
-        (None, BoomError("wait failed"), None),
+        (None, BoomError("serve failed"), None),
     ],
-    ids=["shutdown", "key-rejected", "store-error", "wait-raises"],
+    ids=["shutdown", "key-rejected", "store-error", "serve-raises"],
 )
 def test_the_engine_is_always_disposed(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     migrate_error: Exception | None,
-    wait_error: Exception | None,
+    serve_error: Exception | None,
     expected: int | None,
 ) -> None:
     disposed: list[bool] = []
@@ -328,13 +336,13 @@ def test_the_engine_is_always_disposed(
     if migrate_error is not None:
         monkeypatch.setattr(entry, "run_migrations", _raise(migrate_error))
     _boot(monkeypatch, tmp_path)
-    wait: Callable[[], None] = NeverWait() if wait_error is None else _raise(wait_error)
+    serve: Callable[[FastAPI], None] = NeverServe() if serve_error is None else _raise(serve_error)
 
     if expected is None:
         with pytest.raises(BoomError):
-            entry.main(wait)
+            entry.main(serve)
     else:
-        assert entry.main(wait) == expected
+        assert entry.main(serve) == expected
 
     assert disposed == [True]
 
@@ -357,14 +365,16 @@ def test_first_boot_records_the_migration_on_stdout_and_in_the_audit_log(
 ) -> None:
     _boot(monkeypatch, tmp_path)
 
-    assert entry.main(NeverWait()) == entry.EXIT_OK
+    assert entry.main(NeverServe()) == entry.EXIT_OK
 
-    [line] = _stdout_entries(capsys.readouterr().out)
+    line, gate = _stdout_entries(capsys.readouterr().out)
+    assert gate["event"] == entry.GATE_EVENT
     assert line["event"] == "store.migrated"
     assert line["component"] == "store"
     assert line["actor"] == "system"
     assert line["payload"] == {"from_revision": None, "to_revision": "0003"}
-    [row] = _audit_rows(tmp_path / DB_FILE_NAME)
+    row, gate_row = _audit_rows(tmp_path / DB_FILE_NAME)
+    assert gate_row.id == gate["id"]
     assert row.id == line["id"]
     assert row.event == "store.migrated"
     assert json.loads(row.payload) == {"from_revision": None, "to_revision": "0003"}
@@ -374,40 +384,43 @@ def test_a_second_boot_records_the_unchanged_revision(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
     _boot(monkeypatch, tmp_path)
-    assert entry.main(NeverWait()) == entry.EXIT_OK
+    assert entry.main(NeverServe()) == entry.EXIT_OK
     capsys.readouterr()
 
-    assert entry.main(NeverWait()) == entry.EXIT_OK
+    assert entry.main(NeverServe()) == entry.EXIT_OK
 
-    [line] = _stdout_entries(capsys.readouterr().out)
+    line, _ = _stdout_entries(capsys.readouterr().out)
     assert line["payload"] == {"from_revision": "0003", "to_revision": "0003"}
-    assert len(_audit_rows(tmp_path / DB_FILE_NAME)) == 2
+    assert len(_audit_rows(tmp_path / DB_FILE_NAME)) == 4  # two boots, two entries each
 
 
-def test_the_boot_entry_is_written_before_wait_and_the_sink_is_unwired_after(
+def test_the_boot_entries_are_written_before_serve_and_the_sink_is_unwired_after(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
     _boot(monkeypatch, tmp_path)
-    sinks_while_waiting: list[object] = []
+    sinks_while_serving: list[object] = []
+    rows_while_serving: list[int] = []
 
-    def wait() -> None:
-        sinks_while_waiting.append(emitter._EMITTER.settings()[0])
+    def serve(app: FastAPI) -> None:
+        sinks_while_serving.append(emitter._EMITTER.settings()[0])
+        rows_while_serving.append(len(_audit_rows(tmp_path / DB_FILE_NAME)))
 
-    assert entry.main(wait) == entry.EXIT_OK
+    assert entry.main(serve) == entry.EXIT_OK
 
-    [sink] = sinks_while_waiting
+    [sink] = sinks_while_serving
     assert isinstance(sink, StoreAuditSink)
     assert emitter._EMITTER.settings()[0] is None
-    assert len(_audit_rows(tmp_path / DB_FILE_NAME)) == 1
+    assert rows_while_serving == [2]  # store.migrated and app.gate_evaluated
+    assert len(_audit_rows(tmp_path / DB_FILE_NAME)) == 2
 
 
-def test_the_sink_is_unwired_when_wait_raises(
+def test_the_sink_is_unwired_when_serve_raises(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     _boot(monkeypatch, tmp_path)
 
     with pytest.raises(BoomError):
-        entry.main(_raise(BoomError("wait failed")))
+        entry.main(_raise(BoomError("serve failed")))
 
     assert emitter._EMITTER.settings()[0] is None
 
@@ -417,7 +430,7 @@ def test_a_refused_boot_emits_nothing(
 ) -> None:
     _boot(monkeypatch, tmp_path / "missing")
 
-    assert entry.main(NeverWait()) == entry.EXIT_STORE_UNUSABLE
+    assert entry.main(NeverServe()) == entry.EXIT_STORE_UNUSABLE
 
     assert capsys.readouterr().out == ""
 
@@ -437,7 +450,7 @@ def test_boot_builds_one_store_sessions_and_the_sink_writes_through_it(
     monkeypatch.setattr(entry, "StoreSessions", tracking_sessions)
     _boot(monkeypatch, tmp_path)
 
-    assert entry.main(lambda: sinks.append(emitter._EMITTER.settings()[0])) == entry.EXIT_OK
+    assert entry.main(lambda app: sinks.append(emitter._EMITTER.settings()[0])) == entry.EXIT_OK
 
     [sessions] = built
     [sink] = sinks

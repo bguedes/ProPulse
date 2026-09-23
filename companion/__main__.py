@@ -1,7 +1,8 @@
-"""Command line: ``uv run python -m companion start`` and ``uv run python -m companion audit``.
+"""Command line: ``uv run python -m companion start``, ``... audit`` and ``... gate``.
 
-Everything after ``audit`` is handed, verbatim, to ``propulse.main audit`` inside the running
-container, which parses and validates it; the companion never interprets it.
+Everything after ``audit`` or ``gate`` is handed, verbatim, to the same ``propulse.main``
+command inside the running container, which parses and validates it; the companion never
+interprets it.
 """
 
 import argparse
@@ -11,7 +12,9 @@ from typing import Final
 
 from companion import launcher
 
-AUDIT: Final = "audit"
+AUDIT: Final = launcher.AUDIT_COMMAND
+GATE: Final = launcher.GATE_COMMAND
+PASSTHROUGH: Final = (AUDIT, GATE)
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -25,14 +28,19 @@ def _parser() -> argparse.ArgumentParser:
         help="query the audit log of the running app; see `audit --help`",
         add_help=False,
     )
+    commands.add_parser(
+        GATE,
+        help="print the running app's first-run checks; exit 0 when all pass",
+        add_help=False,
+    )
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Parse the command line and run the chosen command.
 
-    The command is chosen by argparse. For ``audit``, every argument after the ``audit``
-    token is passed on verbatim, including ``--help``; the container validates them.
+    The command is chosen by argparse. For ``audit`` and ``gate``, every argument after the
+    command token is passed on verbatim, including ``--help``; the container validates them.
 
     Args:
         argv: The arguments after the program name; ``sys.argv[1:]`` by default.
@@ -43,8 +51,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     arguments = list(sys.argv[1:] if argv is None else argv)
     parser = _parser()
     parsed, extras = parser.parse_known_args(arguments)
-    if parsed.command == AUDIT:
-        return launcher.audit(arguments[arguments.index(AUDIT) + 1 :])
+    if parsed.command in PASSTHROUGH:
+        rest = arguments[arguments.index(parsed.command) + 1 :]
+        return launcher.audit(rest) if parsed.command == AUDIT else launcher.gate(rest)
     if extras:
         parser.error(f"unrecognized arguments: {' '.join(extras)}")
     return launcher.start()

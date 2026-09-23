@@ -6,11 +6,14 @@ migration command: :func:`run_migrations` is called by the composition root at b
 """
 
 from pathlib import Path
-from typing import Final
+from typing import Final, Literal
 
 from alembic import command
 from alembic.config import Config
 from alembic.runtime.migration import MigrationContext
+from alembic.script import ScriptDirectory
+from alembic.script.revision import ResolutionError
+from alembic.util.exc import CommandError
 from sqlalchemy import Connection, Engine
 from sqlalchemy.exc import OperationalError
 
@@ -20,6 +23,9 @@ MIGRATIONS_DIR: Final = Path(__file__).resolve().parent / "migrations"
 HEAD: Final = "head"
 CONNECTION_ATTRIBUTE: Final = "connection"
 _FAILED: Final = "the schema migration failed"
+_READ_FAILED: Final = "the schema revision could not be read"
+
+type SchemaState = Literal["at_head", "behind", "ahead"]
 
 
 def migration_config(connection: Connection, script_location: Path = MIGRATIONS_DIR) -> Config:
@@ -75,3 +81,43 @@ def run_migrations(
     except Exception as err:  # Alembic, SQLAlchemy, or anything a revision itself raises
         raise StoreError(_FAILED) from err
     return from_revision, to_revision
+
+
+def schema_state(engine: Engine, *, script_location: Path = MIGRATIONS_DIR) -> SchemaState:
+    """Compare the store's revision with this app's head, without changing anything.
+
+    Works on a ``read_only`` engine: it only reads ``alembic_version``.
+
+    Args:
+        engine: A keyed engine, read-only or not.
+        script_location: The migrations directory; the store's own by default.
+
+    Returns:
+        ``at_head``; ``behind`` when the store is unmigrated or at an older revision this app
+        knows; ``ahead`` when its revision is unknown to this app, so a newer app wrote it.
+
+    Raises:
+        StoreKeyRejected: The key does not open the database.
+        StoreUnavailable: The database file cannot be opened or read.
+        StoreError: Any other failure.
+    """
+    try:
+        with engine.connect() as connection:
+            script = ScriptDirectory.from_config(migration_config(connection, script_location))
+            current = _current_revision(connection)
+            heads = script.get_heads()
+            if current is not None and heads == [current]:
+                return "at_head"
+            if current is None:
+                return "behind"
+            try:
+                known = script.get_revision(current) is not None
+            except (ResolutionError, CommandError):  # alembic wraps the former
+                known = False
+            return "behind" if known else "ahead"
+    except StoreError:
+        raise
+    except OperationalError as err:
+        raise StoreUnavailable(_READ_FAILED) from err
+    except Exception as err:  # Alembic or SQLAlchemy
+        raise StoreError(_READ_FAILED) from err

@@ -58,6 +58,10 @@ class KeychainUnavailableError(CustodyError):
     """The keychain raised an error, or holds a value that is not a database key."""
 
 
+class KeyMissingForExistingDbError(KeychainUnavailableError):
+    """The keychain has no key, but a database exists that only the original key opens."""
+
+
 def _backend_name(backend: KeyringBackend) -> str:
     kind = type(backend)
     return f"{kind.__module__}.{kind.__qualname__}"
@@ -137,14 +141,14 @@ def get_or_create_db_key(backend: KeyringBackend, *, may_create: bool = True) ->
         UnsafeBackendError: The backend is not an allowlisted OS keychain.
         KeychainUnavailableError: The keychain raised an error, or the stored item is not a
             well-formed key. A malformed item is never overwritten, because that would lock
-            the existing database for good. Also raised when the item is missing and
-            ``may_create`` is ``False``.
+            the existing database for good.
+        KeyMissingForExistingDbError: The item is missing and ``may_create`` is ``False``.
     """
     ensure_safe_backend(backend)
     existing = _read(backend)
     if existing is None:
         if not may_create:
-            raise KeychainUnavailableError(
+            raise KeyMissingForExistingDbError(
                 f"the keychain has no {SERVICE}/{DB_KEY_ACCOUNT} item, but a database exists",
                 f"restore the original {SERVICE}/{DB_KEY_ACCOUNT} keychain item; ProPulse will "
                 "not create a new key over an existing database",

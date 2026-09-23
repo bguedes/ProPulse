@@ -18,9 +18,16 @@ from keyring_double import MemoryKeyring
 
 from companion import __main__ as cli
 from companion import launcher
-from companion.keys import DB_KEY_ACCOUNT, SERVICE
+from companion.keys import (
+    DB_KEY_ACCOUNT,
+    SERVICE,
+    KeyMissingForExistingDbError,
+    get_or_create_db_key,
+)
 from companion.protocol import LOOPBACK
+from propulse.api import server
 from propulse.config.settings import DB_FILE_NAME
+from propulse.main import KEYCHAIN_STATUS_REMEDIES
 
 URL = re.compile(r"http://host\.docker\.internal:(\d+)")
 BASE_ENV = {"PATH": "/usr/bin", "UNRELATED": "kept"}
@@ -142,29 +149,71 @@ def _raising_factory(error: BaseException) -> launcher.BackendFactory:
     return factory
 
 
+def _assert_error_mode(runner: RecordingRunner, status: str) -> dict[str, str]:
+    [(argv, env)] = runner.calls
+    assert argv == list(launcher.COMPOSE_ARGV)
+    assert launcher.DB_KEY_VAR not in env
+    assert env[launcher.KEYCHAIN_STATUS_VAR] == status
+    assert env[launcher.TOKEN_VAR]
+    assert URL.fullmatch(env[launcher.URL_VAR])
+    return env
+
+
 @pytest.mark.parametrize(
-    "backend_factory",
+    ("backend_factory", "status"),
     [
-        fail.Keyring,
-        _raising_factory(KeyringError("no backend")),
-        _raising_factory(ImportError("no module named nowhere")),
-        _raising_factory(AttributeError("module has no attribute Nope")),
-        _raising_factory(RuntimeError("no recommended backend")),
+        (fail.Keyring, "unsafe_backend"),
+        (_raising_factory(KeyringError("no backend")), "unavailable"),
+        (_raising_factory(ImportError("no module named nowhere")), "unavailable"),
+        (_raising_factory(AttributeError("module has no attribute Nope")), "unavailable"),
+        (_raising_factory(RuntimeError("no recommended backend")), "unavailable"),
     ],
     ids=["fail-backend", "keyring-error", "import-error", "attribute-error", "runtime-error"],
 )
-def test_unusable_keychain_never_invokes_compose(
+def test_unusable_keychain_prints_the_remedy_then_runs_compose_without_a_key(
     memory_keyring: MemoryKeyring,
     capsys: pytest.CaptureFixture[str],
     backend_factory: launcher.BackendFactory,
+    status: str,
+) -> None:
+    runner = RecordingRunner(exit_code=0)
+
+    assert _start(runner, backend_factory=backend_factory) == launcher.EXIT_FAILURE
+
+    _assert_error_mode(runner, status)
+    assert memory_keyring.items == {}
+    err = capsys.readouterr().err
+    assert "Remedy:" in err
+    assert err.index("Remedy:") < err.index("starting Compose")
+    assert f"without a key ({status})" in err
+
+
+def test_error_mode_drops_a_key_inherited_from_the_parent(memory_keyring: MemoryKeyring) -> None:
+    runner = RecordingRunner()
+
+    code = launcher.start(
+        runner=runner,
+        backend_factory=fail.Keyring,
+        base_env={**BASE_ENV, launcher.DB_KEY_VAR: "ab" * 32},
+    )
+
+    assert code == launcher.EXIT_FAILURE
+    _assert_error_mode(runner, "unsafe_backend")
+
+
+def test_a_key_clears_a_keychain_status_inherited_from_the_parent(
+    memory_keyring: MemoryKeyring,
 ) -> None:
     runner = RecordingRunner()
 
-    assert _start(runner, backend_factory=backend_factory) != 0
+    code = launcher.start(
+        runner=runner, base_env={**BASE_ENV, launcher.KEYCHAIN_STATUS_VAR: "unavailable"}
+    )
 
-    assert runner.calls == []
-    assert memory_keyring.items == {}
-    assert "Remedy:" in capsys.readouterr().err
+    assert code == 0
+    [(_, env)] = runner.calls
+    assert launcher.KEYCHAIN_STATUS_VAR not in env
+    assert env[launcher.DB_KEY_VAR] == memory_keyring.items[(SERVICE, DB_KEY_ACCOUNT)]
 
 
 class PyWinTypesError(Exception):
@@ -176,7 +225,7 @@ class PyWinTypesError(Exception):
     [KeyringError("locked"), PyWinTypesError(1312, "CredRead", "detail")],
     ids=["keyring-error", "pywintypes-error"],
 )
-def test_keyring_read_error_never_invokes_compose(
+def test_keyring_read_error_runs_compose_in_error_mode(
     memory_keyring: MemoryKeyring,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
@@ -188,8 +237,8 @@ def test_keyring_read_error_never_invokes_compose(
     monkeypatch.setattr(memory_keyring, "get_password", broken)
     runner = RecordingRunner()
 
-    assert _start(runner) == 1
-    assert runner.calls == []
+    assert _start(runner) == launcher.EXIT_FAILURE
+    _assert_error_mode(runner, "unavailable")
     assert memory_keyring.writes == 0
     assert "Remedy:" in capsys.readouterr().err
 
@@ -403,6 +452,24 @@ def test_db_file_name_matches_the_app_settings() -> None:
     assert launcher.DB_FILE_NAME == DB_FILE_NAME
 
 
+def test_keychain_statuses_match_the_app_remedies() -> None:
+    assert set(KEYCHAIN_STATUS_REMEDIES) == launcher.KEYCHAIN_STATUSES
+
+
+@pytest.mark.parametrize(
+    ("db_key", "status"),
+    [(None, None), ("ab" * 32, "unavailable"), (None, "not-a-code")],
+    ids=["neither", "both", "unknown-code"],
+)
+def test_compose_env_refuses_an_inconsistent_key_and_status(
+    db_key: str | None, status: str | None, tmp_path: Path
+) -> None:
+    with pytest.raises(ValueError):
+        launcher.compose_env(
+            BASE_ENV, db_key=db_key, token="t", port=1, host_data_dir=tmp_path, status=status
+        )
+
+
 def test_existing_host_data_dir_is_reused_untouched(
     memory_keyring: MemoryKeyring, tmp_path: Path
 ) -> None:
@@ -434,7 +501,8 @@ def test_missing_key_over_an_existing_database_never_mints_one(
     )
 
     assert code == launcher.EXIT_FAILURE
-    assert runner.calls == []
+    env = _assert_error_mode(runner, "key_missing_for_existing_db")
+    assert env[launcher.HOST_DATA_DIR_VAR] == str(existing)
     assert memory_keyring.items == {}
     assert memory_keyring.writes == 0
     err = capsys.readouterr().err
@@ -464,3 +532,22 @@ def test_uncreatable_host_data_dir_never_invokes_compose(
     assert launcher.HOST_DATA_DIR_VAR in err
     assert str(tmp_path) not in err
     assert "stopped" not in err
+
+
+def test_an_error_mode_run_keeps_a_non_zero_compose_code(memory_keyring: MemoryKeyring) -> None:
+    runner = RecordingRunner(exit_code=17)
+
+    assert _start(runner, backend_factory=fail.Keyring) == 17
+
+
+def test_the_app_url_matches_the_server() -> None:
+    assert launcher.APP_URL == server.APP_URL == f"http://127.0.0.1:{server.PORT}"
+
+
+def test_the_missing_key_remedy_matches_the_app_page(memory_keyring: MemoryKeyring) -> None:
+    with pytest.raises(KeyMissingForExistingDbError) as raised:
+        get_or_create_db_key(memory_keyring, may_create=False)
+
+    app_remedy = KEYCHAIN_STATUS_REMEDIES[launcher.STATUS_KEY_MISSING_FOR_EXISTING_DB]
+    assert raised.value.remedy in app_remedy
+    assert raised.value.problem in app_remedy

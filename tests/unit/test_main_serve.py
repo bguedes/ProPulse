@@ -1,0 +1,641 @@
+"""Boot serves the gate: keychain, CV location, then local inference; and the ``gate`` command."""
+
+import json
+from pathlib import Path
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from sqlalchemy import Engine
+
+from propulse import main as entry
+from propulse import observability
+from propulse.api import app as app_module
+from propulse.api.server import ServerStartError
+from propulse.config.settings import DB_FILE_NAME, DEFAULT_OLLAMA_BASE_URL, Settings
+from propulse.domain.preconditions import CheckOutcome, CheckResult, Precondition
+from propulse.ports.errors import StoreUnavailable
+
+VALID_KEY = "0123456789abcdef" * 4
+OTHER_KEY = "fedcba9876543210" * 4
+OLLAMA = "http://inference.test:11434"
+INFERENCE_REMEDY = (
+    "start Ollama or LM Studio on the host, or set OLLAMA_BASE_URL "
+    f"(LM Studio: http://host.docker.internal:1234); ProPulse tried {OLLAMA}"
+)
+
+
+class Serve:
+    """Stands in for uvicorn: keeps the app so the test can drive it."""
+
+    def __init__(self) -> None:
+        self.apps: list[FastAPI] = []
+
+    def __call__(self, app: FastAPI) -> None:
+        self.apps.append(app)
+
+    def client(self) -> TestClient:
+        [app] = self.apps
+        return TestClient(app)
+
+
+class Probe:
+    """Stands in for the inference probe: records the URLs it was asked about."""
+
+    def __init__(self, answers: bool = True) -> None:
+        self.answers = answers
+        self.urls: list[str] = []
+
+    def __call__(self, url: str) -> bool:
+        self.urls.append(url)
+        return self.answers
+
+
+@pytest.fixture
+def data_dir(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    """A data directory with the key set, the CV expected in its inbox, and a test URL."""
+    monkeypatch.setenv("PROPULSE_DB_KEY", VALID_KEY)
+    monkeypatch.setenv("PROPULSE_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("PROPULSE_CV_SOURCE", str(tmp_path / "inbox" / "cv.docx"))
+    monkeypatch.setenv("OLLAMA_BASE_URL", OLLAMA)
+    return tmp_path
+
+
+def _drop_cv(data_dir: Path) -> Path:
+    cv = data_dir / "inbox" / "cv.docx"
+    cv.parent.mkdir(exist_ok=True)
+    cv.write_bytes(b"docx")
+    return cv
+
+
+def _gate_events(out: str) -> list[dict[str, object]]:
+    events = [json.loads(line) for line in out.splitlines()]
+    return [event for event in events if event["event"] == entry.GATE_EVENT]
+
+
+# --------------------------------------------------------------------------- serving
+
+
+def test_all_green_serves_the_ready_page_and_a_healthy_api(
+    data_dir: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _drop_cv(data_dir)
+    serve, probe = Serve(), Probe(answers=True)
+
+    assert entry.main(serve, probe=probe) == entry.EXIT_OK
+
+    client = serve.client()
+    page = client.get("/")
+    assert page.status_code == 200
+    assert "ProPulse is ready" in page.text
+    assert client.get("/api/health").status_code == 200
+    assert probe.urls[0] == OLLAMA
+    [event] = _gate_events(capsys.readouterr().out)
+    assert event["component"] == "api"
+    assert event["payload"] == {
+        "keychain": "pass",
+        "cv_location": "pass",
+        "local_inference": "pass",
+    }
+
+
+def test_a_missing_cv_blocks_inference_and_names_the_host_path(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("PROPULSE_HOST_DATA_DIR", "C:\\Users\\bruno\\AppData\\Local\\ProPulse")
+    serve, probe = Serve(), Probe()
+
+    assert entry.main(serve, probe=probe) == entry.EXIT_OK
+
+    assert probe.urls == []
+    body = serve.client().get("/api/gate").json()["data"]
+    outcomes = [check["outcome"] for check in body["checks"]]
+    assert outcomes == ["pass", "fail", "blocked"]
+    cv = body["checks"][1]
+    host_cv = "C:\\Users\\bruno\\AppData\\Local\\ProPulse\\inbox\\cv.docx"
+    assert cv["resolved"] == host_cv
+    assert host_cv in cv["remedy"]
+    assert probe.urls == []
+    [event] = _gate_events(capsys.readouterr().out)
+    assert event["level"] == "warning"
+    assert str(data_dir) not in json.dumps(event)
+    assert "ProPulse" not in json.dumps(event["payload"])
+
+
+def test_inference_down_fails_with_the_url_tried_and_guards_the_api(data_dir: Path) -> None:
+    _drop_cv(data_dir)
+    serve = Serve()
+
+    entry.main(serve, probe=Probe(answers=False))
+
+    client = serve.client()
+    check = client.get("/api/gate").json()["data"]["checks"][2]
+    assert check["outcome"] == "fail"
+    assert check["resolved"] == OLLAMA
+    assert check["remedy"] == INFERENCE_REMEDY
+    assert client.get("/api/offers").status_code == 503
+    assert client.get("/api/health").status_code == 503
+
+
+def test_dropping_the_cv_in_after_boot_turns_the_page_green_on_reload(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(app_module, "GATE_TTL_SECONDS", 0.0)  # a reload after the TTL
+    serve = Serve()
+    entry.main(serve, probe=Probe(answers=True))
+    client = serve.client()
+    assert client.get("/").status_code == 503
+
+    _drop_cv(data_dir)
+
+    assert client.get("/").status_code == 200
+    assert client.get("/api/health").status_code == 200
+
+
+@pytest.mark.parametrize(
+    ("status", "fragment"),
+    [
+        ("unavailable", "could not read the database key from the OS keychain"),
+        ("unsafe_backend", "remove any PYTHON_KEYRING_BACKEND"),
+        ("key_missing_for_existing_db", "will not create a new key over an existing database"),
+        (None, "not `docker compose up`"),
+        ("something-new", "not `docker compose up`"),
+    ],
+)
+def test_error_mode_shows_the_companion_status_remedy_and_opens_no_store(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    status: str | None,
+    fragment: str,
+) -> None:
+    monkeypatch.delenv("PROPULSE_DB_KEY", raising=False)
+    monkeypatch.setenv("PROPULSE_DATA_DIR", str(tmp_path))
+    if status is not None:
+        monkeypatch.setenv("PROPULSE_KEYCHAIN_STATUS", status)
+    serve, probe = Serve(), Probe()
+
+    assert entry.main(serve, probe=probe) == entry.EXIT_OK
+
+    err = capsys.readouterr().err
+    assert err.count("\n") == 1
+    assert fragment in err
+    client = serve.client()
+    page = client.get("/")
+    assert page.status_code == 503
+    assert fragment.replace("`", "") in page.text.replace("`", "")
+    checks = client.get("/api/gate").json()["data"]["checks"]
+    assert [check["outcome"] for check in checks] == ["fail", "blocked", "blocked"]
+    assert client.get("/api/anything").status_code == 503
+    assert probe.urls == []
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_the_page_escapes_a_hostile_resolved_value(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PROPULSE_HOST_DATA_DIR", "/home/<script>alert(1)</script>")
+    serve = Serve()
+
+    entry.main(serve, probe=Probe())
+
+    page = serve.client().get("/").text
+    assert "<script>" not in page
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;/inbox/cv.docx" in page
+
+
+def test_a_store_error_during_boot_still_exits_3(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    monkeypatch.setenv("PROPULSE_DB_KEY", VALID_KEY)
+    monkeypatch.setenv("PROPULSE_DATA_DIR", str(tmp_path / "missing"))
+    serve = Serve()
+
+    assert entry.main(serve) == entry.EXIT_STORE_UNUSABLE
+
+    assert serve.apps == []
+    assert capsys.readouterr().err == f"{entry.DATA_DIR_REMEDY}\n"
+
+
+def test_invalid_settings_exit_1_with_a_remedy(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def invalid(**kwargs: object) -> Settings:
+        return Settings(data_dir=object())  # type: ignore[arg-type]
+
+    monkeypatch.setattr(entry, "Settings", invalid)
+    serve = Serve()
+
+    assert entry.main(serve) == entry.EXIT_SETTINGS_INVALID
+
+    assert serve.apps == []
+    assert capsys.readouterr().err == f"{entry.SETTINGS_REMEDY}\n"
+
+
+# --------------------------------------------------------------------------- settings and paths
+
+
+def test_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("PROPULSE_CV_SOURCE", raising=False)
+    monkeypatch.delenv("PROPULSE_DB_KEY", raising=False)
+
+    settings = Settings()
+
+    assert settings.cv_source == Path("/data/inbox/cv.docx")
+    assert (
+        settings.ollama_base_url == DEFAULT_OLLAMA_BASE_URL == "http://host.docker.internal:11434"
+    )
+    assert settings.keychain_status is None
+    assert settings.host_data_dir is None
+    assert settings.db_key is None
+
+
+def test_empty_values_count_as_unset(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OLLAMA_BASE_URL", "")
+    monkeypatch.setenv("PROPULSE_CV_SOURCE", "")
+    monkeypatch.setenv("PROPULSE_DB_KEY", "")
+
+    settings = Settings()
+
+    assert settings.ollama_base_url == DEFAULT_OLLAMA_BASE_URL
+    assert settings.cv_source == Path("/data/inbox/cv.docx")
+    assert settings.db_key is None
+
+
+@pytest.mark.parametrize(
+    ("host", "expected"),
+    [
+        ("C:\\Users\\bruno\\ProPulse", "C:\\Users\\bruno\\ProPulse\\inbox\\cv.docx"),
+        ("C:\\Users\\bruno\\ProPulse\\", "C:\\Users\\bruno\\ProPulse\\inbox\\cv.docx"),
+        ("/Users/bruno/Library/Application Support/ProPulse", None),
+        (None, "/data/inbox/cv.docx"),
+    ],
+)
+def test_host_path_uses_the_host_data_dir(host: str | None, expected: str | None) -> None:
+    settings = Settings(data_dir=Path("/data"), host_data_dir=host)
+
+    shown = entry.host_path(settings, Path("/data/inbox/cv.docx"))
+
+    assert shown == (expected or "/Users/bruno/Library/Application Support/ProPulse/inbox/cv.docx")
+
+
+def test_host_path_leaves_a_path_outside_the_data_dir_alone() -> None:
+    settings = Settings(data_dir=Path("/data"), host_data_dir="/host")
+
+    assert entry.host_path(settings, Path("/elsewhere/cv.docx")) == "/elsewhere/cv.docx"
+
+
+# --------------------------------------------------------------------------- the gate command
+
+
+@pytest.fixture
+def booted(data_dir: Path, capsys: pytest.CaptureFixture[str]) -> Path:
+    """A migrated store after one boot whose output is discarded."""
+    assert entry.main(Serve(), probe=Probe()) == entry.EXIT_OK
+    capsys.readouterr()
+    return data_dir
+
+
+def _gate(probe: Probe | None = None) -> int:
+    return entry.main(Serve(), argv=["gate"], probe=probe or Probe())
+
+
+def test_gate_prints_three_passes_with_their_values_and_exits_0(
+    booted: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _drop_cv(booted)
+
+    assert _gate() == entry.EXIT_OK
+
+    captured = capsys.readouterr()
+    assert captured.out.splitlines() == [
+        f"keychain: pass - {entry.KEYCHAIN_RESOLVED}",
+        f"cv_location: pass - {(booted / 'inbox' / 'cv.docx').as_posix()}",
+        f"local_inference: pass - {OLLAMA}",
+    ]
+    assert captured.err == ""
+
+
+def test_gate_prints_the_remedy_of_a_failure_and_exits_1(
+    booted: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    probe = Probe()
+
+    assert _gate(probe) == entry.EXIT_NOT_GREEN
+
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0].startswith("keychain: pass")
+    assert lines[1].startswith("cv_location: fail - ")
+    assert "; remedy: put your master CV at " in lines[1]
+    assert lines[2].startswith("local_inference: blocked - not checked")
+    assert "remedy" not in lines[2]
+    assert probe.urls == []
+
+
+def test_gate_with_inference_down_exits_1(booted: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    _drop_cv(booted)
+
+    assert _gate(Probe(answers=False)) == entry.EXIT_NOT_GREEN
+
+    last = capsys.readouterr().out.splitlines()[-1]
+    assert last == (f"local_inference: fail - {OLLAMA}; remedy: {INFERENCE_REMEDY}")
+
+
+def test_gate_without_a_key_reports_the_keychain_and_opens_nothing(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    monkeypatch.delenv("PROPULSE_DB_KEY", raising=False)
+    monkeypatch.setenv("PROPULSE_DATA_DIR", str(tmp_path))
+
+    assert _gate() == entry.EXIT_NOT_GREEN
+
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0] == f"keychain: fail - {entry.KEYCHAIN_RESOLVED}; remedy: {entry.REMEDY}"
+    assert [line.split(" ")[1] for line in lines] == ["fail", "blocked", "blocked"]
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_gate_with_the_wrong_key_reports_the_key_rejected_remedy(
+    booted: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    before = (booted / DB_FILE_NAME).read_bytes()
+    monkeypatch.setenv("PROPULSE_DB_KEY", OTHER_KEY)
+
+    assert _gate() == entry.EXIT_NOT_GREEN
+
+    first = capsys.readouterr().out.splitlines()[0]
+    assert first.endswith(f"; remedy: {entry.KEY_REJECTED_REMEDY}")
+    assert (booted / DB_FILE_NAME).read_bytes() == before
+
+
+def test_gate_without_a_database_prints_three_lines_and_creates_nothing(
+    data_dir: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _gate() == entry.EXIT_NOT_GREEN
+
+    captured = capsys.readouterr()
+    lines = captured.out.splitlines()
+    assert (
+        lines[0] == f"keychain: fail - {entry.KEYCHAIN_RESOLVED}; remedy: {entry.NO_STORE_REMEDY}"
+    )
+    assert [line.split(" ")[1] for line in lines] == ["fail", "blocked", "blocked"]
+    assert captured.err == ""
+    assert list(data_dir.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    ("state", "remedy"),
+    [
+        ("behind", entry.NOT_MIGRATED_REMEDY),
+        ("ahead", entry.STORE_NEWER_REMEDY),
+    ],
+)
+def test_gate_reports_the_schema_state_on_the_keychain_line(
+    booted: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    state: str,
+    remedy: str,
+) -> None:
+    monkeypatch.setattr(entry, "schema_state", lambda engine: state)
+
+    assert _gate() == entry.EXIT_NOT_GREEN
+
+    assert capsys.readouterr().out.splitlines()[0].endswith(f"; remedy: {remedy}")
+
+
+def test_gate_on_an_unreadable_store_still_prints_three_lines(
+    booted: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def unreadable(engine: object) -> str:
+        raise StoreUnavailable("the database file could not be read")
+
+    monkeypatch.setattr(entry, "schema_state", unreadable)
+
+    assert _gate() == entry.EXIT_NOT_GREEN
+
+    lines = capsys.readouterr().out.splitlines()
+    assert len(lines) == 3
+    assert lines[0].endswith(f"; remedy: {entry.DATA_DIR_REMEDY}")
+
+
+def test_gate_on_an_unmigrated_store_fails_the_keychain(
+    data_dir: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    engine = entry.build_engine(data_dir / DB_FILE_NAME, VALID_KEY)
+    engine.connect().close()  # an empty keyed file
+    engine.dispose()
+
+    assert _gate() == entry.EXIT_NOT_GREEN
+
+    first = capsys.readouterr().out.splitlines()[0]
+    assert first.endswith(f"; remedy: {entry.NOT_MIGRATED_REMEDY}")
+
+
+def test_gate_is_read_only_and_emits_nothing(
+    booted: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    built: list[bool] = []
+    real_build = entry.build_engine
+
+    def tracking_build(db_path: Path, key: str, *, read_only: bool = False) -> Engine:
+        built.append(read_only)
+        return real_build(db_path, key, read_only=read_only)
+
+    def forbidden(*args: object, **kwargs: object) -> None:
+        raise AssertionError("the gate command must not do this")
+
+    monkeypatch.setattr(entry, "build_engine", tracking_build)
+    monkeypatch.setattr(entry, "run_migrations", forbidden)
+    monkeypatch.setattr(entry, "compact_audit_log", forbidden)
+    monkeypatch.setattr(observability, "configure", forbidden)
+    monkeypatch.setattr(observability, "emit", forbidden)
+    before = (booted / DB_FILE_NAME).read_bytes()
+
+    _gate()
+
+    assert built == [True]
+    assert all(not line.startswith("{") for line in capsys.readouterr().out.splitlines())
+    assert (booted / DB_FILE_NAME).read_bytes() == before
+
+
+class _ClosedStdout:
+    def write(self, text: str) -> int:
+        raise ValueError("I/O operation on closed file")
+
+    def flush(self) -> None:
+        return None
+
+
+def test_gate_with_a_failing_stdout_exits_1(
+    booted: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _drop_cv(booted)
+    monkeypatch.setattr("sys.stdout", _ClosedStdout())
+
+    assert _gate() == entry.EXIT_OUTPUT_FAILED
+
+    assert "gate report could not be written" in capsys.readouterr().err
+
+
+def test_gate_outcomes_match_the_domain_names() -> None:
+    assert [item.value for item in Precondition] == ["keychain", "cv_location", "local_inference"]
+    assert [item.value for item in CheckOutcome] == ["pass", "fail", "blocked"]
+
+
+# --------------------------------------------------------------------------- review fixes
+
+
+def test_a_raising_check_fails_with_only_the_exception_type(
+    data_dir: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _drop_cv(data_dir)
+
+    def exploding(url: str) -> bool:
+        raise RuntimeError(f"secret detail {data_dir}")
+
+    serve = Serve()
+    assert entry.main(serve, probe=exploding) == entry.EXIT_OK
+
+    response = serve.client().get("/api/gate")
+    assert response.status_code == 200
+    check = response.json()["data"]["checks"][2]
+    assert check["outcome"] == "fail"
+    assert check["resolved"] == OLLAMA
+    assert "RuntimeError" in check["remedy"]
+    assert "secret detail" not in response.text
+
+
+def test_a_server_that_cannot_start_exits_4_with_the_port_remedy(
+    data_dir: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def taken(app: FastAPI) -> None:
+        raise ServerStartError("uvicorn exited with 3")
+
+    assert entry.main(taken, probe=Probe()) == entry.EXIT_SERVER_FAILED == 4
+
+    err = capsys.readouterr().err
+    assert err == f"{entry.PORT_REMEDY}\n"
+    assert "port 8000 is not available inside the container" in err
+
+
+def test_the_server_turns_a_uvicorn_startup_exit_into_an_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import uvicorn
+
+    from propulse.api import server
+
+    def failing_run(self: uvicorn.Server, sockets: object = None) -> None:
+        raise SystemExit(3)
+
+    monkeypatch.setattr(uvicorn.Server, "run", failing_run)
+
+    with pytest.raises(ServerStartError):
+        server.serve(FastAPI())
+
+
+def test_the_server_reports_a_run_that_never_started(monkeypatch: pytest.MonkeyPatch) -> None:
+    import uvicorn
+
+    from propulse.api import server
+
+    monkeypatch.setattr(uvicorn.Server, "run", lambda self, sockets=None: None)
+
+    with pytest.raises(ServerStartError):
+        server.serve(FastAPI())
+
+
+def test_a_malformed_key_gets_its_own_remedy_without_echoing_it(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    monkeypatch.setenv("PROPULSE_DB_KEY", "zz-not-a-key-zz")
+    monkeypatch.setenv("PROPULSE_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("PROPULSE_KEYCHAIN_STATUS", "unavailable")
+    serve = Serve()
+
+    assert entry.main(serve, probe=Probe()) == entry.EXIT_OK
+
+    captured = capsys.readouterr()
+    assert captured.err == f"{entry.MALFORMED_KEY_REMEDY}\n"
+    page = serve.client().get("/").text
+    assert "64-character hexadecimal key" in page
+    assert "zz-not-a-key-zz" not in page + captured.out + captured.err
+
+
+def test_the_settings_remedy_names_the_environment_not_a_dotenv_file() -> None:
+    assert ".env" not in entry.SETTINGS_REMEDY
+    assert "environment" in entry.SETTINGS_REMEDY
+
+
+def test_the_page_in_error_mode_asks_for_a_restart(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.delenv("PROPULSE_DB_KEY", raising=False)
+    monkeypatch.setenv("PROPULSE_DATA_DIR", str(tmp_path))
+    serve = Serve()
+    entry.main(serve, probe=Probe())
+
+    page = serve.client().get("/").text
+
+    assert "restart ProPulse with `uv run python -m companion start`" in page
+    assert "Reloading this page runs the checks again." not in page
+
+
+def test_a_relative_cv_source_is_taken_inside_the_data_dir(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PROPULSE_CV_SOURCE", "inbox/cv.docx")
+    _drop_cv(data_dir)
+    serve = Serve()
+
+    entry.main(serve, probe=Probe())
+
+    check = serve.client().get("/api/gate").json()["data"]["checks"][1]
+    assert check["outcome"] == "pass"
+    assert check["resolved"] == (data_dir / "inbox" / "cv.docx").as_posix()
+
+
+def test_a_cv_source_outside_the_data_dir_is_labelled_a_container_path(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    elsewhere = tmp_path_factory.mktemp("elsewhere") / "cv.docx"
+    monkeypatch.setenv("PROPULSE_CV_SOURCE", str(elsewhere))
+    monkeypatch.setenv("PROPULSE_HOST_DATA_DIR", "/Users/bruno/ProPulse")
+    serve = Serve()
+
+    entry.main(serve, probe=Probe())
+
+    check = serve.client().get("/api/gate").json()["data"]["checks"][1]
+    assert check["resolved"] == elsewhere.as_posix()
+    assert f"{elsewhere.as_posix()} (a path inside the container)" in check["remedy"]
+
+
+def test_a_host_path_is_not_labelled_a_container_path(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PROPULSE_HOST_DATA_DIR", "/Users/bruno/ProPulse")
+    serve = Serve()
+
+    entry.main(serve, probe=Probe())
+
+    remedy = serve.client().get("/api/gate").json()["data"]["checks"][1]["remedy"]
+    assert "/Users/bruno/ProPulse/inbox/cv.docx," in remedy
+    assert "inside the container" not in remedy
+
+
+def test_the_gate_line_is_ascii_and_escapes_control_and_non_ascii() -> None:
+    result = CheckResult(
+        precondition=Precondition.CV_LOCATION,
+        outcome=CheckOutcome.FAIL,
+        resolved="C:\\Users\\Zo\u00eb\ncv.docx",
+        remedy="put it\there \u2014 now",
+    )
+
+    line = observability.render_gate_line(result)
+
+    assert line.isascii()
+    assert "\n" not in line and "\t" not in line
+    assert line == (
+        "cv_location: fail - C:\\Users\\Zo\\xeb\\ncv.docx; remedy: put it\\there \\u2014 now"
+    )

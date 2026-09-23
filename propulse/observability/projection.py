@@ -10,6 +10,10 @@ observability ring. Two formats:
 Either way the last line is ``N entries``. Every line is ASCII-only, and a text field that
 could break the line (whitespace, control or non-ASCII characters) is rendered as a JSON
 string, so one entry is always one line.
+
+The ``gate`` command's report is written here too: one line per precondition,
+``<name>: <outcome> - <resolved>``, then ``; remedy: <remedy>`` when the check failed;
+ASCII-only, like the audit lines.
 """
 
 import json
@@ -19,11 +23,13 @@ import sys
 from collections.abc import Sequence
 from typing import Final, TextIO
 
+from propulse.domain.preconditions import CheckOutcome, CheckResult, GateReport
 from propulse.observability.envelope import AuditEntry
 
 MISSING: Final = "-"
 COUNT_SUFFIX: Final = "entries"
 REPORT_FAILED: Final = "observability: the audit report could not be written to stdout"
+GATE_REPORT_FAILED: Final = "observability: the gate report could not be written to stdout"
 _SEPARATORS: Final = (",", ":")
 _BARE_TOKEN: Final = re.compile(r"[\x21-\x7e]+")
 
@@ -112,14 +118,59 @@ def write_report(
     Returns:
         ``True`` when every line was written, ``False`` otherwise.
     """
-    text = "".join(f"{line}\n" for line in render_report(entries, as_json=as_json))
+    return _write_lines(render_report(entries, as_json=as_json), REPORT_FAILED, stream)
+
+
+def _escape(value: str) -> str:
+    """Keep printable ASCII; escape every control or non-ASCII character, so one line stays one."""
+    return "".join(
+        char if " " <= char <= "~" else char.encode("unicode_escape").decode("ascii")
+        for char in value
+    )
+
+
+def render_gate_line(result: CheckResult) -> str:
+    """Render one precondition as ``<name>: <outcome> - <resolved>``, plus a failure's remedy.
+
+    Args:
+        result: The check's result.
+
+    Returns:
+        One ASCII-only line, without a newline; control and non-ASCII characters in a value
+        are backslash-escaped.
+    """
+    line = f"{result.precondition.value}: {result.outcome.value} - {_escape(result.resolved)}"
+    if result.outcome is CheckOutcome.FAIL and result.remedy is not None:
+        line = f"{line}; remedy: {_escape(result.remedy)}"
+    return line
+
+
+def write_gate_report(report: GateReport, *, stream: TextIO | None = None) -> bool:
+    """Write the gate report to stdout (or ``stream``), one line per precondition.
+
+    Failures are handled as in :func:`write_report`.
+
+    Args:
+        report: The gate report.
+        stream: Where to write; the process's current ``sys.stdout`` by default.
+
+    Returns:
+        ``True`` when every line was written, ``False`` otherwise.
+    """
+    lines = [render_gate_line(result) for result in report.results]
+    return _write_lines(lines, GATE_REPORT_FAILED, stream)
+
+
+def _write_lines(lines: Sequence[str], failure: str, stream: TextIO | None) -> bool:
+    """Write ``lines`` to ``stream`` or stdout; name a failure on stderr by type only."""
+    text = "".join(f"{line}\n" for line in lines)
     try:
         target = sys.stdout if stream is None else stream
         target.write(text)
         target.flush()
     except Exception as err:  # closed, None, broken pipe: never a traceback
         try:
-            sys.stderr.write(f"{REPORT_FAILED} ({type(err).__name__})\n")
+            sys.stderr.write(f"{failure} ({type(err).__name__})\n")
             sys.stderr.flush()
         except Exception:  # both output streams are gone: nothing is left to tell
             pass
