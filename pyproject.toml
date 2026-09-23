@@ -5,8 +5,11 @@ description = "Local-first, human-in-the-loop job application assistant."
 requires-python = ">=3.13,<3.14"
 dependencies = [
     "alembic==1.20.0",
+    "anthropic==1.7.0",
     "fastapi==0.141.1",
     "httpx==0.28.1",
+    "httpx2==2.13.1",
+    "ollama==0.6.2",
     "pydantic==2.13.5",
     "pydantic-settings==2.15.0",
     "sqlalchemy==2.0.54",
@@ -236,5 +239,25 @@ ignore_imports = [
     "propulse.adapters.store.** -> sqlcipher3",
     "propulse.adapters.store.** -> sqlite3",
     "propulse.adapters.store.** -> alembic",
+]
+unmatched_ignore_imports_alerting = "none"
+
+[[tool.importlinter.contracts]]
+# AD-2: the LLM gateway is the only object holding an inference client, so the model SDKs (and
+# httpx2, which anthropic is built on) are imported directly only inside the LLM adapter. Its own
+# imports are the one exemption. Indirect chains are allowed so the composition root may import
+# the adapter without reaching the SDKs through it.
+name = "Model clients live in the LLM adapter"
+type = "forbidden"
+source_modules = ["propulse", "companion"]
+forbidden_modules = ["ollama", "anthropic", "httpx2"]
+allow_indirect_imports = true
+ignore_imports = [
+    "propulse.adapters.llm -> ollama",
+    "propulse.adapters.llm -> anthropic",
+    "propulse.adapters.llm -> httpx2",
+    "propulse.adapters.llm.** -> ollama",
+    "propulse.adapters.llm.** -> anthropic",
+    "propulse.adapters.llm.** -> httpx2",
 ]
 unmatched_ignore_imports_alerting = "none"

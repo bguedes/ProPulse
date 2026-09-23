@@ -18,6 +18,9 @@ services:
       - PROPULSE_HOST_DATA_DIR
       # Why the key is missing, when the companion's keychain step failed (error mode).
       - PROPULSE_KEYCHAIN_STATUS
+      # The optional Anthropic API key, from the propulse/anthropic-api-key keychain item; unset
+      # means local models only (story 2.1).
+      - PROPULSE_ANTHROPIC_API_KEY
       # Non-secret first-run settings; unset means the defaults (story 1.7).
       - OLLAMA_BASE_URL
       - PROPULSE_CV_SOURCE

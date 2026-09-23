@@ -5,6 +5,8 @@ Adapters, the API and the Ensemble are wired here and nowhere else.
 With no arguments, ``main`` serves. Boot runs in a fixed order:
 
 1. the settings; without a well-formed ``PROPULSE_DB_KEY`` the app starts in error mode (below);
+   then the model routing, ``config/models.toml``: an invalid file exits 5 with one remedy line
+   naming the role or key, before any store is opened;
 2. the keyed engine on ``<data_dir>/propulse.db``;
 3. schema migrations to ``head``, in-process (AD-22);
 4. the audit sink is wired to the store, and ``store.migrated`` records the revision pair;
@@ -12,8 +14,9 @@ With no arguments, ``main`` serves. Boot runs in a fixed order:
    ``store.audit_compacted`` records how many, when there were any;
 6. the first-run gate: keychain, CV location, then local inference, a failure blocking the
    checks after it; ``app.gate_evaluated`` records the three outcomes;
-7. the API server, through the injected ``serve``, until SIGTERM or SIGINT;
-8. on the way out the sink is unwired, then the engine is disposed.
+7. the LLM gateway is built and held for injection (nothing calls it yet), then the API
+   server, through the injected ``serve``, until SIGTERM or SIGINT;
+8. on the way out the gateway is closed, the sink is unwired, then the engine is disposed.
 
 Error mode: a missing or malformed key, or one the database rejects, no longer exits. One
 stderr line names the remedy, and the app serves the gate page with keychain ``fail`` and the
@@ -29,7 +32,8 @@ nothing. Bad arguments are argparse's usage error (exit 2) and open no store.
 all are green, 1 otherwise; the keychain line also reports a store that is missing, behind or
 ahead of this app. It opens the store read-only and emits nothing.
 
-A server that cannot start (the port is taken) exits 4 with a remedy.
+A server that cannot start (the port is taken) exits 4 with a remedy; an invalid model routing
+exits 5.
 
 Each failure writes one stderr line naming a remedy, never the key and never a host path.
 """
@@ -47,6 +51,7 @@ from fastapi import FastAPI
 from pydantic import ValidationError
 
 from propulse import observability
+from propulse.adapters.llm import build_gateway
 from propulse.adapters.llm.probe import probe_inference
 from propulse.adapters.store import (
     StoreAuditQuery,
@@ -60,6 +65,7 @@ from propulse.adapters.store import (
 from propulse.api import server
 from propulse.api.app import create_app
 from propulse.api.server import ServerStartError
+from propulse.config.models import DEFAULT_MODELS_PATH, ModelConfigError, load_model_config
 from propulse.config.settings import DB_FILE_NAME, Settings
 from propulse.domain.components import Component
 from propulse.domain.preconditions import (
@@ -132,6 +138,7 @@ EXIT_OUTPUT_FAILED: Final = 1
 EXIT_SETTINGS_INVALID: Final = 1
 EXIT_NOT_GREEN: Final = 1
 EXIT_SERVER_FAILED: Final = 4
+EXIT_MODEL_CONFIG_INVALID: Final = 5
 MIGRATED_EVENT: Final = "store.migrated"
 COMPACTED_EVENT: Final = "store.audit_compacted"
 GATE_EVENT: Final = "app.gate_evaluated"
@@ -366,9 +373,17 @@ def _serve_error_mode(settings: Settings, remedy: str, serve: Serve, probe: Prob
     return _start_app(build_gate(settings, _keychain(remedy), probe), serve)
 
 
-def _serve(settings: Settings, serve: Serve, probe: Probe, *, malformed: bool = False) -> int:
-    """Open the keyed store, migrate it, compact old audit rows, evaluate the gate, then serve.
+def _serve(
+    settings: Settings,
+    serve: Serve,
+    probe: Probe,
+    *,
+    malformed: bool = False,
+    models_path: Path = DEFAULT_MODELS_PATH,
+) -> int:
+    """Check the model routing, open, migrate and compact the store, then gate and serve.
 
+    The gateway is built once the store is ready, and closed on the way out.
     The engine is always disposed. Without a key, or with one the database rejects, the app
     serves in error mode instead.
 
@@ -378,11 +393,17 @@ def _serve(settings: Settings, serve: Serve, probe: Probe, *, malformed: bool = 
             committed and the gate was evaluated.
         probe: Probes the local inference server.
         malformed: ``PROPULSE_DB_KEY`` was set but malformed.
+        models_path: The model routing file; the shipped ``models.toml`` by default.
 
     Returns:
         0 after a clean shutdown, 3 when the data directory or the store is not usable,
-        retention included, 4 when the server could not start.
+        retention included, 4 when the server could not start, 5 when the model routing is
+        not valid.
     """
+    try:
+        model_config = load_model_config(models_path)
+    except ModelConfigError as err:  # its message names the role or key, never a secret
+        return _refuse(str(err), EXIT_MODEL_CONFIG_INVALID)
     if settings.db_key is None:
         return _serve_error_mode(settings, _key_remedy(settings, malformed), serve, probe)
     engine = build_engine(settings.data_dir / DB_FILE_NAME, settings.db_key.get_secret_value())
@@ -405,7 +426,11 @@ def _serve(settings: Settings, serve: Serve, probe: Probe, *, malformed: bool = 
             )
             if not _compact(sessions):
                 return _refuse(DATA_DIR_REMEDY, EXIT_STORE_UNUSABLE)
-            return _start_app(build_gate(settings, _keychain(None), probe), serve)
+            gateway = build_gateway(settings, model_config)  # held for story 2.4's stages
+            try:
+                return _start_app(build_gate(settings, _keychain(None), probe), serve)
+            finally:
+                gateway.close()
     finally:
         observability.configure(None)
         engine.dispose()
@@ -618,6 +643,7 @@ def main(
     *,
     argv: Sequence[str] | None = None,
     probe: Probe = probe_inference,
+    models_path: Path = DEFAULT_MODELS_PATH,
 ) -> int:
     """Serve, or run the ``audit`` or ``gate`` command.
 
@@ -627,12 +653,14 @@ def main(
         serve: Runs the API server until shutdown; uvicorn on ``0.0.0.0:8000`` by default.
         argv: The arguments after the program name; none, which serves, by default.
         probe: Probes the local inference server; the ``httpx`` probe by default.
+        models_path: The model routing file; the shipped ``models.toml`` by default.
 
     Returns:
         0 after a clean shutdown, a written report or a green gate; 1 when the settings are
         not valid, the ``audit`` key is missing, a report could not be written or the gate is
         not green; 2 when the ``audit`` key does not open the database; 3 when the data
-        directory or the store is not usable; 4 when the server could not start.
+        directory or the store is not usable; 4 when the server could not start; 5 when the
+        model routing is not valid.
 
     Raises:
         SystemExit: The arguments are invalid (code 2), or ``--help`` was asked (code 0).
@@ -647,7 +675,7 @@ def main(
         return _query(settings, criteria, as_json=args.json, malformed=malformed)
     if args.command == GATE_COMMAND:
         return _gate_status(settings, probe, malformed=malformed)
-    return _serve(settings, serve, probe, malformed=malformed)
+    return _serve(settings, serve, probe, malformed=malformed, models_path=models_path)
 
 
 if __name__ == "__main__":

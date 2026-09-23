@@ -13,6 +13,7 @@ from propulse import observability
 from propulse.api import app as app_module
 from propulse.api.server import ServerStartError
 from propulse.config.settings import DB_FILE_NAME, DEFAULT_OLLAMA_BASE_URL, Settings
+from propulse.domain.llm import LlmRole
 from propulse.domain.preconditions import CheckOutcome, CheckResult, Precondition
 from propulse.ports.errors import StoreUnavailable
 
@@ -230,6 +231,111 @@ def test_invalid_settings_exit_1_with_a_remedy(
 
     assert serve.apps == []
     assert capsys.readouterr().err == f"{entry.SETTINGS_REMEDY}\n"
+
+
+# --------------------------------------------------------------------------- model routing
+
+_ROLE_ROW = (
+    '[roles.{name}]\nprovider = "ollama"\nmodel = "qwen3:14b"\neffort = "medium"\n'
+    "timeout_s = 60\nmax_retries = 1\ntemperature = 0.0\nseed = 42\n"
+)
+
+
+def _routing(tmp_path: Path, *, drop: str = "", extra: str = "") -> Path:
+    rows = [_ROLE_ROW.format(name=role.value) for role in LlmRole if role.value != drop]
+    path = tmp_path / "models.toml"
+    path.write_text("\n".join(rows) + extra, encoding="utf-8")
+    return path
+
+
+@pytest.mark.parametrize(
+    ("drop", "extra", "named"),
+    [
+        ("CV_ADAPTER", "", ("CV_ADAPTER",)),
+        ("", '\n[roles.JUDGE_CLOUD]\nprovider = "anthropic"\n', ("JUDGE_CLOUD",)),
+    ],
+)
+def test_an_invalid_model_routing_exits_5_before_any_store(
+    data_dir: Path,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path_factory: pytest.TempPathFactory,
+    drop: str,
+    extra: str,
+    named: tuple[str, ...],
+) -> None:
+    serve = Serve()
+    routing = _routing(tmp_path_factory.mktemp("routing"), drop=drop, extra=extra)
+
+    assert entry.main(serve, probe=Probe(), models_path=routing) == entry.EXIT_MODEL_CONFIG_INVALID
+
+    assert serve.apps == []
+    assert not (data_dir / DB_FILE_NAME).exists()
+    err = capsys.readouterr().err
+    assert err.count("\n") == 1
+    for name in named:
+        assert name in err
+
+
+def test_sampling_on_a_cloud_row_exits_5_naming_the_role_and_key(
+    data_dir: Path, capsys: pytest.CaptureFixture[str], tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    cloud = (
+        '\n[roles.JUDGE_CLOUD]\nprovider = "anthropic"\nmodel = "claude-opus-5"\n'
+        'effort = "medium"\ntimeout_s = 60\nmax_retries = 1\ntemperature = 0.2\n'
+    )
+    routing = _routing(tmp_path_factory.mktemp("routing"), extra=cloud)
+    text = routing.read_text(encoding="utf-8").replace(
+        "[roles.JUDGE]\n", '[roles.JUDGE]\nfallback = "JUDGE_CLOUD"\n'
+    )
+    routing.write_text(text, encoding="utf-8")
+
+    assert entry.main(Serve(), probe=Probe(), models_path=routing) == 5
+
+    err = capsys.readouterr().err
+    assert "JUDGE_CLOUD" in err
+    assert "temperature" in err
+
+
+def test_a_fallback_cycle_exits_5_naming_the_cycle(
+    data_dir: Path, capsys: pytest.CaptureFixture[str], tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    routing = _routing(tmp_path_factory.mktemp("routing"))
+    text = routing.read_text(encoding="utf-8")
+    text = text.replace("[roles.SCORER]\n", '[roles.SCORER]\nfallback = "JUDGE"\n')
+    text = text.replace("[roles.JUDGE]\n", '[roles.JUDGE]\nfallback = "SCORER"\n')
+    routing.write_text(text, encoding="utf-8")
+
+    assert entry.main(Serve(), probe=Probe(), models_path=routing) == 5
+
+    assert "cycle" in capsys.readouterr().err
+
+
+def test_boot_builds_the_gateway_and_closes_it_on_the_way_out(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    built: list[object] = []
+    real_build = entry.build_gateway
+
+    def tracking_build(settings: Settings, config: object) -> object:
+        gateway = real_build(settings, config)  # type: ignore[arg-type]
+        closes: list[bool] = []
+        real_close = gateway.close
+
+        def close() -> None:
+            closes.append(True)
+            real_close()
+
+        monkeypatch.setattr(gateway, "close", close)
+        built.append(closes)
+        return gateway
+
+    monkeypatch.setattr(entry, "build_gateway", tracking_build)
+    serve = Serve()
+
+    assert entry.main(serve, probe=Probe()) == entry.EXIT_OK
+
+    assert len(serve.apps) == 1
+    assert built == [[True]]
 
 
 # --------------------------------------------------------------------------- settings and paths

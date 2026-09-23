@@ -38,6 +38,9 @@ class Settings(BaseSettings):
             ``key_missing_for_existing_db``; ``None`` when it did not say.
         host_data_dir: The host path mounted at ``data_dir`` (``PROPULSE_HOST_DATA_DIR``),
             used only to show Bruno host paths.
+        anthropic_api_key: The optional cloud key (``PROPULSE_ANTHROPIC_API_KEY``), which the
+            companion reads from the ``propulse/anthropic-api-key`` keychain item; ``None``
+            disables the cloud provider.
     """
 
     model_config = SettingsConfigDict(
@@ -52,6 +55,7 @@ class Settings(BaseSettings):
     )
     keychain_status: str | None = None
     host_data_dir: str | None = None
+    anthropic_api_key: SecretStr | None = None
 
     @field_validator("db_key")
     @classmethod

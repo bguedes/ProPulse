@@ -1,10 +1,12 @@
 """``start``, ``audit`` and ``gate``: the companion's commands around Compose (AD-14, AD-29).
 
 ``start`` fetches the key, mints the token, serves the protocol and runs Docker Compose. The
-three secrets travel only in the ``env`` of the Compose child process, which is started from
-an argv list with no shell. Nothing is written to a file, and no message carries a secret.
-The one filesystem write is creating the empty host data directory that Compose mounts at
-``/data``; the companion never writes anything inside it. When the keychain step fails, the
+optional Anthropic API key is read from the keychain too, when present, and passed as
+``PROPULSE_ANTHROPIC_API_KEY``; without it the app runs local-only. The secrets travel only
+in the ``env`` of the Compose child process, which is started from an argv list with no shell.
+Nothing is written to a file, and no message carries a secret. The one filesystem write is
+creating the empty host data directory that Compose mounts at ``/data``; the companion never
+writes anything inside it. When the keychain step fails, the
 remedy is printed and Compose still runs, without a key and with ``PROPULSE_KEYCHAIN_STATUS``
 naming the failure, so the app can serve the page that explains it.
 
@@ -27,10 +29,13 @@ from keyring.backend import KeyringBackend
 
 from companion import console
 from companion.keys import (
+    ANTHROPIC_KEY_ACCOUNT,
+    SERVICE,
     CustodyError,
     KeyMissingForExistingDbError,
     UnsafeBackendError,
     get_or_create_db_key,
+    read_anthropic_api_key,
 )
 from companion.protocol import CompanionServer
 
@@ -39,6 +44,7 @@ TOKEN_VAR: Final = "PROPULSE_COMPANION_TOKEN"
 URL_VAR: Final = "PROPULSE_COMPANION_URL"
 HOST_DATA_DIR_VAR: Final = "PROPULSE_HOST_DATA_DIR"
 KEYCHAIN_STATUS_VAR: Final = "PROPULSE_KEYCHAIN_STATUS"
+ANTHROPIC_KEY_VAR: Final = "PROPULSE_ANTHROPIC_API_KEY"
 # The codes the app maps to a remedy; propulse.main.KEYCHAIN_STATUS_REMEDIES is kept in sync.
 STATUS_UNAVAILABLE: Final = "unavailable"
 STATUS_UNSAFE_BACKEND: Final = "unsafe_backend"
@@ -64,8 +70,8 @@ AUDIT_COMMAND: Final = "audit"
 GATE_COMMAND: Final = "gate"
 # Must equal propulse.api.server.APP_URL; a test keeps the two in sync.
 APP_URL: Final = "http://127.0.0.1:8000"
-SECRET_VARS: Final = frozenset({DB_KEY_VAR, TOKEN_VAR, URL_VAR})
-_KEY_VARS: Final = frozenset({DB_KEY_VAR, KEYCHAIN_STATUS_VAR})
+SECRET_VARS: Final = frozenset({DB_KEY_VAR, TOKEN_VAR, URL_VAR, ANTHROPIC_KEY_VAR})
+_KEY_VARS: Final = frozenset({DB_KEY_VAR, KEYCHAIN_STATUS_VAR, ANTHROPIC_KEY_VAR})
 NOT_RUNNING: Final = "ProPulse is not running: start it with `uv run python -m companion start`"
 PROBE_TIMEOUT_SECONDS: Final = 30
 PROJECT_ROOT: Final = Path(__file__).resolve().parents[1]
@@ -321,6 +327,7 @@ def compose_env(
     port: int,
     host_data_dir: Path,
     status: str | None = None,
+    anthropic_api_key: str | None = None,
 ) -> dict[str, str]:
     """Build the Compose child's environment: the parent's, plus the companion variables.
 
@@ -331,11 +338,13 @@ def compose_env(
         port: The protocol server's ephemeral port.
         host_data_dir: The host directory Compose bind-mounts at ``/data``.
         status: Why there is no key; given exactly when ``db_key`` is ``None``.
+        anthropic_api_key: The optional cloud key from the keychain, or ``None``.
 
     Returns:
         A new mapping for the child process only. With a key it carries ``PROPULSE_DB_KEY``
         and no keychain status; without one, ``PROPULSE_KEYCHAIN_STATUS`` and no
-        ``PROPULSE_DB_KEY``, even when ``base`` had one.
+        ``PROPULSE_DB_KEY``, even when ``base`` had one. ``PROPULSE_ANTHROPIC_API_KEY`` is
+        present exactly when ``anthropic_api_key`` is given, never inherited from ``base``.
 
     Raises:
         ValueError: ``status`` is missing without a key, given with one, or not a known code.
@@ -343,10 +352,12 @@ def compose_env(
     if (db_key is None) != (status is not None):
         raise ValueError("a keychain status goes with a missing key, and only then")
     kept = {name: value for name, value in base.items() if name not in _KEY_VARS}
+    cloud = {} if anthropic_api_key is None else {ANTHROPIC_KEY_VAR: anthropic_api_key}
     companion = {
         TOKEN_VAR: token,
         URL_VAR: f"http://{CONTAINER_HOST}:{port}",
         HOST_DATA_DIR_VAR: str(host_data_dir),
+        **cloud,
     }
     if db_key is not None:
         return {**kept, **companion, DB_KEY_VAR: db_key}
@@ -355,7 +366,10 @@ def compose_env(
     return {**kept, **companion, KEYCHAIN_STATUS_VAR: str(status)}
 
 
-def _custody(backend_factory: BackendFactory, *, may_create: bool) -> tuple[str | None, str | None]:
+type Custody = tuple[str | None, str | None, KeyringBackend | None]
+
+
+def _custody(backend_factory: BackendFactory, *, may_create: bool) -> Custody:
     """Fetch the key or, after printing the remedy, name why not.
 
     Args:
@@ -363,19 +377,42 @@ def _custody(backend_factory: BackendFactory, *, may_create: bool) -> tuple[str 
         may_create: ``False`` when a database exists, which a new key could never open.
 
     Returns:
-        ``(key, None)`` on success, ``(None, status)`` when the keychain step failed.
+        ``(key, None, backend)`` on success, the backend being proven safe; ``(None, status,
+        None)`` when the keychain step failed.
     """
     try:
         backend = backend_factory()
     except Exception as error:  # a bad PYTHON_KEYRING_BACKEND raises almost anything
         problem = f"the OS keychain could not be loaded ({type(error).__name__})"
         console.remedy(problem, _LOAD_FIX)
-        return None, STATUS_UNAVAILABLE
+        return None, STATUS_UNAVAILABLE, None
     try:
-        return get_or_create_db_key(backend, may_create=may_create), None
+        return get_or_create_db_key(backend, may_create=may_create), None, backend
     except CustodyError as error:
         console.remedy(error.problem, error.remedy)
-        return None, keychain_status(error)
+        return None, keychain_status(error), None
+
+
+def _cloud_key(backend: KeyringBackend | None) -> str | None:
+    """Read the optional Anthropic key from a proven-safe backend; never fails the start.
+
+    Args:
+        backend: The backend the database key came from, or ``None`` when that step failed.
+
+    Returns:
+        The key, or ``None`` when there is no safe backend, no item, or it could not be read;
+        a read error is named on stderr, and the app then runs with local models only.
+    """
+    if backend is None:
+        return None
+    try:
+        return read_anthropic_api_key(backend)
+    except CustodyError as error:
+        console.remedy(
+            f"{error.problem}; continuing without cloud models",
+            f"{error.remedy}, or remove the {SERVICE}/{ANTHROPIC_KEY_ACCOUNT} item",
+        )
+        return None
 
 
 def start(
@@ -404,7 +441,8 @@ def start(
         host_data_dir = resolve_host_data_dir(base)
         # A new key could never open an existing database, so one is minted only when none exists.
         database_exists = (host_data_dir / DB_FILE_NAME).exists()
-        db_key, status = _custody(backend_factory, may_create=not database_exists)
+        db_key, status, backend = _custody(backend_factory, may_create=not database_exists)
+        anthropic_api_key = _cloud_key(backend)
         if not prepare_host_data_dir(host_data_dir):
             return EXIT_FAILURE
         token = secrets.token_urlsafe(TOKEN_BYTES)
@@ -417,6 +455,7 @@ def start(
             port=server.port,
             host_data_dir=host_data_dir,
             status=status,
+            anthropic_api_key=anthropic_api_key,
         )
         mode = "" if status is None else f", without a key ({status}): see {APP_URL}"
         console.say(

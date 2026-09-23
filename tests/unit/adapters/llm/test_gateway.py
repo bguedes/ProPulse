@@ -1,0 +1,479 @@
+"""The gateway: routing, validation, retries, fallback, typed errors, one audit entry a call."""
+
+import json
+from collections.abc import Iterator, Sequence
+
+import httpx
+import httpx2
+import pytest
+from pydantic import BaseModel
+
+from propulse import observability
+from propulse.adapters.llm import build_gateway
+from propulse.adapters.llm.anthropic_provider import AnthropicProvider
+from propulse.adapters.llm.conversation import InvalidConversation
+from propulse.adapters.llm.gateway import (
+    COMPLETED_EVENT,
+    FAILED_EVENT,
+    Gateway,
+    ProviderClient,
+    input_hash,
+)
+from propulse.adapters.llm.ollama_provider import OllamaProvider
+from propulse.config.models import ModelRow, load_model_config
+from propulse.config.settings import Settings
+from propulse.domain.hashing import short_hash
+from propulse.domain.llm import ChatMessage, LlmRole, Provider
+from propulse.observability import AuditEntry
+from propulse.ports.errors import LlmRefused, LlmSchemaViolation, LlmUnavailable
+from propulse.ports.llm import LLMGateway
+
+SECRET_PROMPT = "Bruno's CV says: led the RAG platform at ACME"
+SECRET_OUTPUT = "matches RAG and OCI"
+MESSAGES = (
+    ChatMessage(role="system", content="You score job offers."),
+    ChatMessage(role="user", content=SECRET_PROMPT),
+)
+VALID = json.dumps({"score": 91, "rationale": SECRET_OUTPUT})
+
+
+class Verdict(BaseModel):
+    score: int
+    rationale: str
+
+
+type Reply = str | Exception
+
+
+class Clock:
+    """A clock that only moves when a provider spends time."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+class ScriptedProvider:
+    """A provider that plays back scripted replies, records each call and spends time."""
+
+    def __init__(
+        self, *replies: Reply, clock: Clock | None = None, step: float = 0.0, enabled: bool = True
+    ) -> None:
+        self.replies = list(replies)
+        self.calls: list[tuple[str, float]] = []
+        self.clock = clock
+        self.step = step
+        self.enabled = enabled
+        self.requests_sent = 0
+
+    def complete(
+        self,
+        row: ModelRow,
+        messages: Sequence[ChatMessage],
+        schema: type[BaseModel],
+        timeout_s: float,
+    ) -> str:
+        self.calls.append((row.name, timeout_s))
+        self.requests_sent += 1
+        if self.clock is not None:
+            self.clock.now += self.step
+        reply = self.replies.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+
+class RecordingSink:
+    def __init__(self) -> None:
+        self.entries: list[AuditEntry] = []
+
+    def record(self, entry: AuditEntry) -> None:
+        self.entries.append(entry)
+
+
+@pytest.fixture
+def sink() -> Iterator[RecordingSink]:
+    recording = RecordingSink()
+    observability.configure(recording)
+    yield recording
+    observability.configure(None)
+
+
+def _gateway(
+    local: ProviderClient, cloud: ProviderClient | None = None, clock: Clock | None = None
+) -> Gateway:
+    providers: dict[Provider, ProviderClient] = {
+        Provider.OLLAMA: local,
+        Provider.ANTHROPIC: cloud or ScriptedProvider(),
+    }
+    return Gateway(load_model_config(), providers, clock=clock or Clock())
+
+
+def _transient(count: int) -> list[Reply]:
+    return [LlmUnavailable("down", transient=True) for _ in range(count)]
+
+
+def test_the_gateway_satisfies_the_port() -> None:
+    gateway: LLMGateway = _gateway(ScriptedProvider())
+
+    assert gateway is not None
+
+
+def test_local_success_returns_a_typed_instance_and_one_completed_entry(
+    sink: RecordingSink,
+) -> None:
+    clock = Clock()
+    local = ScriptedProvider(VALID, clock=clock, step=1.0)
+
+    verdict = _gateway(local, clock=clock).complete(LlmRole.SCORER, MESSAGES, Verdict, timeout_s=30)
+
+    assert verdict == Verdict(score=91, rationale=SECRET_OUTPUT)
+    assert local.calls == [("SCORER", 30)]
+    [entry] = sink.entries
+    assert entry.event == COMPLETED_EVENT
+    assert entry.component == "gateway"
+    assert entry.provider == "ollama"
+    assert entry.model == "qwen3:14b"
+    assert entry.status == "ok"
+    assert entry.cost_micro_eur == 0
+    assert entry.duration_ms == 1000
+    assert entry.input_hash == input_hash(MESSAGES, Verdict)
+    assert entry.output_hash == short_hash(verdict.model_dump_json())
+    assert dict(entry.payload or {}) == {"role": "SCORER", "attempts": 1, "fallback_used": False}
+
+
+def test_the_row_timeout_caps_the_callers_budget(sink: RecordingSink) -> None:
+    local = ScriptedProvider(VALID)
+
+    _gateway(local).complete(LlmRole.SCORER, MESSAGES, Verdict, timeout_s=10_000)
+
+    assert local.calls == [("SCORER", 120)]
+
+
+@pytest.mark.parametrize("budget", [0, -1.0, float("nan"), float("inf")])
+def test_a_non_positive_or_non_finite_budget_is_refused_before_any_call(
+    sink: RecordingSink, budget: float
+) -> None:
+    local = ScriptedProvider(VALID)
+
+    with pytest.raises(ValueError, match="timeout_s"):
+        _gateway(local).complete(LlmRole.SCORER, MESSAGES, Verdict, timeout_s=budget)
+
+    assert local.calls == []
+    assert sink.entries == []
+
+
+def test_the_budget_covers_every_attempt_and_stops_when_spent(sink: RecordingSink) -> None:
+    clock = Clock()
+    local = ScriptedProvider(*_transient(3), clock=clock, step=50.0)
+
+    with pytest.raises(LlmUnavailable, match="budget") as caught:
+        _gateway(local, clock=clock).complete(LlmRole.SCORER, MESSAGES, Verdict, timeout_s=100)
+
+    assert caught.value.transient
+    assert local.calls == [("SCORER", 100), ("SCORER", 50)]
+    [entry] = sink.entries
+    assert entry.event == FAILED_EVENT
+    assert entry.status == "unavailable"
+    assert dict(entry.payload or {})["attempts"] == 2
+
+
+def test_a_schema_violation_is_retried_and_the_second_reply_wins(sink: RecordingSink) -> None:
+    local = ScriptedProvider('{"score": "high"}', VALID)
+
+    verdict = _gateway(local).complete(LlmRole.SCORER, MESSAGES, Verdict, timeout_s=30)
+
+    assert verdict.score == 91
+    [entry] = sink.entries
+    assert entry.event == COMPLETED_EVENT
+    assert dict(entry.payload or {})["attempts"] == 2
+
+
+def test_prose_is_never_salvaged(sink: RecordingSink) -> None:
+    prose = f"Sure! Here is the JSON: {VALID}"
+    local = ScriptedProvider(prose, prose, prose)
+
+    with pytest.raises(LlmSchemaViolation) as caught:
+        _gateway(local).complete(LlmRole.SCORER, MESSAGES, Verdict, timeout_s=30)
+
+    assert caught.value.__cause__ is None
+    assert caught.value.__suppress_context__
+    assert SECRET_OUTPUT not in str(caught.value)
+    [entry] = sink.entries
+    assert entry.event == FAILED_EVENT
+    assert entry.status == "schema_violation"
+    assert entry.output_hash is None
+    assert dict(entry.payload or {}) == {"role": "SCORER", "attempts": 3, "fallback_used": False}
+
+
+def test_a_transient_failure_is_retried(sink: RecordingSink) -> None:
+    local = ScriptedProvider(*_transient(1), VALID)
+
+    assert _gateway(local).complete(LlmRole.SCORER, MESSAGES, Verdict, timeout_s=30).score == 91
+    assert len(local.calls) == 2
+
+
+def test_a_non_transient_failure_skips_the_retries(sink: RecordingSink) -> None:
+    local = ScriptedProvider(LlmUnavailable("model not pulled"))
+
+    with pytest.raises(LlmUnavailable, match="model not pulled"):
+        _gateway(local).complete(LlmRole.SCORER, MESSAGES, Verdict, timeout_s=30)
+
+    assert len(local.calls) == 1
+    [entry] = sink.entries
+    assert entry.status == "unavailable"
+    assert entry.cost_micro_eur == 0
+
+
+def test_a_non_transient_local_failure_never_reaches_the_cloud(sink: RecordingSink) -> None:
+    local = ScriptedProvider(LlmUnavailable("model not pulled: run `ollama pull qwen3:14b`"))
+    cloud = ScriptedProvider(VALID)
+
+    with pytest.raises(LlmUnavailable, match="ollama pull"):
+        _gateway(local, cloud).complete(LlmRole.JUDGE, MESSAGES, Verdict, timeout_s=30)
+
+    assert len(local.calls) == 1
+    assert cloud.calls == []
+    [entry] = sink.entries
+    assert entry.event == FAILED_EVENT
+    assert entry.cost_micro_eur == 0
+    assert dict(entry.payload or {})["fallback_used"] is False
+
+
+def test_exhausted_local_falls_back_to_the_cloud(sink: RecordingSink) -> None:
+    local = ScriptedProvider("{}", "{}", "{}")
+    cloud = ScriptedProvider(VALID)
+
+    verdict = _gateway(local, cloud).complete(LlmRole.JUDGE, MESSAGES, Verdict, timeout_s=30)
+
+    assert verdict.score == 91
+    assert [name for name, _ in local.calls] == ["JUDGE"] * 3
+    assert cloud.calls == [("JUDGE_CLOUD", 30)]
+    [entry] = sink.entries
+    assert entry.event == COMPLETED_EVENT
+    assert entry.provider == "anthropic"
+    assert entry.model == "claude-opus-5"
+    assert entry.cost_micro_eur is None
+    assert dict(entry.payload or {}) == {"role": "JUDGE", "attempts": 4, "fallback_used": True}
+
+
+def test_the_fallback_row_honours_its_own_max_retries(sink: RecordingSink) -> None:
+    local = ScriptedProvider(*_transient(3))
+    cloud = ScriptedProvider(*_transient(1), VALID)
+
+    verdict = _gateway(local, cloud).complete(LlmRole.JUDGE, MESSAGES, Verdict, timeout_s=30)
+
+    assert verdict.score == 91
+    assert len(cloud.calls) == 2
+    [entry] = sink.entries
+    assert dict(entry.payload or {})["attempts"] == 5
+
+
+@pytest.mark.parametrize(
+    ("fallback_errors", "raised", "status"),
+    [
+        ([LlmSchemaViolation("x")] * 2, LlmSchemaViolation, "schema_violation"),
+        ([LlmUnavailable("rejected")], LlmUnavailable, "unavailable"),
+    ],
+)
+def test_a_failing_fallback_raises_its_own_typed_error(
+    sink: RecordingSink, fallback_errors: list[Reply], raised: type[Exception], status: str
+) -> None:
+    local = ScriptedProvider(*_transient(3))
+    cloud = ScriptedProvider(*fallback_errors)
+
+    with pytest.raises(raised):
+        _gateway(local, cloud).complete(LlmRole.JUDGE, MESSAGES, Verdict, timeout_s=30)
+
+    assert len(cloud.calls) == len(fallback_errors)
+    [entry] = sink.entries
+    assert entry.event == FAILED_EVENT
+    assert entry.status == status
+    assert entry.cost_micro_eur is None
+    assert dict(entry.payload or {})["fallback_used"] is True
+
+
+def test_a_disabled_cloud_fallback_is_skipped_and_the_local_error_kept(
+    sink: RecordingSink,
+) -> None:
+    errors = _transient(3)
+    local = ScriptedProvider(*errors)
+    cloud = ScriptedProvider(VALID, enabled=False)
+
+    with pytest.raises(LlmUnavailable) as caught:
+        _gateway(local, cloud).complete(LlmRole.JUDGE, MESSAGES, Verdict, timeout_s=30)
+
+    assert caught.value is errors[-1]
+    assert any("propulse/anthropic-api-key" in note for note in caught.value.__notes__)
+    assert cloud.calls == []
+    [entry] = sink.entries
+    assert entry.cost_micro_eur == 0
+    assert entry.provider == "ollama"
+    assert dict(entry.payload or {})["fallback_used"] is False
+
+
+def test_a_refusal_is_neither_retried_nor_rerouted(sink: RecordingSink) -> None:
+    local = ScriptedProvider(LlmRefused("refused"))
+    cloud = ScriptedProvider(VALID)
+
+    with pytest.raises(LlmRefused):
+        _gateway(local, cloud).complete(LlmRole.JUDGE, MESSAGES, Verdict, timeout_s=30)
+
+    assert len(local.calls) == 1
+    assert cloud.calls == []
+    [entry] = sink.entries
+    assert entry.status == "refused"
+
+
+def test_a_role_without_fallback_raises_after_its_retries(sink: RecordingSink) -> None:
+    local = ScriptedProvider(*_transient(3))
+
+    with pytest.raises(LlmUnavailable):
+        _gateway(local).complete(LlmRole.CV_IMPORTER, MESSAGES, Verdict, timeout_s=30)
+
+    assert len(local.calls) == 3
+    [entry] = sink.entries
+    assert dict(entry.payload or {})["fallback_used"] is False
+
+
+def test_an_unexpected_provider_exception_is_reported_by_type_only(sink: RecordingSink) -> None:
+    local = ScriptedProvider(RuntimeError(SECRET_PROMPT))
+    cloud = ScriptedProvider(VALID)
+
+    with pytest.raises(LlmUnavailable) as caught:
+        _gateway(local, cloud).complete(LlmRole.JUDGE, MESSAGES, Verdict, timeout_s=30)
+
+    assert "RuntimeError" in str(caught.value)
+    assert SECRET_PROMPT not in str(caught.value)
+    assert caught.value.__cause__ is None
+    assert cloud.calls == []
+    [entry] = sink.entries
+    assert entry.event == FAILED_EVENT
+    assert entry.status == "unavailable"
+    assert dict(entry.payload or {})["error_type"] == "RuntimeError"
+    assert SECRET_PROMPT not in entry.model_dump_json()
+
+
+def test_the_cost_is_unmetered_only_once_a_cloud_request_was_sent(sink: RecordingSink) -> None:
+    sent: list[httpx2.Request] = []
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        sent.append(request)
+        return httpx2.Response(500)
+
+    client = httpx2.Client(transport=httpx2.MockTransport(handle))
+    cloud = AnthropicProvider("sk-ant-test", http_client=client)
+    local = ScriptedProvider(*_transient(3))
+    ending_with_assistant = (*MESSAGES, ChatMessage(role="assistant", content="{"))
+
+    with pytest.raises(InvalidConversation):
+        _gateway(local, cloud).complete(LlmRole.JUDGE, ending_with_assistant, Verdict, timeout_s=30)
+
+    assert sent == []
+    [entry] = sink.entries
+    assert entry.event == FAILED_EVENT
+    assert entry.status == "invalid_request"
+    assert entry.cost_micro_eur == 0
+
+
+def test_the_input_hash_depends_on_the_messages_and_the_schema() -> None:
+    class Other(BaseModel):
+        score: int
+
+    def same_name() -> type[BaseModel]:
+        class Verdict(BaseModel):
+            score: int
+            reason: str
+
+        return Verdict
+
+    other_messages = (ChatMessage(role="user", content="another offer"),)
+
+    assert input_hash(MESSAGES, Verdict) == input_hash(tuple(MESSAGES), Verdict)
+    assert input_hash(MESSAGES, Verdict) != input_hash(MESSAGES, Other)
+    assert input_hash(MESSAGES, Verdict) != input_hash(MESSAGES, same_name())
+    assert input_hash(MESSAGES, Verdict) != input_hash(other_messages, Verdict)
+
+
+@pytest.mark.parametrize("succeeds", [True, False])
+def test_neither_stdout_nor_the_audit_row_holds_prompt_or_output_text(
+    sink: RecordingSink, capsys: pytest.CaptureFixture[str], succeeds: bool
+) -> None:
+    replies: list[Reply] = [VALID] if succeeds else [f'{{"rationale": "{SECRET_OUTPUT}"}}'] * 3
+    local = ScriptedProvider(*replies)
+
+    try:
+        _gateway(local).complete(LlmRole.SCORER, MESSAGES, Verdict, timeout_s=30)
+    except LlmSchemaViolation:
+        assert not succeeds
+
+    out = capsys.readouterr().out
+    [line] = out.splitlines()
+    [entry] = sink.entries
+    row = entry.model_dump_json()
+    for text in (SECRET_PROMPT, SECRET_OUTPUT, "You score job offers."):
+        assert text not in out
+        assert text not in row
+    assert json.loads(line)["event"] == entry.event
+
+
+# --------------------------------------------------------------------------- build_gateway
+
+
+def test_build_gateway_wires_the_url_and_the_cloud_key(
+    sink: RecordingSink, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OLLAMA_BASE_URL", "http://ollama.test:9999")
+    monkeypatch.setenv("PROPULSE_ANTHROPIC_API_KEY", "  sk-ant-wired \n")
+    local_seen: list[httpx.Request] = []
+    cloud_seen: list[httpx2.Request] = []
+
+    def local(request: httpx.Request) -> httpx.Response:
+        local_seen.append(request)
+        return httpx.Response(503)
+
+    def cloud(request: httpx2.Request) -> httpx2.Response:
+        cloud_seen.append(request)
+        return httpx2.Response(
+            200,
+            json={
+                "id": "msg_01",
+                "type": "message",
+                "role": "assistant",
+                "model": "claude-opus-5",
+                "content": [{"type": "text", "text": VALID}],
+                "stop_reason": "end_turn",
+                "stop_sequence": None,
+                "usage": {"input_tokens": 1, "output_tokens": 1},
+            },
+        )
+
+    gateway = build_gateway(
+        Settings(),
+        ollama_transport=httpx.MockTransport(local),
+        anthropic_http_client=httpx2.Client(transport=httpx2.MockTransport(cloud)),
+    )
+
+    assert gateway.provider(Provider.ANTHROPIC).enabled
+    assert gateway.complete(LlmRole.JUDGE, MESSAGES, Verdict, timeout_s=30).score == 91
+    assert len(local_seen) == 3
+    assert {(r.url.host, r.url.port, r.url.path) for r in local_seen} == {
+        ("ollama.test", 9999, "/api/chat")
+    }
+    [request] = cloud_seen
+    assert request.headers["x-api-key"] == "sk-ant-wired"
+    gateway.close()
+
+
+def test_build_gateway_without_a_key_disables_the_cloud(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OLLAMA_BASE_URL", "http://ollama.test:9999")
+
+    gateway = build_gateway(Settings())
+
+    assert not gateway.provider(Provider.ANTHROPIC).enabled
+    local = gateway.provider(Provider.OLLAMA)
+    assert isinstance(local, OllamaProvider)
+    assert local.base_url == "http://ollama.test:9999"
+    gateway.close()

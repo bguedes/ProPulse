@@ -1,0 +1,104 @@
+# Model routing (AD-2, AD-3): every LlmRole maps to exactly one row, read and validated at boot.
+#
+# Keys per [roles.<ROLE>] row:
+#   provider     "ollama" (local, on the host at OLLAMA_BASE_URL) or "anthropic" (cloud)
+#   model        the provider's model name
+#   effort       anthropic rows only, required: "low", "medium" or "high", sent as
+#                output_config.effort; optional and ignored on ollama rows
+#   timeout_s    the most one attempt may take, in seconds
+#   max_retries  extra attempts after a schema violation or a transient failure; the caller's
+#                timeout is the budget for all attempts together, fallback included
+#   fallback     optional: another row tried, with its own max_retries, after this row is
+#                exhausted by schema violations or transient failures. Any other failure (a
+#                model not pulled, a refusal) is never rerouted. A fallback to anthropic is
+#                skipped when there is no key. A row that is not an LlmRole must be some
+#                row's fallback.
+#   temperature  local rows only, required: pinned so the same inputs give the same output
+#   seed         local rows only, required: pinned for the same reason
+#
+# Anthropic rows must not set temperature or seed: current Claude models reject sampling
+# parameters with a 400, so pinning only applies to local rows.
+#
+# Edit every local `model` below to one you have pulled (`ollama list`), for example
+# `ollama pull qwen3:14b`.
+
+[roles.SCORER]
+provider = "ollama"
+model = "qwen3:14b"
+timeout_s = 120
+max_retries = 2
+temperature = 0.0
+seed = 42
+
+[roles.CV_ADAPTER]
+provider = "ollama"
+model = "qwen3:14b"
+timeout_s = 300
+max_retries = 2
+temperature = 0.0
+seed = 42
+
+[roles.CLAIM_EXTRACTOR]
+provider = "ollama"
+model = "qwen3:14b"
+timeout_s = 120
+max_retries = 2
+temperature = 0.0
+seed = 42
+
+[roles.ENSEMBLE_ATS]
+provider = "ollama"
+model = "qwen3:14b"
+timeout_s = 300
+max_retries = 2
+temperature = 0.0
+seed = 42
+
+[roles.ENSEMBLE_RECRUITER]
+provider = "ollama"
+model = "qwen3:14b"
+timeout_s = 300
+max_retries = 2
+temperature = 0.0
+seed = 42
+
+[roles.ENSEMBLE_BALANCED]
+provider = "ollama"
+model = "qwen3:14b"
+timeout_s = 300
+max_retries = 2
+temperature = 0.0
+seed = 42
+
+[roles.JUDGE]
+provider = "ollama"
+model = "qwen3:14b"
+timeout_s = 180
+max_retries = 2
+temperature = 0.0
+seed = 42
+fallback = "JUDGE_CLOUD"
+
+# Configuration-only row: no caller can name it; only JUDGE's fallback reaches it (AD-3).
+[roles.JUDGE_CLOUD]
+provider = "anthropic"
+model = "claude-opus-5"
+effort = "medium"
+timeout_s = 180
+max_retries = 1
+
+[roles.ANSWER_DRAFTER]
+provider = "ollama"
+model = "qwen3:14b"
+timeout_s = 180
+max_retries = 2
+temperature = 0.0
+seed = 42
+
+[roles.CV_IMPORTER]
+provider = "ollama"
+model = "qwen3:14b"
+timeout_s = 300
+max_retries = 2
+temperature = 0.0
+seed = 42

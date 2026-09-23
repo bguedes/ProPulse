@@ -19,6 +19,7 @@ from keyring_double import MemoryKeyring
 from companion import __main__ as cli
 from companion import launcher
 from companion.keys import (
+    ANTHROPIC_KEY_ACCOUNT,
     DB_KEY_ACCOUNT,
     SERVICE,
     KeyMissingForExistingDbError,
@@ -26,7 +27,7 @@ from companion.keys import (
 )
 from companion.protocol import LOOPBACK
 from propulse.api import server
-from propulse.config.settings import DB_FILE_NAME
+from propulse.config.settings import DB_FILE_NAME, Settings
 from propulse.main import KEYCHAIN_STATUS_REMEDIES
 
 URL = re.compile(r"http://host\.docker\.internal:(\d+)")
@@ -551,3 +552,151 @@ def test_the_missing_key_remedy_matches_the_app_page(memory_keyring: MemoryKeyri
     app_remedy = KEYCHAIN_STATUS_REMEDIES[launcher.STATUS_KEY_MISSING_FOR_EXISTING_DB]
     assert raised.value.remedy in app_remedy
     assert raised.value.problem in app_remedy
+
+
+# --------------------------------------------------------------------------- optional cloud key
+
+CLOUD_KEY = "sk-ant-api03-test"
+
+
+def test_a_cloud_key_in_the_keychain_reaches_compose_and_nothing_else(
+    memory_keyring: MemoryKeyring, capsys: pytest.CaptureFixture[str]
+) -> None:
+    memory_keyring.items[(SERVICE, ANTHROPIC_KEY_ACCOUNT)] = CLOUD_KEY
+    runner = RecordingRunner()
+
+    assert _start(runner) == 0
+
+    [(_, env)] = runner.calls
+    assert env[launcher.ANTHROPIC_KEY_VAR] == CLOUD_KEY
+    assert memory_keyring.items[(SERVICE, ANTHROPIC_KEY_ACCOUNT)] == CLOUD_KEY
+    captured = capsys.readouterr()
+    assert CLOUD_KEY not in captured.out + captured.err
+
+
+def test_no_cloud_key_is_neither_created_nor_an_error(
+    memory_keyring: MemoryKeyring, capsys: pytest.CaptureFixture[str]
+) -> None:
+    runner = RecordingRunner()
+
+    assert _start(runner) == 0
+
+    [(_, env)] = runner.calls
+    assert launcher.ANTHROPIC_KEY_VAR not in env
+    assert (SERVICE, ANTHROPIC_KEY_ACCOUNT) not in memory_keyring.items
+    assert "Remedy:" not in capsys.readouterr().err
+
+
+def test_a_cloud_key_inherited_from_the_parent_is_dropped(memory_keyring: MemoryKeyring) -> None:
+    runner = RecordingRunner()
+
+    code = launcher.start(
+        runner=runner, base_env={**BASE_ENV, launcher.ANTHROPIC_KEY_VAR: "from-the-shell"}
+    )
+
+    assert code == 0
+    [(_, env)] = runner.calls
+    assert launcher.ANTHROPIC_KEY_VAR not in env
+
+
+def test_an_unreadable_cloud_key_is_named_and_the_start_goes_on(
+    memory_keyring: MemoryKeyring,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    real_get = memory_keyring.get_password
+
+    def flaky(service: str, username: str) -> str | None:
+        if username == ANTHROPIC_KEY_ACCOUNT:
+            raise KeyringError("locked")
+        return real_get(service, username)
+
+    monkeypatch.setattr(memory_keyring, "get_password", flaky)
+    runner = RecordingRunner()
+
+    assert _start(runner) == 0
+
+    [(_, env)] = runner.calls
+    assert launcher.ANTHROPIC_KEY_VAR not in env
+    assert env[launcher.DB_KEY_VAR]
+    err = capsys.readouterr().err
+    assert "continuing without cloud models" in err
+
+
+class UnlistedKeyring(MemoryKeyring):
+    """Readable, but not on the OS-keychain allowlist: custody must refuse it before any read."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.reads: list[tuple[str, str]] = []
+
+    def get_password(self, service: str, username: str) -> str | None:
+        self.reads.append((service, username))
+        return super().get_password(service, username)
+
+
+def test_an_unsafe_backend_is_never_read_for_the_cloud_key() -> None:
+    backend = UnlistedKeyring()
+    backend.items[(SERVICE, ANTHROPIC_KEY_ACCOUNT)] = CLOUD_KEY
+    runner = RecordingRunner()
+
+    assert _start(runner, backend_factory=lambda: backend) == launcher.EXIT_FAILURE
+
+    [(_, env)] = runner.calls
+    assert launcher.ANTHROPIC_KEY_VAR not in env
+    assert CLOUD_KEY not in env.values()
+    assert (SERVICE, ANTHROPIC_KEY_ACCOUNT) not in backend.reads
+    assert backend.reads == []
+
+
+@pytest.mark.parametrize("stored", ["not-a-key", "sk-ant-two words", "  sk-ant-\tx"])
+def test_a_malformed_cloud_key_is_named_and_never_passed(
+    memory_keyring: MemoryKeyring, capsys: pytest.CaptureFixture[str], stored: str
+) -> None:
+    memory_keyring.items[(SERVICE, ANTHROPIC_KEY_ACCOUNT)] = stored
+    runner = RecordingRunner()
+
+    assert _start(runner) == 0
+
+    [(_, env)] = runner.calls
+    assert launcher.ANTHROPIC_KEY_VAR not in env
+    err = capsys.readouterr().err
+    assert "continuing without cloud models" in err
+    assert "sk-ant-" in err
+    assert stored.strip() not in err
+
+
+def test_a_padded_cloud_key_is_passed_stripped(memory_keyring: MemoryKeyring) -> None:
+    memory_keyring.items[(SERVICE, ANTHROPIC_KEY_ACCOUNT)] = f"  {CLOUD_KEY}\n"
+    runner = RecordingRunner()
+
+    assert _start(runner) == 0
+
+    [(_, env)] = runner.calls
+    assert env[launcher.ANTHROPIC_KEY_VAR] == CLOUD_KEY
+
+
+def test_the_cloud_key_is_a_secret_the_exec_children_never_get() -> None:
+    env = launcher.exec_env({**BASE_ENV, launcher.ANTHROPIC_KEY_VAR: CLOUD_KEY})
+
+    assert launcher.ANTHROPIC_KEY_VAR in launcher.SECRET_VARS
+    assert launcher.ANTHROPIC_KEY_VAR not in env
+
+
+def test_compose_passes_the_cloud_key_through_by_name() -> None:
+    compose = (Path(launcher.PROJECT_ROOT) / "docker-compose.yml").read_text(encoding="utf-8")
+
+    assert f"      - {launcher.ANTHROPIC_KEY_VAR}\n" in compose
+    assert f"{launcher.ANTHROPIC_KEY_VAR}=" not in compose
+
+
+def test_the_app_reads_the_cloud_key_the_companion_passes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(launcher.ANTHROPIC_KEY_VAR, CLOUD_KEY)
+
+    key = Settings().anthropic_api_key
+
+    assert key is not None
+    assert key.get_secret_value() == CLOUD_KEY
+    assert CLOUD_KEY not in repr(Settings())

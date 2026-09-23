@@ -5,6 +5,9 @@ operating system: it takes whatever ``keyring.get_keyring()`` resolved and accep
 is one of the OS keychains on the allowlist (matched by module and class name, so no platform
 module is imported). It then reads the key, creating it exactly once when it is absent. There is
 no fallback of any kind.
+
+It also reads the optional Anthropic API key, ``propulse/anthropic-api-key``, which Bruno adds
+himself: it is never created, and its absence is never an error.
 """
 
 import re
@@ -16,6 +19,8 @@ from keyring.backends import chainer
 
 SERVICE: Final = "propulse"
 DB_KEY_ACCOUNT: Final = "db-key"
+ANTHROPIC_KEY_ACCOUNT: Final = "anthropic-api-key"
+ANTHROPIC_KEY_PREFIX: Final = "sk-ant-"
 DB_KEY_BYTES: Final = 32
 DB_KEY_PATTERN: Final = re.compile(r"[0-9a-fA-F]{64}")
 
@@ -161,3 +166,39 @@ def get_or_create_db_key(backend: KeyringBackend, *, may_create: bool = True) ->
             "the existing database can only be opened with the original key",
         )
     return existing
+
+
+def read_anthropic_api_key(backend: KeyringBackend) -> str | None:
+    """Read the optional cloud key; never create it, and never fail when it is absent.
+
+    Call it only with a backend :func:`ensure_safe_backend` accepted.
+
+    Args:
+        backend: The backend ``keyring.get_keyring()`` resolved.
+
+    Returns:
+        The key, stripped; ``None`` when the item is absent or blank.
+
+    Raises:
+        KeychainUnavailableError: The keychain raised an error while reading the item, or the
+            stripped value is not an Anthropic key (no ``sk-ant-`` prefix, or inner
+            whitespace); the message never contains the value.
+    """
+    try:
+        value = backend.get_password(SERVICE, ANTHROPIC_KEY_ACCOUNT)
+    except Exception as error:  # any backend failure; the key is optional, the caller decides
+        raise KeychainUnavailableError(
+            f"the keychain item {SERVICE}/{ANTHROPIC_KEY_ACCOUNT} could not be read "
+            f"({type(error).__name__})",
+            _KEYCHAIN_FIX,
+        ) from error
+    key = (value or "").strip()
+    if not key:
+        return None
+    if not key.startswith(ANTHROPIC_KEY_PREFIX) or any(char.isspace() for char in key):
+        raise KeychainUnavailableError(
+            f"the keychain item {SERVICE}/{ANTHROPIC_KEY_ACCOUNT} does not hold an Anthropic API "
+            f"key (expected one starting with {ANTHROPIC_KEY_PREFIX}, with no spaces)",
+            f"store the key from the Anthropic console in {SERVICE}/{ANTHROPIC_KEY_ACCOUNT}",
+        )
+    return key

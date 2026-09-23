@@ -22,7 +22,8 @@ LANGCHAIN = "No LangChain model client anywhere"
 COMPANION_ONLY = "Keyring and Playwright are companion-only"
 NO_COMPANION = "ProPulse never imports the companion"
 STORE_OWNS_DRIVERS = "The store owns the database drivers"
-CONTRACT_COUNT = 10
+MODEL_CLIENTS = "Model clients live in the LLM adapter"
+CONTRACT_COUNT = 11
 LINT_TIMEOUT_SECONDS = 120
 IGNORED_SUFFIX = re.compile(r" \(\d+ ignored imports?\)$")
 
@@ -330,6 +331,34 @@ def test_store_may_import_drivers_and_main_may_import_the_store(tmp_path: Path) 
     additions = {
         "propulse/adapters/store/migrate.py": "import alembic\nimport sqlite3\n",
         "propulse/main.py": "\nfrom propulse.adapters.store import build_engine\n",
+    }
+
+    _assert_clean(_lint(tmp_path, additions))
+
+
+@pytest.mark.parametrize(
+    ("path", "statement", "importer", "also_broken"),
+    [
+        ("propulse/pipeline/x.py", "import anthropic\n", "propulse.pipeline.x", (PIPELINE,)),
+        ("propulse/api/x.py", "import anthropic\n", "propulse.api.x", ()),
+        ("propulse/api/x.py", "import ollama\n", "propulse.api.x", ()),
+        ("propulse/adapters/store/x.py", "import httpx2\n", "propulse.adapters.store.x", ()),
+        ("companion/x.py", "import anthropic\n", "companion.x", ()),
+    ],
+)
+def test_model_client_outside_the_llm_adapter_breaks_contract_11(
+    tmp_path: Path, path: str, statement: str, importer: str, also_broken: tuple[str, ...]
+) -> None:
+    result = _lint(tmp_path, {path: statement})
+
+    # anthropic and ollama are also on the rings' I/O list, so the pipeline breaks its own too.
+    _assert_broken(result, MODEL_CLIENTS, importer, also_broken)
+
+
+def test_llm_adapter_may_import_model_clients_and_main_may_import_it(tmp_path: Path) -> None:
+    additions = {
+        "propulse/adapters/llm/extra.py": "import anthropic\nimport httpx2\nimport ollama\n",
+        "propulse/main.py": "\nfrom propulse.adapters.llm import extra\n",
     }
 
     _assert_clean(_lint(tmp_path, additions))

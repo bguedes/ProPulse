@@ -225,3 +225,47 @@ def test_error_text_never_carries_the_stored_value(memory_keyring: MemoryKeyring
         get_or_create_db_key(memory_keyring)
 
     assert "secret-value-that-is-malformed" not in str(raised.value)
+
+
+# --------------------------------------------------------------------------- optional cloud key
+
+
+def test_the_cloud_key_is_read_stripped_and_never_created(memory_keyring: MemoryKeyring) -> None:
+    assert keys.read_anthropic_api_key(memory_keyring) is None
+    assert memory_keyring.writes == 0
+
+    memory_keyring.items[(SERVICE, keys.ANTHROPIC_KEY_ACCOUNT)] = "  sk-ant-x \n"
+
+    assert keys.read_anthropic_api_key(memory_keyring) == "sk-ant-x"
+    assert memory_keyring.writes == 0
+
+
+def test_a_blank_cloud_key_counts_as_absent(memory_keyring: MemoryKeyring) -> None:
+    memory_keyring.items[(SERVICE, keys.ANTHROPIC_KEY_ACCOUNT)] = "   "
+
+    assert keys.read_anthropic_api_key(memory_keyring) is None
+
+
+def test_a_cloud_key_read_error_is_typed_and_names_the_item(
+    memory_keyring: MemoryKeyring, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(service: str, username: str) -> str | None:
+        raise KeyringError("locked")
+
+    monkeypatch.setattr(memory_keyring, "get_password", broken)
+
+    with pytest.raises(KeychainUnavailableError, match="propulse/anthropic-api-key"):
+        keys.read_anthropic_api_key(memory_keyring)
+
+
+@pytest.mark.parametrize("stored", ["not-a-key", "sk-ant-two words", "sk_ant_x"])
+def test_a_cloud_key_that_is_not_an_anthropic_key_is_refused_without_echoing_it(
+    memory_keyring: MemoryKeyring, stored: str
+) -> None:
+    memory_keyring.items[(SERVICE, keys.ANTHROPIC_KEY_ACCOUNT)] = stored
+
+    with pytest.raises(KeychainUnavailableError) as caught:
+        keys.read_anthropic_api_key(memory_keyring)
+
+    assert stored not in str(caught.value)
+    assert "sk-ant-" in caught.value.problem
