@@ -66,6 +66,9 @@ RING_CONTRACTS = (
     "Observability depends only on domain and ports",
 )
 PROJECT_ROOTS = frozenset({"propulse", "companion"})
+DB_DRIVERS = frozenset({"sqlalchemy", "sqlcipher3", "sqlite3", "alembic"})
+STORE_CONTRACT = "The store owns the database drivers"
+CONTRACT_COUNT = 10
 
 
 def _contracts() -> list[dict[str, Any]]:
@@ -113,11 +116,23 @@ def test_adapter_children_are_exactly_the_namespace_map() -> None:
     assert children == set(ADAPTERS)
 
 
-def test_there_are_nine_uniquely_named_contracts() -> None:
+def test_there_are_ten_uniquely_named_contracts() -> None:
     names = [contract["name"] for contract in _contracts()]
 
-    assert len(names) == 9
-    assert len(set(names)) == 9
+    assert len(names) == CONTRACT_COUNT
+    assert len(set(names)) == CONTRACT_COUNT
+
+
+def test_the_store_owns_the_database_drivers() -> None:
+    contract = _contract(STORE_CONTRACT)
+    exempt = {"propulse.adapters.store", "propulse.adapters.store.**"}
+    ignored = {tuple(rule.split(" -> ")) for rule in contract["ignore_imports"]}
+
+    assert contract["type"] == "forbidden"
+    assert set(contract["source_modules"]) == PROJECT_ROOTS
+    assert set(contract["forbidden_modules"]) == DB_DRIVERS
+    assert {importer for importer, _ in ignored} == exempt
+    assert ignored == {(importer, driver) for importer in exempt for driver in DB_DRIVERS}
 
 
 def test_every_ring_but_ensemble_is_a_langgraph_containment_source() -> None:

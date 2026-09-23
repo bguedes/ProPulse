@@ -1,6 +1,7 @@
 """Every import-linter contract rejects a real violation, on a copy of the source tree."""
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -20,8 +21,10 @@ LANGGRAPH = "LangGraph is contained in the Ensemble"
 LANGCHAIN = "No LangChain model client anywhere"
 COMPANION_ONLY = "Keyring and Playwright are companion-only"
 NO_COMPANION = "ProPulse never imports the companion"
-CONTRACT_COUNT = 9
+STORE_OWNS_DRIVERS = "The store owns the database drivers"
+CONTRACT_COUNT = 10
 LINT_TIMEOUT_SECONDS = 120
+IGNORED_SUFFIX = re.compile(r" \(\d+ ignored imports?\)$")
 
 ENSEMBLE_WITH_LANGGRAPH = {
     "propulse/ensemble/graph.py": "import langgraph\n",
@@ -69,11 +72,13 @@ def _lint(tmp_path: Path, additions: dict[str, str]) -> LintResult:
 
 
 def _contract_line(result: LintResult, contract: str) -> str:
+    """Return ``<contract> KEPT`` or ``<contract> BROKEN``, minus any ignored-imports suffix."""
     line = next(
         (
-            candidate
+            status
             for candidate in result.output.splitlines()
-            if candidate in (f"{contract} KEPT", f"{contract} BROKEN")
+            if (status := IGNORED_SUFFIX.sub("", candidate))
+            in (f"{contract} KEPT", f"{contract} BROKEN")
         ),
         None,
     )
@@ -113,11 +118,15 @@ def _broken_section(result: LintResult, contract: str) -> str:
     return "\n".join(lines[start:end])
 
 
-def _assert_broken(result: LintResult, contract: str, importer: str) -> None:
+def _assert_broken(
+    result: LintResult, contract: str, importer: str, also_broken: tuple[str, ...] = ()
+) -> None:
     assert result.returncode != 0, result.output
-    assert _contract_line(result, contract) == f"{contract} BROKEN", result.output
-    assert f"{importer} -> " in _broken_section(result, contract), result.output
-    summary = f"Contracts: {CONTRACT_COUNT - 1} kept, 1 broken."
+    for name in (contract, *also_broken):
+        assert _contract_line(result, name) == f"{name} BROKEN", result.output
+        assert f"{importer} -> " in _broken_section(result, name), result.output
+    broken = 1 + len(also_broken)
+    summary = f"Contracts: {CONTRACT_COUNT - broken} kept, {broken} broken."
     assert summary in result.output, result.output
 
 
@@ -172,7 +181,9 @@ def test_ring_leak_in_observability_breaks_observability_contract(
 ) -> None:
     result = _lint(tmp_path, {"propulse/observability/emitter.py": statement})
 
-    _assert_broken(result, OBSERVABILITY, "propulse.observability.emitter")
+    # sqlite3 is also a database driver, so it breaks the store's contract too.
+    also_broken = (STORE_OWNS_DRIVERS,) if "sqlite3" in statement else ()
+    _assert_broken(result, OBSERVABILITY, "propulse.observability.emitter", also_broken)
 
 
 @pytest.mark.parametrize(
@@ -296,3 +307,29 @@ def test_companion_may_import_keyring_and_playwright(tmp_path: Path) -> None:
     )
 
     _assert_clean(result)
+
+
+@pytest.mark.parametrize(
+    ("path", "statement", "importer"),
+    [
+        ("propulse/api/x.py", "import sqlalchemy\n", "propulse.api.x"),
+        ("propulse/adapters/llm/cache.py", "import sqlite3\n", "propulse.adapters.llm.cache"),
+        ("propulse/main.py", "\nimport sqlcipher3\n", "propulse.main"),
+        ("companion/db.py", "import sqlalchemy\n", "companion.db"),
+    ],
+)
+def test_driver_outside_the_store_breaks_store_contract(
+    tmp_path: Path, path: str, statement: str, importer: str
+) -> None:
+    result = _lint(tmp_path, {path: statement})
+
+    _assert_broken(result, STORE_OWNS_DRIVERS, importer)
+
+
+def test_store_may_import_drivers_and_main_may_import_the_store(tmp_path: Path) -> None:
+    additions = {
+        "propulse/adapters/store/migrate.py": "import alembic\nimport sqlite3\n",
+        "propulse/main.py": "\nfrom propulse.adapters.store import build_engine\n",
+    }
+
+    _assert_clean(_lint(tmp_path, additions))

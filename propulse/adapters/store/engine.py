@@ -1,0 +1,160 @@
+"""The one keyed SQLCipher engine (AD-13, AD-14).
+
+Every DBAPI connection is opened by :func:`_open_keyed`, the engine's ``creator``, which keys
+it before SQLAlchemy ever sees it. Keying in the creator, rather than in a ``connect`` event
+listener, matters: SQLAlchemy runs its ``first_connect`` initialisation before ``connect``
+listeners, so a listener would let unkeyed statements reach the file.
+"""
+
+import re
+from pathlib import Path
+from typing import Any, Final
+
+import sqlcipher3.dbapi2
+from sqlalchemy import Engine, create_engine
+from sqlalchemy.engine import URL
+
+from propulse.ports.errors import StoreKeyRejected, StoreUnavailable
+
+KEY_PATTERN: Final = re.compile(r"[0-9a-fA-F]{64}")
+CIPHER_COMPATIBILITY: Final = "PRAGMA cipher_compatibility = 4"
+BUSY_TIMEOUT_MS: Final = 5000
+PROBE_SQL: Final = "SELECT count(*) FROM sqlite_master"
+WAL_SQL: Final = "PRAGMA journal_mode=WAL"
+FOREIGN_KEYS_SQL: Final = "PRAGMA foreign_keys=ON"
+WAL: Final = "wal"
+
+_KEY_MALFORMED: Final = "the database key must be 64 hexadecimal characters"
+_KEY_REJECTED: Final = "the database key was rejected, or the file is not a SQLCipher database"
+_CANNOT_OPEN: Final = "the database file could not be opened"
+_SETUP_FAILED: Final = "the database connection could not be set up"
+
+
+def key_statement(key: str) -> str:
+    """Build the raw-key ``PRAGMA key`` statement; ``key`` is already validated as hex.
+
+    Args:
+        key: The raw key: 64 hexadecimal characters.
+
+    Returns:
+        ``PRAGMA key = "x'<key>'"``, which SQLCipher applies without a KDF.
+    """
+    return f"PRAGMA key = \"x'{key}'\""
+
+
+def _open_keyed(db_path: Path, key: str, busy_timeout_ms: int) -> Any:  # noqa: ANN401
+    """Open a DBAPI connection, key it, probe it and switch it to WAL.
+
+    Args:
+        db_path: The database file.
+        key: The raw key: 64 hexadecimal characters.
+        busy_timeout_ms: How long a statement waits on another connection's lock.
+
+    Returns:
+        A keyed ``sqlcipher3`` connection with WAL and foreign keys enabled.
+
+    Raises:
+        StoreKeyRejected: The key does not open the file, or it is not a SQLCipher database.
+        StoreUnavailable: The file cannot be opened or read, or WAL was refused.
+    """
+    try:
+        connection = sqlcipher3.dbapi2.connect(str(db_path), check_same_thread=False)
+    except sqlcipher3.dbapi2.Error as err:
+        raise StoreUnavailable(_CANNOT_OPEN) from err
+    try:
+        _set_key(connection, key)
+        _set_busy_timeout(connection, busy_timeout_ms)
+        _probe(connection)
+        _enable_wal(connection)
+        _enable_foreign_keys(connection)
+    except BaseException as err:
+        _close_quietly(connection, err)
+        raise
+    return connection
+
+
+def _set_key(connection: Any, key: str) -> None:  # noqa: ANN401 - sqlcipher3 is untyped
+    """Key the connection, then pin the cipher parameters; nothing runs before the key."""
+    try:
+        connection.execute(key_statement(key))
+        connection.execute(CIPHER_COMPATIBILITY)
+    except sqlcipher3.dbapi2.Error as err:
+        raise StoreUnavailable(_SETUP_FAILED) from err
+
+
+def _set_busy_timeout(connection: Any, busy_timeout_ms: int) -> None:  # noqa: ANN401
+    """Bound how long a statement waits on another connection's lock."""
+    try:
+        connection.execute(f"PRAGMA busy_timeout = {busy_timeout_ms}")
+    except sqlcipher3.dbapi2.Error as err:
+        raise StoreUnavailable(_SETUP_FAILED) from err
+
+
+def _probe(connection: Any) -> None:  # noqa: ANN401 - sqlcipher3 is untyped
+    """Read the schema once, which fails unless the key opens the file."""
+    try:
+        connection.execute(PROBE_SQL).fetchone()
+    except sqlcipher3.dbapi2.OperationalError as err:
+        raise StoreUnavailable("the database file could not be read") from err
+    except sqlcipher3.dbapi2.DatabaseError as err:
+        raise StoreKeyRejected(_KEY_REJECTED) from err
+
+
+def _enable_wal(connection: Any) -> None:  # noqa: ANN401 - sqlcipher3 is untyped
+    """Switch the connection to WAL, or fail when the file refuses it."""
+    try:
+        row = connection.execute(WAL_SQL).fetchone()
+    except sqlcipher3.dbapi2.Error as err:
+        raise StoreUnavailable("the database refused WAL journal mode") from err
+    mode = str(row[0]).lower() if row else ""
+    if mode != WAL:
+        raise StoreUnavailable(f"the database refused WAL journal mode (got {mode!r})")
+
+
+def _enable_foreign_keys(connection: Any) -> None:  # noqa: ANN401 - sqlcipher3 is untyped
+    """Enforce foreign keys on this connection."""
+    try:
+        connection.execute(FOREIGN_KEYS_SQL)
+    except sqlcipher3.dbapi2.Error as err:
+        raise StoreUnavailable(_SETUP_FAILED) from err
+
+
+def _close_quietly(connection: Any, primary: BaseException) -> None:  # noqa: ANN401
+    """Close a connection whose setup failed, without masking the setup failure."""
+    try:
+        connection.close()
+    except sqlcipher3.dbapi2.Error:
+        primary.add_note("closing the half-open database connection also failed")
+
+
+def build_engine(db_path: Path, key: str, *, busy_timeout_ms: int = BUSY_TIMEOUT_MS) -> Engine:
+    """Build the store's engine; the only engine construction in the codebase.
+
+    No connection is opened here: the first one is opened, and keyed, on first use.
+
+    Args:
+        db_path: The database file; created on first connect if missing.
+        key: The raw database key: 64 hexadecimal characters. No KDF is applied.
+        busy_timeout_ms: How long a statement waits on another connection's lock before
+            failing with ``StoreUnavailable``; a non-negative integer.
+
+    Returns:
+        An engine whose every pooled connection is keyed before any other statement.
+
+    Raises:
+        StoreKeyRejected: The key is not 64 hexadecimal characters.
+        ValueError: ``busy_timeout_ms`` is negative.
+    """
+    if KEY_PATTERN.fullmatch(key) is None:
+        raise StoreKeyRejected(_KEY_MALFORMED)
+    if busy_timeout_ms < 0:
+        raise ValueError("busy_timeout_ms must not be negative")
+
+    def creator() -> Any:  # noqa: ANN401 - sqlcipher3 is untyped
+        return _open_keyed(db_path, key, busy_timeout_ms)
+
+    return create_engine(
+        URL.create("sqlite+pysqlite", database=str(db_path)),
+        module=sqlcipher3.dbapi2,
+        creator=creator,
+    )

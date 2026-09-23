@@ -6,6 +6,8 @@ requires-python = ">=3.13,<3.14"
 dependencies = [
     "pydantic==2.13.5",
     "pydantic-settings==2.15.0",
+    "sqlalchemy==2.0.54",
+    "sqlcipher3==0.6.2",
 ]
 
 [dependency-groups]
@@ -43,6 +45,11 @@ convention = "google"
 python_version = "3.13"
 strict = true
 plugins = ["pydantic.mypy"]
+
+[[tool.mypy.overrides]]
+# sqlcipher3 ships no type information; nothing else is exempt.
+module = ["sqlcipher3", "sqlcipher3.*"]
+ignore_missing_imports = true
 
 # --------------------------------------------------------------------------- pytest
 [tool.pytest.ini_options]
@@ -205,3 +212,24 @@ name = "ProPulse never imports the companion"
 type = "forbidden"
 source_modules = ["propulse"]
 forbidden_modules = ["companion"]
+
+[[tool.importlinter.contracts]]
+# AD-13: database drivers are imported directly only inside the store adapter. The store's own
+# imports are the one exemption. Indirect chains are allowed so the composition root may import
+# the store without reaching the drivers through it.
+name = "The store owns the database drivers"
+type = "forbidden"
+source_modules = ["propulse", "companion"]
+forbidden_modules = ["sqlalchemy", "sqlcipher3", "sqlite3", "alembic"]
+allow_indirect_imports = true
+ignore_imports = [
+    "propulse.adapters.store -> sqlalchemy",
+    "propulse.adapters.store -> sqlcipher3",
+    "propulse.adapters.store -> sqlite3",
+    "propulse.adapters.store -> alembic",
+    "propulse.adapters.store.** -> sqlalchemy",
+    "propulse.adapters.store.** -> sqlcipher3",
+    "propulse.adapters.store.** -> sqlite3",
+    "propulse.adapters.store.** -> alembic",
+]
+unmatched_ignore_imports_alerting = "none"
