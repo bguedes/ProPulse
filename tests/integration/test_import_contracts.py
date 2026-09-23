@@ -182,8 +182,13 @@ def test_ring_leak_in_observability_breaks_observability_contract(
 ) -> None:
     result = _lint(tmp_path, {"propulse/observability/emitter.py": statement})
 
-    # sqlite3 is also a database driver, so it breaks the store's contract too.
-    also_broken = (STORE_OWNS_DRIVERS,) if "sqlite3" in statement else ()
+    # The pipeline imports observability (story 1.8's CV stage emits), so a forbidden import
+    # there reaches the pipeline indirectly and breaks its contract too; importing the
+    # pipeline itself is not forbidden to the pipeline. sqlite3 is also a database driver, so
+    # it breaks the store's contract as well.
+    via_pipeline = () if "propulse.pipeline" in statement else (PIPELINE,)
+    drivers = (STORE_OWNS_DRIVERS,) if "sqlite3" in statement else ()
+    also_broken = (*via_pipeline, *drivers)
     _assert_broken(result, OBSERVABILITY, "propulse.observability.emitter", also_broken)
 
 

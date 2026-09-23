@@ -1,9 +1,10 @@
 """The FastAPI application behind the first-run gate.
 
 Until every precondition is green, the app serves only the gate page (``GET /``), the gate
-report (``GET /api/gate``) and the health check (``GET /api/health``); every other route
-answers 503 (``preconditions_failed`` for ``/api/*``, the gate page elsewhere). The gate is a
-callable injected by the composition root, so this ring never imports an adapter.
+report (``GET /api/gate``) and the health check (``GET /api/health``); every other route,
+the CV endpoints of :mod:`propulse.api.cv` included, answers 503 (``preconditions_failed`` for
+``/api/*``, the gate page elsewhere). The gate, and the CV service, are injected by the
+composition root, so this ring never imports an adapter.
 
 Every route reads the gate through one cache: a single-flight lock, so N simultaneous requests
 run the checks once, and a short TTL, ``GATE_TTL_SECONDS``, so a reload re-runs them. Checks
@@ -19,6 +20,7 @@ from fastapi import FastAPI, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, JSONResponse
 
+from propulse.api.cv import CvService, build_cv_router
 from propulse.api.gate_page import render_gate_page
 from propulse.api.server import APP_URL
 from propulse.domain.preconditions import GateReport
@@ -99,13 +101,19 @@ class CachedGate:
 
 
 def create_app(
-    gate: Gate, *, ttl: float | None = None, clock: Callable[[], float] = time.monotonic
+    gate: Gate,
+    *,
+    cv: CvService | None = None,
+    ttl: float | None = None,
+    clock: Callable[[], float] = time.monotonic,
 ) -> FastAPI:
     """Build the app around ``gate``.
 
     Args:
         gate: Runs the three checks in order and returns the report; blocking, so it runs in
             the thread pool.
+        cv: The CV import and claims service, whose routes then sit behind the guard; none
+            in error mode, where no store is open.
         ttl: How long a report is reused, in seconds; ``GATE_TTL_SECONDS`` by default.
         clock: A monotonic clock, in seconds; for tests.
 
@@ -141,4 +149,6 @@ def create_app(
             return _unavailable()
         return JSONResponse(envelope(ok=True, data={"status": "ready"}), headers=NO_STORE)
 
+    if cv is not None:
+        app.include_router(build_cv_router(cv))
     return app

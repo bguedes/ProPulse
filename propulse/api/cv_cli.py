@@ -1,0 +1,99 @@
+"""The ``cv`` command: ``import [--yes]``, ``claims`` and ``require|unrequire FINGERPRINT``.
+
+A client of the serving app's CV endpoints over ``http://127.0.0.1:8000`` (AD-13): it never
+opens the store. Every line it prints goes through the observability projection; a refusal is
+named on stderr, with the offending strings of ``cv_not_faithful``.
+"""
+
+import argparse
+from collections.abc import Callable
+from typing import Final
+
+from propulse import observability
+from propulse.api.cv import FINGERPRINT
+from propulse.api.cv_client import CvApiError, CvClient
+
+CV_COMMAND: Final = "cv"
+CV_IMPORT: Final = "import"
+CV_CLAIMS: Final = "claims"
+CV_REQUIRE: Final = "require"
+CV_UNREQUIRE: Final = "unrequire"
+SAVE_QUESTION: Final = "Save this CV? [y/N]"
+NOT_SAVED: Final = "not saved: the draft was discarded, the CV stays in the inbox"
+NOT_FAITHFUL_PREFIX: Final = "  not in the source: "
+EXIT_OK: Final = 0
+EXIT_FAILED: Final = 1
+
+type CvClientFactory = Callable[[], CvClient]
+
+
+def fingerprint(value: str) -> str:
+    """Parse a claim fingerprint; argparse turns the failure into a usage error."""
+    if FINGERPRINT.fullmatch(value) is None:
+        raise argparse.ArgumentTypeError("expected 16 lowercase hexadecimal characters")
+    return value
+
+
+def add_cv_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
+    """Add ``cv import [--yes]``, ``cv claims`` and ``cv require|unrequire FINGERPRINT``."""
+    cv = commands.add_parser(
+        CV_COMMAND,
+        help="import the master CV and manage its claims, through the running app",
+        description="Clients of the running app's CV endpoints; they never open the store.",
+    )
+    actions = cv.add_subparsers(dest="cv_command", required=True)
+    importer = actions.add_parser(CV_IMPORT, help="import the CV in the inbox, then confirm")
+    importer.add_argument("--yes", action="store_true", help="save without asking")
+    actions.add_parser(CV_CLAIMS, help="list the current CV's claims and their required flags")
+    for name, meaning in ((CV_REQUIRE, "required"), (CV_UNREQUIRE, "not required")):
+        action = actions.add_parser(name, help=f"mark a claim {meaning}")
+        action.add_argument(
+            "fingerprint", type=fingerprint, help="the claim's fingerprint, from `cv claims`"
+        )
+
+
+def _failed(err: CvApiError) -> int:
+    """Name the app's refusal on stderr, with the offending strings of ``cv_not_faithful``."""
+    lines = [f"{err.code}: {err.message}", *(f"{NOT_FAITHFUL_PREFIX}{item}" for item in err.detail)]
+    observability.write_cv_error(lines)
+    return EXIT_FAILED
+
+
+def _written(lines: list[str]) -> int:
+    return EXIT_OK if observability.write_cv_lines(lines) else EXIT_FAILED
+
+
+def _import(client: CvClient, *, yes: bool) -> int:
+    """Import, show the summary, ask, then confirm; a declined draft is discarded."""
+    started = client.start_import()
+    if not observability.write_cv_lines(observability.render_cv_summary(started)):
+        return EXIT_FAILED
+    if not yes and not observability.ask_yes_no(SAVE_QUESTION):
+        client.discard(started.draft_id)
+        return _written([NOT_SAVED])
+    return _written(observability.render_confirm_result(client.confirm(started.draft_id)))
+
+
+def run_cv(args: argparse.Namespace, client_factory: CvClientFactory) -> int:
+    """Run one ``cv`` action against the running app.
+
+    Args:
+        args: The parsed arguments: ``cv_command``, and ``yes`` or ``fingerprint``.
+        client_factory: Builds the client of the running app.
+
+    Returns:
+        0 once done or declined; 1 when the app refused or could not be reached, or stdout
+        failed.
+    """
+    client = client_factory()
+    try:
+        if args.cv_command == CV_IMPORT:
+            return _import(client, yes=args.yes)
+        if args.cv_command == CV_CLAIMS:
+            return _written(observability.render_claims(client.claims()))
+        claim = client.set_required(args.fingerprint, args.cv_command == CV_REQUIRE)
+        return _written([observability.render_claim(claim)])
+    except CvApiError as err:
+        return _failed(err)
+    finally:
+        client.close()

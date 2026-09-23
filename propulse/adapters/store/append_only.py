@@ -5,7 +5,9 @@ Each message is what SQLite reports when the matching trigger aborts a statement
 :class:`propulse.ports.errors.AuditAppendOnlyViolation`; any other error passes through.
 The messages carry no SQL and no row data.
 
-``audit_log`` comes from migration ``0002``, ``audit_archive`` from migration ``0003``.
+``audit_log`` comes from migration ``0002``, ``audit_archive`` from migration ``0003``, and
+``input_versions`` from migration ``0004``, whose messages map onto
+:class:`propulse.ports.errors.InputsAppendOnlyViolation` instead.
 """
 
 from typing import Final
@@ -20,6 +22,10 @@ ARCHIVE_UPDATE_REJECTED: Final = "audit_archive is append-only: updates are reje
 ARCHIVE_DELETE_REJECTED: Final = "audit_archive is append-only: deletes are rejected"
 ARCHIVE_REPLACE_REJECTED: Final = "audit_archive is append-only: an id is written once"
 
+INPUTS_UPDATE_REJECTED: Final = "input_versions is append-only: updates are rejected"
+INPUTS_DELETE_REJECTED: Final = "input_versions is append-only: deletes are rejected"
+INPUTS_REPLACE_REJECTED: Final = "input_versions is append-only: a version is written once"
+
 TRIGGER_MESSAGES: Final = frozenset(
     {
         UPDATE_REJECTED,
@@ -30,6 +36,13 @@ TRIGGER_MESSAGES: Final = frozenset(
         ARCHIVE_REPLACE_REJECTED,
     }
 )
+"""The audit tables' messages, mapped onto ``AuditAppendOnlyViolation``."""
+
+INPUTS_TRIGGER_MESSAGES: Final = frozenset(
+    {INPUTS_UPDATE_REJECTED, INPUTS_DELETE_REJECTED, INPUTS_REPLACE_REJECTED}
+)
+"""The ``input_versions`` messages (migration ``0004``), mapped onto
+``InputsAppendOnlyViolation``."""
 
 RETENTION_CUTOFF_SQL: Final = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-90 days')"
 """The rolling 90-day cutoff, computed by SQLite itself.

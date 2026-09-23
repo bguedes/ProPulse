@@ -12,6 +12,8 @@ dependencies = [
     "ollama==0.6.2",
     "pydantic==2.13.5",
     "pydantic-settings==2.15.0",
+    "pypdf==6.19.0",
+    "python-docx==1.2.0",
     "sqlalchemy==2.0.54",
     "sqlcipher3==0.6.2",
     "uvicorn==0.53.0",
@@ -104,7 +106,7 @@ forbidden_modules = [
     "httpx", "requests", "aiohttp", "socket", "urllib", "http", "ftplib", "subprocess",
     "imaplib", "smtplib", "sqlcipher3", "sqlite3", "sqlalchemy", "alembic", "ollama",
     "anthropic", "openai", "keyring", "playwright", "fastapi", "starlette", "uvicorn",
-    "sse_starlette", "apscheduler", "docx", "weasyprint",
+    "sse_starlette", "apscheduler", "docx", "pypdf", "weasyprint",
 ]
 
 [[tool.importlinter.contracts]]
@@ -124,7 +126,7 @@ forbidden_modules = [
     "httpx", "requests", "aiohttp", "socket", "urllib", "http", "ftplib", "subprocess",
     "imaplib", "smtplib", "sqlcipher3", "sqlite3", "sqlalchemy", "alembic", "ollama",
     "anthropic", "openai", "keyring", "playwright", "fastapi", "starlette", "uvicorn",
-    "sse_starlette", "apscheduler", "docx", "weasyprint",
+    "sse_starlette", "apscheduler", "docx", "pypdf", "weasyprint",
 ]
 
 [[tool.importlinter.contracts]]
@@ -145,7 +147,7 @@ forbidden_modules = [
     "httpx", "requests", "aiohttp", "socket", "urllib", "http", "ftplib", "subprocess",
     "imaplib", "smtplib", "sqlcipher3", "sqlite3", "sqlalchemy", "alembic", "ollama",
     "anthropic", "openai", "keyring", "playwright", "fastapi", "starlette", "uvicorn",
-    "sse_starlette", "apscheduler", "docx", "weasyprint",
+    "sse_starlette", "apscheduler", "docx", "pypdf", "weasyprint",
 ]
 
 [[tool.importlinter.contracts]]
@@ -164,7 +166,7 @@ forbidden_modules = [
     "httpx", "requests", "aiohttp", "socket", "urllib", "http", "ftplib", "subprocess",
     "imaplib", "smtplib", "sqlcipher3", "sqlite3", "sqlalchemy", "alembic", "ollama",
     "anthropic", "openai", "keyring", "playwright", "fastapi", "starlette", "uvicorn",
-    "sse_starlette", "apscheduler", "docx", "weasyprint",
+    "sse_starlette", "apscheduler", "docx", "pypdf", "weasyprint",
 ]
 
 [[tool.importlinter.contracts]]

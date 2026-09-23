@@ -20,6 +20,54 @@ class AuditAppendOnlyViolation(StoreError):  # noqa: N818 - name fixed by the sp
     """The database refused to change a recent ``audit_log`` row or any ``audit_archive`` row."""
 
 
+class InputsAppendOnlyViolation(StoreError):  # noqa: N818 - named like its audit sibling
+    """The database refused to change or delete an ``input_versions`` row."""
+
+
+class InputsError(Exception):
+    """Base error for the CV import and the claims it yields.
+
+    Messages name a file name or a count, never CV content.
+    """
+
+
+class DocumentUnreadable(InputsError):  # noqa: N818 - name fixed by the spec
+    """A source document has an unsupported suffix, is too large, or could not be read."""
+
+
+class CvNotFaithful(InputsError):  # noqa: N818 - name fixed by the spec
+    """The model's CV holds strings that are not in the source, even after one re-ask.
+
+    Attributes:
+        unsupported: The offending strings, for Bruno's eyes only: never logged or audited.
+    """
+
+    def __init__(self, unsupported: list[str]) -> None:
+        """Build the error; the message carries the count only."""
+        super().__init__(f"{len(unsupported)} strings are not in the source CV")
+        self.unsupported = tuple(unsupported)
+
+
+class AmbiguousSource(InputsError):  # noqa: N818 - named like its siblings
+    """Both ``inbox/cv.docx`` and ``inbox/cv.pdf`` exist; one would stay behind in plaintext."""
+
+
+class ImportInProgress(InputsError):  # noqa: N818 - named like its siblings
+    """Another CV import is running; imports run one at a time."""
+
+
+class DraftNotFound(InputsError):  # noqa: N818 - name fixed by the spec
+    """No pending import has this draft id: it expired, was confirmed, or never existed."""
+
+
+class NoCvImported(InputsError):  # noqa: N818 - name fixed by the spec
+    """No CV version has been imported yet."""
+
+
+class ClaimNotFound(InputsError):  # noqa: N818 - name fixed by the spec
+    """The current CV version has no claim with this fingerprint."""
+
+
 class LlmError(Exception):
     """Base error for every failure of a model call.
 

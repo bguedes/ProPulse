@@ -1,4 +1,4 @@
-"""``start``, ``audit`` and ``gate``: the companion's commands around Compose (AD-14, AD-29).
+"""``start``, ``audit``, ``gate`` and ``cv``: the companion's commands around Compose.
 
 ``start`` fetches the key, mints the token, serves the protocol and runs Docker Compose. The
 optional Anthropic API key is read from the keychain too, when present, and passed as
@@ -10,10 +10,12 @@ writes anything inside it. When the keychain step fails, the
 remedy is printed and Compose still runs, without a key and with ``PROPULSE_KEYCHAIN_STATUS``
 naming the failure, so the app can serve the page that explains it.
 
-``audit`` and ``gate`` run the read-only commands inside the running container with
-``docker compose exec``, so the key never leaves the container's own environment: their child
-environment carries the host data directory, which Compose interpolation needs, and never the
-key or the token.
+``audit``, ``gate`` and ``cv`` run their ``propulse.main`` commands inside the running
+container with ``docker compose exec``, so the key never leaves the container's own
+environment: their child environment carries the host data directory, which Compose
+interpolation needs, and never the key or the token. The child inherits the companion's stdin
+(``-T`` disables only the TTY, not stdin), so ``cv import`` can ask before saving (AD-14,
+AD-29).
 """
 
 import os
@@ -61,13 +63,15 @@ CONTAINER_HOST: Final = "host.docker.internal"
 # 4 when the server could not start).
 COMPOSE_ARGV: Final = ("docker", "compose", "up", "--build", "--exit-code-from", "propulse")
 RUNNING_ARGV: Final = ("docker", "compose", "ps", "--status", "running", "-q", "propulse")
-# -T: no TTY, so the report pipes cleanly and the command's own exit code comes back.
+# -T: no TTY, so the report pipes cleanly and the command's own exit code comes back. stdin
+# stays attached: Compose's exec keeps it open by default, and run_compose never redirects it.
 EXEC_ARGV: Final = (
     *("docker", "compose", "exec", "-T", "propulse"),
     *("python", "-m", "propulse.main"),
 )
 AUDIT_COMMAND: Final = "audit"
 GATE_COMMAND: Final = "gate"
+CV_COMMAND: Final = "cv"
 # Must equal propulse.api.server.APP_URL; a test keeps the two in sync.
 APP_URL: Final = "http://127.0.0.1:8000"
 SECRET_VARS: Final = frozenset({DB_KEY_VAR, TOKEN_VAR, URL_VAR, ANTHROPIC_KEY_VAR})
@@ -300,6 +304,29 @@ def gate(
         As :func:`exec_in_app`: 0 when every check is green, 1 otherwise.
     """
     return exec_in_app(GATE_COMMAND, args, runner=runner, probe=probe, base_env=base_env)
+
+
+def cv(
+    args: Sequence[str],
+    *,
+    runner: ComposeRunner = run_compose,
+    probe: ComposeProbe = capture_compose,
+    base_env: Mapping[str, str] | None = None,
+) -> int:
+    """Import the CV or manage its claims: ``propulse.main cv`` in the running container.
+
+    The child inherits this process's stdin, so ``cv import`` can ask before saving.
+
+    Args:
+        args: The arguments for ``propulse.main cv``, passed through verbatim.
+        runner: Runs ``docker compose exec`` with an argv list and a child environment.
+        probe: Runs ``docker compose ps`` and returns its exit code and output.
+        base_env: The environment the children inherit; ``os.environ`` by default.
+
+    Returns:
+        As :func:`exec_in_app`.
+    """
+    return exec_in_app(CV_COMMAND, args, runner=runner, probe=probe, base_env=base_env)
 
 
 def keychain_status(error: BaseException) -> str:

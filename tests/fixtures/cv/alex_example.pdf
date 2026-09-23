@@ -1,0 +1,61 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+5 0 obj
+<< /Length 903 >>
+stream
+BT
+/F1 10 Tf
+14 TL
+50 800 Td
+(Alex Example) Tj T*
+(Cloud Data Architect) Tj T*
+(Berlin, Germany) Tj T*
+(alex@example.com) Tj T*
+(+49 30 0000000) Tj T*
+(Summary) Tj T*
+(Architect with ten years in data platforms.) Tj T*
+(Builds retrieval systems on managed cloud services.) Tj T*
+(Experience) Tj T*
+(Lead Data Architect - Example Corp) Tj T*
+(01/2021 - today) Tj T*
+(Technologies: Python, Kubernetes, PostgreSQL) Tj T*
+(- Designed a retrieval platform serving 40 teams.) Tj T*
+(- Cut batch costs by 30% through workload consolidation.) Tj T*
+(Data Engineer - Sample GmbH) Tj T*
+(2016 - 2020) Tj T*
+(Technologies: Python, Spark) Tj T*
+(- Built streaming pipelines for sensor data.) Tj T*
+(Education) Tj T*
+(MSc Computer Science, Example University, 2014 - 2016) Tj T*
+(Certifications) Tj T*
+(Certified Cloud Architect, Example Cloud, 2022) Tj T*
+(Languages) Tj T*
+(English: C2) Tj T*
+(German: B2) Tj T*
+ET
+endstream
+endobj
+xref
+0 6
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000115 00000 n 
+0000000241 00000 n 
+0000000311 00000 n 
+trailer
+<< /Size 6 /Root 1 0 R >>
+startxref
+1265
+%%EOF

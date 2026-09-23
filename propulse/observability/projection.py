@@ -14,6 +14,11 @@ string, so one entry is always one line.
 The ``gate`` command's report is written here too: one line per precondition,
 ``<name>: <outcome> - <resolved>``, then ``; remedy: <remedy>`` when the check failed;
 ASCII-only, like the audit lines.
+
+The ``cv`` command's output is written here too: the import summary, the confirmation
+question, the saved version and the claims listing. It is display to Bruno, like the
+decrypted audit query, so it may show CV text; control characters are escaped so each item
+stays on one line.
 """
 
 import json
@@ -23,12 +28,22 @@ import sys
 from collections.abc import Sequence
 from typing import Final, TextIO
 
+from propulse.domain.claims import ClaimStatus
+from propulse.domain.cv import CvSummary
+from propulse.domain.inputs import ConfirmResult, DraftStarted
 from propulse.domain.preconditions import CheckOutcome, CheckResult, GateReport
 from propulse.observability.envelope import AuditEntry
 
 MISSING: Final = "-"
 COUNT_SUFFIX: Final = "entries"
 REPORT_FAILED: Final = "observability: the audit report could not be written to stdout"
+CV_REPORT_FAILED: Final = "observability: the CV report could not be written to stdout"
+YES_ANSWERS: Final = frozenset({"y", "yes"})
+KEPT_REASONS: Final = {
+    "changed": "it changed after the import read it",
+    "outside_inbox": "it is outside the inbox",
+    "delete_failed": "it could not be deleted",
+}
 GATE_REPORT_FAILED: Final = "observability: the gate report could not be written to stdout"
 _SEPARATORS: Final = (",", ":")
 _BARE_TOKEN: Final = re.compile(r"[\x21-\x7e]+")
@@ -195,3 +210,135 @@ def _silence_stdout() -> None:
             os.close(devnull)
     except (OSError, ValueError, AttributeError):  # no real descriptor behind sys.stdout
         pass
+
+
+def _display(value: str) -> str:
+    """Keep printable text, non-ASCII included; escape control characters."""
+    return "".join(
+        char if char.isprintable() else char.encode("unicode_escape").decode("ascii")
+        for char in value
+    )
+
+
+def render_cv_summary(started: DraftStarted) -> list[str]:
+    """Render an import's summary, one item per line.
+
+    Args:
+        started: The draft id and summary.
+
+    Returns:
+        The lines, without newlines.
+    """
+    summary: CvSummary = started.summary
+    lines = [
+        f"CV import draft {started.draft_id}",
+        f"summary: {summary.summary_sentences} sentences",
+        f"experience: {len(summary.experience)} entries",
+    ]
+    lines.extend(
+        f"  {_display(item.employer)} | {_display(item.role)} | {_display(item.period_text)}"
+        for item in summary.experience
+    )
+    lines.extend(
+        [
+            f"education: {summary.education} entries",
+            f"certifications: {summary.certifications} entries",
+            f"languages: {summary.languages} entries",
+            f"voice samples: {summary.voice_samples} files",
+            f"claims: {summary.claim_count}",
+            f"source coverage: {summary.source_coverage_percent}% of source lines, "
+            f"{summary.unmatched_source_lines} not found in the import",
+        ]
+    )
+    return lines
+
+
+def render_confirm_result(result: ConfirmResult) -> list[str]:
+    """Render what a confirmation did.
+
+    Args:
+        result: The confirmation's result.
+
+    Returns:
+        The lines, without newlines.
+    """
+    if result.status == "created":
+        lines = [f"saved: CV version {result.version}, {result.claim_count} claims"]
+    else:
+        lines = [
+            f"unchanged: CV version {result.version} already holds this CV, "
+            f"{result.claim_count} claims"
+        ]
+    previous = "none" if result.previous_version is None else str(result.previous_version)
+    lines.append(
+        f"previous version: {previous}; claims added: {result.claims_added}, "
+        f"removed: {result.claims_removed}"
+    )
+    if result.orphaned_required:
+        orphans = ", ".join(result.orphaned_required)
+        lines.append(f"required flags matching no claim any more: {orphans}")
+    lines.extend(f"deleted from the inbox: {_display(name)}" for name in result.removed)
+    lines.extend(
+        f"kept: {_display(item.name)} ({KEPT_REASONS[item.reason]}): delete it yourself"
+        for item in result.kept
+    )
+    return lines
+
+
+def render_claim(claim: ClaimStatus) -> str:
+    """Render one claim: fingerprint, kind, ``required`` or ``-``, then the text."""
+    flag = "required" if claim.required else MISSING
+    return f"{claim.fingerprint} {claim.kind.value} {flag} {_display(claim.text)}"
+
+
+def render_claims(claims: Sequence[ClaimStatus]) -> list[str]:
+    """Render every claim, then ``N claims``."""
+    return [*(render_claim(claim) for claim in claims), f"{len(claims)} claims"]
+
+
+def write_cv_lines(lines: Sequence[str], *, stream: TextIO | None = None) -> bool:
+    """Write the ``cv`` command's lines to stdout (or ``stream``).
+
+    Failures are handled as in :func:`write_report`.
+
+    Returns:
+        ``True`` when every line was written, ``False`` otherwise.
+    """
+    return _write_lines(lines, CV_REPORT_FAILED, stream)
+
+
+def write_cv_error(lines: Sequence[str]) -> None:
+    """Write the ``cv`` command's refusal to stderr; a failing stderr is ignored.
+
+    Args:
+        lines: The error line, then any offending strings; control characters are escaped.
+    """
+    try:
+        sys.stderr.write("".join(f"{_display(line)}\n" for line in lines))
+        sys.stderr.flush()
+    except Exception:  # both output streams are gone: nothing is left to tell
+        pass
+
+
+def ask_yes_no(
+    question: str, *, stream: TextIO | None = None, answers: TextIO | None = None
+) -> bool:
+    """Write ``question`` then read one answer line; only ``y`` or ``yes`` mean yes.
+
+    Args:
+        question: The question, written without a newline.
+        stream: Where to write; stdout by default.
+        answers: Where to read; stdin by default.
+
+    Returns:
+        ``True`` for ``y`` or ``yes`` (any case, surrounding spaces ignored); ``False`` for
+        anything else, end of input, or a stream that failed.
+    """
+    try:
+        target = sys.stdout if stream is None else stream
+        target.write(f"{question} ")
+        target.flush()
+        line = (sys.stdin if answers is None else answers).readline()
+    except Exception:  # a closed or missing stream: no answer is a no
+        return False
+    return line.strip().lower() in YES_ANSWERS

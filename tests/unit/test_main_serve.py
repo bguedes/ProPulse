@@ -560,7 +560,7 @@ def test_gate_is_read_only_and_emits_nothing(
 
     _gate()
 
-    assert built == [True]
+    assert built == [True]  # one read-only engine for both the keychain and the CV version
     assert all(not line.startswith("{") for line in capsys.readouterr().out.splitlines())
     assert (booted / DB_FILE_NAME).read_bytes() == before
 

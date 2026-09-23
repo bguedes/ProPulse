@@ -56,6 +56,7 @@ IO = frozenset(
         "sse_starlette",
         "apscheduler",
         "docx",
+        "pypdf",
         "weasyprint",
     }
 )

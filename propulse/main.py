@@ -14,7 +14,7 @@ With no arguments, ``main`` serves. Boot runs in a fixed order:
    ``store.audit_compacted`` records how many, when there were any;
 6. the first-run gate: keychain, CV location, then local inference, a failure blocking the
    checks after it; ``app.gate_evaluated`` records the three outcomes;
-7. the LLM gateway is built and held for injection (nothing calls it yet), then the API
+7. the LLM gateway is built and injected into the CV import service (story 1.8), then the API
    server, through the injected ``serve``, until SIGTERM or SIGINT;
 8. on the way out the gateway is closed, the sink is unwired, then the engine is disposed.
 
@@ -31,6 +31,15 @@ nothing. Bad arguments are argparse's usage error (exit 2) and open no store.
 ``gate`` prints the three checks, one line each with the value it resolved, and exits 0 when
 all are green, 1 otherwise; the keychain line also reports a store that is missing, behind or
 ahead of this app. It opens the store read-only and emits nothing.
+
+The CV location check passes when the CV file exists, or when a CV version was imported. With
+``PROPULSE_CV_SOURCE`` unset, the CV is ``inbox/cv.docx`` or ``inbox/cv.pdf`` in the data
+directory, the DOCX winning when both exist; voice samples are the ``.txt``, ``.docx`` and
+``.pdf`` files of the ``voice`` folder beside it.
+
+``cv import [--yes]``, ``cv claims`` and ``cv require|unrequire FINGERPRINT`` are clients of
+the serving app's CV endpoints on ``http://127.0.0.1:8000`` (AD-13): they never open the store.
+``cv import`` prints the summary, then asks before saving; ``--yes`` skips the question.
 
 A server that cannot start (the port is taken) exits 4 with a remedy; an invalid model routing
 exits 5.
@@ -53,9 +62,12 @@ from pydantic import ValidationError
 from propulse import observability
 from propulse.adapters.llm import build_gateway
 from propulse.adapters.llm.probe import probe_inference
+from propulse.adapters.render.extract import extract_text
+from propulse.adapters.render.inbox import Inbox, cv_candidates, resolve_cv_source
 from propulse.adapters.store import (
     StoreAuditQuery,
     StoreAuditSink,
+    StoreInputs,
     StoreSessions,
     build_engine,
     compact_audit_log,
@@ -64,6 +76,9 @@ from propulse.adapters.store import (
 )
 from propulse.api import server
 from propulse.api.app import create_app
+from propulse.api.cv import CvService
+from propulse.api.cv_cli import CV_COMMAND, CvClientFactory, add_cv_parser, run_cv
+from propulse.api.cv_client import CvClient
 from propulse.api.server import ServerStartError
 from propulse.config.models import DEFAULT_MODELS_PATH, ModelConfigError, load_model_config
 from propulse.config.settings import DB_FILE_NAME, Settings
@@ -77,6 +92,8 @@ from propulse.domain.preconditions import (
 )
 from propulse.observability import AuditCriteria
 from propulse.observability.query import SINCE_BEFORE_UNTIL
+from propulse.pipeline.cv_import import CvImportStage
+from propulse.pipeline.cv_inputs import CvInputsService
 from propulse.ports.errors import StoreError, StoreKeyRejected
 
 REMEDY: Final = (
@@ -155,6 +172,7 @@ _WINDOWS_PATH: Final = re.compile(r"^(?:[A-Za-z]:[\\/]|\\\\)")
 type Serve = Callable[[FastAPI], None]
 type Probe = Callable[[str], bool]
 type Gate = Callable[[], GateReport]
+type CvVersion = Callable[[], int | None]
 
 
 def load_settings() -> Settings | None:
@@ -239,36 +257,40 @@ def host_path(settings: Settings, path: Path) -> str:
     return separator.join([host.rstrip("/\\"), *parts])
 
 
-def cv_path(settings: Settings) -> Path:
-    """``PROPULSE_CV_SOURCE``, a relative value being taken inside the data directory."""
-    source = settings.cv_source
-    if source.is_absolute() or source.root:
-        return source
-    return settings.data_dir / source
-
-
 def _on_host(settings: Settings, path: Path) -> bool:
     """Whether :func:`host_path` can show ``path`` as a host path."""
     return bool((settings.host_data_dir or "").strip()) and path.is_relative_to(settings.data_dir)
 
 
-def _cv_location(settings: Settings) -> CheckResult:
-    """Pass when the CV file named by ``PROPULSE_CV_SOURCE`` exists.
+def _no_cv_version() -> int | None:
+    return None
 
-    Story 1.8 adds the second way to pass: a CV already imported into the store.
-    """
-    path = cv_path(settings)
+
+def _cv_location(settings: Settings, cv_version: CvVersion = _no_cv_version) -> CheckResult:
+    """Pass when the CV file exists, or when a CV version was imported into the store."""
+    path = resolve_cv_source(settings)
     resolved = host_path(settings, path)
     if path.is_file():
         return CheckResult(
             precondition=Precondition.CV_LOCATION, outcome=CheckOutcome.PASS, resolved=resolved
         )
+    version = cv_version()
+    if version is not None:
+        return CheckResult(
+            precondition=Precondition.CV_LOCATION,
+            outcome=CheckOutcome.PASS,
+            resolved=f"CV version {version} imported",
+        )
     label = "" if _on_host(settings, path) else CONTAINER_PATH_LABEL
+    alternative = "" if len(cv_candidates(settings)) == 1 else " (or cv.pdf beside it)"
     return CheckResult(
         precondition=Precondition.CV_LOCATION,
         outcome=CheckOutcome.FAIL,
         resolved=resolved,
-        remedy=f"put your master CV at {resolved}{label}, or point PROPULSE_CV_SOURCE at it",
+        remedy=(
+            f"put your master CV at {resolved}{alternative}{label}, or point "
+            "PROPULSE_CV_SOURCE at it"
+        ),
     )
 
 
@@ -290,13 +312,20 @@ def _local_inference(settings: Settings, probe: Probe) -> CheckResult:
     )
 
 
-def build_gate(settings: Settings, keychain: CheckResult, probe: Probe) -> Gate:
+def build_gate(
+    settings: Settings,
+    keychain: CheckResult,
+    probe: Probe,
+    *,
+    cv_version: CvVersion = _no_cv_version,
+) -> Gate:
     """Build the gate: the keychain result settled at boot, then the checks that re-run.
 
     Args:
         settings: The settings.
         keychain: The keychain result.
         probe: Probes the local inference server.
+        cv_version: The latest imported CV version, or ``None``; none without a store.
 
     Returns:
         A callable that evaluates the three checks in order, afresh on every call.
@@ -304,7 +333,7 @@ def build_gate(settings: Settings, keychain: CheckResult, probe: Probe) -> Gate:
     checks = {
         Precondition.KEYCHAIN: lambda: keychain,
         Precondition.CV_LOCATION: _guarded(
-            Precondition.CV_LOCATION, lambda: _cv_location(settings)
+            Precondition.CV_LOCATION, lambda: _cv_location(settings, cv_version)
         ),
         Precondition.LOCAL_INFERENCE: _guarded(
             Precondition.LOCAL_INFERENCE,
@@ -347,11 +376,11 @@ def _emit_gate(report: GateReport) -> None:
     )
 
 
-def _start_app(gate: Gate, serve: Serve) -> int:
+def _start_app(gate: Gate, serve: Serve, cv: CvService | None = None) -> int:
     """Evaluate the gate once, record the outcomes, then serve until shutdown."""
     _emit_gate(gate())
     try:
-        serve(create_app(gate))
+        serve(create_app(gate, cv=cv))
     except ServerStartError:
         return _refuse(PORT_REMEDY, EXIT_SERVER_FAILED)
     return EXIT_OK
@@ -426,9 +455,21 @@ def _serve(
             )
             if not _compact(sessions):
                 return _refuse(DATA_DIR_REMEDY, EXIT_STORE_UNUSABLE)
-            gateway = build_gateway(settings, model_config)  # held for story 2.4's stages
+            gateway = build_gateway(settings, model_config)
             try:
-                return _start_app(build_gate(settings, _keychain(None), probe), serve)
+                inputs = StoreInputs(sessions)
+                inbox = Inbox(settings)
+                service = CvInputsService(
+                    CvImportStage(gateway, extract_text),
+                    inputs,
+                    inbox.locate,
+                    inbox.discard,
+                    inbox.digest,
+                )
+                gate = build_gate(
+                    settings, _keychain(None), probe, cv_version=inputs.current_version
+                )
+                return _start_app(gate, serve, cv=service)
             finally:
                 gateway.close()
     finally:
@@ -470,26 +511,21 @@ _SCHEMA_REMEDIES: Final = {
 }
 
 
-def _gate_keychain(settings: Settings, malformed: bool) -> CheckResult:
-    """Settle the keychain check on a read-only engine, for the ``gate`` command.
+def _gate_keychain(read_state: Callable[[], str] | None) -> CheckResult:
+    """Settle the keychain check on the read-only engine, for the ``gate`` command.
 
     The store's own state is reported here too, since the key is only proven by opening it:
-    not created yet, not migrated, newer than this app, or unreadable.
+    not created yet (``read_state`` is ``None``), not migrated, newer than this app, or
+    unreadable.
     """
-    if settings.db_key is None:
-        return _keychain(_key_remedy(settings, malformed))
-    db_path = settings.data_dir / DB_FILE_NAME
-    if not db_path.is_file():
+    if read_state is None:
         return _keychain(NO_STORE_REMEDY)
-    engine = build_engine(db_path, settings.db_key.get_secret_value(), read_only=True)
     try:
-        state = schema_state(engine)
+        state = read_state()
     except StoreKeyRejected:
         return _keychain(KEY_REJECTED_REMEDY)
     except StoreError:  # StoreUnavailable included
         return _keychain(DATA_DIR_REMEDY)
-    finally:
-        engine.dispose()
     return _keychain(_SCHEMA_REMEDIES[state])
 
 
@@ -504,7 +540,26 @@ def _gate_status(settings: Settings, probe: Probe, *, malformed: bool = False) -
     Returns:
         0 when all are green, 1 otherwise or when stdout failed.
     """
-    report = build_gate(settings, _gate_keychain(settings, malformed), probe)()
+    if settings.db_key is None:
+        report = build_gate(settings, _keychain(_key_remedy(settings, malformed)), probe)()
+    else:
+        db_path = settings.data_dir / DB_FILE_NAME
+        engine = (
+            build_engine(db_path, settings.db_key.get_secret_value(), read_only=True)
+            if db_path.is_file()
+            else None
+        )
+        try:
+            keychain = _gate_keychain(None if engine is None else lambda: schema_state(engine))
+            if engine is None or keychain.outcome is not CheckOutcome.PASS:
+                report = build_gate(settings, keychain, probe)()
+            else:  # the store is at head: the CV check may also pass on an imported version
+                inputs = StoreInputs(StoreSessions(engine))
+                gate = build_gate(settings, keychain, probe, cv_version=inputs.current_version)
+                report = gate()
+        finally:
+            if engine is not None:
+                engine.dispose()
     if not observability.write_gate_report(report):
         return EXIT_OUTPUT_FAILED
     return EXIT_OK if report.green else EXIT_NOT_GREEN
@@ -623,6 +678,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="print the first-run checks and the values they resolved (read-only)",
         description="Print each first-run check; exit 0 when all pass, 1 otherwise.",
     )
+    add_cv_parser(commands)
     return parser
 
 
@@ -644,8 +700,9 @@ def main(
     argv: Sequence[str] | None = None,
     probe: Probe = probe_inference,
     models_path: Path = DEFAULT_MODELS_PATH,
+    cv_client: CvClientFactory = CvClient,
 ) -> int:
-    """Serve, or run the ``audit`` or ``gate`` command.
+    """Serve, or run the ``audit``, ``gate`` or ``cv`` command.
 
     Arguments are parsed before anything else, so a usage error opens no store.
 
@@ -654,19 +711,22 @@ def main(
         argv: The arguments after the program name; none, which serves, by default.
         probe: Probes the local inference server; the ``httpx`` probe by default.
         models_path: The model routing file; the shipped ``models.toml`` by default.
+        cv_client: Builds the ``cv`` command's client of the running app.
 
     Returns:
-        0 after a clean shutdown, a written report or a green gate; 1 when the settings are
-        not valid, the ``audit`` key is missing, a report could not be written or the gate is
-        not green; 2 when the ``audit`` key does not open the database; 3 when the data
-        directory or the store is not usable; 4 when the server could not start; 5 when the
-        model routing is not valid.
+        0 after a clean shutdown, a written report, a green gate or a ``cv`` action done; 1
+        when the settings are not valid, the ``audit`` key is missing, a report could not be
+        written, the gate is not green or a ``cv`` action failed; 2 when the ``audit`` key
+        does not open the database; 3 when the data directory or the store is not usable; 4
+        when the server could not start; 5 when the model routing is not valid.
 
     Raises:
         SystemExit: The arguments are invalid (code 2), or ``--help`` was asked (code 0).
     """
     parser = build_parser()
     args = parser.parse_args([] if argv is None else list(argv))
+    if args.command == CV_COMMAND:  # a client of the running app: no settings, no store
+        return run_cv(args, cv_client)
     criteria = _criteria(parser, args) if args.command == AUDIT_COMMAND else None
     settings, malformed = _load_settings()
     if settings is None:

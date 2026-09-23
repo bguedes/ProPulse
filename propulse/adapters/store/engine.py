@@ -19,8 +19,13 @@ import sqlcipher3.dbapi2
 from sqlalchemy import Connection, Engine, create_engine, event
 from sqlalchemy.engine import URL, ExceptionContext
 
-from propulse.adapters.store.append_only import TRIGGER_MESSAGES
-from propulse.ports.errors import AuditAppendOnlyViolation, StoreKeyRejected, StoreUnavailable
+from propulse.adapters.store.append_only import INPUTS_TRIGGER_MESSAGES, TRIGGER_MESSAGES
+from propulse.ports.errors import (
+    AuditAppendOnlyViolation,
+    InputsAppendOnlyViolation,
+    StoreKeyRejected,
+    StoreUnavailable,
+)
 
 KEY_PATTERN: Final = re.compile(r"[0-9a-fA-F]{64}")
 CIPHER_COMPATIBILITY: Final = "PRAGMA cipher_compatibility = 4"
@@ -156,20 +161,23 @@ def _emit_begin(connection: Connection) -> None:
 def _raise_append_only_violation(context: ExceptionContext) -> None:
     """``handle_error`` listener: turn an append-only trigger abort into a typed store error.
 
-    Only the append-only trigger messages of ``audit_log`` and ``audit_archive`` are
-    recognised; every other error passes through untouched. The raised error carries the
-    trigger's message, which holds no SQL and no row data. SQLAlchemy builds its SQL-bearing
-    wrapper before calling this listener, but does not chain it to the raised error: the chain
-    holds only the bare driver error, whose text is that same trigger message.
+    Only the append-only trigger messages of ``audit_log``, ``audit_archive`` and
+    ``input_versions`` are recognised; every other error passes through untouched. The raised
+    error carries the trigger's message, which holds no SQL and no row data. SQLAlchemy builds
+    its SQL-bearing wrapper before calling this listener, but does not chain it to the raised
+    error: the chain holds only the bare driver error, whose text is that same trigger message.
 
     Raises:
-        AuditAppendOnlyViolation: An append-only trigger aborted the statement.
+        AuditAppendOnlyViolation: An audit table's append-only trigger aborted the statement.
+        InputsAppendOnlyViolation: The ``input_versions`` trigger aborted the statement.
     """
     original = context.original_exception
     if isinstance(original, sqlcipher3.dbapi2.IntegrityError):
         message = str(original)
         if message in TRIGGER_MESSAGES:
             raise AuditAppendOnlyViolation(message)
+        if message in INPUTS_TRIGGER_MESSAGES:
+            raise InputsAppendOnlyViolation(message)
 
 
 def build_engine(

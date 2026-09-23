@@ -1,6 +1,6 @@
-"""Command line: ``uv run python -m companion start``, ``... audit`` and ``... gate``.
+"""Command line: ``uv run python -m companion start``, ``... audit``, ``... gate``, ``... cv``.
 
-Everything after ``audit`` or ``gate`` is handed, verbatim, to the same ``propulse.main``
+Everything after ``audit``, ``gate`` or ``cv`` is handed, verbatim, to the same ``propulse.main``
 command inside the running container, which parses and validates it; the companion never
 interprets it.
 """
@@ -14,7 +14,8 @@ from companion import launcher
 
 AUDIT: Final = launcher.AUDIT_COMMAND
 GATE: Final = launcher.GATE_COMMAND
-PASSTHROUGH: Final = (AUDIT, GATE)
+CV: Final = launcher.CV_COMMAND
+PASSTHROUGH: Final = (AUDIT, GATE, CV)
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -33,13 +34,18 @@ def _parser() -> argparse.ArgumentParser:
         help="print the running app's first-run checks; exit 0 when all pass",
         add_help=False,
     )
+    commands.add_parser(
+        CV,
+        help="import your CV (`cv import`) or manage its claims; see `cv --help`",
+        add_help=False,
+    )
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Parse the command line and run the chosen command.
 
-    The command is chosen by argparse. For ``audit`` and ``gate``, every argument after the
+    The command is chosen by argparse. For ``audit``, ``gate`` and ``cv``, every argument after the
     command token is passed on verbatim, including ``--help``; the container validates them.
 
     Args:
@@ -53,7 +59,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     parsed, extras = parser.parse_known_args(arguments)
     if parsed.command in PASSTHROUGH:
         rest = arguments[arguments.index(parsed.command) + 1 :]
-        return launcher.audit(rest) if parsed.command == AUDIT else launcher.gate(rest)
+        handlers = {AUDIT: launcher.audit, GATE: launcher.gate, CV: launcher.cv}
+        return handlers[parsed.command](rest)
     if extras:
         parser.error(f"unrecognized arguments: {' '.join(extras)}")
     return launcher.start()
