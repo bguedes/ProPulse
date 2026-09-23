@@ -17,9 +17,10 @@ from typing import Any, Final
 
 import sqlcipher3.dbapi2
 from sqlalchemy import Connection, Engine, create_engine, event
-from sqlalchemy.engine import URL
+from sqlalchemy.engine import URL, ExceptionContext
 
-from propulse.ports.errors import StoreKeyRejected, StoreUnavailable
+from propulse.adapters.store.append_only import TRIGGER_MESSAGES
+from propulse.ports.errors import AuditAppendOnlyViolation, StoreKeyRejected, StoreUnavailable
 
 KEY_PATTERN: Final = re.compile(r"[0-9a-fA-F]{64}")
 CIPHER_COMPATIBILITY: Final = "PRAGMA cipher_compatibility = 4"
@@ -140,6 +141,25 @@ def _emit_begin(connection: Connection) -> None:
     connection.exec_driver_sql(BEGIN_SQL)
 
 
+def _raise_append_only_violation(context: ExceptionContext) -> None:
+    """``handle_error`` listener: turn an ``audit_log`` trigger abort into a typed store error.
+
+    Only the three append-only trigger messages are recognised; every other error passes
+    through untouched. The raised error carries the trigger's message, which holds no SQL and
+    no row data. SQLAlchemy builds its SQL-bearing wrapper before calling this listener, but
+    does not chain it to the raised error: the chain holds only the bare driver error, whose
+    text is that same trigger message.
+
+    Raises:
+        AuditAppendOnlyViolation: An ``audit_log`` trigger aborted the statement.
+    """
+    original = context.original_exception
+    if isinstance(original, sqlcipher3.dbapi2.IntegrityError):
+        message = str(original)
+        if message in TRIGGER_MESSAGES:
+            raise AuditAppendOnlyViolation(message)
+
+
 def build_engine(db_path: Path, key: str, *, busy_timeout_ms: int = BUSY_TIMEOUT_MS) -> Engine:
     """Build the store's engine; the only engine construction in the codebase.
 
@@ -172,4 +192,5 @@ def build_engine(db_path: Path, key: str, *, busy_timeout_ms: int = BUSY_TIMEOUT
         creator=creator,
     )
     event.listen(engine, "begin", _emit_begin)
+    event.listen(engine, "handle_error", _raise_append_only_violation)
     return engine

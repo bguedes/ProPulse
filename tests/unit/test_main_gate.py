@@ -1,5 +1,6 @@
 """The container refuses to start without a well-formed key, and never makes one up."""
 
+import json
 import os
 import signal
 import subprocess
@@ -10,11 +11,13 @@ from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
-from sqlalchemy import Engine, text
+from sqlalchemy import Engine, select, text
+from sqlalchemy.orm import Session
 
 from propulse import main as entry
-from propulse.adapters.store import build_engine
+from propulse.adapters.store import AuditLogRow, StoreAuditSink, StoreSessions, build_engine
 from propulse.config.settings import DB_FILE_NAME, Settings
+from propulse.observability import emitter
 from propulse.ports.errors import StoreError, StoreKeyRejected
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -193,7 +196,7 @@ def test_wait_runs_only_after_the_migration_committed(
 
     assert entry.main(wait) == entry.EXIT_OK
 
-    assert wait.versions == [["0001"]]
+    assert wait.versions == [["0002"]]
     assert capsys.readouterr().err == ""
 
 
@@ -334,3 +337,109 @@ def test_the_engine_is_always_disposed(
         assert entry.main(wait) == expected
 
     assert disposed == [True]
+
+
+def _stdout_entries(captured: str) -> list[dict[str, object]]:
+    return [json.loads(line) for line in captured.splitlines()]
+
+
+def _audit_rows(db_path: Path) -> list[AuditLogRow]:
+    engine = build_engine(db_path, VALID_KEY)
+    try:
+        with Session(engine) as session:
+            return list(session.scalars(select(AuditLogRow).order_by(AuditLogRow.id)))
+    finally:
+        engine.dispose()
+
+
+def test_first_boot_records_the_migration_on_stdout_and_in_the_audit_log(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    _boot(monkeypatch, tmp_path)
+
+    assert entry.main(NeverWait()) == entry.EXIT_OK
+
+    [line] = _stdout_entries(capsys.readouterr().out)
+    assert line["event"] == "store.migrated"
+    assert line["component"] == "store"
+    assert line["actor"] == "system"
+    assert line["payload"] == {"from_revision": None, "to_revision": "0002"}
+    [row] = _audit_rows(tmp_path / DB_FILE_NAME)
+    assert row.id == line["id"]
+    assert row.event == "store.migrated"
+    assert json.loads(row.payload) == {"from_revision": None, "to_revision": "0002"}
+
+
+def test_a_second_boot_records_the_unchanged_revision(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    _boot(monkeypatch, tmp_path)
+    assert entry.main(NeverWait()) == entry.EXIT_OK
+    capsys.readouterr()
+
+    assert entry.main(NeverWait()) == entry.EXIT_OK
+
+    [line] = _stdout_entries(capsys.readouterr().out)
+    assert line["payload"] == {"from_revision": "0002", "to_revision": "0002"}
+    assert len(_audit_rows(tmp_path / DB_FILE_NAME)) == 2
+
+
+def test_the_boot_entry_is_written_before_wait_and_the_sink_is_unwired_after(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    _boot(monkeypatch, tmp_path)
+    sinks_while_waiting: list[object] = []
+
+    def wait() -> None:
+        sinks_while_waiting.append(emitter._EMITTER.settings()[0])
+
+    assert entry.main(wait) == entry.EXIT_OK
+
+    [sink] = sinks_while_waiting
+    assert isinstance(sink, StoreAuditSink)
+    assert emitter._EMITTER.settings()[0] is None
+    assert len(_audit_rows(tmp_path / DB_FILE_NAME)) == 1
+
+
+def test_the_sink_is_unwired_when_wait_raises(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _boot(monkeypatch, tmp_path)
+
+    with pytest.raises(BoomError):
+        entry.main(_raise(BoomError("wait failed")))
+
+    assert emitter._EMITTER.settings()[0] is None
+
+
+def test_a_refused_boot_emits_nothing(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    _boot(monkeypatch, tmp_path / "missing")
+
+    assert entry.main(NeverWait()) == entry.EXIT_STORE_UNUSABLE
+
+    assert capsys.readouterr().out == ""
+
+
+def test_boot_builds_one_store_sessions_and_the_sink_writes_through_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    built: list[StoreSessions] = []
+    real_sessions = entry.StoreSessions
+
+    def tracking_sessions(engine: Engine) -> StoreSessions:
+        sessions = real_sessions(engine)
+        built.append(sessions)
+        return sessions
+
+    sinks: list[object] = []
+    monkeypatch.setattr(entry, "StoreSessions", tracking_sessions)
+    _boot(monkeypatch, tmp_path)
+
+    assert entry.main(lambda: sinks.append(emitter._EMITTER.settings()[0])) == entry.EXIT_OK
+
+    [sessions] = built
+    [sink] = sinks
+    assert isinstance(sink, StoreAuditSink)
+    assert sink._audit._writer is sessions._writer

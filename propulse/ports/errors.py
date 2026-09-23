@@ -14,3 +14,7 @@ class StoreKeyRejected(StoreError):  # noqa: N818 - name fixed by the spec
 
 class StoreUnavailable(StoreError):  # noqa: N818 - name fixed by the spec
     """The store cannot be used: WAL was refused, or the file could not be read or written."""
+
+
+class AuditAppendOnlyViolation(StoreError):  # noqa: N818 - name fixed by the spec
+    """The database refused to update, replace or delete a recent ``audit_log`` row."""

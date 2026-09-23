@@ -22,14 +22,15 @@ ALEMBIC_INI = REPO_ROOT / "propulse" / "adapters" / "store" / "alembic.ini"
 ENV_PY = MIGRATIONS_DIR / "env.py"
 SQLITE_HEADER = b"SQLite format 3\x00"
 PLAINTEXT_MARKER = b"alembic_version"
-BASELINE = "0001"
+HEAD_REVISION = "0002"
+FRESH_TABLES = {"alembic_version", "audit_log"}
 
 REVISION_TEMPLATE = '''"""A revision that fails after its DDL ran."""
 
 from alembic import op
 
-revision = "0002"
-down_revision = "0001"
+revision = "0003"
+down_revision = "0002"
 branch_labels = None
 depends_on = None
 
@@ -63,7 +64,7 @@ def _scripts_with_failing_revision(tmp_path: Path, failure: str = SQL_FAILURE) -
     scripts = tmp_path / "scripts"
     shutil.copytree(MIGRATIONS_DIR, scripts, ignore=shutil.ignore_patterns("__pycache__"))
     revision = REVISION_TEMPLATE.format(failure=failure)
-    (scripts / "versions" / "0002_fails.py").write_text(revision, encoding="utf-8")
+    (scripts / "versions" / "0003_fails.py").write_text(revision, encoding="utf-8")
     return scripts
 
 
@@ -125,7 +126,7 @@ def test_first_boot_creates_the_database_at_head(
     run_migrations(engine)
 
     assert db_path.is_file()
-    assert _version(engine) == [BASELINE]
+    assert _version(engine) == [HEAD_REVISION]
 
 
 def test_the_file_is_encrypted_from_birth(
@@ -172,7 +173,7 @@ def test_a_failed_revision_on_a_migrated_database_rolls_back_its_ddl(
             run_migrations(engine, script_location=scripts)
         assert "already exists" not in str(raised.value.__cause__)
         assert "half_done" not in _tables(engine)
-        assert _version(engine) == [BASELINE]
+        assert _version(engine) == [HEAD_REVISION]
         engine.dispose()
 
 
@@ -188,7 +189,7 @@ def test_a_revision_raising_a_plain_exception_is_a_store_error(
 
     assert isinstance(raised.value.__cause__, ValueError)
     assert "half_done" not in _tables(engine)
-    assert _version(engine) == [BASELINE]
+    assert _version(engine) == [HEAD_REVISION]
 
 
 def test_second_boot_is_idempotent(make_engine: Callable[..., Engine]) -> None:
@@ -200,16 +201,25 @@ def test_second_boot_is_idempotent(make_engine: Callable[..., Engine]) -> None:
     second = make_engine()
     run_migrations(second)
 
-    assert _version(second) == [BASELINE]
+    assert _version(second) == [HEAD_REVISION]
     assert _tables(second) == tables
 
 
-def test_a_fresh_database_holds_only_alembic_version(make_engine: Callable[..., Engine]) -> None:
+def test_a_fresh_database_holds_only_the_version_and_audit_tables(
+    make_engine: Callable[..., Engine],
+) -> None:
     engine = make_engine()
 
     run_migrations(engine)
 
-    assert _tables(engine) == {"alembic_version"}
+    assert _tables(engine) == FRESH_TABLES
+
+
+def test_run_migrations_reports_the_revision_pair(make_engine: Callable[..., Engine]) -> None:
+    engine = make_engine()
+
+    assert run_migrations(engine) == (None, HEAD_REVISION)
+    assert run_migrations(engine) == (HEAD_REVISION, HEAD_REVISION)
 
 
 def test_a_wrong_key_is_rejected_and_the_file_is_unchanged(
@@ -294,4 +304,4 @@ def test_the_env_scan_catches_engine_and_url_reads() -> None:
 def test_there_is_exactly_one_head() -> None:
     heads = ScriptDirectory.from_config(Config(str(ALEMBIC_INI))).get_heads()
 
-    assert heads == [BASELINE]
+    assert heads == [HEAD_REVISION]

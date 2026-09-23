@@ -10,6 +10,7 @@ from typing import Final
 
 from alembic import command
 from alembic.config import Config
+from alembic.runtime.migration import MigrationContext
 from sqlalchemy import Connection, Engine
 from sqlalchemy.exc import OperationalError
 
@@ -38,12 +39,23 @@ def migration_config(connection: Connection, script_location: Path = MIGRATIONS_
     return config
 
 
-def run_migrations(engine: Engine, *, script_location: Path = MIGRATIONS_DIR) -> None:
+def _current_revision(connection: Connection) -> str | None:
+    """Read the schema revision on ``connection``; ``None`` before the first migration."""
+    return MigrationContext.configure(connection).get_current_revision()
+
+
+def run_migrations(
+    engine: Engine, *, script_location: Path = MIGRATIONS_DIR
+) -> tuple[str | None, str | None]:
     """Upgrade the store's schema to ``head`` inside one ``engine.begin()`` block.
 
     Args:
         engine: The keyed engine from :func:`propulse.adapters.store.engine.build_engine`.
         script_location: The migrations directory; the store's own by default.
+
+    Returns:
+        ``(from_revision, to_revision)``, read on the migrating connection before and after
+        the upgrade; ``from_revision`` is ``None`` on a fresh database.
 
     Raises:
         StoreKeyRejected: The key does not open the database.
@@ -53,10 +65,13 @@ def run_migrations(engine: Engine, *, script_location: Path = MIGRATIONS_DIR) ->
     """
     try:
         with engine.begin() as connection:
+            from_revision = _current_revision(connection)
             command.upgrade(migration_config(connection, script_location), HEAD)
+            to_revision = _current_revision(connection)
     except StoreError:
         raise
     except OperationalError as err:
         raise StoreUnavailable(_FAILED) from err
     except Exception as err:  # Alembic, SQLAlchemy, or anything a revision itself raises
         raise StoreError(_FAILED) from err
+    return from_revision, to_revision

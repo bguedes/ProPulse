@@ -17,6 +17,7 @@ from sqlalchemy import Engine, event, inspect
 from sqlalchemy.exc import OperationalError, SQLAlchemyError
 from sqlalchemy.orm import ORMExecuteState, Session, sessionmaker
 
+from propulse.observability import report_lost_audit_rows
 from propulse.ports.errors import StoreError, StoreUnavailable
 from propulse.ports.store import AuditLog, UnitOfWork
 
@@ -81,12 +82,34 @@ def _close(session: Session, action: str) -> StoreError | None:
     return None
 
 
+def _primary_key(row: object) -> tuple[object, ...] | None:
+    """Return ``(mapped class, *primary key)`` for ``row``, or ``None`` while any part is unset."""
+    state = inspect(row, raiseerr=False)
+    if state is None:
+        return None
+    mapper = state.mapper
+    key = mapper.primary_key_from_instance(row)
+    if any(part is None for part in key):
+        return None
+    return (mapper.class_, *key)
+
+
+def _as_store_error(err: SQLAlchemyError | StoreError) -> StoreError:
+    """Keep a typed store error as it is; translate a SQLAlchemy one without SQL or data."""
+    if isinstance(err, StoreError):
+        return err
+    error = _translate(err, "append an audit row")
+    error.__cause__ = err
+    return error
+
+
 class _AuditWriter:
     """Writes audit rows now, or buffers them while any unit of work is open.
 
     One lock guards the counter, the buffer and every audit write, so no unit of work can
     open while an audit write holds SQLite's write lock, and rows reach the table in append
-    order even across threads.
+    order even across threads. Each row is flushed in its own savepoint, so one bad row
+    loses only itself; buffered rows that are lost are also reported on stdout.
     """
 
     def __init__(self, factory: sessionmaker[Session]) -> None:
@@ -111,57 +134,75 @@ class _AuditWriter:
             if self._open_units > 0 or not self._pending:
                 return None
             rows, self._pending = self._pending, []
+            failure: Exception | None
             try:
-                self._write(rows)
+                lost_count, failure = self._write(rows)
             except Exception as err:  # every failure here loses the rows, so count them
-                lost = StoreError(_lost_message(len(rows)))
-                lost.__cause__ = err
-                return lost
-            return None
+                lost_count, failure = len(rows), err
+            if lost_count == 0 or failure is None:
+                return failure if isinstance(failure, StoreError) else None
+            report_lost_audit_rows(failure, lost_count)
+            lost = StoreError(_lost_message(lost_count))
+            lost.__cause__ = failure
+            return lost
 
     def append(self, row: object) -> None:
         """Write ``row`` now, or buffer it while a unit of work is open.
 
         Raises:
-            StoreError: The row is not transient, is already buffered, or writing it failed.
+            StoreError: The row is not transient, is already buffered (the same object, or
+                the same primary key), or writing it failed.
         """
         _require_transient(row)
+        key = _primary_key(row)
         with self._lock:
-            if any(pending is row for pending in self._pending):
+            if any(
+                pending is row or (key is not None and _primary_key(pending) == key)
+                for pending in self._pending
+            ):
                 raise StoreError(_ALREADY_BUFFERED)
             if self._open_units > 0:
                 self._pending = [*self._pending, row]
                 return
-            self._write([row])
+            _, failure = self._write([row])
+            if failure is not None:
+                raise failure
 
-    def _write(self, rows: list[object]) -> None:
-        """Insert ``rows`` in order, in one session, and commit them together.
+    def _write(self, rows: list[object]) -> tuple[int, StoreError | None]:
+        """Insert ``rows`` in order, one savepoint each, in one session, then commit.
 
+        A row whose flush fails is rolled back to its savepoint and counted as lost; the
+        others are committed. A lock or I/O failure, or a failed commit, loses every row.
         The caller holds ``_lock``.
 
-        Raises:
-            StoreError: The rows could not be written; none of them was committed.
+        Returns:
+            How many rows were lost, and the first failure (or a close failure alone).
         """
         session = self._factory()
+        lost_count = 0
         failure: StoreError | None = None
         try:
             for row in rows:
-                session.add(row)
-                session.flush()  # one flush per row keeps append order across tables
+                try:
+                    with session.begin_nested():
+                        session.add(row)
+                        session.flush()  # one flush per row keeps append order across tables
+                except (SQLAlchemyError, StoreError) as err:
+                    lost_count += 1
+                    failure = failure or _as_store_error(err)
+                    if isinstance(err, OperationalError | StoreUnavailable):
+                        raise  # the store itself is failing: stop, every row is lost
             session.commit()
-        except SQLAlchemyError as err:
-            failure = _translate(err, "append an audit row")
-            failure.__cause__ = err
-        except StoreError as err:
-            failure = err
+        except (SQLAlchemyError, StoreError) as err:
+            lost_count = len(rows)
+            failure = failure or _as_store_error(err)
         finally:
             cleanup = _close(session, "close the audit session")
-        if failure is not None:
-            if cleanup is not None:
-                failure.add_note("closing the audit session also failed")
-            raise failure
         if cleanup is not None:
-            raise cleanup
+            if failure is None:
+                return lost_count, cleanup
+            failure.add_note("closing the audit session also failed")
+        return lost_count, failure
 
 
 class SqlAlchemyUnitOfWork:
@@ -263,13 +304,21 @@ class SqlAlchemyUnitOfWork:
         session = self.session
         try:
             session.commit()
+        except StoreError as err:  # already typed, e.g. AuditAppendOnlyViolation: keep it as is
+            self._rollback_after_failed_commit(session, err)
+            raise
         except SQLAlchemyError as err:
             error = _translate(err, "commit the unit of work")
-            try:
-                session.rollback()
-            except SQLAlchemyError:
-                error.add_note("the rollback after the failed commit also failed")
+            self._rollback_after_failed_commit(session, error)
             raise error from err
+
+    @staticmethod
+    def _rollback_after_failed_commit(session: Session, error: StoreError) -> None:
+        """Roll back after a failed commit; a rollback failure becomes a note on ``error``."""
+        try:
+            session.rollback()
+        except SQLAlchemyError:
+            error.add_note("the rollback after the failed commit also failed")
 
     def rollback(self) -> None:
         """Discard every change since the last commit.

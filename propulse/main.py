@@ -6,8 +6,9 @@ Adapters, the API and the Ensemble are wired here and nowhere else. Boot runs in
    never generates a key or opens a store;
 2. the keyed engine on ``<data_dir>/propulse.db``;
 3. schema migrations to ``head``, in-process (AD-22);
-4. the wait for SIGTERM or SIGINT, a placeholder that story 1.7 replaces with the API server;
-5. the engine is disposed on the way out.
+4. the audit sink is wired to the store, and ``store.migrated`` records the revision pair;
+5. the wait for SIGTERM or SIGINT, a placeholder that story 1.7 replaces with the API server;
+6. on the way out the sink is unwired, then the engine is disposed.
 
 Each boot failure writes one stderr line naming a remedy, never the key and never a host path.
 """
@@ -20,8 +21,10 @@ from typing import Final
 
 from pydantic import ValidationError
 
-from propulse.adapters.store import build_engine, run_migrations
+from propulse import observability
+from propulse.adapters.store import StoreAuditSink, StoreSessions, build_engine, run_migrations
 from propulse.config.settings import DB_FILE_NAME, Settings
+from propulse.domain.components import Component
 from propulse.ports.errors import StoreError, StoreKeyRejected
 
 REMEDY: Final = (
@@ -39,6 +42,7 @@ EXIT_OK: Final = 0
 EXIT_NO_KEY: Final = 1
 EXIT_KEY_REJECTED: Final = 2
 EXIT_STORE_UNUSABLE: Final = 3
+MIGRATED_EVENT: Final = "store.migrated"
 SHUTDOWN_SIGNALS: Final = (signal.SIGTERM, signal.SIGINT)
 _WAIT_POLL_SECONDS: Final = 0.5
 
@@ -97,14 +101,22 @@ def _serve(settings: Settings, wait: Callable[[], None]) -> int:
     engine = build_engine(settings.data_dir / DB_FILE_NAME, settings.db_key.get_secret_value())
     try:
         try:
-            run_migrations(engine)
+            from_revision, to_revision = run_migrations(engine)
         except StoreKeyRejected:
             return _refuse(KEY_REJECTED_REMEDY, EXIT_KEY_REJECTED)
         except StoreError:  # StoreUnavailable included
             return _refuse(DATA_DIR_REMEDY, EXIT_STORE_UNUSABLE)
+        sessions = StoreSessions(engine)  # the one instance: later wiring shares it too
+        observability.configure(StoreAuditSink(sessions))
+        observability.emit(
+            MIGRATED_EVENT,
+            component=Component.STORE,
+            payload={"from_revision": from_revision, "to_revision": to_revision},
+        )
         wait()
         return EXIT_OK
     finally:
+        observability.configure(None)
         engine.dispose()
 
 

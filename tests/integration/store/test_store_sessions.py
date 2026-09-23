@@ -1,5 +1,6 @@
 """The two session paths: an explicit-commit unit of work and a deferred, append-only audit."""
 
+import json
 import threading
 import time
 from collections.abc import Callable
@@ -166,20 +167,40 @@ def test_audit_append_commits_without_a_unit_of_work(
 
 
 def test_lost_deferred_rows_raise_a_store_error_naming_the_count(
-    engine: Engine, sessions: StoreSessions
+    engine: Engine, sessions: StoreSessions, capsys: pytest.CaptureFixture[str]
 ) -> None:
     audit = sessions.audit()
     audit.append(Trail(id=7, event="first"))
     uow = sessions.unit_of_work()
 
-    with pytest.raises(StoreError, match="2 deferred audit rows were lost"), uow:
+    with pytest.raises(StoreError, match="1 deferred audit row was lost"), uow:
         uow.session.add(Note(body="committed"))
         uow.commit()
         audit.append(Trail(id=7, event="clash"))
         audit.append(Trail(event="innocent"))
 
     assert note_bodies(engine) == ["committed"]
-    assert trail_events(engine) == ["first"]
+    assert trail_events(engine) == ["first", "innocent"]
+    [line] = [json.loads(text) for text in capsys.readouterr().out.splitlines()]
+    assert line["event"] == "observability.audit_write_failed"
+    assert line["payload"] == {"error_type": "StoreError", "lost_count": 1}
+
+
+def test_one_bad_buffered_row_loses_only_itself(
+    engine: Engine, sessions: StoreSessions, capsys: pytest.CaptureFixture[str]
+) -> None:
+    audit = sessions.audit()
+    audit.append(Trail(id=7, event="first"))
+
+    with pytest.raises(StoreError, match="1 deferred audit row was lost"), sessions.unit_of_work():
+        audit.append(Trail(event="before"))
+        audit.append(Trail(id=7, event="duplicate id"))
+        audit.append(Trail(event="after"))
+
+    assert trail_events(engine) == ["first", "before", "after"]
+    out = capsys.readouterr().out
+    assert "duplicate id" not in out
+    assert "INSERT" not in out
 
 
 def test_lost_deferred_rows_are_noted_on_the_exception_in_flight(
@@ -327,11 +348,11 @@ def test_append_during_a_buffer_flush_waits_its_turn(
     real_write = writer._write
     flushing = threading.Event()
 
-    def slow_write(rows: list[object]) -> None:
+    def slow_write(rows: list[object]) -> tuple[int, StoreError | None]:
         if len(rows) > 1:  # the buffer flush, not the late immediate append
             flushing.set()
             time.sleep(SLOW_FLUSH_SECONDS)
-        real_write(rows)
+        return real_write(rows)
 
     monkeypatch.setattr(writer, "_write", slow_write)
     audit = sessions.audit()
@@ -395,7 +416,10 @@ def test_unexpected_rollback_failure_still_releases_the_unit(
 
 
 def test_unexpected_buffer_write_failure_counts_the_lost_rows(
-    engine: Engine, sessions: StoreSessions, monkeypatch: pytest.MonkeyPatch
+    engine: Engine,
+    sessions: StoreSessions,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     audit = sessions.audit()
 
@@ -407,6 +431,8 @@ def test_unexpected_buffer_write_failure_counts_the_lost_rows(
         monkeypatch.setattr(sessions._writer, "_factory", _raise_unexpected)
 
     assert trail_events(engine) == []
+    [line] = [json.loads(text) for text in capsys.readouterr().out.splitlines()]
+    assert line["payload"] == {"error_type": "_UnexpectedError", "lost_count": 2}
 
 
 def test_append_rejects_a_row_already_buffered(engine: Engine, sessions: StoreSessions) -> None:
@@ -419,6 +445,23 @@ def test_append_rejects_a_row_already_buffered(engine: Engine, sessions: StoreSe
             audit.append(row)
 
     assert trail_events(engine) == ["once"]
+
+
+def test_append_rejects_a_second_row_with_a_buffered_primary_key(
+    engine: Engine, sessions: StoreSessions, capsys: pytest.CaptureFixture[str]
+) -> None:
+    audit = sessions.audit()
+
+    with sessions.unit_of_work():
+        audit.append(Trail(id=9, event="once"))
+        with pytest.raises(StoreError, match="already waiting"):
+            audit.append(Trail(id=9, event="once again"))
+        audit.append(Trail(event="unkeyed rows are never deduplicated"))
+        audit.append(Trail(event="unkeyed rows are never deduplicated"))
+
+    unkeyed = "unkeyed rows are never deduplicated"
+    assert trail_events(engine) == ["once", unkeyed, unkeyed]  # by id: 9, then 10 and 11
+    assert capsys.readouterr().out == ""
 
 
 def test_lock_contention_is_store_unavailable(
