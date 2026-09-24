@@ -21,9 +21,10 @@ With no arguments, ``main`` serves. Boot runs in a fixed order:
    at ``LMSTUDIO_BASE_URL``) and passes only when each one answers; the remedy names every
    server that did not;
 7. the LLM gateway is built on the cost ledger (story 2.2) and injected into the CV import
-   service (story 1.8) and the Scorer (story 2.4), wired by ``propulse.composition``; the
-   background Scorer starts; the roles that leave the machine are printed on stdout; then the
-   API server runs, through the injected ``serve``, until SIGTERM or SIGINT;
+   service (story 1.8), the Scorer (story 2.4) and the CV adaptation (story 3.1), wired by
+   ``propulse.composition``; the background Scorer starts; the roles that leave the machine are
+   printed on stdout; then the API server runs, through the injected ``serve``, until SIGTERM or
+   SIGINT;
 8. on the way out the Scorer and the gateway are stopped, the sink is unwired, then the engine
    is disposed.
 
@@ -60,9 +61,9 @@ the serving app's CV endpoints on ``http://127.0.0.1:8000`` (AD-13): they never 
 ``cv import`` prints the summary, then asks before saving; ``--yes`` skips the question.
 
 ``offer add --url U --title T --company C [--location L]`` (text on stdin), ``offer show
-N|UUID``, ``offer list [--all]`` and ``offer score N|UUID [--force]`` are clients of the Offer
-endpoints in the same way (stories 2.10, 2.4); so are ``criteria show`` and ``criteria set``
-(TOML on stdin).
+N|UUID``, ``offer list [--all]``, ``offer score N|UUID [--force]`` and ``offer adapt N|UUID
+[--force]`` are clients of the Offer endpoints in the same way (stories 2.10, 2.4, 3.1); so are
+``criteria show`` and ``criteria set`` (TOML on stdin).
 
 A server that cannot start (the port is taken) exits 4 with a remedy; an invalid model routing
 exits 5.
@@ -118,7 +119,6 @@ from propulse.composition import (  # noqa: F401 - the gate names are re-exporte
     Services,
     build_gate,
     check_local_servers,
-    host_path,
     keychain_check,
     missing_key_lines,
     shared_gate,
@@ -345,7 +345,11 @@ def _serve(
     except ModelConfigError as err:  # PricingError included; it names a key or model only
         return _refuse(str(err), EXIT_MODEL_CONFIG_INVALID)
     try:
-        budgets = cv_import_budget(model_config), call_budget(model_config, LlmRole.SCORER)
+        budgets = (
+            cv_import_budget(model_config),
+            call_budget(model_config, LlmRole.SCORER),
+            call_budget(model_config, LlmRole.CV_ADAPTER),
+        )
     except ImportBudgetError as err:  # it names the row only
         return _refuse(str(err), EXIT_MODEL_CONFIG_INVALID)
     if settings.db_key is None:
@@ -386,6 +390,7 @@ def _serve(
                     model_config,
                     cv_budget_s=budgets[0],
                     score_budget_s=budgets[1],
+                    adapt_budget_s=budgets[2],
                 )
                 gate = build_gate(
                     settings,

@@ -24,9 +24,11 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_vali
 
 from propulse.domain.hashing import short_hash
 from propulse.domain.offers import Offer, OfferDTO, ScoreBand, TargetLanguage
+from propulse.domain.run_keys import config_version as config_version
+from propulse.domain.run_keys import forced_run_key as forced_run_key
+from propulse.domain.run_keys import stage_run_key
 
 STAGE: Final = "score"
-KEY_SEPARATOR: Final = "|"
 LANGUAGE_CAP: Final = 69
 HIGH_FROM: Final = 85
 MID_FROM: Final = 70
@@ -375,19 +377,9 @@ def apply_rules(output: ScorerOutput, criteria: Criteria) -> Verdict:
     )
 
 
-def config_version(prompt_version: str, chain_version: str) -> str:
-    """The configuration's short hash: the prompt version and the SCORER chain's rows."""
-    return short_hash(KEY_SEPARATOR.join((prompt_version, chain_version)))
-
-
 def run_key(offer_id: UUID, input_hash: str, config: str) -> str:
     """``short_hash("score" | offer_id | input_hash | config_version)`` (AD-8)."""
-    return short_hash(KEY_SEPARATOR.join((STAGE, str(offer_id), input_hash, config)))
-
-
-def forced_run_key(cache_key: str, nonce: str) -> str:
-    """The key of a forced re-run of inputs already scored under ``cache_key``."""
-    return short_hash(KEY_SEPARATOR.join((cache_key, "force", nonce)))
+    return stage_run_key(STAGE, offer_id, input_hash, config)
 
 
 def describe(offer: Offer, *, now: datetime, score: OfferScore | None = None) -> OfferDTO:

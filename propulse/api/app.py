@@ -2,8 +2,9 @@
 
 Until every precondition is green, the app serves only the gate page (``GET /``), the gate
 report (``GET /api/gate``) and the health check (``GET /api/health``); every other route,
-the CV endpoints of :mod:`propulse.api.cv`, the Offer endpoints of :mod:`propulse.api.offers`
-and the criteria endpoints of :mod:`propulse.api.criteria` included, answers 503
+the CV endpoints of :mod:`propulse.api.cv`, the Offer endpoints of :mod:`propulse.api.offers`,
+the criteria endpoints of :mod:`propulse.api.criteria` and the thin slice's endpoints and
+package page of :mod:`propulse.api.package` included, answers 503
 (``preconditions_failed`` for ``/api/*``, the gate page elsewhere). The gate and the services
 are injected by the composition root, so this ring never imports an adapter.
 
@@ -25,6 +26,7 @@ from propulse.api.criteria import CriteriaService, build_criteria_router
 from propulse.api.cv import CvService, build_cv_router
 from propulse.api.gate_page import render_gate_page
 from propulse.api.offers import OfferScoringService, OfferService, build_offers_router
+from propulse.api.package import PackageService, build_package_router
 from propulse.api.server import APP_URL
 from propulse.domain.preconditions import GateReport
 
@@ -111,6 +113,7 @@ def create_app(
     offers: OfferService | None = None,
     scoring: OfferScoringService | None = None,
     criteria: CriteriaService | None = None,
+    package: PackageService | None = None,
     ttl: float | None = None,
     clock: Callable[[], float] = time.monotonic,
 ) -> FastAPI:
@@ -126,6 +129,8 @@ def create_app(
         scoring: The scoring service the Offer routes serve Scores from; none in error mode.
         criteria: The criteria service, whose routes then sit behind the guard; none in error
             mode.
+        package: The thin slice's service (story 3.1), whose routes and package page then sit
+            behind the guard; none in error mode.
         ttl: How long a report is reused, in seconds; ``GATE_TTL_SECONDS`` by default.
         clock: A monotonic clock, in seconds; for tests.
 
@@ -167,4 +172,6 @@ def create_app(
         app.include_router(build_offers_router(offers, scoring))
     if criteria is not None:
         app.include_router(build_criteria_router(criteria))
+    if package is not None:
+        app.include_router(build_package_router(package))
     return app

@@ -1,4 +1,4 @@
-"""The ``offer`` command: ``add``, ``show N|UUID``, ``list [--all]``, ``score N|UUID [--force]``.
+"""The ``offer`` command: ``add``, ``show``, ``list``, ``score`` and ``adapt``.
 
 ``offer add --url U --title T --company C [--location L]`` adds a manual Offer.
 
@@ -9,6 +9,10 @@ Offer's text never reaches stdout. A refusal is named on stderr: exit 2 for inva
 for anything else. ``list`` shows the default queue (``--all``: every Offer) with each Score,
 its band and the aging flag, all computed by the server; the rationale is not printed.
 ``score``'s read timeout follows the ``SCORER`` row of ``models.toml``.
+
+``adapt`` adapts the current CV to the Offer (story 3.1), then prints the status and the URL of
+the package page, where the browser copies the block: the command never touches the clipboard
+and never prints the CV or the block. Its read timeout follows the ``CV_ADAPTER`` row.
 """
 
 import argparse
@@ -19,7 +23,12 @@ from typing import Final
 from uuid import UUID
 
 from propulse import observability
-from propulse.api.offer_client import OfferApiError, OfferClient, score_read_timeout
+from propulse.api.offer_client import (
+    OfferApiError,
+    OfferClient,
+    adapt_read_timeout,
+    score_read_timeout,
+)
 from propulse.api.offers import INVALID_INPUT, parse_ref
 from propulse.config.models import (
     DEFAULT_MODELS_PATH,
@@ -37,6 +46,7 @@ OFFER_ADD: Final = "add"
 OFFER_SHOW: Final = "show"
 OFFER_LIST: Final = "list"
 OFFER_SCORE: Final = "score"
+OFFER_ADAPT: Final = "adapt"
 UTF8_BOM_BYTES: Final = 3
 MAX_STDIN_BYTES: Final = 4 * MAX_TEXT_LENGTH + UTF8_BOM_BYTES
 """The most UTF-8 bytes a valid text can take, plus 3 for a leading BOM (which is dropped);
@@ -66,7 +76,7 @@ def read_stdin(limit: int) -> bytes:
 
 
 def add_offer_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
-    """Add ``offer add``, ``offer show N|UUID`` and ``offer list``."""
+    """Add ``offer add``, ``show N|UUID``, ``list``, ``score N|UUID`` and ``adapt N|UUID``."""
     offer = commands.add_parser(
         OFFER_COMMAND,
         help="add an Offer by hand, or read Offers, through the running app",
@@ -90,6 +100,14 @@ def add_offer_parser(commands: "argparse._SubParsersAction[argparse.ArgumentPars
     scorer.add_argument("ref", type=offer_ref, help="its number, from `offer list`, or its UUID")
     scorer.add_argument(
         "--force", action="store_true", help="call the model even if these inputs were scored"
+    )
+    adapter = actions.add_parser(
+        OFFER_ADAPT,
+        help="adapt the current CV to one Offer, then print the page that copies the package",
+    )
+    adapter.add_argument("ref", type=offer_ref, help="its number, from `offer list`, or its UUID")
+    adapter.add_argument(
+        "--force", action="store_true", help="call the model even if these inputs were adapted"
     )
 
 
@@ -136,6 +154,19 @@ def score_timeout(
     return score_read_timeout(call_budget(routing, LlmRole.SCORER))
 
 
+def adapt_timeout(
+    models_path: Path = DEFAULT_MODELS_PATH, providers_path: Path = DEFAULT_PROVIDERS_PATH
+) -> float:
+    """The read timeout of ``offer adapt``, from the ``CV_ADAPTER`` chain the app also reads.
+
+    Raises:
+        ModelConfigError: The routing file is not valid.
+        ImportBudgetError: The budget or the timeout is not a positive finite number.
+    """
+    routing = load_model_config(models_path, load_endpoints(providers_path))
+    return adapt_read_timeout(call_budget(routing, LlmRole.CV_ADAPTER))
+
+
 def _score(
     client: OfferClient, args: argparse.Namespace, models_path: Path, providers_path: Path
 ) -> int:
@@ -145,6 +176,21 @@ def _score(
         return _refused(str(err), EXIT_FAILED)
     offer, cache_hit = client.score(args.ref, force=args.force, read_timeout_s=timeout)
     return _written([observability.render_scored(offer, cache_hit=cache_hit)])
+
+
+def _adapt(
+    client: OfferClient, args: argparse.Namespace, models_path: Path, providers_path: Path
+) -> int:
+    try:
+        timeout = adapt_timeout(models_path, providers_path)
+    except (ModelConfigError, ImportBudgetError) as err:  # each names a file, role or key
+        return _refused(str(err), EXIT_FAILED)
+    adapted = client.adapt(args.ref, force=args.force, read_timeout_s=timeout)
+    return _written(
+        observability.render_adapted(
+            adapted.display_no, adapted.status, adapted.url, cache_hit=adapted.cache_hit
+        )
+    )
 
 
 def run_offer(
@@ -161,7 +207,8 @@ def run_offer(
         args: The parsed arguments: ``offer_command``, then its own.
         client_factory: Builds the client of the running app.
         read: Reads at most N bytes of stdin; for ``offer add`` only.
-        models_path: The model routing file ``offer score``'s read timeout is derived from.
+        models_path: The model routing file the read timeouts of ``offer score`` and ``offer
+            adapt`` are derived from.
         providers_path: The hosted endpoints file that routing may name.
 
     Returns:
@@ -182,6 +229,8 @@ def run_offer(
             return _written(observability.render_offer(client.get(args.ref)))
         if args.offer_command == OFFER_SCORE:
             return _score(client, args, models_path, providers_path)
+        if args.offer_command == OFFER_ADAPT:
+            return _adapt(client, args, models_path, providers_path)
         offers, hidden = client.queue(include_all=args.all)
         return _written(observability.render_offers(offers, hidden=hidden))
     except OfferApiError as err:

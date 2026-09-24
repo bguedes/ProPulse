@@ -443,7 +443,7 @@ def offer(
     base_env: Mapping[str, str] | None = None,
     is_tty: Callable[[], bool] = _stdin_is_tty,
 ) -> int:
-    """Add, show or list Offers: ``propulse.main offer`` in the running container.
+    """Add, show, list, score or adapt Offers: ``propulse.main offer`` in the running container.
 
     The child inherits this process's stdin, so ``offer add`` reads the Offer's text from it.
     Inside ``exec -T`` the container never sees a terminal, so when ``offer add`` runs on an

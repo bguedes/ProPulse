@@ -1,9 +1,12 @@
 """Store adapter: engine, migrations, sessions, audit, retention, inputs, cost, Offers, Scores.
 
+It also holds the adaptations of story 3.1.
+
 Imported only by ``propulse.main``. The database key arrives through the environment, so
 this package never imports ``keyring``, ``playwright``, ``companion``, LangGraph or LangChain.
 """
 
+from propulse.adapters.store.adaptations import AdaptationRow, StoreAdaptations
 from propulse.adapters.store.audit_log import (
     AuditArchiveRow,
     AuditLogRow,
@@ -21,6 +24,7 @@ from propulse.adapters.store.scores import OfferScoreRow, StoreScores
 from propulse.adapters.store.sessions import AuditSession, SqlAlchemyUnitOfWork, StoreSessions
 
 __all__ = [
+    "AdaptationRow",
     "AuditArchiveRow",
     "AuditLogRow",
     "AuditSession",
@@ -33,6 +37,7 @@ __all__ = [
     "OfferScoreRow",
     "SchemaState",
     "SqlAlchemyUnitOfWork",
+    "StoreAdaptations",
     "StoreAuditQuery",
     "StoreAuditSink",
     "StoreCostLedger",

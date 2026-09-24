@@ -539,6 +539,12 @@ def render_scored(offer: OfferDTO, *, cache_hit: bool) -> str:
     return f"Offer #{offer.display_no} scored {score} ({band}){suffix}"
 
 
+def render_adapted(display_no: int, status: str, url: str, *, cache_hit: bool) -> list[str]:
+    """``Offer #N adapted: ok`` (``(stored result)`` for a cache hit), then the page to open."""
+    suffix = " (stored result)" if cache_hit else ""
+    return [f"Offer #{display_no} adapted: {_display(status)}{suffix}", f"open {_display(url)}"]
+
+
 def render_criteria(version: CriteriaVersion) -> list[str]:
     """Render the criteria version, then one ``field: a, b`` line per field."""
     lines = [f"criteria version {version.version} ({version.created_at})"]

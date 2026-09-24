@@ -26,6 +26,7 @@ from propulse.domain.ids import uuid7
 from propulse.domain.inputs import InputVersion
 from propulse.domain.llm import ChatMessage, LlmRole
 from propulse.domain.offers import Offer
+from propulse.domain.run_keys import config_version, forced_run_key
 from propulse.domain.scoring import (
     CriteriaVersion,
     NewOfferScore,
@@ -33,8 +34,6 @@ from propulse.domain.scoring import (
     ScoreInputs,
     ScorerOutput,
     apply_rules,
-    config_version,
-    forced_run_key,
     run_key,
 )
 from propulse.pipeline.results import StageResult

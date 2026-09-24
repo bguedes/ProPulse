@@ -9,7 +9,9 @@ The messages carry no SQL and no row data.
 ``input_versions`` from migration ``0004``, whose messages map onto
 :class:`propulse.ports.errors.InputsAppendOnlyViolation` instead, and ``cost_ledger`` from
 migration ``0005``, whose messages map onto
-:class:`propulse.ports.errors.CostLedgerAppendOnlyViolation`.
+:class:`propulse.ports.errors.CostLedgerAppendOnlyViolation`, and ``adaptations`` from
+migration ``0009``, whose messages map onto
+:class:`propulse.ports.errors.AdaptationsAppendOnlyViolation`.
 """
 
 from typing import Final
@@ -39,6 +41,10 @@ CRITERIA_REPLACE_REJECTED: Final = "criteria_versions is append-only: a version 
 SCORES_UPDATE_REJECTED: Final = "offer_scores is append-only: updates are rejected"
 SCORES_DELETE_REJECTED: Final = "offer_scores is append-only: deletes are rejected"
 SCORES_REPLACE_REJECTED: Final = "offer_scores is append-only: a run is written once"
+
+ADAPTATIONS_UPDATE_REJECTED: Final = "adaptations is append-only: updates are rejected"
+ADAPTATIONS_DELETE_REJECTED: Final = "adaptations is append-only: deletes are rejected"
+ADAPTATIONS_REPLACE_REJECTED: Final = "adaptations is append-only: a run is written once"
 
 TRIGGER_MESSAGES: Final = frozenset(
     {
@@ -76,6 +82,12 @@ SCORING_TRIGGER_MESSAGES: Final = frozenset(
 )
 """The ``criteria_versions`` and ``offer_scores`` messages (migration ``0007``), mapped onto
 ``ScoringAppendOnlyViolation``."""
+
+ADAPTATIONS_TRIGGER_MESSAGES: Final = frozenset(
+    {ADAPTATIONS_UPDATE_REJECTED, ADAPTATIONS_DELETE_REJECTED, ADAPTATIONS_REPLACE_REJECTED}
+)
+"""The ``adaptations`` messages (migration ``0009``), mapped onto
+``AdaptationsAppendOnlyViolation``."""
 
 RETENTION_CUTOFF_SQL: Final = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-90 days')"
 """The rolling 90-day cutoff, computed by SQLite itself.

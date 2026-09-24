@@ -1,5 +1,7 @@
 """The HTTP clients of the ``offer`` and ``criteria`` commands, on the serving app (AD-13).
 
+``offer adapt`` calls the thin slice's route of :mod:`propulse.api.package` the same way.
+
 The serving process is the only writer, so ``python -m propulse.main offer ...``, run inside
 the container, never opens the store: it calls the endpoints of :mod:`propulse.api.offers` over
 ``http://127.0.0.1:8000`` and parses the envelope into :class:`OfferDTO` models.
@@ -12,12 +14,13 @@ from typing import Any, Final, NoReturn
 from uuid import UUID
 
 import httpx
-from pydantic import TypeAdapter, ValidationError
+from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError
 
 from propulse.api.criteria import CRITERIA_PATH
 from propulse.api.cv import CLIENT_HEADER, CLIENT_VALUE
 from propulse.api.cv_client import BAD_RESPONSE, CONNECT_TIMEOUT_SECONDS, TIMED_OUT, UNREACHABLE
 from propulse.api.offers import OFFER_PATH, OFFERS_PATH, SCORE_PATH
+from propulse.api.package import ADAPT_PATH
 from propulse.api.server import APP_URL
 from propulse.config.models import ImportBudgetError
 from propulse.domain.offers import OfferDTO
@@ -27,6 +30,9 @@ READ_TIMEOUT_SECONDS: Final = 60.0
 SCORE_MARGIN_SECONDS: Final = 60.0
 """What scoring may need beyond one gateway call: waiting for the worker's current Offer."""
 MAX_SCORE_READ_TIMEOUT_SECONDS: Final = 6 * 60 * 60.0
+ADAPT_MARGIN_SECONDS: Final = 60.0
+"""What adapting may need beyond its two gateway calls: the stores."""
+MAX_ADAPT_READ_TIMEOUT_SECONDS: Final = 6 * 60 * 60.0
 _UNREACHABLE_MESSAGE: Final = (
     f"ProPulse did not answer on {APP_URL}: start it with `uv run python -m companion start`"
 )
@@ -51,6 +57,47 @@ def score_read_timeout(call_budget_s: float) -> float:
             "timeout_s or max_retries for SCORER in models.toml"
         )
     return min(timeout, MAX_SCORE_READ_TIMEOUT_SECONDS)
+
+
+def adapt_read_timeout(call_budget_s: float) -> float:
+    """The read timeout of ``POST .../adapt``: two ``CV_ADAPTER`` gateway calls, plus a margin.
+
+    The stage runs one adaptation at a time, so a request may wait behind another one's call
+    before making its own.
+
+    Returns:
+        ``2 × call_budget_s + 60``, in seconds, at most six hours.
+
+    Raises:
+        ImportBudgetError: The timeout is not a positive finite number.
+    """
+    timeout = 2 * call_budget_s + ADAPT_MARGIN_SECONDS
+    if not (math.isfinite(timeout) and timeout > 0):
+        raise ImportBudgetError(
+            "the adaptation read timeout is not a positive finite number of seconds: lower "
+            "timeout_s or max_retries for CV_ADAPTER in models.toml"
+        )
+    return min(timeout, MAX_ADAPT_READ_TIMEOUT_SECONDS)
+
+
+class Adapted(BaseModel):
+    """What ``POST /api/offers/{ref}/adapt`` answers.
+
+    Attributes:
+        status: ``ok``.
+        cache_hit: The stored adaptation was returned without a model call.
+        run_key: The run's key.
+        display_no: The Offer's number.
+        url: The package page.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    status: str
+    cache_hit: bool
+    run_key: str | None
+    display_no: int
+    url: str
 
 
 class OfferApiError(Exception):
@@ -135,6 +182,14 @@ class OfferClient:
             raise OfferApiError(BAD_RESPONSE, _BAD_RESPONSE_MESSAGE)
         cache_hit: bool = data["cache_hit"]
         return self._parse(lambda: OfferDTO.model_validate(data.get("offer"))), cache_hit
+
+    def adapt(
+        self, ref: UUID | int, *, force: bool = False, read_timeout_s: float = READ_TIMEOUT_SECONDS
+    ) -> Adapted:
+        """``POST /api/offers/{ref}/adapt``, with ``?force=true`` when ``force``."""
+        path = ADAPT_PATH.format(ref=ref) + ("?force=true" if force else "")
+        data = self._call("POST", path, read_timeout_s=read_timeout_s)
+        return self._parse(lambda: Adapted.model_validate(data))
 
     def criteria(self) -> CriteriaVersion:
         """``GET /api/criteria``."""

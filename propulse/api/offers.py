@@ -142,13 +142,21 @@ def _failure(code: str, message: str, status: int) -> JSONResponse:
     return JSONResponse(_body(ok=False, error=error), status_code=status, headers=NO_STORE)
 
 
-def error_response(err: Exception) -> JSONResponse:
-    """Map a service error onto the envelope; a store or unexpected error leaks no message."""
+def classify(err: Exception) -> tuple[str, str, int]:
+    """The error code, displayable message and HTTP status of a service error.
+
+    A store or unexpected error leaks no message.
+    """
     for kind, code, status in ERRORS:
         if isinstance(err, kind):
             message = STORE_FAILED if isinstance(err, StoreError) else str(err)
-            return _failure(code, message, status)
-    return _failure("offer_failed", OFFER_FAILED_MESSAGE, HTTP_ERROR)
+            return code, message, status
+    return "offer_failed", OFFER_FAILED_MESSAGE, HTTP_ERROR
+
+
+def error_response(err: Exception) -> JSONResponse:
+    """Map a service error onto the envelope; a store or unexpected error leaks no message."""
+    return _failure(*classify(err))
 
 
 def _guarded(call: Callable[[], object], status: int = HTTP_OK) -> JSONResponse:

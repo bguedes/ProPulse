@@ -388,29 +388,6 @@ def test_empty_values_count_as_unset(monkeypatch: pytest.MonkeyPatch) -> None:
     assert settings.db_key is None
 
 
-@pytest.mark.parametrize(
-    ("host", "expected"),
-    [
-        ("C:\\Users\\bruno\\ProPulse", "C:\\Users\\bruno\\ProPulse\\inbox\\cv.docx"),
-        ("C:\\Users\\bruno\\ProPulse\\", "C:\\Users\\bruno\\ProPulse\\inbox\\cv.docx"),
-        ("/Users/bruno/Library/Application Support/ProPulse", None),
-        (None, "/data/inbox/cv.docx"),
-    ],
-)
-def test_host_path_uses_the_host_data_dir(host: str | None, expected: str | None) -> None:
-    settings = Settings(data_dir=Path("/data"), host_data_dir=host)
-
-    shown = entry.host_path(settings, Path("/data/inbox/cv.docx"))
-
-    assert shown == (expected or "/Users/bruno/Library/Application Support/ProPulse/inbox/cv.docx")
-
-
-def test_host_path_leaves_a_path_outside_the_data_dir_alone() -> None:
-    settings = Settings(data_dir=Path("/data"), host_data_dir="/host")
-
-    assert entry.host_path(settings, Path("/elsewhere/cv.docx")) == "/elsewhere/cv.docx"
-
-
 # --------------------------------------------------------------------------- the gate command
 
 

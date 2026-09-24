@@ -57,7 +57,10 @@ def _parser() -> argparse.ArgumentParser:
     )
     commands.add_parser(
         OFFER,
-        help="add an Offer by hand (text on stdin), list, show or score Offers; see `offer --help`",
+        help=(
+            "add an Offer by hand (text on stdin), list, show, score or adapt Offers; see "
+            "`offer --help`"
+        ),
         add_help=False,
     )
     commands.add_parser(

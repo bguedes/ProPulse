@@ -5,24 +5,26 @@ contract names both); nothing else may. It writes nothing to stderr: the root do
 
 The gate: keychain, CV location, then local inference, a failure blocking the checks after it;
 its report also lists the roles that leave the machine (story 2.12).
-The services: the CV import (story 1.8), manual Offers (2.10), and scoring (2.4): the Scorer
-stage, the background worker that scores each stored Offer, and the criteria.
+The services: the CV import (story 1.8), manual Offers (2.10), scoring (2.4): the Scorer
+stage, the background worker that scores each stored Offer, and the criteria; and the thin
+slice (3.1): the CV adaptation stage, the ``.docx`` export and the clipboard block.
 """
 
 import os
-import re
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Final
 
 from fastapi import FastAPI
 
+from propulse.adapters.export import FileExporter, host_path, on_host
 from propulse.adapters.llm.probe import LMSTUDIO_PROBE_PATHS, OLLAMA_PROBE_PATHS
+from propulse.adapters.render.docx import render_docx
 from propulse.adapters.render.extract import extract_text
 from propulse.adapters.render.inbox import Inbox, cv_candidates, resolve_cv_source
 from propulse.adapters.store import (
+    StoreAdaptations,
     StoreCostLedger,
     StoreCriteria,
     StoreInputs,
@@ -45,14 +47,15 @@ from propulse.domain.preconditions import (
 from propulse.pipeline.cv_import import CvImportStage
 from propulse.pipeline.cv_inputs import CvInputsService
 from propulse.pipeline.manual_offer import ManualOfferService
+from propulse.pipeline.offer_package import OfferPackage
 from propulse.pipeline.offer_scoring import OfferScoring
 from propulse.pipeline.scoring_worker import ScoringWorker
+from propulse.pipeline.stages.adapt import AdaptStage
 from propulse.pipeline.stages.score import ScoreStage
 from propulse.ports.llm import LLMGateway
 
 CONTAINER_PATH_LABEL: Final = " (a path inside the container)"
 KEYCHAIN_RESOLVED: Final = "PROPULSE_DB_KEY, from the propulse/db-key keychain item"
-_WINDOWS_PATH: Final = re.compile(r"^(?:[A-Za-z]:[\\/]|\\\\)")
 
 type Probe = Callable[[str, Sequence[str]], bool]
 type Gate = Callable[[], GateReport]
@@ -67,30 +70,6 @@ def keychain_check(remedy: str | None) -> CheckResult:
         resolved=KEYCHAIN_RESOLVED,
         remedy=remedy,
     )
-
-
-def host_path(settings: Settings, path: Path) -> str:
-    """Show ``path`` as Bruno sees it on the host, when it lies under the data directory.
-
-    Args:
-        settings: The settings, for the data directory and ``PROPULSE_HOST_DATA_DIR``.
-        path: A path inside the container.
-
-    Returns:
-        The host path, joined with the host's own separator; ``path`` itself when it lies
-        outside the data directory or the host data directory is unknown.
-    """
-    host = (settings.host_data_dir or "").strip()
-    if not host or not path.is_relative_to(settings.data_dir):
-        return path.as_posix()
-    separator = "\\" if _WINDOWS_PATH.match(host) else "/"
-    parts = path.relative_to(settings.data_dir).parts
-    return separator.join([host.rstrip("/\\"), *parts])
-
-
-def _on_host(settings: Settings, path: Path) -> bool:
-    """Whether :func:`host_path` can show ``path`` as a host path."""
-    return bool((settings.host_data_dir or "").strip()) and path.is_relative_to(settings.data_dir)
 
 
 def _no_cv_version() -> int | None:
@@ -112,7 +91,7 @@ def _cv_location(settings: Settings, cv_version: CvVersion = _no_cv_version) -> 
             outcome=CheckOutcome.PASS,
             resolved=f"CV version {version} imported",
         )
-    label = "" if _on_host(settings, path) else CONTAINER_PATH_LABEL
+    label = "" if on_host(settings, path) else CONTAINER_PATH_LABEL
     alternative = "" if len(cv_candidates(settings)) == 1 else " (or cv.pdf beside it)"
     return CheckResult(
         precondition=Precondition.CV_LOCATION,
@@ -315,6 +294,7 @@ class Services:
         scoring: The Scores, the default queue and the criteria.
         worker: The background Scorer; started and stopped by the root.
         cv_version: The latest imported CV version, for the gate.
+        package: The CV adaptation, its export and its clipboard block.
     """
 
     cv: CvInputsService
@@ -322,11 +302,17 @@ class Services:
     scoring: OfferScoring
     worker: ScoringWorker
     cv_version: CvVersion
+    package: OfferPackage
 
     def app(self, gate: Gate) -> FastAPI:
         """The app around ``gate``, serving every service."""
         return api_app.create_app(
-            gate, cv=self.cv, offers=self.offers, scoring=self.scoring, criteria=self.scoring
+            gate,
+            cv=self.cv,
+            offers=self.offers,
+            scoring=self.scoring,
+            criteria=self.scoring,
+            package=self.package,
         )
 
 
@@ -338,16 +324,19 @@ def wire_services(
     *,
     cv_budget_s: float,
     score_budget_s: float,
+    adapt_budget_s: float,
 ) -> Services:
     """Build the serving services on the open store.
 
     Args:
-        settings: The settings: the inbox, and the score threshold.
+        settings: The settings: the inbox, the score threshold, and the data directories.
         sessions: The store's one :class:`StoreSessions`.
         gateway: The LLM gateway.
-        routing: The validated model routing, for the ``SCORER`` chain's version.
+        routing: The validated model routing, for the ``SCORER`` and ``CV_ADAPTER`` chains'
+            versions.
         cv_budget_s: The budget of one CV import call, in seconds.
         score_budget_s: The budget of one Scorer call, in seconds.
+        adapt_budget_s: The budget of one CV adaptation call, in seconds.
 
     Returns:
         The services; the worker is not started.
@@ -355,12 +344,13 @@ def wire_services(
     inputs = StoreInputs(sessions)
     inbox = Inbox(settings)
     offers, scores, criteria = StoreOffers(sessions), StoreScores(sessions), StoreCriteria(sessions)
+    ledger, adaptations = StoreCostLedger(sessions), StoreAdaptations(sessions)
     stage = ScoreStage(
         gateway,
         criteria=criteria,
         inputs=inputs,
         scores=scores,
-        ledger=StoreCostLedger(sessions),
+        ledger=ledger,
         call_budget_s=score_budget_s,
         chain_version=chain_version(routing, LlmRole.SCORER),
     )
@@ -381,10 +371,29 @@ def wire_services(
         threshold=settings.score_threshold,
         on_criteria=worker.enqueue_stale,
     )
+    adapter = AdaptStage(
+        gateway,
+        inputs=inputs,
+        scores=scores,
+        adaptations=adaptations,
+        ledger=ledger,
+        call_budget_s=adapt_budget_s,
+        chain_version=chain_version(routing, LlmRole.CV_ADAPTER),
+    )
+    manual = ManualOfferService(offers, on_created=worker.enqueue)
+    package = OfferPackage(
+        manual.get,
+        adapter.run,
+        adaptations,
+        FileExporter(settings, render_docx),
+        inputs=inputs,
+        scores=scores,
+    )
     return Services(
         cv=cv,
-        offers=ManualOfferService(offers, on_created=worker.enqueue),
+        offers=manual,
         scoring=scoring,
         worker=worker,
         cv_version=inputs.current_version,
+        package=package,
     )

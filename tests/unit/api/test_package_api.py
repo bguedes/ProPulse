@@ -1,0 +1,511 @@
+"""The thin slice's surfaces (story 3.1): the adapt route, the package route, the page, the CLI."""
+
+import argparse
+import base64
+import hashlib
+import re
+from collections.abc import Iterator
+from typing import Any, ClassVar
+from uuid import UUID
+
+import pytest
+from fastapi.testclient import TestClient
+
+from propulse import observability
+from propulse.api.app import create_app
+from propulse.api.offer_cli import adapt_timeout, add_offer_parser, run_offer
+from propulse.api.offer_client import Adapted, OfferClient, adapt_read_timeout
+from propulse.api.package_page import CHECK_NOTE, CONTENT_SECURITY_POLICY, SCRIPT, STYLE
+from propulse.config.models import ImportBudgetError, call_budget, load_model_config
+from propulse.domain.llm import LlmRole
+from propulse.domain.offers import MANUAL_SOURCE, RawOffer
+from propulse.domain.preconditions import CheckOutcome, CheckResult, GateReport, Precondition
+from propulse.pipeline.manual_offer import ManualOfferService
+from propulse.pipeline.offer_package import OfferPackage
+from propulse.pipeline.stages.adapt import AdaptStage
+from propulse.ports.errors import CostCapExceeded, LlmUnavailable
+from tests.fixtures.adaptation import (
+    ADAPTED_MARKER,
+    HOST_PATH,
+    FakeExporter,
+    MemoryAdaptations,
+    adapted_document,
+    score_in,
+)
+from tests.fixtures.cv.fakes import FakeGateway, MemoryInputs, RecordingSink
+from tests.fixtures.offers import MemoryOffers
+from tests.fixtures.scoring import MemoryLedger, MemoryScores, cv_version
+
+GREEN = GateReport(
+    results=tuple(
+        CheckResult(precondition=item, outcome=CheckOutcome.PASS, resolved="ok")
+        for item in Precondition
+    )
+)
+RED = GateReport(
+    results=(
+        CheckResult(
+            precondition=Precondition.KEYCHAIN,
+            outcome=CheckOutcome.FAIL,
+            resolved="x",
+            remedy="fix it",
+        ),
+    )
+)
+CLI = {"X-ProPulse-Client": "cli"}
+PAGE_URL = "http://127.0.0.1:8000/offers/1/package"
+EXTERNAL = re.compile(r"""(?:(?<![-\w])(?:src|href)=|@import|url\(|//[a-z])""", re.IGNORECASE)
+"""An attribute loading a resource, a CSS import or URL, or a protocol-relative/absolute URL."""
+
+
+class Rig:
+    """The routes on the real service and stage, over in-memory stores and a fake exporter."""
+
+    def __init__(self, *, gate: GateReport = GREEN) -> None:
+        self.gateway = FakeGateway()
+        self.offers = MemoryOffers()
+        self.scores = MemoryScores()
+        self.inputs = MemoryInputs()
+        self.inputs.versions = [cv_version()]
+        self.adaptations = MemoryAdaptations()
+        self.exporter = FakeExporter()
+        stage = AdaptStage(
+            self.gateway,
+            inputs=self.inputs,
+            scores=self.scores,
+            adaptations=self.adaptations,
+            ledger=MemoryLedger(),
+            call_budget_s=900.0,
+            chain_version="f" * 16,
+        )
+        manual = ManualOfferService(self.offers)
+        self.service = OfferPackage(
+            manual.get,
+            stage.run,
+            self.adaptations,
+            self.exporter,
+            inputs=self.inputs,
+            scores=self.scores,
+        )
+        app = create_app(lambda: gate, offers=manual, package=self.service, ttl=0)
+        self.client = TestClient(app, headers=CLI)
+
+    def add(
+        self, title: str = "Architect", *, hydration: str = "pasted", scored: bool = True
+    ) -> int:
+        number = len(self.offers.offers) + 1
+        raw = RawOffer(
+            source=MANUAL_SOURCE,
+            native_id=f"https://example.com/{number}",
+            title=title,
+            company="Corp",
+            listing_url=f"https://example.com/{number}",
+            snippet="text",
+        )
+        offer = self.offers.add(raw, hydration=hydration, description="Full text.").offer  # type: ignore[arg-type]
+        if scored:
+            self.scores.add(score_in(offer.id, "fr"))
+        return offer.display_no
+
+
+@pytest.fixture(autouse=True)
+def sink() -> Iterator[RecordingSink]:
+    recording = RecordingSink()
+    observability.configure(recording)
+    yield recording
+    observability.configure(None)
+
+
+@pytest.fixture
+def rig() -> Iterator[Rig]:
+    built = Rig()
+    with built.client:
+        yield built
+
+
+def _error(response: Any) -> tuple[int, str, str]:  # noqa: ANN401 - an httpx response
+    body = response.json()
+    assert body["ok"] is False and body["data"] is None
+    return response.status_code, body["error"]["code"], body["error"]["message"]
+
+
+def test_adapt_answers_the_run_and_the_page_url(rig: Rig) -> None:
+    rig.add()
+    rig.gateway.script(adapted_document(), adapted_document())
+
+    first = rig.client.post("/api/offers/1/adapt")
+    again = rig.client.post("/api/offers/1/adapt")
+    forced = rig.client.post("/api/offers/1/adapt?force=true")
+
+    data = first.json()["data"]
+    assert first.status_code == 200
+    assert (data["status"], data["cache_hit"], data["display_no"]) == ("ok", False, 1)
+    assert data["url"] == PAGE_URL
+    assert re.fullmatch(r"[0-9a-f]{16}", data["run_key"])
+    assert again.json()["data"]["cache_hit"] is True
+    assert forced.json()["data"]["run_key"] != data["run_key"]
+    assert len(rig.gateway.calls) == 2
+    assert rig.adaptations.rows[0].target_language == "fr"
+    assert ADAPTED_MARKER not in first.text
+
+
+def test_adapt_needs_the_cli_header(rig: Rig) -> None:
+    rig.add()
+
+    response = TestClient(rig.client.app).post("/api/offers/1/adapt")
+
+    assert _error(response)[:2] == (403, "forbidden")
+
+
+@pytest.mark.parametrize(
+    ("path", "field"),
+    [("/api/offers/abc/adapt", "ref"), ("/api/offers/1/adapt?force=maybe", "force")],
+)
+def test_adapt_refuses_a_malformed_request(rig: Rig, path: str, field: str) -> None:
+    status, code, message = _error(rig.client.post(path))
+
+    assert (status, code) == (422, "invalid_input")
+    assert message.startswith(field)
+
+
+def test_adapt_an_unknown_offer_is_not_found(rig: Rig) -> None:
+    assert _error(rig.client.post("/api/offers/7/adapt"))[:2] == (404, "offer_not_found")
+
+
+@pytest.mark.parametrize(
+    ("setup", "code", "remedy"),
+    [
+        (lambda rig: rig.add(hydration="snippet_only"), "offer_not_hydrated", "paste its text"),
+        (lambda rig: rig.add(scored=False), "offer_not_scored", "offer score 1"),
+        (
+            lambda rig: (rig.add(), setattr(rig.inputs, "versions", [])),
+            "no_cv_imported",
+            "cv import",
+        ),
+    ],
+)
+def test_a_missing_precondition_is_a_conflict_naming_its_remedy(
+    rig: Rig,
+    setup: Any,  # noqa: ANN401 - a setup callable
+    code: str,
+    remedy: str,
+) -> None:
+    setup(rig)
+
+    status, got, message = _error(rig.client.post("/api/offers/1/adapt"))
+
+    assert (status, got) == (409, code)
+    assert remedy in message
+    assert rig.gateway.calls == []
+
+
+@pytest.mark.parametrize(
+    ("failure", "code"),
+    [
+        (LlmUnavailable("no server answered for CV_ADAPTER"), "adapt_failed"),
+        (CostCapExceeded(month_to_date=1, projection=2, cap=2), "cost_cap_exceeded"),
+    ],
+)
+def test_a_failed_or_held_back_run_is_unavailable(rig: Rig, failure: Exception, code: str) -> None:
+    rig.add()
+    rig.gateway.script(failure)
+
+    status, got, _ = _error(rig.client.post("/api/offers/1/adapt"))
+
+    assert (status, got) == (503, code)
+    assert rig.exporter.exported == []
+
+
+PAGE = {"X-ProPulse-Client": "page"}
+
+
+def _adapted(rig: Rig) -> None:
+    rig.add()
+    rig.gateway.script(adapted_document())
+    rig.client.post("/api/offers/1/adapt")
+
+
+def _post_package(rig: Rig, headers: dict[str, str] | None = None) -> Any:  # noqa: ANN401
+    """``POST .../package`` as the page sends it, or with ``headers`` alone."""
+    client = TestClient(rig.client.app)
+    return client.post("/api/offers/1/package", headers=PAGE if headers is None else headers)
+
+
+def test_the_package_route_exports_and_answers_the_block_and_the_host_path(rig: Rig) -> None:
+    _adapted(rig)
+
+    response = _post_package(rig)
+
+    data = response.json()["data"]
+    host = HOST_PATH.format(offer_id=rig.offers.offers[0].id)
+    assert data["host_path"] == host
+    assert data["block"].startswith("--- Name ---\nAlex Example\n")
+    assert data["block"].endswith(f"--- Adapted CV filepath ---\n{host}")
+    assert response.headers["cache-control"] == "no-store"
+    assert len(rig.exporter.exported) == 1
+    assert rig.exporter.exported[0][2] == "fr"
+    assert _post_package(rig, {**CLI, "Sec-Fetch-Site": "same-origin"}).status_code == 200
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {},
+        {"X-ProPulse-Client": "other"},
+        {"X-ProPulse-Client": "page", "Sec-Fetch-Site": "cross-site"},
+        {"X-ProPulse-Client": "page", "Sec-Fetch-Site": "same-site"},
+        {"X-ProPulse-Client": "cli", "Sec-Fetch-Site": "none"},
+    ],
+)
+def test_the_package_route_refuses_another_site_or_a_bare_request(
+    rig: Rig, sink: RecordingSink, headers: dict[str, str]
+) -> None:
+    _adapted(rig)
+
+    status, code, _ = _error(_post_package(rig, headers))
+
+    assert (status, code) == (403, "forbidden")
+    assert rig.exporter.exported == []
+    assert sink.by_event("offer.exported") == []
+
+
+def test_the_package_route_answers_no_get(rig: Rig) -> None:
+    _adapted(rig)
+
+    assert rig.client.get("/api/offers/1/package").status_code == 405
+    assert rig.exporter.exported == []
+
+
+def test_the_package_route_sits_behind_the_gate() -> None:
+    blocked = Rig(gate=RED)
+    with blocked.client:
+        status, code, _ = _error(_post_package(blocked))
+
+    assert (status, code) == (503, "preconditions_failed")
+
+
+def test_the_package_before_any_adaptation_is_a_conflict(rig: Rig) -> None:
+    rig.add()
+
+    status, code, message = _error(_post_package(rig))
+
+    assert (status, code) == (409, "not_adapted")
+    assert "offer adapt 1" in message
+    assert rig.exporter.exported == []
+
+
+def test_a_stale_adaptation_is_a_conflict_naming_the_remedy(rig: Rig) -> None:
+    _adapted(rig)
+    rig.inputs.versions = [*rig.inputs.versions, cv_version(2)]
+
+    status, code, message = _error(_post_package(rig))
+    page = rig.client.get("/offers/1/package")
+
+    assert (status, code) == (409, "adaptation_stale")
+    assert "offer adapt 1" in message
+    assert page.status_code == 409 and "adaptation_stale" in page.text
+    assert rig.exporter.exported == []
+
+
+def test_an_export_failure_answers_no_block(rig: Rig) -> None:
+    _adapted(rig)
+    rig.exporter.fail = True
+
+    status, code, message = _error(_post_package(rig))
+
+    assert (status, code) == (500, "export_failed")
+    assert "check the app's output" in message
+
+
+def test_an_unexpected_failure_is_recorded_by_type_before_the_500(
+    rig: Rig, sink: RecordingSink, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _adapted(rig)
+
+    def boom(ref: object) -> object:
+        raise RuntimeError("PROPULSE-SECRET-DETAIL")
+
+    monkeypatch.setattr(rig.service, "package", boom)
+    monkeypatch.setattr(rig.service, "preview", boom)
+    monkeypatch.setattr(rig.service, "adapt", lambda ref, force=False: boom(ref))
+
+    answers = [
+        _post_package(rig),
+        rig.client.get("/offers/1/package"),
+        rig.client.post("/api/offers/1/adapt"),
+    ]
+
+    assert [answer.status_code for answer in answers] == [500, 500, 500]
+    entries = sink.by_event("api.request_failed")
+    assert [entry.payload for entry in entries] == [{"error_type": "RuntimeError"}] * 3
+    assert all(entry.level == "error" for entry in entries)
+    assert "PROPULSE-SECRET-DETAIL" not in sink.dumps()
+    assert all("PROPULSE-SECRET-DETAIL" not in answer.text for answer in answers)
+
+
+def test_the_package_route_refuses_a_malformed_ref(rig: Rig) -> None:
+    response = TestClient(rig.client.app).post("/api/offers/x/package", headers=PAGE)
+
+    assert _error(response)[:2] == (422, "invalid_input")
+
+
+def _source_hash(source: str) -> str:
+    digest = hashlib.sha256(source.encode("utf-8")).digest()
+    return f"'sha256-{base64.b64encode(digest).decode('ascii')}'"
+
+
+def test_the_page_shows_the_block_and_writes_nothing(rig: Rig, sink: RecordingSink) -> None:
+    rig.add(title="<b>Architect</b> & co")
+    rig.gateway.script(adapted_document())
+    rig.client.post("/api/offers/1/adapt")
+
+    response = rig.client.get("/offers/1/package")
+
+    html = response.text
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/html")
+    assert rig.exporter.exported == []
+    assert sink.by_event("offer.exported") == []
+    assert sink.by_event("offer.package_viewed")[0].actor == "bruno"
+    csp = response.headers["content-security-policy"]
+    assert csp == CONTENT_SECURITY_POLICY
+    assert "default-src 'none'" in csp and "connect-src 'self'" in csp
+    assert f"script-src {_source_hash(SCRIPT)}" in csp
+    assert f"style-src {_source_hash(STYLE)}" in csp
+    assert "unsafe-inline" not in csp
+    assert f"<script>{SCRIPT}</script>" in html and f"<style>{STYLE}</style>" in html
+    assert html.count("<script") == 1 and html.count("<style") == 1
+    assert EXTERNAL.search(html) is None
+    assert "&lt;b&gt;Architect&lt;/b&gt; &amp; co" in html
+    host = HOST_PATH.format(offer_id=rig.offers.offers[0].id)
+    assert '<pre id="block">--- Name ---\nAlex Example\n' in html
+    assert f"--- Adapted CV filepath ---\n{host}</pre>" in html
+    assert 'data-src="/api/offers/1/package"' in html
+    created = rig.adaptations.rows[-1].created_at
+    assert f"Adapted CV in French (fr), adapted {created}" in html
+    assert CHECK_NOTE in html
+    assert "check it before uploading it" in CHECK_NOTE and "no fidelity check" in CHECK_NOTE
+
+
+def test_the_copy_script_writes_inside_the_click_and_reads_errors_safely() -> None:
+    assert SCRIPT.count("fetch(") == 1
+    assert 'method:"POST"' in SCRIPT and '"X-ProPulse-Client":"page"' in SCRIPT
+    assert 'typeof ClipboardItem==="function"' in SCRIPT
+    assert 'new ClipboardItem({"text/plain":p.then(' in SCRIPT
+    assert "new Blob([t]" in SCRIPT
+    assert "c.writeText(t)" in SCRIPT  # the fallback without ClipboardItem
+    assert "JSON.parse(t)" in SCRIPT and "r.json()" not in SCRIPT
+    assert "without a package: reload the page" in SCRIPT
+    assert "Copied to clipboard. CV exported to " in SCRIPT
+    assert f"script-src {_source_hash(SCRIPT)}" in CONTENT_SECURITY_POLICY
+
+
+def test_the_page_shows_an_error_inline_without_a_script(rig: Rig) -> None:
+    rig.add()
+
+    response = rig.client.get("/offers/1/package")
+
+    assert response.status_code == 409
+    assert "not_adapted: Offer #1 has no adapted CV yet" in response.text
+    assert "<script" not in response.text
+    assert response.headers["content-security-policy"] == CONTENT_SECURITY_POLICY
+    malformed = rig.client.get("/offers/zz/package")
+    assert malformed.status_code == 422 and "invalid_input" in malformed.text
+
+
+def test_the_page_sits_behind_the_gate() -> None:
+    blocked = Rig(gate=RED)
+    with blocked.client:
+        response = blocked.client.get("/offers/1/package")
+
+    assert response.status_code == 503
+    assert "ProPulse cannot start yet" in response.text
+
+
+def _args(argv: list[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser()
+    add_offer_parser(parser.add_subparsers(dest="command"))
+    return parser.parse_args(argv)
+
+
+def _client(rig: Rig) -> OfferClient:
+    return OfferClient(TestClient(rig.client.app, headers=CLI))
+
+
+def _printed(capsys: pytest.CaptureFixture[str]) -> list[str]:
+    return [line for line in capsys.readouterr().out.splitlines() if not line.startswith("{")]
+
+
+def test_offer_adapt_prints_the_status_and_the_page_url(
+    rig: Rig, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rig.add()
+    rig.gateway.script(adapted_document())
+    capsys.readouterr()
+
+    assert run_offer(_args(["offer", "adapt", "1"]), lambda: _client(rig)) == 0
+    first = _printed(capsys)
+    assert run_offer(_args(["offer", "adapt", "1"]), lambda: _client(rig)) == 0
+    again = capsys.readouterr().out
+
+    assert first == ["Offer #1 adapted: ok", f"open {PAGE_URL}"]
+    assert "Offer #1 adapted: ok (stored result)" in again
+    assert ADAPTED_MARKER not in again and "--- Name ---" not in again
+    assert rig.gateway.calls[0][3] == 900.0  # the stage's own budget reaches the gateway
+
+
+def test_offer_adapt_names_a_refusal_on_stderr(
+    rig: Rig, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rig.add(scored=False)
+
+    code = run_offer(_args(["offer", "adapt", "1", "--force"]), lambda: _client(rig))
+
+    assert code == 1
+    assert capsys.readouterr().err.startswith("offer_not_scored: Offer #1 is not scored yet")
+
+
+def test_offer_adapt_with_a_bad_routing_file_names_it(
+    rig: Rig,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Any,  # noqa: ANN401
+) -> None:
+    broken = tmp_path / "models.toml"
+    broken.write_text("not toml [", encoding="utf-8")
+
+    code = run_offer(_args(["offer", "adapt", "1"]), lambda: _client(rig), models_path=broken)
+
+    assert code == 1
+    assert "models.toml" in capsys.readouterr().err
+
+
+def test_the_adapt_timeout_follows_the_cv_adapter_row() -> None:
+    budget = call_budget(load_model_config(), LlmRole.CV_ADAPTER)
+
+    assert adapt_timeout() == 2 * budget + 60  # one run may wait behind another's call
+    assert adapt_read_timeout(10**9) == 6 * 60 * 60.0
+    with pytest.raises(ImportBudgetError, match="CV_ADAPTER"):
+        adapt_read_timeout(float("nan"))
+
+
+class RecordingClient(OfferClient):
+    """Records the read timeout ``adapt`` is given."""
+
+    timeouts: ClassVar[list[float]] = []
+
+    def adapt(
+        self, ref: UUID | int, *, force: bool = False, read_timeout_s: float = 0.0
+    ) -> Adapted:
+        RecordingClient.timeouts.append(read_timeout_s)
+        return super().adapt(ref, force=force, read_timeout_s=read_timeout_s)
+
+
+def test_offer_adapt_passes_the_cv_adapter_timeout_to_the_client(rig: Rig) -> None:
+    rig.add()
+    rig.gateway.script(adapted_document())
+    RecordingClient.timeouts = []
+
+    client = lambda: RecordingClient(TestClient(rig.client.app, headers=CLI))  # noqa: E731
+    assert run_offer(_args(["offer", "adapt", "1"]), client) == 0
+
+    assert RecordingClient.timeouts == [adapt_timeout()]

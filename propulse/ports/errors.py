@@ -34,6 +34,10 @@ class ScoringAppendOnlyViolation(StoreError):  # noqa: N818 - named like its sib
     """The database refused to change or delete a ``criteria_versions`` or ``offer_scores`` row."""
 
 
+class AdaptationsAppendOnlyViolation(StoreError):  # noqa: N818 - named like its siblings
+    """The database refused to change or delete an ``adaptations`` row."""
+
+
 class InputsError(Exception):
     """Base error for the CV import and the claims it yields.
 
@@ -204,3 +208,57 @@ class CriteriaInvalid(ScoringError):  # noqa: N818 - named like OfferInputInvali
         """Build the error; the message is ``<field>: <reason>``."""
         super().__init__(f"{field}: {reason}")
         self.field = field
+
+
+class AdaptationError(Exception):
+    """Base error for adapting a CV to an Offer and exporting it (story 3.1).
+
+    Messages name an Offer number and a command, never Offer or CV text.
+    """
+
+
+class OfferNotHydrated(AdaptationError):  # noqa: N818 - named like its siblings
+    """The Offer's full text is missing: its hydration is ``snippet_only`` or it has no text."""
+
+    def __init__(self, display_no: int) -> None:
+        """Build the error; the message names the remedy."""
+        super().__init__(
+            f"Offer #{display_no} has only a snippet: paste its text (story 3.2) before adapting"
+        )
+
+
+class OfferNotScored(AdaptationError):  # noqa: N818 - named like its siblings
+    """The Offer has no Score yet, so it has no ``target_language``."""
+
+    def __init__(self, display_no: int) -> None:
+        """Build the error; the message names the command that scores it."""
+        super().__init__(
+            f"Offer #{display_no} is not scored yet: run "
+            f"`uv run python -m companion offer score {display_no}`"
+        )
+
+
+class NotAdapted(AdaptationError):  # noqa: N818 - named like its siblings
+    """The Offer has no adapted CV yet, so there is nothing to export."""
+
+    def __init__(self, display_no: int) -> None:
+        """Build the error; the message names the command that adapts it."""
+        super().__init__(
+            f"Offer #{display_no} has no adapted CV yet: run "
+            f"`uv run python -m companion offer adapt {display_no}`"
+        )
+
+
+class ExportFailed(AdaptationError):  # noqa: N818 - named like its siblings
+    """The adapted CV could not be rendered or written; no block was assembled."""
+
+
+class AdaptationStale(AdaptationError):  # noqa: N818 - named like its siblings
+    """The Offer's adaptations were built from another CV version or another target language."""
+
+    def __init__(self, display_no: int) -> None:
+        """Build the error; the message names the command that adapts it again."""
+        super().__init__(
+            f"Offer #{display_no}'s adapted CV is out of date (a new CV version or another "
+            f"target language): run `uv run python -m companion offer adapt {display_no}`"
+        )
