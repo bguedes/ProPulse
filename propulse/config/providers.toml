@@ -1,0 +1,97 @@
+# Hosted OpenAI-compatible endpoints (ADR-0009), read and validated at boot (exit 5 on error).
+#
+# Nothing is declared here: every shipped role runs locally. Declaring an endpoint sends
+# nothing by itself; a role reaches it only when you route it in models.toml:
+#
+#   [roles.SCORER]
+#   provider = "openai_compatible"
+#   endpoint = "openai"
+#   model = "gpt-5-mini"
+#   effort = "low"
+#
+# Routing a role to an endpoint sends that role's whole input, CV included, to the provider.
+# Every hosted model also needs a [models."<endpoint>:<model>"] row in pricing.toml, and the
+# key comes from the environment variable PROPULSE_LLM_KEY_<ENDPOINT> (upper-cased, "-"
+# becomes "_"); it is never written to a file.
+#
+# Keys per [endpoints.<name>] table:
+#   name              the table's own name: a lowercase slug (a-z, 0-9, -)
+#   base_url          https:// only, no query and no fragment; the path is kept (e.g. /v1).
+#                     Requests go to POST {base_url}/chat/completions.
+#   structured_mode   "strict_schema" (a strict json_schema response format) or "json_object"
+#                     (the schema travels in the system message; the reply is validated the
+#                     same way)
+#   reasoning_style   how a row's effort is sent:
+#                       "reasoning_effort"  none, low, medium or high, as "reasoning_effort"
+#                       "enable_thinking"   none or high, as "enable_thinking": false/true
+#                       "thinking"          none or high, as "thinking": {"type": ...}
+#                       "none"              no effort may be set
+#   max_tokens_field  "max_tokens" (default) or "max_completion_tokens"
+#   data_policy       a one-line note on what the provider does with your data
+#
+# Examples: uncomment one, and check the provider's current documentation and data policy
+# first; they change.
+#
+# [endpoints.openai]
+# name = "openai"
+# base_url = "https://api.openai.com/v1"
+# structured_mode = "strict_schema"
+# reasoning_style = "reasoning_effort"
+# max_tokens_field = "max_completion_tokens"
+# data_policy = "API inputs are not used for training by default; kept up to 30 days for abuse monitoring"
+#
+# [endpoints.gemini]
+# name = "gemini"
+# base_url = "https://generativelanguage.googleapis.com/v1beta/openai"
+# structured_mode = "strict_schema"
+# reasoning_style = "reasoning_effort"
+# data_policy = "free-tier inputs may be used for training; paid-tier inputs are not"
+#
+# [endpoints.mistral]
+# name = "mistral"
+# base_url = "https://api.mistral.ai/v1"
+# structured_mode = "strict_schema"
+# reasoning_style = "none"
+# data_policy = "EU-hosted; free-tier inputs may be used for training"
+#
+# [endpoints.deepseek]
+# name = "deepseek"
+# base_url = "https://api.deepseek.com/v1"
+# structured_mode = "json_object"
+# reasoning_style = "none"
+# data_policy = "stored in the People's Republic of China; API inputs may be used for training by default"
+#
+# [endpoints.qwen]
+# name = "qwen"
+# base_url = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"
+# structured_mode = "json_object"
+# reasoning_style = "enable_thinking"
+# data_policy = "Alibaba Cloud Model Studio, international region; check its current terms"
+#
+# [endpoints.kimi]
+# name = "kimi"
+# base_url = "https://api.moonshot.ai/v1"
+# structured_mode = "json_object"
+# reasoning_style = "none"
+# data_policy = "Moonshot AI; check its current terms"
+#
+# [endpoints.glm]
+# name = "glm"
+# base_url = "https://api.z.ai/api/paas/v4"
+# structured_mode = "json_object"
+# reasoning_style = "thinking"
+# data_policy = "Z.ai (Zhipu); check its current terms"
+#
+# [endpoints.openrouter]
+# name = "openrouter"
+# base_url = "https://openrouter.ai/api/v1"
+# structured_mode = "strict_schema"
+# reasoning_style = "reasoning_effort"
+# data_policy = "an aggregator: it and the backend it picks both see each request"
+#
+# [endpoints.groq]
+# name = "groq"
+# base_url = "https://api.groq.com/openai/v1"
+# structured_mode = "json_object"
+# reasoning_style = "reasoning_effort"
+# data_policy = "Groq; inputs are not used for training by default"

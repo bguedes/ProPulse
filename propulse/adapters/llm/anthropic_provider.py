@@ -20,7 +20,8 @@ one that never connected, a 429 or another 4xx is not billed and reports nothing
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import Final
+from typing import Final, Literal
+from urllib.parse import urlsplit
 
 import anthropic
 import httpx2
@@ -34,6 +35,7 @@ from propulse.domain.llm import ChatMessage
 from propulse.ports.errors import LlmRefused, LlmSchemaViolation, LlmUnavailable
 
 NO_KEY: Final = "no Anthropic API key in the keychain"
+DEFAULT_HOST: Final = "api.anthropic.com"
 HTTP_TOO_MANY_REQUESTS: Final = 429
 HTTP_SERVER_ERROR: Final = 500
 REFUSAL: Final = "refusal"
@@ -67,7 +69,13 @@ class AnthropicProvider:
             if key
             else None
         )
+        self._host = (urlsplit(base_url).hostname if base_url else None) or DEFAULT_HOST
         self.requests_sent = 0
+
+    @property
+    def host(self) -> str:
+        """The API host every request goes to: ``api.anthropic.com`` by default."""
+        return self._host
 
     @property
     def enabled(self) -> bool:
@@ -211,9 +219,17 @@ def _request(row: ModelRow, messages: Sequence[ChatMessage], schema: type[BaseMo
         messages=turns,
         output_config={
             "format": {"type": "json_schema", "schema": output_schema},
-            "effort": row.effort,
+            "effort": _effort(row),
         },
     )
+
+
+def _effort(row: ModelRow) -> Literal["low", "medium", "high"]:
+    """The row's effort; boot guarantees an anthropic row has one of the three."""
+    effort = row.effort
+    if effort == "low" or effort == "medium" or effort == "high":
+        return effort
+    raise LlmUnavailable(f"anthropic model {row.model}: effort {effort!r} cannot be sent")
 
 
 def _api_error(where: str, err: anthropic.AnthropicError) -> LlmUnavailable:

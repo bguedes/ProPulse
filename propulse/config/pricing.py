@@ -1,11 +1,13 @@
 """The pricing file, ``pricing.toml``: strict loading and validation at boot (AD-4).
 
 It pins ``eur_per_usd``, the ``monthly_cap_eur`` (10 when absent) and one
-``[models."<model>"]`` table of USD rates per million tokens for each cloud model. Numbers are
-read as :class:`~decimal.Decimal`, never as floats. Every ``anthropic`` model named in
-``models.toml`` must have a table (:meth:`Pricing.require_models`). Loading fails on the first
-problem with a :class:`PricingError`, a :class:`ModelConfigError` so boot exits 5 on it too,
-whose one-line message names the key or model and the fix.
+``[models."<model>"]`` table of USD rates per million tokens for each hosted model, keyed
+``"<endpoint>:<model>"`` for an ``openai_compatible`` row. Numbers are read as
+:class:`~decimal.Decimal`, never as floats. An anthropic table needs all four rates; on an
+``"<endpoint>:<model>"`` key the two cache rates default to the input rate. Every
+hosted row of ``models.toml`` must have a table (:meth:`Pricing.require_models`). Loading
+fails on the first problem with a :class:`PricingError`, a :class:`ModelConfigError` so boot
+exits 5 on it too, whose one-line message names the key or model and the fix.
 """
 
 import tomllib
@@ -20,13 +22,16 @@ from pydantic import ValidationError
 
 from propulse.config.models import ModelConfig, ModelConfigError
 from propulse.domain.cost import ModelRates, eur_to_micro
-from propulse.domain.llm import Provider
 
 DEFAULT_PRICING_PATH: Final = Path(__file__).with_name("pricing.toml")
 EUR_PER_USD: Final = "eur_per_usd"
 MONTHLY_CAP: Final = "monthly_cap_eur"
 MODELS_TABLE: Final = "models"
 DEFAULT_MONTHLY_CAP_EUR: Final = Decimal(10)
+ENDPOINT_SEPARATOR: Final = ":"
+INPUT_RATE: Final = "input_per_mtok"
+CACHE_READ_RATE: Final = "cache_read_per_mtok"
+CACHE_WRITE_RATE: Final = "cache_write_per_mtok"
 _TOP_LEVEL: Final = frozenset({EUR_PER_USD, MONTHLY_CAP, MODELS_TABLE})
 
 
@@ -49,7 +54,7 @@ class Pricing:
     models: Mapping[str, ModelRates]
 
     def rates(self, model: str) -> ModelRates:
-        """The rates of ``model``; :meth:`require_models` guarantees they exist.
+        """The rates of ``model`` (a row's ``price_key``); :meth:`require_models` checks them.
 
         Raises:
             PricingError: ``model`` has no rates.
@@ -60,20 +65,21 @@ class Pricing:
             raise PricingError(_missing(model)) from None
 
     def require_models(self, config: ModelConfig) -> None:
-        """Require a pricing table for every anthropic model in ``config``.
+        """Require a pricing table for every hosted row in ``config``.
 
         Raises:
-            PricingError: An anthropic row's model has no table; the message names it.
+            PricingError: A hosted row's model has no table; the message names the row.
         """
-        for row in config.rows.values():
-            if row.provider is Provider.ANTHROPIC and row.model not in self.models:
-                raise PricingError(_missing(row.model))
+        for row in config.hosted_rows():
+            if row.price_key not in self.models:
+                raise PricingError(_missing(row.price_key, row.name))
 
 
-def _missing(model: str) -> str:
+def _missing(model: str, row: str | None = None) -> str:
+    where = "its hosted row" if row is None else f"[roles.{row}]"
     return (
         f'pricing.toml: model {model!r} has no [models."{model}"] table: add its rates, '
-        "or change the anthropic row in models.toml"
+        f"or change {where} in models.toml"
     )
 
 
@@ -111,6 +117,12 @@ def _rates(path: Path, model: str, raw: object) -> ModelRates:
     if unknown:
         raise _fail(path, f"{where} has the unknown key {unknown[0]!r}: remove it")
     numbers = {key: _number(path, f"{where} key {key!r}", value) for key, value in raw.items()}
+    if ENDPOINT_SEPARATOR in model and INPUT_RATE in numbers:  # no prompt-cache prices
+        numbers = {
+            CACHE_READ_RATE: numbers[INPUT_RATE],
+            CACHE_WRITE_RATE: numbers[INPUT_RATE],
+            **numbers,
+        }
     try:
         return ModelRates.model_validate(numbers)
     except ValidationError as err:

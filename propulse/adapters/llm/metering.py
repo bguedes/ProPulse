@@ -1,18 +1,19 @@
 """The gateway's cost meter: the pre-flight reservation and the ledger recording (AD-4).
 
-Before a cloud request, :meth:`CostMeter.reserve` reads the month-to-date spend and, under one
-lock, refuses with :class:`CostCapExceeded` when that spend plus the unrecorded entries plus
-the open reservations plus the request's projection would exceed the cap; otherwise it
-reserves the projection until the request is over, whatever its outcome. So two concurrent
-calls can never both slip under the cap. The guarantee holds within the single serving process
-that owns the store (AD-13): the lock and the reservations live in its memory, and a second
-process writing to the ledger would need a store-level reservation. A ledger or clock that
-fails refuses the call: the cap fails closed.
+Before a hosted request (Anthropic or an OpenAI-compatible endpoint),
+:meth:`CostMeter.reserve` reads the month-to-date spend and, under one lock, refuses with
+:class:`CostCapExceeded` when that spend plus the unrecorded entries plus the open
+reservations plus the request's projection would exceed the cap; otherwise it reserves the
+projection until the request is over, whatever its outcome. So two concurrent calls can never
+both slip under the cap. The guarantee holds within the single serving process that owns the
+store (AD-13): the lock and the reservations live in its memory, and a second process writing
+to the ledger would need a store-level reservation. A ledger or clock that fails refuses the
+call: the cap fails closed.
 
 :meth:`CostMeter.record` appends one ledger entry per provider request that reported usage:
-the actual cost for a cloud request, 0 for a local one. Under the same lock it releases the
+the actual cost for a hosted request, 0 for a local one. Under the same lock it releases the
 request's reservation, so no concurrent check counts the same spend twice.
-:meth:`CostMeter.record_estimate` records the projection, flagged ``estimated``, for a cloud
+:meth:`CostMeter.record_estimate` records the projection, flagged ``estimated``, for a hosted
 request that was sent but reported no usage. An entry the ledger cannot write is kept in
 memory: its cost counts in every later check, each later record or reserve retries it, and
 every failed write emits ``gateway.ledger_failed``.
@@ -29,7 +30,7 @@ from propulse.config.models import ModelRow
 from propulse.config.pricing import Pricing
 from propulse.domain.components import Component
 from propulse.domain.cost import CostEntry, TokenUsage, actual_cost, month_of, project_cost
-from propulse.domain.llm import LlmRole, Provider
+from propulse.domain.llm import LlmRole
 from propulse.ports.cost import CostLedger
 from propulse.ports.errors import CostCapExceeded, LlmUnavailable
 
@@ -46,7 +47,7 @@ def _utc_now() -> datetime:
 
 
 class Reservation:
-    """One cloud request's hold on the cap, released once."""
+    """One hosted request's hold on the cap, released once."""
 
     def __init__(self, amount: int) -> None:
         """Hold ``amount`` micro-euros."""
@@ -74,7 +75,7 @@ class CostMeter:
 
     @property
     def reserved(self) -> int:
-        """The micro-euros reserved by cloud requests in flight."""
+        """The micro-euros reserved by hosted requests in flight."""
         with self._lock:
             return self._reserved
 
@@ -90,7 +91,7 @@ class CostMeter:
         Raises:
             PricingError: The row's model has no rates.
         """
-        rates = self._pricing.rates(row.model)
+        rates = self._pricing.rates(row.price_key)
         return project_cost(rates, self._pricing.eur_per_usd, input_tokens, row.max_output_tokens)
 
     @contextmanager
@@ -144,15 +145,15 @@ class CostMeter:
             row: The row that was sent.
             run_key: The caller's run key, if any.
             usage: The response's usage.
-            reservation: The request's reservation, for a cloud request.
+            reservation: The request's reservation, for a hosted request.
 
         Returns:
             The request's actual cost in micro-euros: 0 for a local request.
         """
         cost = (
-            actual_cost(self._pricing.rates(row.model), self._pricing.eur_per_usd, usage)
-            if row.provider is Provider.ANTHROPIC
-            else 0
+            0
+            if row.provider.is_local
+            else actual_cost(self._pricing.rates(row.price_key), self._pricing.eur_per_usd, usage)
         )
         entry = self._entry(role, row, run_key, usage.total_input_tokens, usage.output_tokens, cost)
         self._append(entry, reservation)

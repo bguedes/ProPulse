@@ -28,6 +28,7 @@ from propulse.config.models import (
     call_budget,
     load_model_config,
 )
+from propulse.config.providers import DEFAULT_PROVIDERS_PATH, load_endpoints
 from propulse.domain.llm import LlmRole
 from propulse.pipeline.manual_offer import MAX_TEXT_LENGTH
 
@@ -122,19 +123,24 @@ def _add(client: OfferClient, args: argparse.Namespace, text: str) -> int:
     return _written([observability.render_offer_added(offer, created=created)])
 
 
-def score_timeout(models_path: Path = DEFAULT_MODELS_PATH) -> float:
+def score_timeout(
+    models_path: Path = DEFAULT_MODELS_PATH, providers_path: Path = DEFAULT_PROVIDERS_PATH
+) -> float:
     """The read timeout of ``offer score``, from the ``SCORER`` chain the app also reads.
 
     Raises:
         ModelConfigError: The routing file is not valid.
         ImportBudgetError: The budget or the timeout is not a positive finite number.
     """
-    return score_read_timeout(call_budget(load_model_config(models_path), LlmRole.SCORER))
+    routing = load_model_config(models_path, load_endpoints(providers_path))
+    return score_read_timeout(call_budget(routing, LlmRole.SCORER))
 
 
-def _score(client: OfferClient, args: argparse.Namespace, models_path: Path) -> int:
+def _score(
+    client: OfferClient, args: argparse.Namespace, models_path: Path, providers_path: Path
+) -> int:
     try:
-        timeout = score_timeout(models_path)
+        timeout = score_timeout(models_path, providers_path)
     except (ModelConfigError, ImportBudgetError) as err:  # each names a file, role or key
         return _refused(str(err), EXIT_FAILED)
     offer, cache_hit = client.score(args.ref, force=args.force, read_timeout_s=timeout)
@@ -147,6 +153,7 @@ def run_offer(
     *,
     read: TextReader = read_stdin,
     models_path: Path = DEFAULT_MODELS_PATH,
+    providers_path: Path = DEFAULT_PROVIDERS_PATH,
 ) -> int:
     """Run one ``offer`` action against the running app.
 
@@ -155,6 +162,7 @@ def run_offer(
         client_factory: Builds the client of the running app.
         read: Reads at most N bytes of stdin; for ``offer add`` only.
         models_path: The model routing file ``offer score``'s read timeout is derived from.
+        providers_path: The hosted endpoints file that routing may name.
 
     Returns:
         0 once done; 2 when the input is invalid; 1 when the app refused otherwise or could
@@ -173,7 +181,7 @@ def run_offer(
         if args.offer_command == OFFER_SHOW:
             return _written(observability.render_offer(client.get(args.ref)))
         if args.offer_command == OFFER_SCORE:
-            return _score(client, args, models_path)
+            return _score(client, args, models_path, providers_path)
         offers, hidden = client.queue(include_all=args.all)
         return _written(observability.render_offers(offers, hidden=hidden))
     except OfferApiError as err:

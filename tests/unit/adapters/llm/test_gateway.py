@@ -526,6 +526,10 @@ def test_build_gateway_wires_the_url_and_the_cloud_key(
     assert request.headers["x-api-key"] == "sk-ant-wired"
     [entry] = ledger.entries
     assert (entry.provider, entry.input_tokens, entry.output_tokens) == ("anthropic", 1, 1)
+    [audit] = sink.entries
+    assert audit.provider == "anthropic"
+    assert audit.payload["endpoint_host"] == "api.anthropic.com"
+    assert "endpoint" not in audit.payload
     gateway.close()
 
 

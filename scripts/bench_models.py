@@ -1,7 +1,16 @@
-"""Bench local LM Studio models on ProPulse's real tasks, through the real gateway.
+"""Bench LM Studio and hosted models on ProPulse's real tasks, through the real gateway.
 
-Each candidate model is loaded alone with ``lms``, then asked to do four jobs with the same
-prompts, strict JSON schemas, pinned temperature and seed as production:
+A spec names one candidate:
+
+- ``<lm studio model>[@effort]``: every LM Studio row runs on that model, loaded alone with
+  ``lms``, with ``effort`` sent as ``reasoning_effort`` (``@none`` turns thinking off);
+- ``<endpoint>:<model>[@effort]``: every role runs on that model on an endpoint declared in
+  ``propulse/config/providers.toml``. Its key comes from ``PROPULSE_LLM_KEY_<ENDPOINT>``, its
+  price from ``pricing.toml`` (``[models."<endpoint>:<model>"]``); ``lms`` and the heat
+  monitor are skipped.
+
+Each candidate is asked to do four jobs with the same prompts and strict JSON schemas as
+production:
 
 1. ``cv_import``: the real CV import stage (``CV_IMPORTER``) on ``<data dir>/inbox/cv.pdf`` or
    ``cv.docx``, fidelity check and re-ask included.
@@ -10,15 +19,18 @@ prompts, strict JSON schemas, pinned temperature and seed as production:
 3. ``letter_en`` and ``letter_fr``: a cover letter for the English and the French strong offer
    (``CV_ADAPTER``), saved for you to read, with any offer term the CV lacks flagged.
 
-While a model runs, CPU load and GPU temperature, load and memory are sampled every two
-seconds, so heat is compared as well as quality. Results land outside the repository, under
+Per task the report gives the first-attempt gate pass (the task succeeded with no retry and
+no re-ask), the latency, the input and output tokens, and the EUR the ledger recorded. While a
+local model runs, CPU load and GPU temperature, load and memory are sampled every two seconds,
+so heat is compared as well as quality. Results land outside the repository, under
 ``<data dir>/bench/<timestamp>/``, because they hold CV content.
 
 Usage::
 
     uv run python scripts/bench_models.py
     uv run python scripts/bench_models.py --models openai/gpt-oss-20b --tasks scoring letter_en
-    uv run python scripts/bench_models.py --models qwen/qwen3.6-35b-a3b@none  # thinking off
+    uv run python scripts/bench_models.py qwen/qwen3.6-35b-a3b@none  # thinking off
+    uv run python scripts/bench_models.py openai:gpt-5-mini@low deepseek:deepseek-chat
 """
 
 import argparse
@@ -32,28 +44,42 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
+from decimal import Decimal
 from pathlib import Path
 from types import MappingProxyType
-from typing import Annotated, Final
+from typing import Annotated, Final, get_args
 
-import httpx
 from pydantic import BaseModel, ConfigDict, Field
 
 ROOT: Final = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from propulse.adapters.llm import Gateway, LmStudioProvider  # noqa: E402
+from propulse.adapters.llm import (  # noqa: E402
+    Gateway,
+    LmStudioProvider,
+    OpenAICompatibleProvider,
+    ProviderClient,
+)
 from propulse.adapters.render.extract import extract_text  # noqa: E402
-from propulse.config.models import ModelConfig, load_model_config  # noqa: E402
+from propulse.config.models import (  # noqa: E402
+    Effort,
+    ModelConfig,
+    ModelConfigError,
+    ModelRow,
+    load_model_config,
+    row_problem,
+)
 from propulse.config.pricing import load_pricing  # noqa: E402
-from propulse.domain.cost import CostEntry, RoleSpend  # noqa: E402
+from propulse.config.providers import Endpoint, load_endpoints  # noqa: E402
+from propulse.domain.cost import MICRO_PER_EUR, CostEntry, RoleSpend, TokenUsage  # noqa: E402
 from propulse.domain.cv import CvDocument  # noqa: E402
 from propulse.domain.llm import ChatMessage, LlmRole, Provider  # noqa: E402
 from propulse.pipeline.cv_import import CvImportStage  # noqa: E402
 from propulse.ports.errors import CvNotFaithful, LlmError  # noqa: E402
+from propulse.ports.llm import LLMGateway  # noqa: E402
 
 DEFAULT_MODELS: Final = ("openai/gpt-oss-20b", "qwen/qwen3.6-35b-a3b")
 TASKS: Final = ("cv_import", "scoring", "letter_en", "letter_fr")
@@ -218,56 +244,193 @@ class _Ledger:
         return ()
 
 
-def _routing(model: str) -> ModelConfig:
-    """The shipped routing with every LM Studio row pointed at ``model``, with room to think."""
-    shipped = load_model_config()
-    rows = {
-        name: row.model_copy(update={"model": model, "timeout_s": CALL_TIMEOUT_S, "max_retries": 1})
-        if row.provider is Provider.LMSTUDIO
-        else row
-        for name, row in shipped.rows.items()
-    }
-    return ModelConfig(rows=MappingProxyType(rows))
+@dataclass(frozen=True)
+class Spec:
+    """One candidate: a model, an optional effort, and the endpoint of a hosted one."""
 
+    label: str
+    model: str
+    effort: Effort | None
+    endpoint: Endpoint | None = None
 
-class _ReasoningTransport(httpx.BaseTransport):
-    """Adds ``reasoning_effort`` to every chat request; the provider itself never sends it.
-
-    LM Studio honours ``reasoning_effort`` (``none`` turns Qwen's thinking off, where the
-    ``/no_think`` soft switch and ``chat_template_kwargs`` do not), so the bench can compare a
-    reasoning model with and without thinking through the unchanged production provider.
-    """
-
-    def __init__(self, effort: str) -> None:
-        """Wrap the default network transport."""
-        self._effort = effort
-        self._inner = httpx.HTTPTransport()
-
-    def handle_request(self, request: httpx.Request) -> httpx.Response:
-        """Rewrite the JSON body, then send it."""
-        body = json.loads(request.read())
-        body["reasoning_effort"] = self._effort
-        headers = {k: v for k, v in request.headers.items() if k.lower() != "content-length"}
-        rewritten = httpx.Request(
-            request.method, request.url, headers=headers, json=body, extensions=request.extensions
-        )
-        return self._inner.handle_request(rewritten)
-
-    def close(self) -> None:
-        """Close the wrapped transport."""
-        self._inner.close()
+    @property
+    def hosted(self) -> bool:
+        """Whether the model runs on a declared endpoint, not in LM Studio."""
+        return self.endpoint is not None
 
 
 def split_spec(spec: str) -> tuple[str, str | None]:
-    """``qwen/qwen3.6-35b-a3b@none`` → the LM Studio model key and the reasoning effort."""
+    """``qwen/qwen3.6-35b-a3b@none`` → the model and the reasoning effort."""
     model, _, effort = spec.partition("@")
     return model, effort or None
 
 
-def _gateway(model: str, effort: str | None, ledger: _Ledger) -> Gateway:
-    transport = None if effort is None else _ReasoningTransport(effort)
-    providers = {Provider.LMSTUDIO: LmStudioProvider(LMSTUDIO_URL, transport=transport)}
-    return Gateway(_routing(model), providers, pricing=load_pricing(), ledger=ledger)
+def parse_spec(spec: str, endpoints: Mapping[str, Endpoint]) -> Spec:
+    """Read ``[<endpoint>:]<model>[@effort]``; a declared endpoint prefix makes it hosted.
+
+    Raises:
+        SystemExit: The effort is not one of none, low, medium or high, or the ``<prefix>:``
+            names no endpoint declared in ``providers.toml``.
+    """
+    model, effort = split_spec(spec)
+    if effort is not None and effort not in get_args(Effort.__value__):
+        raise SystemExit(f"{spec}: the effort must be none, low, medium or high")
+    prefix, colon, rest = model.partition(":")
+    endpoint = endpoints.get(prefix) if colon else None
+    if colon and endpoint is None:
+        declared = ", ".join(sorted(endpoints)) or "none"
+        raise SystemExit(
+            f"{spec}: {prefix!r} is not an endpoint declared in providers.toml "
+            f"(declared: {declared}); declare it, or drop the prefix for an LM Studio model"
+        )
+    return Spec(
+        label=spec,
+        model=rest if endpoint is not None else model,
+        effort=effort,  # type: ignore[arg-type]  # checked against Effort above
+        endpoint=endpoint,
+    )
+
+
+def _routing(spec: Spec, shipped: ModelConfig) -> ModelConfig:
+    """The routing the bench runs ``spec`` on, with room to think.
+
+    A local spec points every LM Studio row at its model. A hosted spec routes every role to
+    one ``openai_compatible`` row on its endpoint, with no fallback.
+
+    Raises:
+        SystemExit: A row cannot be used, for example an effort the style cannot express.
+    """
+    budget = {"timeout_s": CALL_TIMEOUT_S, "max_retries": 1}
+    if spec.endpoint is None:
+        rows = {
+            name: row.model_copy(update={"model": spec.model, "effort": spec.effort, **budget})
+            if row.provider is Provider.LMSTUDIO
+            else row
+            for name, row in shipped.rows.items()
+        }
+    else:
+        rows = {
+            role.value: ModelRow.model_validate(
+                {
+                    "name": role.value,
+                    "provider": Provider.OPENAI_COMPATIBLE,
+                    "endpoint": spec.endpoint.name,
+                    "model": spec.model,
+                    "effort": spec.effort,
+                    **budget,
+                }
+            )
+            for role in LlmRole
+        }
+    for row in rows.values():
+        problem = row_problem(row, shipped.endpoints)
+        if problem is not None:
+            raise SystemExit(f"{spec.label}: [roles.{row.name}] {problem}")
+    return ModelConfig(rows=MappingProxyType(rows), endpoints=shipped.endpoints)
+
+
+class _Counted:
+    """A provider that counts the requests the gateway asks it to complete."""
+
+    def __init__(self, inner: ProviderClient) -> None:
+        self._inner = inner
+        self.completions = 0
+
+    @property
+    def enabled(self) -> bool:
+        return self._inner.enabled
+
+    @property
+    def requests_sent(self) -> int:
+        return self._inner.requests_sent
+
+    @property
+    def host(self) -> str:
+        return str(getattr(self._inner, "host", ""))
+
+    def count_tokens(
+        self,
+        row: ModelRow,
+        messages: Sequence[ChatMessage],
+        schema: type[BaseModel],
+        timeout_s: float,
+    ) -> int:
+        return self._inner.count_tokens(row, messages, schema, timeout_s)
+
+    def complete(
+        self,
+        row: ModelRow,
+        messages: Sequence[ChatMessage],
+        schema: type[BaseModel],
+        timeout_s: float,
+        *,
+        on_usage: Callable[[TokenUsage | None], None],
+    ) -> str:
+        self.completions += 1
+        return self._inner.complete(row, messages, schema, timeout_s, on_usage=on_usage)
+
+
+class BenchGateway:
+    """The real gateway, counting its calls and the provider attempts behind them."""
+
+    def __init__(self, gateway: Gateway, provider: _Counted) -> None:
+        """Wrap ``gateway``, whose only provider is ``provider``."""
+        self._gateway = gateway
+        self._provider = provider
+        self.calls = 0
+
+    @property
+    def attempts(self) -> int:
+        """Provider requests so far: one per call when nothing was retried."""
+        return self._provider.completions
+
+    def complete[T: BaseModel](
+        self,
+        role: LlmRole,
+        messages: Sequence[ChatMessage],
+        schema: type[T],
+        timeout_s: float,
+        *,
+        run_key: str | None = None,
+    ) -> T:
+        """Count the call, then complete it through the real gateway."""
+        self.calls += 1
+        return self._gateway.complete(role, messages, schema, timeout_s, run_key=run_key)
+
+    def close(self) -> None:
+        """Release the providers' connections."""
+        self._gateway.close()
+
+
+_PORT: type[LLMGateway] = BenchGateway
+
+
+def _gateway(spec: Spec, ledger: "_Ledger") -> BenchGateway:
+    """The gateway for ``spec``: LM Studio, or its endpoint with the key from the environment.
+
+    Raises:
+        SystemExit: A hosted spec's key is missing, or its model has no pricing row.
+    """
+    shipped = load_model_config()
+    routing = _routing(spec, shipped)
+    if spec.endpoint is None:
+        provider = _Counted(LmStudioProvider(LMSTUDIO_URL))
+        providers: dict[Provider, ProviderClient] = {Provider.LMSTUDIO: provider}
+        endpoints: dict[str, ProviderClient] = {}
+    else:
+        variable = spec.endpoint.key_variable
+        key = os.environ.get(variable, "").strip()
+        if not key:
+            raise SystemExit(f"{spec.label}: set {variable} to the endpoint's API key")
+        provider = _Counted(OpenAICompatibleProvider(spec.endpoint, key))
+        providers, endpoints = {}, {spec.endpoint.name: provider}
+    try:
+        gateway = Gateway(
+            routing, providers, endpoints=endpoints, pricing=load_pricing(), ledger=ledger
+        )
+    except ModelConfigError as err:  # PricingError included: it names the model
+        raise SystemExit(f"{spec.label}: {err}") from None
+    return BenchGateway(gateway, provider)
 
 
 def _data_dir() -> Path:
@@ -424,11 +587,25 @@ class TaskResult:
     tokens_per_s: float = 0.0
     metrics: dict[str, object] = field(default_factory=dict)
     error: str | None = None
+    first_attempt: bool = False
+    input_tokens: int = 0
+    eur: float = 0.0
 
 
-def _timed(task: str, ledger: _Ledger, body: Callable[[], dict[str, object]]) -> TaskResult:
-    """Run ``body``, turning its errors into a failed result and its tokens into a rate."""
+EXPECTED_CALLS: Final = {"cv_import": 1, "scoring": len(OFFERS), "letter_en": 1, "letter_fr": 1}
+"""Gateway calls a task makes when nothing is re-asked."""
+
+
+def _timed(
+    task: str, gateway: BenchGateway, ledger: _Ledger, body: Callable[[], dict[str, object]]
+) -> TaskResult:
+    """Run ``body``, turning its errors into a failed result and its ledger entries into totals.
+
+    The task passes at the first attempt when it succeeded, made no more gateway calls than it
+    needs (no re-ask), and each call took one provider request (no retry, no fallback).
+    """
     before = len(ledger.entries)
+    calls, attempts = gateway.calls, gateway.attempts
     started = time.monotonic()
     try:
         metrics, ok, error = body(), True, None
@@ -437,13 +614,28 @@ def _timed(task: str, ledger: _Ledger, body: Callable[[], dict[str, object]]) ->
     except Exception as err:  # noqa: BLE001 - one broken task must not lose the others
         metrics, ok, error = {}, False, f"unexpected {type(err).__name__}: {err}"
     seconds = round(time.monotonic() - started, 1)
-    tokens = sum(e.output_tokens for e in ledger.entries[before:])
+    entries = ledger.entries[before:]
+    tokens = sum(e.output_tokens for e in entries)
     rate = round(tokens / seconds, 1) if seconds else 0.0
-    return TaskResult(task, ok, seconds, tokens, rate, metrics, error)
+    made = gateway.calls - calls
+    first = ok and made == EXPECTED_CALLS[task] and gateway.attempts - attempts == made
+    micro = sum(e.cost_micro_eur for e in entries)
+    return TaskResult(
+        task,
+        ok,
+        seconds,
+        tokens,
+        rate,
+        metrics,
+        error,
+        first_attempt=first,
+        input_tokens=sum(e.input_tokens for e in entries),
+        eur=float(Decimal(micro) / MICRO_PER_EUR),
+    )
 
 
 def run_cv_import(
-    gateway: Gateway, source: Path, out: Path
+    gateway: LLMGateway, source: Path, out: Path
 ) -> tuple[dict[str, object], CvDocument]:
     """Import the real CV; report fidelity and what was found."""
     stage = CvImportStage(gateway, extract_text, call_budget_s=2 * CALL_TIMEOUT_S)
@@ -471,7 +663,7 @@ def _tiers_hold(scores: dict[str, OfferScore]) -> bool:
     )
 
 
-def run_scoring(gateway: Gateway, cv: str, out: Path) -> dict[str, object]:
+def run_scoring(gateway: LLMGateway, cv: str, out: Path) -> dict[str, object]:
     """Score the offers; the ranking must match, and German-only must be a mismatch."""
     scores: dict[str, OfferScore] = {}
     for offer in OFFERS:
@@ -494,7 +686,7 @@ def run_scoring(gateway: Gateway, cv: str, out: Path) -> dict[str, object]:
 
 
 def run_letter(
-    task: str, gateway: Gateway, cv: str, source_text: str, out: Path, model: str
+    task: str, gateway: LLMGateway, cv: str, source_text: str, out: Path, model: str
 ) -> dict[str, object]:
     """Write the ``task`` letter for its offer; flag offer terms the CV lacks."""
     offer_key, prompt = LETTERS[task]
@@ -532,7 +724,7 @@ class ModelReport:
 
 def _run_task(
     task: str,
-    gateway: Gateway,
+    gateway: BenchGateway,
     ledger: _Ledger,
     source: Path,
     out: Path,
@@ -545,55 +737,86 @@ def _run_task(
     whichever model imported successfully and favour the one that did not.
     """
     if task == "cv_import":
-        return _timed(task, ledger, lambda: run_cv_import(gateway, source, out)[0])
+        return _timed(task, gateway, ledger, lambda: run_cv_import(gateway, source, out)[0])
     cv = extract_text(source)
     if task == "scoring":
-        return _timed(task, ledger, lambda: run_scoring(gateway, cv, out))
-    return _timed(task, ledger, lambda: run_letter(task, gateway, cv, cv, out, label))
+        return _timed(task, gateway, ledger, lambda: run_scoring(gateway, cv, out))
+    return _timed(task, gateway, ledger, lambda: run_letter(task, gateway, cv, cv, out, label))
 
 
 def bench_model(
-    spec: str, tasks: Sequence[str], source: Path, out: Path, *, skip_load: bool
+    spec: Spec, tasks: Sequence[str], source: Path, out: Path, *, skip_load: bool
 ) -> ModelReport:
-    """Load the model named by ``spec`` and run the requested tasks under the heat monitor."""
-    model, effort = split_spec(spec)
+    """Run the requested tasks on ``spec``.
+
+    A local model is loaded alone and watched by the heat monitor; a hosted one is neither.
+    """
     out.mkdir(parents=True, exist_ok=True)
     ledger = _Ledger()
-    gateway = _gateway(model, effort, ledger)
+    gateway = _gateway(spec, ledger)
+    try:
+        if spec.hosted:
+            results = _run_tasks(spec, tasks, gateway, ledger, source, out, None)
+            return ModelReport(spec.label, results, HeatStats(), aborted_hot=False)
+        with _loaded(spec.model, skip_load=skip_load), HeatMonitor() as monitor:
+            results = _run_tasks(spec, tasks, gateway, ledger, source, out, monitor)
+            heat = monitor.stats()
+        return ModelReport(spec.label, results, heat, monitor.too_hot.is_set())
+    finally:
+        gateway.close()
+
+
+def _run_tasks(
+    spec: Spec,
+    tasks: Sequence[str],
+    gateway: BenchGateway,
+    ledger: _Ledger,
+    source: Path,
+    out: Path,
+    monitor: HeatMonitor | None,
+) -> list[TaskResult]:
     results: list[TaskResult] = []
-    with _loaded(model, skip_load=skip_load), HeatMonitor() as monitor:
-        for task in tasks:
-            if monitor.too_hot.is_set():
-                break
-            _say(f"  [{spec}] {task} ...")
-            result = _run_task(task, gateway, ledger, source, out, spec)
-            results.append(result)
-            _say(f"  [{spec}] {task}: {_brief(result)}")
-        heat = monitor.stats()
-    gateway.close()
-    return ModelReport(spec, results, heat, monitor.too_hot.is_set())
+    for task in tasks:
+        if monitor is not None and monitor.too_hot.is_set():
+            break
+        _say(f"  [{spec.label}] {task} ...")
+        result = _run_task(task, gateway, ledger, source, out, spec.label)
+        results.append(result)
+        _say(f"  [{spec.label}] {task}: {_brief(result)}")
+    return results
 
 
 def _brief(result: TaskResult) -> str:
     if not result.ok:
         return f"FAILED after {result.seconds}s ({result.error})"
-    return f"ok in {result.seconds}s, {result.tokens_per_s} tok/s, {result.metrics}"
+    first = "first attempt" if result.first_attempt else "after a retry or re-ask"
+    return (
+        f"ok ({first}) in {result.seconds}s, {result.input_tokens} in / "
+        f"{result.output_tokens} out tokens, EUR {result.eur:.4f}, {result.metrics}"
+    )
 
 
 def _markdown(reports: Sequence[ModelReport]) -> str:
     lines = [
         "# Model bench",
         "",
-        "| Model | Task | OK | Time (s) | tok/s | Metrics |",
-        "|---|---|---|---|---|---|",
+        "| Model | Task | OK | First attempt | Time (s) | In tok | Out tok | EUR | tok/s "
+        "| Metrics |",
+        "|---|---|---|---|---|---|---|---|---|---|",
     ]
     for report in reports:
         for r in report.results:
             detail = r.error if r.error else json.dumps(r.metrics, ensure_ascii=False)
             lines.append(
-                f"| {report.model} | {r.task} | {'yes' if r.ok else 'NO'} | {r.seconds} "
-                f"| {r.tokens_per_s} | {detail} |"
+                f"| {report.model} | {r.task} | {'yes' if r.ok else 'NO'} "
+                f"| {'yes' if r.first_attempt else 'no'} | {r.seconds} | {r.input_tokens} "
+                f"| {r.output_tokens} | {r.eur:.4f} | {r.tokens_per_s} | {detail} |"
             )
+    lines += ["", "| Model | First-attempt pass | EUR total |", "|---|---|---|"]
+    for report in reports:
+        passed = sum(r.first_attempt for r in report.results)
+        total = sum(r.eur for r in report.results)
+        lines.append(f"| {report.model} | {passed}/{len(report.results)} | {total:.4f} |")
     lines += [
         "",
         "| Model | CPU avg % | CPU max % | GPU max C | GPU avg load % | VRAM max MiB | "
@@ -620,6 +843,9 @@ def _find_cv(data_dir: Path) -> Path:
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the bench and write ``report.md`` and ``report.json``."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument(
+        "specs", nargs="*", help="model specs, [<endpoint>:]<model>[@effort]; --models otherwise"
+    )
     parser.add_argument("--models", nargs="+", default=list(DEFAULT_MODELS))
     parser.add_argument("--tasks", nargs="+", choices=TASKS, default=list(TASKS))
     parser.add_argument("--cooldown", type=int, default=90, help="seconds between models")
@@ -627,25 +853,30 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--skip-load", action="store_true", help="use the model already loaded in LM Studio"
     )
     args = parser.parse_args(argv)
+    endpoints = load_endpoints().endpoints
+    specs = [parse_spec(spec, endpoints) for spec in (args.specs or args.models)]
 
     data_dir = _data_dir()
     source = _find_cv(data_dir)
     run_dir = data_dir / "bench" / datetime.now().strftime("%Y%m%d-%H%M%S")
     log = io.StringIO()
     reports: list[ModelReport] = []
-    for index, model in enumerate(args.models):
-        if index:
+    for index, spec in enumerate(specs):
+        if index and not spec.hosted:
             _say(f"cooling down {args.cooldown}s ...")
             time.sleep(args.cooldown)
-        _say(f"== {model}")
-        slug = model.replace("/", "__").replace("@", "--")
+        _say(f"== {spec.label}")
+        slug = spec.label.replace("/", "__").replace("@", "--").replace(":", "_")
         try:
             with contextlib.redirect_stdout(log):  # the gateway's audit lines stay out of the way
                 report = bench_model(
-                    model, args.tasks, source, run_dir / slug, skip_load=args.skip_load
+                    spec, args.tasks, source, run_dir / slug, skip_load=args.skip_load
                 )
         except subprocess.CalledProcessError as err:
             _say(f"  skipped: `lms {' '.join(err.cmd[1:])}` failed (exit {err.returncode})")
+            continue
+        except SystemExit as err:  # a missing key or pricing row: the other specs still run
+            _say(f"  skipped: {err}")
             continue
         if report.aborted_hot:
             _say(f"  stopped: GPU reached {GPU_TEMP_ABORT_C} C")

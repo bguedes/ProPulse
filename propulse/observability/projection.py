@@ -394,7 +394,7 @@ def render_cost_report(spend: MonthSpend) -> list[str]:
 
 
 def _provider_label(provider: str | None) -> str:
-    """``cloud`` for Anthropic, ``local`` for Ollama or LM Studio, ``cache`` for cache hits."""
+    """``cloud`` for a hosted provider, ``local`` for Ollama or LM Studio, ``cache`` for hits."""
     if provider is None:
         return CACHE_LABEL
     return PROVIDER_LABELS.get(provider, _escape(provider))

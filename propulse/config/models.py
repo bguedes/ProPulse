@@ -4,19 +4,33 @@ Every :class:`LlmRole` must have a ``[roles.<ROLE>]`` row. A row that is not a r
 only as some row's ``fallback`` (``JUDGE_CLOUD``), so no caller can name it. Loading fails on
 the first problem with a :class:`ModelConfigError` whose one-line message names the role or key
 and the fix. Nothing here calls a model.
+
+An ``openai_compatible`` row names an endpoint declared in ``providers.toml`` (ADR-0009). A
+row's ``effort`` must be one its reasoning style can express: ``reasoning_effort`` on LM Studio
+rows, the endpoint's own style on ``openai_compatible`` rows, ``low``/``medium``/``high`` on
+anthropic rows; Ollama rows set none.
 """
 
 import json
 import math
 import tomllib
 from collections.abc import Iterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
 from typing import Annotated, Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, ValidationError
 
+from propulse.config.providers import (
+    STYLE_EFFORTS,
+    Endpoint,
+    EndpointConfig,
+    load_endpoints,
+)
+from propulse.config.providers import (
+    ModelConfigError as ModelConfigError,  # re-exported: every caller imports it from here
+)
 from propulse.domain.hashing import short_hash
 from propulse.domain.llm import LlmRole, Provider
 
@@ -26,11 +40,10 @@ SAMPLING_KEYS: Final = ("temperature", "seed")
 MAX_RETRIES_LIMIT: Final = 10
 DEFAULT_MAX_OUTPUT_TOKENS: Final = 16000
 
-type Effort = Literal["low", "medium", "high"]
+type Effort = Literal["none", "low", "medium", "high"]
 
-
-class ModelConfigError(Exception):
-    """``models.toml`` is not valid; the message is one remedy line naming the role or key."""
+ANTHROPIC_EFFORTS: Final = frozenset({"low", "medium", "high"})
+LMSTUDIO_REASONING_STYLE: Final = "reasoning_effort"
 
 
 class ImportBudgetError(ValueError):
@@ -44,15 +57,18 @@ class ModelRow(BaseModel):
         name: The row's name: an :class:`LlmRole` value, or a fallback-only name.
         provider: Where the model runs.
         model: The provider's model name.
-        effort: ``low``, ``medium`` or ``high``; required on anthropic rows, optional and
-            unused on local (ollama, lmstudio) rows.
+        effort: ``none``, ``low``, ``medium`` or ``high``: required on anthropic rows (not
+            ``none``); optional on lmstudio and openai_compatible rows, within what their
+            reasoning style can express; not allowed on ollama rows.
+        endpoint: The ``providers.toml`` endpoint of an ``openai_compatible`` row; only there.
         timeout_s: The most one attempt may take, in seconds.
         max_retries: Extra attempts after a schema violation or a transient failure.
         fallback: The row tried once after this one is exhausted, if any.
-        temperature: The pinned sampling temperature; local rows only.
-        seed: The pinned sampling seed; local rows only.
-        max_output_tokens: The most a reply may hold, sent as ``max_tokens`` and priced whole
-            by the cost projection; used on anthropic rows only.
+        temperature: The pinned sampling temperature: required on local rows, optional on
+            openai_compatible rows, not allowed on anthropic rows.
+        seed: The pinned sampling seed, under the same rule as ``temperature``.
+        max_output_tokens: The most a reply may hold, sent as ``max_tokens`` (or the
+            endpoint's field) and priced whole by the cost projection; hosted rows only.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -61,12 +77,20 @@ class ModelRow(BaseModel):
     provider: Provider
     model: Annotated[str, Field(min_length=1)]
     effort: Effort | None = None
+    endpoint: Annotated[str, Field(min_length=1)] | None = None
     timeout_s: Annotated[float, Field(gt=0, allow_inf_nan=False)]
     max_retries: Annotated[StrictInt, Field(ge=0, le=MAX_RETRIES_LIMIT)]
     fallback: Annotated[str, Field(min_length=1)] | None = None
     temperature: Annotated[float, Field(ge=0, allow_inf_nan=False)] | None = None
     seed: StrictInt | None = None
     max_output_tokens: Annotated[StrictInt, Field(ge=1)] = DEFAULT_MAX_OUTPUT_TOKENS
+
+    @property
+    def price_key(self) -> str:
+        """The row's ``pricing.toml`` model key: ``<endpoint>:<model>`` on an endpoint."""
+        if self.provider is Provider.OPENAI_COMPATIBLE:
+            return f"{self.endpoint}:{self.model}"
+        return self.model
 
 
 @dataclass(frozen=True)
@@ -75,13 +99,19 @@ class ModelConfig:
 
     Attributes:
         rows: Every row, by name, read-only.
+        endpoints: The declared ``providers.toml`` endpoints, by name, read-only.
     """
 
     rows: Mapping[str, ModelRow]
+    endpoints: Mapping[str, Endpoint] = field(default_factory=lambda: MappingProxyType({}))
 
     def for_role(self, role: LlmRole) -> ModelRow:
         """The row configured for ``role``; validation guarantees it exists."""
         return self.rows[role.value]
+
+    def hosted_rows(self) -> tuple[ModelRow, ...]:
+        """Every row whose model does not run on the host, in file order."""
+        return tuple(row for row in self.rows.values() if not row.provider.is_local)
 
     def local_providers(self) -> tuple[Provider, ...]:
         """The local providers some row routes to, in :class:`Provider` order."""
@@ -174,7 +204,7 @@ def _read(path: Path) -> dict[str, object]:
         raise _fail(path, "is not UTF-8 text: save it as UTF-8") from None
 
 
-def _row(path: Path, name: str, raw: object) -> ModelRow:
+def _row(path: Path, name: str, raw: object, endpoints: Mapping[str, Endpoint]) -> ModelRow:
     where = f"[roles.{name}]"
     if not isinstance(raw, dict):
         raise _fail(path, f"{where} must be a table of keys")
@@ -188,21 +218,84 @@ def _row(path: Path, name: str, raw: object) -> ModelRow:
         key = ".".join(str(part) for part in first["loc"]) or "?"
         problem = "is required" if first["type"] == "missing" else "is not valid"
         raise _fail(path, f"{where} key {key!r} {problem}: {first['msg']}") from None
-    if row.provider is Provider.ANTHROPIC and row.effort is None:
-        raise _fail(path, f"{where} key 'effort' is required on an anthropic row: set it")
+    issue = row_problem(row, endpoints)
+    if issue is not None:
+        raise _fail(path, f"{where} {issue}")
+    return row
+
+
+def _endpoint_problem(row: ModelRow, endpoints: Mapping[str, Endpoint]) -> str | None:
+    if row.provider is not Provider.OPENAI_COMPATIBLE:
+        if row.endpoint is not None:
+            return (
+                "key 'endpoint' is only allowed on an openai_compatible row, not on an "
+                f"{row.provider.value} row: remove it"
+            )
+        return None
+    if row.endpoint is None:
+        return "key 'endpoint' is required on an openai_compatible row: name a providers.toml entry"
+    if row.endpoint not in endpoints:
+        return (
+            f"key 'endpoint' names {row.endpoint!r}, which providers.toml does not declare: "
+            "declare it or fix the name"
+        )
+    return None
+
+
+def _effort_problem(row: ModelRow, endpoints: Mapping[str, Endpoint]) -> str | None:
+    provider = row.provider
+    if provider is Provider.ANTHROPIC:
+        if row.effort is None:
+            return "key 'effort' is required on an anthropic row: set it"
+        if row.effort not in ANTHROPIC_EFFORTS:
+            return (
+                f"key 'effort' {row.effort!r} is not valid on an anthropic row: use low, "
+                "medium or high"
+            )
+        return None
+    if row.effort is None:
+        return None
+    if provider is Provider.OLLAMA:
+        return "key 'effort' is not allowed on an ollama row: remove it"
+    style = (
+        LMSTUDIO_REASONING_STYLE
+        if provider is Provider.LMSTUDIO
+        else endpoints[row.endpoint or ""].reasoning_style
+    )
+    accepted = STYLE_EFFORTS[style]
+    if row.effort not in accepted:
+        allowed = ", ".join(sorted(accepted)) or "no effort"
+        return (
+            f"key 'effort' {row.effort!r} cannot be expressed in the {style!r} reasoning style "
+            f"(it accepts {allowed}): change or remove it"
+        )
+    return None
+
+
+def _sampling_problem(row: ModelRow) -> str | None:
     for key in SAMPLING_KEYS:
         value = getattr(row, key)
         if row.provider is Provider.ANTHROPIC and value is not None:
-            raise _fail(
-                path,
-                f"{where} key {key!r} is not allowed on an anthropic row (Claude rejects "
-                "sampling parameters): remove it",
+            return (
+                f"key {key!r} is not allowed on an anthropic row (Claude rejects sampling "
+                "parameters): remove it"
             )
         if row.provider.is_local and value is None:
-            raise _fail(
-                path, f"{where} key {key!r} is required on an {row.provider.value} row: pin it"
-            )
-    return row
+            return f"key {key!r} is required on an {row.provider.value} row: pin it"
+    return None
+
+
+def row_problem(row: ModelRow, endpoints: Mapping[str, Endpoint]) -> str | None:
+    """Why ``row`` cannot be used with the declared ``endpoints``; ``None`` when it can.
+
+    Checks the endpoint first, then the effort against the row's reasoning style, then the
+    pinned sampling. The bench validates the rows it builds with it too.
+    """
+    return (
+        _endpoint_problem(row, endpoints)
+        or _effort_problem(row, endpoints)
+        or _sampling_problem(row)
+    )
 
 
 def _check_fallbacks(path: Path, rows: Mapping[str, ModelRow]) -> None:
@@ -239,18 +332,23 @@ def _check_coverage(path: Path, rows: Mapping[str, ModelRow]) -> None:
             )
 
 
-def load_model_config(path: Path = DEFAULT_MODELS_PATH) -> ModelConfig:
+def load_model_config(
+    path: Path = DEFAULT_MODELS_PATH, endpoints: EndpointConfig | None = None
+) -> ModelConfig:
     """Read and validate ``models.toml``.
 
     Args:
         path: The routing file; the one shipped next to this module by default.
+        endpoints: The validated ``providers.toml``; the shipped one by default.
 
     Returns:
-        The validated routing.
+        The validated routing, carrying the declared endpoints.
 
     Raises:
         ModelConfigError: The file is unreadable or invalid; the message names the role or key.
+            ``providers.toml`` failing to load raises its own subclass, naming the entry.
     """
+    declared = (load_endpoints() if endpoints is None else endpoints).endpoints
     document = _read(path)
     unknown = sorted(set(document) - {ROLES_TABLE})
     if unknown:
@@ -258,7 +356,7 @@ def load_model_config(path: Path = DEFAULT_MODELS_PATH) -> ModelConfig:
     table = document.get(ROLES_TABLE)
     if not isinstance(table, dict):
         raise _fail(path, "has no [roles] table: add one row per LlmRole")
-    rows = {name: _row(path, name, raw) for name, raw in table.items()}
+    rows = {name: _row(path, name, raw, declared) for name, raw in table.items()}
     _check_fallbacks(path, rows)
     _check_coverage(path, rows)
-    return ModelConfig(rows=MappingProxyType(rows))
+    return ModelConfig(rows=MappingProxyType(rows), endpoints=declared)

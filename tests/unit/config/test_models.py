@@ -25,7 +25,7 @@ def _row(name: str, **overrides: object) -> str:
     keys: dict[str, object] = {
         "provider": "ollama",
         "model": "qwen3:14b",
-        "effort": "medium",
+        "effort": None,
         "timeout_s": 60,
         "max_retries": 1,
         "temperature": 0.0,
@@ -136,7 +136,11 @@ def test_a_row_that_is_not_a_table_fails(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("key", ["temperature", "seed"])
 def test_sampling_on_an_anthropic_row_names_the_role_and_key(tmp_path: Path, key: str) -> None:
-    overrides: dict[str, object] = {"provider": "anthropic", "model": "claude-opus-5"}
+    overrides: dict[str, object] = {
+        "provider": "anthropic",
+        "model": "claude-opus-5",
+        "effort": "medium",
+    }
     overrides.update({"temperature": None, "seed": None, key: 1})
     text = _document(SCORER=_row("SCORER", **overrides))
 
@@ -265,6 +269,7 @@ def test_a_fallback_only_row_is_accepted(tmp_path: Path) -> None:
         "CLOUD",
         provider="anthropic",
         model="claude-opus-5",
+        effort="medium",
         temperature=None,
         seed=None,
     )

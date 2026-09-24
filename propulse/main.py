@@ -5,9 +5,10 @@ Adapters, the API and the Ensemble are wired here and nowhere else.
 With no arguments, ``main`` serves. Boot runs in a fixed order:
 
 1. the settings; without a well-formed ``PROPULSE_DB_KEY`` the app starts in error mode (below);
-   then the model routing, ``config/models.toml``, and the pricing, ``config/pricing.toml``: an
-   invalid file, or an anthropic model without pricing, exits 5 with one remedy line naming the
-   role, key or model, before any store is opened;
+   then the hosted endpoints, ``config/providers.toml``, the model routing,
+   ``config/models.toml``, and the pricing, ``config/pricing.toml``: an invalid file, or a
+   hosted model without pricing, exits 5 with one remedy line naming the entry, role, key or
+   model, before any store is opened;
 2. the keyed engine on ``<data_dir>/propulse.db``;
 3. schema migrations to ``head``, in-process (AD-22);
 4. the audit sink is wired to the store, and ``store.migrated`` records the revision pair;
@@ -128,6 +129,7 @@ from propulse.config.models import (
     load_model_config,
 )
 from propulse.config.pricing import DEFAULT_PRICING_PATH, load_pricing
+from propulse.config.providers import DEFAULT_PROVIDERS_PATH, load_endpoints
 from propulse.config.settings import DB_FILE_NAME, Settings
 from propulse.domain.components import Component
 from propulse.domain.cost import MonthSpend, month_of
@@ -306,6 +308,7 @@ def _serve(
     malformed: bool = False,
     models_path: Path = DEFAULT_MODELS_PATH,
     pricing_path: Path = DEFAULT_PRICING_PATH,
+    providers_path: Path = DEFAULT_PROVIDERS_PATH,
 ) -> int:
     """Check the model routing and pricing, open, migrate and compact the store, then serve.
 
@@ -321,6 +324,7 @@ def _serve(
         malformed: ``PROPULSE_DB_KEY`` was set but malformed.
         models_path: The model routing file; the shipped ``models.toml`` by default.
         pricing_path: The pricing file; the shipped ``pricing.toml`` by default.
+        providers_path: The hosted endpoints file; the shipped ``providers.toml`` by default.
 
     Returns:
         0 after a clean shutdown, 3 when the data directory or the store is not usable,
@@ -328,7 +332,7 @@ def _serve(
         the pricing is not valid.
     """
     try:
-        model_config = load_model_config(models_path)
+        model_config = load_model_config(models_path, load_endpoints(providers_path))
         pricing = load_pricing(pricing_path)
         pricing.require_models(model_config)
     except ModelConfigError as err:  # PricingError included; it names a key or model only
@@ -451,6 +455,7 @@ def _gate_status(
     *,
     malformed: bool = False,
     models_path: Path = DEFAULT_MODELS_PATH,
+    providers_path: Path = DEFAULT_PROVIDERS_PATH,
 ) -> int:
     """Print the three checks, one line each; emits nothing and writes nothing to the store.
 
@@ -459,14 +464,15 @@ def _gate_status(
         probe: Probes the local inference server.
         malformed: ``PROPULSE_DB_KEY`` was set but malformed.
         models_path: The model routing file, naming the local servers to probe.
+        providers_path: The hosted endpoints file the routing may name.
 
     Returns:
         0 when all are green, 1 otherwise or when stdout failed, 5 when the model routing is
         not valid.
     """
     try:
-        routing = load_model_config(models_path)
-    except ModelConfigError as err:  # it names a role or key only
+        routing = load_model_config(models_path, load_endpoints(providers_path))
+    except ModelConfigError as err:  # it names an entry, a role or a key only
         return _refuse(str(err), EXIT_MODEL_CONFIG_INVALID)
     if settings.db_key is None:
         keychain = keychain_check(_key_remedy(settings, malformed))
@@ -630,6 +636,7 @@ def main(
     probe: Probe = probe_inference,
     models_path: Path = DEFAULT_MODELS_PATH,
     pricing_path: Path = DEFAULT_PRICING_PATH,
+    providers_path: Path = DEFAULT_PROVIDERS_PATH,
     cv_client: CvClientFactory = CvClient,
     offer_client: OfferClientFactory = OfferClient,
 ) -> int:
@@ -645,6 +652,7 @@ def main(
         models_path: The model routing file; the shipped ``models.toml`` by default. The
             ``cv import`` read timeout is derived from its ``CV_IMPORTER`` row too.
         pricing_path: The pricing file; the shipped ``pricing.toml`` by default.
+        providers_path: The hosted endpoints file; the shipped ``providers.toml`` by default.
         cv_client: Builds the ``cv`` command's client of the running app.
         offer_client: Builds the ``offer`` command's client of the running app.
 
@@ -654,7 +662,7 @@ def main(
         could not be written, the gate is not green or a ``cv`` or ``offer`` action failed; 2
         when the ``audit`` key does not open the database or an ``offer`` input is invalid; 3
         when the data directory or the store is not usable; 4 when the server could not start;
-        5 when the model routing or the pricing is not valid.
+        5 when the endpoints, the model routing or the pricing is not valid.
 
     Raises:
         SystemExit: The arguments are invalid (code 2), or ``--help`` was asked (code 0).
@@ -662,9 +670,9 @@ def main(
     parser = build_parser()
     args = parser.parse_args([] if argv is None else list(argv))
     if args.command == CV_COMMAND:  # a client of the running app: no settings, no store
-        return run_cv(args, cv_client, models_path=models_path)
+        return run_cv(args, cv_client, models_path=models_path, providers_path=providers_path)
     if args.command == OFFER_COMMAND:  # likewise: a client, reading the text from stdin
-        return run_offer(args, offer_client, models_path=models_path)
+        return run_offer(args, offer_client, models_path=models_path, providers_path=providers_path)
     if args.command == CRITERIA_COMMAND:  # likewise, on the same client
         return run_criteria(args, offer_client)
     criteria = _criteria(parser, args) if args.command == AUDIT_COMMAND else None
@@ -674,7 +682,13 @@ def main(
     if criteria is not None:
         return _query(settings, criteria, as_json=args.json, malformed=malformed)
     if args.command == GATE_COMMAND:
-        return _gate_status(settings, probe, malformed=malformed, models_path=models_path)
+        return _gate_status(
+            settings,
+            probe,
+            malformed=malformed,
+            models_path=models_path,
+            providers_path=providers_path,
+        )
     if args.command == COST_COMMAND:
         return _cost(settings, args.month, malformed=malformed, pricing_path=pricing_path)
     return _serve(
@@ -684,6 +698,7 @@ def main(
         malformed=malformed,
         models_path=models_path,
         pricing_path=pricing_path,
+        providers_path=providers_path,
     )
 
 

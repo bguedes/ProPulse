@@ -2,27 +2,45 @@
 #
 # Keys per [roles.<ROLE>] row:
 #   provider     "lmstudio" (local, LM Studio on the host at LMSTUDIO_BASE_URL), "ollama" (local,
-#                on the host at OLLAMA_BASE_URL) or "anthropic" (cloud)
+#                on the host at OLLAMA_BASE_URL), "anthropic" (hosted) or "openai_compatible"
+#                (hosted, an endpoint declared in providers.toml)
+#   endpoint     openai_compatible rows only, required: the providers.toml entry's name
 #   model        the provider's model name
-#   effort       anthropic rows only, required: "low", "medium" or "high", sent as
-#                output_config.effort; optional and ignored on local rows
+#   effort       how hard the model reasons, in the row's reasoning style:
+#                  anthropic          required: "low", "medium" or "high" (output_config.effort)
+#                  lmstudio           optional: "none", "low", "medium" or "high", sent as
+#                                     reasoning_effort ("none" turns thinking off)
+#                  openai_compatible  optional, within the endpoint's reasoning_style
+#                                     (see providers.toml)
+#                  ollama             not allowed
+#                An effort the style cannot express stops boot, naming the row.
+#                Upgrade note (story 2.11): effort was ignored on local rows before. It is now
+#                refused on ollama rows (remove it) and sent on lmstudio rows (check that the
+#                value you had is the one you want).
 #   timeout_s    the most one attempt may take, in seconds
 #   max_retries  extra attempts after a schema violation or a transient failure; the caller's
 #                timeout is the budget for all attempts together, fallback included
 #   fallback     optional: another row tried, with its own max_retries, after this row is
 #                exhausted by schema violations or transient failures. Any other failure (a
-#                model not pulled, a refusal) is never rerouted. A fallback to anthropic is
-#                skipped when there is no key. A row that is not an LlmRole must be some
+#                model not pulled, a refusal) is never rerouted. A hosted fallback
+#                (anthropic or openai_compatible) is skipped when its key is missing. A row that is not an LlmRole must be some
 #                row's fallback.
-#   temperature  local rows only, required: pinned so the same inputs give the same output
-#   seed         local rows only, required: pinned for the same reason
+#   temperature  local rows, required: pinned so the same inputs give the same output;
+#                openai_compatible rows, optional: sent only when set
+#   seed         the same rule as temperature
 #   max_output_tokens
-#                anthropic rows: the most a reply may hold, sent as max_tokens; 16000 when
-#                absent. The cost projection prices all of it (pricing.toml), so a lower
-#                value lets calls through closer to the monthly cap. Ignored on local rows.
+#                hosted rows: the most a reply may hold, sent as max_tokens (or the endpoint's
+#                max_tokens_field); 16000 when absent. The cost projection prices all of it
+#                (pricing.toml), so a lower value lets calls through closer to the monthly cap.
+#                Ignored on local rows.
 #
 # Anthropic rows must not set temperature or seed: current Claude models reject sampling
 # parameters with a 400, so pinning only applies to local rows.
+#
+# Every shipped row is local. Routing a role to a hosted model (anthropic or
+# openai_compatible) is your own edit: that role's whole input, CV included, then goes to the
+# provider, metered against the monthly cap. A hosted model needs a pricing.toml row, keyed
+# "<endpoint>:<model>" on an openai_compatible row.
 #
 # Every local `model` below must be the identifier LM Studio shows for a model you have loaded
 # (the Developer tab, or `lms ps`), for example `qwen/qwen3-14b`. To use Ollama instead, set

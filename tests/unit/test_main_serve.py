@@ -244,7 +244,7 @@ def test_invalid_settings_exit_1_with_a_remedy(
 # --------------------------------------------------------------------------- model routing
 
 _ROLE_ROW = (
-    '[roles.{name}]\nprovider = "ollama"\nmodel = "qwen3:14b"\neffort = "medium"\n'
+    '[roles.{name}]\nprovider = "ollama"\nmodel = "qwen3:14b"\n'
     "timeout_s = 60\nmax_retries = 1\ntemperature = 0.0\nseed = 42\n"
 )
 

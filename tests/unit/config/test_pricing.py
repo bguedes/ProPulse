@@ -9,6 +9,7 @@ from propulse.config.models import (
     DEFAULT_MAX_OUTPUT_TOKENS,
     ModelConfig,
     ModelConfigError,
+    ModelRow,
     load_model_config,
 )
 from propulse.config.pricing import (
@@ -93,7 +94,9 @@ def test_the_cap_defaults_to_ten_euros(tmp_path: Path) -> None:
         (VALID.replace("monthly_cap_eur = 25.5", "monthly_cap_eur = -1"), ("monthly_cap_eur",)),
         (VALID.replace("monthly_cap_eur = 25.5", "monthly_cap_eur = true"), ("monthly_cap_eur",)),
         (VALID + "surprise = 1\n", ("surprise",)),
+        (VALID.replace("input_per_mtok = 5\n", ""), ("input_per_mtok", "required")),
         (VALID.replace("cache_write_per_mtok = 6.25\n", ""), ("cache_write_per_mtok",)),
+        (VALID.replace("cache_read_per_mtok = 0.5\n", ""), ("cache_read_per_mtok",)),
         (VALID.replace("output_per_mtok = 25", "output_per_mtok = -25"), ("output_per_mtok",)),
         (VALID + "batch_per_mtok = 1\n", ("batch_per_mtok",)),
         (VALID.replace("eur_per_usd = 0.9", "eur_per_usd = inf"), ("finite",)),
@@ -132,6 +135,46 @@ def test_an_unpriced_anthropic_model_is_named(tmp_path: Path) -> None:
     assert isinstance(caught.value, ModelConfigError)
     with pytest.raises(PricingError, match="claude-next"):
         pricing.rates("claude-next")
+
+
+def _endpoint_row(name: str = "SCORER") -> ModelRow:
+    return ModelRow.model_validate(
+        {
+            "name": name,
+            "provider": "openai_compatible",
+            "endpoint": "openai",
+            "model": "gpt-x",
+            "timeout_s": 60,
+            "max_retries": 1,
+        }
+    )
+
+
+def test_the_cache_rates_default_to_the_input_rate(tmp_path: Path) -> None:
+    text = 'eur_per_usd = 1\n[models."openai:gpt-x"]\ninput_per_mtok = 2\noutput_per_mtok = 8\n'
+
+    rates = load_pricing_from(tmp_path, text).rates("openai:gpt-x")
+
+    assert (rates.cache_read_per_mtok, rates.cache_write_per_mtok) == (Decimal(2), Decimal(2))
+
+
+def test_an_unpriced_endpoint_model_names_its_key_and_row(tmp_path: Path) -> None:
+    pricing = load_pricing_from(tmp_path, VALID)
+    rows = {**load_model_config().rows, "SCORER": _endpoint_row()}
+
+    with pytest.raises(PricingError) as caught:
+        pricing.require_models(ModelConfig(rows=rows))
+    assert "openai:gpt-x" in str(caught.value)
+    assert "[roles.SCORER]" in str(caught.value)
+
+
+def test_an_endpoint_model_is_priced_under_its_endpoint_key(tmp_path: Path) -> None:
+    text = VALID + '[models."openai:gpt-x"]\ninput_per_mtok = 2\noutput_per_mtok = 8\n'
+    pricing = load_pricing_from(tmp_path, text)
+    rows = {**load_model_config().rows, "SCORER": _endpoint_row()}
+
+    pricing.require_models(ModelConfig(rows=rows))
+    assert _endpoint_row().price_key == "openai:gpt-x"
 
 
 def test_local_models_need_no_pricing(tmp_path: Path) -> None:

@@ -5,7 +5,7 @@ each role to one :class:`Provider` and one model, and only the LLM gateway reads
 """
 
 from enum import StrEnum, unique
-from typing import Literal
+from typing import Final, Literal
 
 from pydantic import BaseModel, ConfigDict
 
@@ -27,16 +27,25 @@ class LlmRole(StrEnum):
 
 @unique
 class Provider(StrEnum):
-    """Where a model runs: Ollama or LM Studio on the host (local), or the Anthropic cloud."""
+    """Where a model runs: Ollama or LM Studio on the host (local), or hosted.
+
+    Hosted models run on Anthropic, or on an OpenAI-compatible endpoint Bruno declares in
+    ``config/providers.toml`` (ADR-0009).
+    """
 
     OLLAMA = "ollama"
     LMSTUDIO = "lmstudio"
     ANTHROPIC = "anthropic"
+    OPENAI_COMPATIBLE = "openai_compatible"
 
     @property
     def is_local(self) -> bool:
         """Whether the model runs on the host: cost 0, never counted or blocked."""
-        return self is not Provider.ANTHROPIC
+        return self in LOCAL_PROVIDERS
+
+
+LOCAL_PROVIDERS: Final[frozenset[Provider]] = frozenset({Provider.OLLAMA, Provider.LMSTUDIO})
+"""The providers that run on the host; every other provider is hosted, metered and capped."""
 
 
 type MessageRole = Literal["system", "user", "assistant"]

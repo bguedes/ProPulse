@@ -20,6 +20,7 @@ from propulse.config.models import (
     cv_import_budget,
     load_model_config,
 )
+from propulse.config.providers import DEFAULT_PROVIDERS_PATH, load_endpoints
 
 CV_COMMAND: Final = "cv"
 CV_IMPORT: Final = "import"
@@ -67,11 +68,14 @@ def _failed(err: CvApiError) -> int:
     return EXIT_FAILED
 
 
-def import_timeout(models_path: Path = DEFAULT_MODELS_PATH) -> float:
+def import_timeout(
+    models_path: Path = DEFAULT_MODELS_PATH, providers_path: Path = DEFAULT_PROVIDERS_PATH
+) -> float:
     """The import's read timeout, from the ``CV_IMPORTER`` chain the serving app also reads.
 
     Args:
         models_path: The model routing file; the shipped ``models.toml`` by default.
+        providers_path: The hosted endpoints file the routing may name.
 
     Returns:
         ``2 × cv_import_budget(config) + 60``, in seconds, capped.
@@ -80,7 +84,8 @@ def import_timeout(models_path: Path = DEFAULT_MODELS_PATH) -> float:
         ModelConfigError: The routing file is not valid.
         ImportBudgetError: The budget or the timeout is not a positive finite number.
     """
-    return import_read_timeout(cv_import_budget(load_model_config(models_path)))
+    routing = load_model_config(models_path, load_endpoints(providers_path))
+    return import_read_timeout(cv_import_budget(routing))
 
 
 def _written(lines: list[str]) -> int:
@@ -103,6 +108,7 @@ def run_cv(
     client_factory: CvClientFactory,
     *,
     models_path: Path = DEFAULT_MODELS_PATH,
+    providers_path: Path = DEFAULT_PROVIDERS_PATH,
 ) -> int:
     """Run one ``cv`` action against the running app.
 
@@ -110,6 +116,7 @@ def run_cv(
         args: The parsed arguments: ``cv_command``, and ``yes`` or ``fingerprint``.
         client_factory: Builds the client of the running app.
         models_path: The model routing file the import's read timeout is derived from.
+        providers_path: The hosted endpoints file that routing may name.
 
     Returns:
         0 once done or declined; 1 when the app refused or could not be reached, the model
@@ -118,7 +125,7 @@ def run_cv(
     read_timeout_s = 0.0
     if args.cv_command == CV_IMPORT:
         try:
-            read_timeout_s = import_timeout(models_path)
+            read_timeout_s = import_timeout(models_path, providers_path)
         except (ModelConfigError, ImportBudgetError) as err:  # each names a file, role or key
             observability.write_cv_error([str(err)])
             return EXIT_FAILED

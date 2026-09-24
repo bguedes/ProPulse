@@ -7,22 +7,27 @@ into the caller's schema with ``model_validate_json``; model prose is never pars
   of it, capped by the row's ``timeout_s``, and a spent budget raises :class:`LlmUnavailable`.
 - A schema violation or a transient failure is retried up to the row's ``max_retries``; then
   the ``fallback`` row, if any, is tried the same way. A fallback whose provider is disabled
-  (no cloud key) is skipped, and the last error is raised with a note naming the keychain item.
+  (no key) is skipped, and the last error is raised with a note naming where the key is read.
 - Any other failure is raised at once and never reaches another row: a refusal, a refused
   cost cap, or a non-transient failure such as a model that is not pulled. A local
-  misconfiguration never sends the conversation to the cloud.
+  misconfiguration never sends the conversation to a hosted model.
 - An unexpected exception from a provider is raised as :class:`LlmUnavailable`, naming only
   its type; an :class:`InvalidConversation` (a caller bug) is raised as-is.
 
-Cost (AD-4). Before the first Anthropic request of a row its input is counted with
-``count_tokens``, once per row per call; retries reuse the count. A count that fails with a
-typed error raises it as-is (a 400, a missing key); an unexpected exception is a transient
+Rows run on Ollama, LM Studio, Anthropic, or an OpenAI-compatible endpoint declared in
+``providers.toml``: one client per provider, plus one per declared endpoint.
+
+Cost (AD-4). Before the first hosted request of a row its input is counted with
+``count_tokens``, once per row per call; retries reuse the count. Anthropic counts exactly; an
+OpenAI-compatible endpoint answers the byte estimate (UTF-8 bytes / 3), a deliberate
+overestimate for typical prose, not a strict bound. A count that fails with a typed error
+raises it as-is (a 400, a missing key); an unexpected exception is a transient
 :class:`LlmUnavailable` naming its type. Nothing is sent either way. The :class:`CostMeter`
-then projects an upper bound and reserves it under one lock, or refuses with
+then projects the request's cost and reserves it under one lock, or refuses with
 :class:`CostCapExceeded`: never retried, never rerouted. The reservation is released when the
 actual cost is recorded, or when the request is over, whatever its outcome. Local requests are
 never counted or blocked. Every provider request that reported usage is recorded in the
-ledger: the actual cost for a cloud request, 0 for a local one; a cloud request that was sent
+ledger: the actual cost for a hosted request, 0 for a local one; a hosted request that was sent
 but reported no usage is recorded at its projection, flagged ``estimated``. When a fallback
 hop fails, the first failure of the role's own row is attached to the raised error as a note.
 
@@ -30,7 +35,8 @@ Each call emits exactly one audit entry, ``gateway.completed`` or ``gateway.fail
 the emitter (one stdout line, one audit row). It carries the provider, model, duration, the
 hashes of the input and output, the caller's ``run_key``, the actual ``cost_micro_eur`` of
 every request the call sent (0 when all were local), and ``{role, attempts, fallback_used}``
-(plus ``error_type`` for an unexpected exception); never a prompt or an output.
+(plus ``error_type`` for an unexpected exception); a hosted row adds its ``endpoint_host``, and
+an OpenAI-compatible row its ``endpoint``. Never a prompt, an output or a key.
 """
 
 import json
@@ -38,14 +44,14 @@ import math
 import re
 import time
 from collections.abc import Callable, Mapping, Sequence
-from typing import Final, NoReturn, Protocol
+from typing import Final, NoReturn, Protocol, runtime_checkable
 
 from pydantic import BaseModel, ValidationError
 
 from propulse import observability
 from propulse.adapters.llm.conversation import InvalidConversation
 from propulse.adapters.llm.metering import CostMeter, Now, Reservation
-from propulse.config.models import ModelConfig, ModelRow
+from propulse.config.models import ModelConfig, ModelConfigError, ModelRow
 from propulse.config.pricing import Pricing
 from propulse.domain.components import Component
 from propulse.domain.cost import TokenUsage
@@ -73,10 +79,11 @@ ERROR_TYPE: Final = "error_type"
 MS_PER_SECOND: Final = 1000
 RUN_KEY: Final = re.compile(r"[0-9a-f]{16}")
 EARLIER_FAILURE_NOTE: Final = "the fallback {row} was reached after {earlier} failed: {error}"
-DISABLED_NOTE: Final = (
-    "fallback {row} ({provider}) was skipped: no Anthropic API key in the keychain item "
-    "propulse/anthropic-api-key"
-)
+DISABLED_NOTE: Final = "fallback {row} ({provider}) was skipped: {reason}"
+ANTHROPIC_NO_KEY: Final = "no Anthropic API key in the keychain item propulse/anthropic-api-key"
+ENDPOINT_NO_KEY: Final = "no API key in {variable}"
+ENDPOINT: Final = "endpoint"
+ENDPOINT_HOST: Final = "endpoint_host"
 
 
 class ProviderClient(Protocol):
@@ -88,7 +95,7 @@ class ProviderClient(Protocol):
 
     @property
     def enabled(self) -> bool:
-        """Whether the provider can send anything at all (the cloud needs a key)."""
+        """Whether the provider can send anything at all (a hosted one needs a key)."""
         ...
 
     @property
@@ -103,7 +110,7 @@ class ProviderClient(Protocol):
         schema: type[BaseModel],
         timeout_s: float,
     ) -> int:
-        """Count the input tokens of the request ``complete`` would send; cloud rows only."""
+        """Count the input tokens of the request ``complete`` would send; hosted rows only."""
         ...
 
     def complete(
@@ -117,6 +124,24 @@ class ProviderClient(Protocol):
     ) -> str:
         """Ask ``row``'s model for JSON matching ``schema``; the text is not validated."""
         ...
+
+
+@runtime_checkable
+class HostedClient(Protocol):
+    """A hosted provider: it names the one host its requests go to, for audit and egress."""
+
+    @property
+    def host(self) -> str:
+        """The host every request goes to."""
+        ...
+
+
+def _disabled_reason(row: ModelRow, config: ModelConfig) -> str:
+    """Where the missing key of ``row``'s provider is read from."""
+    endpoint = config.endpoints.get(row.endpoint or "")
+    if row.provider is Provider.OPENAI_COMPATIBLE and endpoint is not None:
+        return ENDPOINT_NO_KEY.format(variable=endpoint.key_variable)
+    return ANTHROPIC_NO_KEY
 
 
 def input_hash(messages: Sequence[ChatMessage], schema: type[BaseModel]) -> str:
@@ -191,6 +216,7 @@ class Gateway:
         config: ModelConfig,
         providers: Mapping[Provider, ProviderClient],
         *,
+        endpoints: Mapping[str, ProviderClient] | None = None,
         pricing: Pricing,
         ledger: CostLedger,
         clock: Callable[[], float] = time.monotonic,
@@ -201,7 +227,8 @@ class Gateway:
 
         Args:
             config: The validated routing.
-            providers: One client per provider.
+            providers: One client per provider; ``openai_compatible`` rows use ``endpoints``.
+            endpoints: One client per declared endpoint, by name.
             pricing: The pinned rates and the monthly cap.
             ledger: Where spend is read and recorded.
             clock: A monotonic clock, in seconds; for tests.
@@ -209,9 +236,17 @@ class Gateway:
             on_close: Releases the providers' connections; called by :meth:`close`.
 
         Raises:
-            PricingError: An anthropic row's model has no rates.
+            PricingError: A hosted row's model has no rates.
+            ModelConfigError: An ``openai_compatible`` row's endpoint has no client.
         """
         pricing.require_models(config)
+        self._endpoints = dict(endpoints or {})
+        for row in config.rows.values():
+            if row.provider is Provider.OPENAI_COMPATIBLE and row.endpoint not in self._endpoints:
+                raise ModelConfigError(
+                    f"models.toml: [roles.{row.name}] names the endpoint {row.endpoint!r}, "
+                    "which has no client: declare it in providers.toml"
+                )
         self._config = config
         self._providers = dict(providers)
         self._meter = (
@@ -228,6 +263,29 @@ class Gateway:
     def provider(self, provider: Provider) -> ProviderClient:
         """The client wired for ``provider``."""
         return self._providers[provider]
+
+    def endpoint(self, name: str) -> ProviderClient:
+        """The client wired for the declared endpoint ``name``."""
+        return self._endpoints[name]
+
+    def hosted_hosts(self) -> frozenset[str]:
+        """Every host a hosted client of this gateway can send a request to (egress, AD-5)."""
+        clients = [client for provider, client in self._providers.items() if not provider.is_local]
+        clients += self._endpoints.values()
+        return frozenset(client.host for client in clients if isinstance(client, HostedClient))
+
+    def _client(self, row: ModelRow) -> ProviderClient:
+        """The client ``row`` is sent through: its endpoint's, or its provider's."""
+        if row.provider is Provider.OPENAI_COMPATIBLE:
+            return self._endpoints[row.endpoint or ""]
+        return self._providers[row.provider]
+
+    def _host(self, row: ModelRow) -> str | None:
+        """The host a hosted ``row`` is sent to; ``None`` for a local row."""
+        if row.provider.is_local:
+            return None
+        client = self._client(row)
+        return client.host if isinstance(client, HostedClient) else None
 
     def close(self) -> None:
         """Release the providers' connections."""
@@ -260,7 +318,7 @@ class Gateway:
             ValueError: ``timeout_s`` is not a positive finite number, or ``run_key`` is
                 malformed; nothing was called or emitted.
             InvalidConversation: A provider cannot send the messages as given (a caller bug).
-            CostCapExceeded: A cloud request could overshoot the monthly cap; it was not sent.
+            CostCapExceeded: A hosted request could overshoot the monthly cap; it was not sent.
             LlmRefused: The model refused.
             LlmSchemaViolation: The last attempt answered with invalid output.
             LlmUnavailable: The last attempt got no answer, the budget was spent, the tokens
@@ -275,12 +333,16 @@ class Gateway:
         deadline = call.started + timeout_s
         error: LlmError | None = None
         for hop, row in enumerate(self._config.chain(role)):
-            provider = self._providers[row.provider]
+            provider = self._client(row)
             if hop > 0:
                 if not provider.enabled:
                     if error is not None:
                         error.add_note(
-                            DISABLED_NOTE.format(row=row.name, provider=row.provider.value)
+                            DISABLED_NOTE.format(
+                                row=row.name,
+                                provider=row.provider.value,
+                                reason=_disabled_reason(row, self._config),
+                            )
                         )
                     continue
                 call.fallback_used = True
@@ -316,7 +378,7 @@ class Gateway:
         schema: type[T],
         deadline: float,
     ) -> T:
-        """One attempt on ``row``: a cloud one is counted and reserved before it is sent."""
+        """One attempt on ``row``: a hosted one is counted and reserved before it is sent."""
         timeout_s = min(deadline - self._clock(), row.timeout_s)
         if row.provider.is_local:  # never counted, never blocked
             return self._send(call, provider, row, messages, schema, timeout_s)
@@ -467,7 +529,12 @@ class Gateway:
     ) -> None:
         row = call.row
         duration_ms = max(0, round((self._clock() - call.started) * MS_PER_SECOND))
-        extra = {} if error_type is None else {ERROR_TYPE: error_type}
+        extra: dict[str, str] = {} if error_type is None else {ERROR_TYPE: error_type}
+        host = None if row is None else self._host(row)
+        if host is not None:
+            extra[ENDPOINT_HOST] = host
+        if row is not None and row.endpoint is not None:
+            extra[ENDPOINT] = row.endpoint
         observability.emit(
             event,
             component=Component.GATEWAY,
