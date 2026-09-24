@@ -22,6 +22,9 @@ stays on one line.
 
 The ``cost`` command's report is written here too: the month, its spend, the cap and the share
 spent, then one line per role with its calls, tokens and cost. Amounts are shown in euros.
+
+The ``offer`` command's output is written here too: the add result, one Offer's fields and the
+listing. An Offer's text never reaches stdout: ``offer show`` gives its length and hash only.
 """
 
 import json
@@ -34,8 +37,10 @@ from typing import Final, TextIO
 from propulse.domain.claims import ClaimStatus
 from propulse.domain.cost import MonthSpend, format_eur
 from propulse.domain.cv import CvSummary
+from propulse.domain.hashing import short_hash
 from propulse.domain.inputs import ConfirmResult, DraftStarted
 from propulse.domain.llm import Provider
+from propulse.domain.offers import OfferDTO
 from propulse.domain.preconditions import CheckOutcome, CheckResult, GateReport
 from propulse.observability.envelope import AuditEntry
 
@@ -55,6 +60,7 @@ PROVIDER_LABELS: Final = {
 CACHE_LABEL: Final = "cache"
 COST_REPORT_FAILED: Final = "observability: the cost report could not be written to stdout"
 GATE_REPORT_FAILED: Final = "observability: the gate report could not be written to stdout"
+OFFER_REPORT_FAILED: Final = "observability: the Offer report could not be written to stdout"
 _SEPARATORS: Final = (",", ":")
 _BARE_TOKEN: Final = re.compile(r"[\x21-\x7e]+")
 
@@ -396,3 +402,59 @@ def write_cost_report(spend: MonthSpend, *, stream: TextIO | None = None) -> boo
         ``True`` when every line was written, ``False`` otherwise.
     """
     return _write_lines(render_cost_report(spend), COST_REPORT_FAILED, stream)
+
+
+def render_offer_added(offer: OfferDTO, *, created: bool) -> str:
+    """``Offer #N created``, or ``already Offer #N`` for a duplicate."""
+    return f"Offer #{offer.display_no} created" if created else f"already Offer #{offer.display_no}"
+
+
+def render_offer(offer: OfferDTO) -> list[str]:
+    """Render one Offer's fields; its text is shown only as a length and a hash.
+
+    Args:
+        offer: The Offer.
+
+    Returns:
+        The lines, without newlines.
+    """
+    text = offer.description
+    lines = [
+        f"Offer #{offer.display_no} {offer.id}",
+        f"title: {_display(offer.title)}",
+        f"company: {_display(offer.company)}",
+        f"location: {MISSING if offer.location is None else _display(offer.location)}",
+        f"source: {_display(offer.source)}",
+        f"url: {_display(offer.listing_url)}",
+        f"hydration: {offer.hydration}",
+        f"first seen: {offer.first_seen_at}",
+        "text: none" if text is None else f"text: {len(text)} characters, hash {short_hash(text)}",
+    ]
+    if offer.score is not None:
+        lines.append(f"score: {offer.score} ({offer.score_band or MISSING})")
+    return lines
+
+
+def render_offers(offers: Sequence[OfferDTO]) -> list[str]:
+    """Render one line per Offer, ``#N title | company | location``, then the count.
+
+    The count reads ``1 offer`` or ``N offers``.
+    """
+    lines = [
+        f"#{offer.display_no} {_display(offer.title)} | {_display(offer.company)} | "
+        f"{MISSING if offer.location is None else _display(offer.location)}"
+        for offer in offers
+    ]
+    noun = "offer" if len(offers) == 1 else "offers"
+    return [*lines, f"{len(offers)} {noun}"]
+
+
+def write_offer_lines(lines: Sequence[str], *, stream: TextIO | None = None) -> bool:
+    """Write the ``offer`` command's lines to stdout (or ``stream``).
+
+    Failures are handled as in :func:`write_report`.
+
+    Returns:
+        ``True`` when every line was written, ``False`` otherwise.
+    """
+    return _write_lines(lines, OFFER_REPORT_FAILED, stream)

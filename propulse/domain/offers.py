@@ -1,0 +1,144 @@
+"""The Offer entity, shared by every way an Offer enters ProPulse (stories 2.3 and 2.10).
+
+A :class:`RawOffer` is what a source yields; the store turns it into an :class:`Offer` by giving
+it an id, a monotonic ``display_no`` and a fingerprint. :class:`OfferDTO` is what the API
+answers: the Offer plus the server-computed fields, which are omitted until a later stage sets
+them.
+
+Two pure helpers live here: :func:`fingerprint`, the secondary deduplication key, and
+:func:`snippet`. URL canonicalisation is not here: the domain parses no URL.
+"""
+
+import re
+import unicodedata
+from datetime import date
+from typing import Any, Final, Literal
+from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from propulse.domain.hashing import short_hash
+
+MANUAL_SOURCE: Final = "manual"
+SNIPPET_LENGTH: Final = 280
+FINGERPRINT_SEPARATOR: Final = "|"
+SERVER_FIELDS: Final = ("score", "score_band", "target_language")
+"""The fields the API omits, rather than sending ``null``, until a stage sets them."""
+_WHITESPACE: Final = re.compile(r"\s+")
+
+type Hydration = Literal["snippet_only", "driven", "pasted"]
+type ScoreBand = Literal["high", "mid", "low"]
+type TargetLanguage = Literal["en", "fr"]
+
+
+class RawOffer(BaseModel):
+    """An Offer as a source yields it, before the store numbers it.
+
+    Attributes:
+        source: Where it came from; ``manual`` for an Offer Bruno added by hand.
+        native_id: Its id at the source; the canonical apply URL for a manual Offer.
+        title: The job title.
+        company: The hiring company.
+        location: Where the job is, when stated.
+        posted_date: When the source says it was posted, when it says so.
+        listing_url: The URL as the source gave it.
+        snippet: A short excerpt of the text, whitespace collapsed.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    source: str = Field(min_length=1)
+    native_id: str = Field(min_length=1)
+    title: str = Field(min_length=1)
+    company: str = Field(min_length=1)
+    location: str | None = None
+    posted_date: date | None = None
+    listing_url: str = Field(min_length=1)
+    snippet: str
+
+
+class Offer(RawOffer):
+    """A stored Offer.
+
+    Attributes:
+        id: Its UUIDv7.
+        display_no: The file number Bruno sees; monotonic, from 1.
+        fingerprint: :func:`fingerprint` of its company, title and location.
+        hydration: ``snippet_only``, ``driven`` or ``pasted`` (the full text is present).
+        description: The full text, when known.
+        first_seen_at: When it was first stored; UTC ISO-8601 with a trailing ``Z``.
+    """
+
+    id: UUID
+    display_no: int = Field(gt=0)
+    fingerprint: str
+    hydration: Hydration
+    description: str | None = None
+    first_seen_at: str
+
+
+class OfferDTO(Offer):
+    """An Offer as the API answers it, with the server-computed fields.
+
+    Attributes:
+        score: The Score in ``[0, 100]``, once scored.
+        score_band: ``high``, ``mid`` or ``low``, once scored.
+        target_language: ``en`` or ``fr``, once scored.
+    """
+
+    score: int | None = Field(default=None, ge=0, le=100)
+    score_band: ScoreBand | None = None
+    target_language: TargetLanguage | None = None
+
+    @classmethod
+    def of(cls, offer: Offer) -> "OfferDTO":
+        """The DTO of ``offer``, before any stage set a server-computed field."""
+        return cls.model_validate(offer.model_dump())
+
+    def to_json(self) -> dict[str, Any]:
+        """Serialise for the envelope; an unset server-computed field is omitted, not null."""
+        unset = {name for name in SERVER_FIELDS if getattr(self, name) is None}
+        return self.model_dump(mode="json", exclude=unset)
+
+
+class OfferAddOutcome(BaseModel):
+    """What adding an Offer did.
+
+    Attributes:
+        offer: The Offer now stored: the new one, or the existing one it duplicates.
+        created: ``False`` when an Offer with the same source and native id, or the same
+            fingerprint, already existed, so nothing was written.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    offer: Offer
+    created: bool
+
+
+def _normalise(part: str | None) -> str:
+    """NFKC, casefold, drop punctuation, collapse whitespace."""
+    folded = unicodedata.normalize("NFKC", part or "").casefold()
+    kept = "".join(char for char in folded if not unicodedata.category(char).startswith("P"))
+    return _WHITESPACE.sub(" ", kept).strip()
+
+
+def fingerprint(company: str, title: str, location: str | None) -> str:
+    """The content fingerprint: the secondary deduplication key.
+
+    Args:
+        company: The hiring company.
+        title: The job title.
+        location: The location, or ``None``.
+
+    Returns:
+        :func:`short_hash` of ``company|title|location``, each part NFKC-normalised,
+        casefolded, stripped of punctuation and with its whitespace collapsed.
+    """
+    parts = (_normalise(company), _normalise(title), _normalise(location))
+    return short_hash(FINGERPRINT_SEPARATOR.join(parts))
+
+
+def snippet(text: str) -> str:
+    """The first 280 characters of ``text`` once its whitespace is collapsed."""
+    return _WHITESPACE.sub(" ", text).strip()[:SNIPPET_LENGTH]

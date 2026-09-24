@@ -21,6 +21,7 @@ AD-29).
 import os
 import secrets
 import subprocess
+import sys
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Final
@@ -73,6 +74,11 @@ AUDIT_COMMAND: Final = "audit"
 GATE_COMMAND: Final = "gate"
 COST_COMMAND: Final = "cost"
 CV_COMMAND: Final = "cv"
+OFFER_COMMAND: Final = "offer"
+OFFER_ADD: Final = "add"
+OFFER_PASTE_HINT: Final = (
+    "paste the Offer text, then end input with Ctrl-Z then Enter on Windows, or Ctrl-D elsewhere"
+)
 # Must equal propulse.api.server.APP_URL; a test keeps the two in sync.
 APP_URL: Final = "http://127.0.0.1:8000"
 SECRET_VARS: Final = frozenset({DB_KEY_VAR, TOKEN_VAR, URL_VAR, ANTHROPIC_KEY_VAR})
@@ -218,10 +224,10 @@ def exec_in_app(
     probe: ComposeProbe = capture_compose,
     base_env: Mapping[str, str] | None = None,
 ) -> int:
-    """Run a read-only ``propulse.main`` command inside the running app container.
+    """Run a ``propulse.main`` command inside the running app container.
 
     Args:
-        command: ``audit`` or ``gate``.
+        command: ``audit``, ``gate``, ``cost``, ``cv`` or ``offer``.
         args: The command's arguments, passed through verbatim.
         runner: Runs ``docker compose exec`` with an argv list and a child environment.
         probe: Runs ``docker compose ps`` and returns its exit code and output.
@@ -349,6 +355,42 @@ def cv(
         As :func:`exec_in_app`.
     """
     return exec_in_app(CV_COMMAND, args, runner=runner, probe=probe, base_env=base_env)
+
+
+def _stdin_is_tty() -> bool:
+    try:
+        return sys.stdin is not None and sys.stdin.isatty()
+    except (OSError, ValueError):  # a closed stdin
+        return False
+
+
+def offer(
+    args: Sequence[str],
+    *,
+    runner: ComposeRunner = run_compose,
+    probe: ComposeProbe = capture_compose,
+    base_env: Mapping[str, str] | None = None,
+    is_tty: Callable[[], bool] = _stdin_is_tty,
+) -> int:
+    """Add, show or list Offers: ``propulse.main offer`` in the running container.
+
+    The child inherits this process's stdin, so ``offer add`` reads the Offer's text from it.
+    Inside ``exec -T`` the container never sees a terminal, so when ``offer add`` runs on an
+    interactive one, a hint on stderr says how to end the input.
+
+    Args:
+        args: The arguments for ``propulse.main offer``, passed through verbatim.
+        runner: Runs ``docker compose exec`` with an argv list and a child environment.
+        probe: Runs ``docker compose ps`` and returns its exit code and output.
+        base_env: The environment the children inherit; ``os.environ`` by default.
+        is_tty: Whether this process's stdin is a terminal; ``sys.stdin.isatty`` by default.
+
+    Returns:
+        As :func:`exec_in_app`.
+    """
+    if list(args[:1]) == [OFFER_ADD] and is_tty():
+        console.say(OFFER_PASTE_HINT)
+    return exec_in_app(OFFER_COMMAND, args, runner=runner, probe=probe, base_env=base_env)
 
 
 def keychain_status(error: BaseException) -> str:

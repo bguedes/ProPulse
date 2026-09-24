@@ -1,0 +1,183 @@
+"""Manual Offers: Bruno adds an Offer by hand, from its apply URL and its full text (story 2.10).
+
+This is a fallback path; automatic collection is the job-alert digests of story 2.3. The Offer
+takes the collected Offer's shape with source ``manual``: its native id is the canonical apply
+URL, its snippet the start of the text, and its hydration ``pasted``. Title, company and
+location are typed by Bruno; no model extracts them. The URL is never fetched.
+
+Each add emits ``offer.created`` or ``offer.deduplicated`` with the text's hash, never the text.
+"""
+
+from typing import Final
+from uuid import UUID
+
+from propulse import observability
+from propulse.domain.components import Component
+from propulse.domain.hashing import short_hash
+from propulse.domain.offers import MANUAL_SOURCE, Offer, OfferAddOutcome, RawOffer, snippet
+from propulse.ports.errors import OfferInputInvalid, OfferNotFound
+from propulse.ports.offers import OfferRepository
+
+MAX_URL_LENGTH: Final = 2048
+MAX_FIELD_LENGTH: Final = 300
+MAX_TEXT_LENGTH: Final = 100_000
+SCHEMES: Final = frozenset({"http", "https"})
+UTM_PREFIX: Final = "utm_"
+CREATED_EVENT: Final = "offer.created"
+DEDUPLICATED_EVENT: Final = "offer.deduplicated"
+_SCHEME_SEPARATOR: Final = "://"
+_NOT_FOUND: Final = "no Offer has this id or number: list them with `offer list`"
+
+
+def _invalid_url(reason: str) -> OfferInputInvalid:
+    return OfferInputInvalid("url", reason)
+
+
+def canonical_url(url: str) -> str:
+    """The canonical form of an apply URL: the native id of a manual Offer.
+
+    The scheme and host are lowercased; the fragment, every ``utm_*`` query parameter and a
+    trailing ``/`` of the path are removed. Everything else is kept as given. A URL carrying
+    credentials (``user@`` in its authority) is refused, so none is ever stored or printed.
+
+    Args:
+        url: An absolute ``http`` or ``https`` URL.
+
+    Returns:
+        The canonical URL.
+
+    Raises:
+        OfferInputInvalid: ``url`` is not an absolute ``http``/``https`` URL with a host,
+            holds whitespace or control characters, or carries credentials.
+    """
+    if any(char.isspace() or not char.isprintable() for char in url):
+        raise _invalid_url("must not contain whitespace or control characters")
+    scheme, separator, rest = url.partition(_SCHEME_SEPARATOR)
+    scheme = scheme.lower()
+    if not separator or scheme not in SCHEMES:
+        raise _invalid_url("must be an absolute http or https URL")
+    rest = rest.split("#", 1)[0]
+    cut = min((index for index in (rest.find("/"), rest.find("?")) if index >= 0), default=None)
+    authority, tail = (rest, "") if cut is None else (rest[:cut], rest[cut:])
+    if "@" in authority:
+        raise _invalid_url("must not contain credentials")
+    host = authority
+    if not host:
+        raise _invalid_url("must name a host")
+    path, _, query = tail.partition("?")
+    kept = [
+        param
+        for param in query.split("&")
+        if param and not param.split("=", 1)[0].lower().startswith(UTM_PREFIX)
+    ]
+    path = path.removesuffix("/")
+    suffix = f"?{'&'.join(kept)}" if kept else ""
+    return f"{scheme}{_SCHEME_SEPARATOR}{host.lower()}{path}{suffix}"
+
+
+def _required(field: str, value: str) -> str:
+    stripped = value.strip()
+    if not stripped:
+        raise OfferInputInvalid(field, "is required")
+    if len(stripped) > MAX_FIELD_LENGTH:
+        raise OfferInputInvalid(field, f"must be at most {MAX_FIELD_LENGTH} characters")
+    return stripped
+
+
+def _optional(field: str, value: str | None) -> str | None:
+    if value is None or not value.strip():
+        return None
+    return _required(field, value)
+
+
+def _check_text(text: str) -> None:
+    if not text.strip() or len(text) > MAX_TEXT_LENGTH:
+        raise OfferInputInvalid("text", f"must be 1 to {MAX_TEXT_LENGTH} characters")
+
+
+def _check_url(url: str) -> None:
+    if len(url) > MAX_URL_LENGTH:
+        raise _invalid_url(f"must be at most {MAX_URL_LENGTH} characters")
+
+
+class ManualOfferService:
+    """Adds manual Offers, and reads Offers back."""
+
+    def __init__(self, repository: OfferRepository) -> None:
+        """Wire the service to the Offer store.
+
+        Args:
+            repository: The Offer store.
+        """
+        self._repository = repository
+
+    def add(
+        self, *, url: str, title: str, company: str, location: str | None, text: str
+    ) -> OfferAddOutcome:
+        """Validate and store a manual Offer, or return the one it duplicates.
+
+        Args:
+            url: The apply URL, as Bruno gave it; at most 2048 characters.
+            title: The job title; required, at most 300 characters.
+            company: The hiring company; required, at most 300 characters.
+            location: The location, or ``None``; at most 300 characters.
+            text: The Offer's full text; 1 to 100 000 characters.
+
+        Returns:
+            The Offer now stored, and whether it was created.
+
+        Raises:
+            OfferInputInvalid: A field is missing, malformed or too long; nothing was stored.
+            StoreError: The Offer could not be written.
+        """
+        _check_url(url)
+        native_id = canonical_url(url)
+        checked_title = _required("title", title)
+        checked_company = _required("company", company)
+        checked_location = _optional("location", location)
+        _check_text(text)
+        raw = RawOffer(
+            source=MANUAL_SOURCE,
+            native_id=native_id,
+            title=checked_title,
+            company=checked_company,
+            location=checked_location,
+            posted_date=None,
+            listing_url=url,
+            snippet=snippet(text),
+        )
+        outcome = self._repository.add(raw, hydration="pasted", description=text)
+        observability.emit(
+            CREATED_EVENT if outcome.created else DEDUPLICATED_EVENT,
+            component=Component.API,
+            actor="bruno",
+            offer_id=outcome.offer.id,
+            input_hash=short_hash(text),
+            status="created" if outcome.created else "deduplicated",
+            payload={"display_no": outcome.offer.display_no, "source": MANUAL_SOURCE},
+        )
+        return outcome
+
+    def get(self, ref: UUID | int) -> Offer:
+        """The Offer with id ``ref``, or numbered ``ref``.
+
+        Raises:
+            OfferNotFound: No Offer matches.
+            StoreError: The store could not be read.
+        """
+        found = (
+            self._repository.get(ref)
+            if isinstance(ref, UUID)
+            else self._repository.get_by_display_no(ref)
+        )
+        if found is None:
+            raise OfferNotFound(_NOT_FOUND)
+        return found
+
+    def list(self) -> list[Offer]:
+        """Every Offer, newest ``display_no`` first.
+
+        Raises:
+            StoreError: The store could not be read.
+        """
+        return self._repository.list()

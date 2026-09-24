@@ -1,8 +1,8 @@
-"""Command line: ``uv run python -m companion start|audit|gate|cost|cv``.
+"""Command line: ``uv run python -m companion start|audit|gate|cost|cv|offer``.
 
-Everything after ``audit``, ``gate``, ``cost`` or ``cv`` is handed, verbatim, to the same
-``propulse.main`` command inside the running container, which parses and validates it; the
-companion never interprets it.
+Everything after ``audit``, ``gate``, ``cost``, ``cv`` or ``offer`` is handed, verbatim, to
+the same ``propulse.main`` command inside the running container, which parses and validates
+it; the companion never interprets it.
 """
 
 import argparse
@@ -16,7 +16,8 @@ AUDIT: Final = launcher.AUDIT_COMMAND
 GATE: Final = launcher.GATE_COMMAND
 COST: Final = launcher.COST_COMMAND
 CV: Final = launcher.CV_COMMAND
-PASSTHROUGH: Final = (AUDIT, GATE, COST, CV)
+OFFER: Final = launcher.OFFER_COMMAND
+PASSTHROUGH: Final = (AUDIT, GATE, COST, CV, OFFER)
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -45,15 +46,20 @@ def _parser() -> argparse.ArgumentParser:
         help="import your CV (`cv import`) or manage its claims; see `cv --help`",
         add_help=False,
     )
+    commands.add_parser(
+        OFFER,
+        help="add an Offer by hand (text on stdin), show or list Offers; see `offer --help`",
+        add_help=False,
+    )
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Parse the command line and run the chosen command.
 
-    The command is chosen by argparse. For ``audit``, ``gate``, ``cost`` and ``cv``, every
-    argument after the command token is passed on verbatim, including ``--help``; the container
-    validates them.
+    The command is chosen by argparse. For ``audit``, ``gate``, ``cost``, ``cv`` and ``offer``,
+    every argument after the command token is passed on verbatim, including ``--help``; the
+    container validates them.
 
     Args:
         argv: The arguments after the program name; ``sys.argv[1:]`` by default.
@@ -71,6 +77,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             GATE: launcher.gate,
             COST: launcher.cost,
             CV: launcher.cv,
+            OFFER: launcher.offer,
         }
         return handlers[parsed.command](rest)
     if extras:

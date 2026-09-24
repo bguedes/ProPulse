@@ -1,0 +1,220 @@
+"""The ``offers`` store (stories 2.3 and 2.10).
+
+:class:`StoreOffers` implements :class:`propulse.ports.offers.OfferRepository` on the domain
+unit of work. An add first looks for a duplicate, on (``source``, ``native_id``) then on the
+fingerprint, and returns it without writing. Otherwise the next ``display_no`` is read and the
+row inserted in the same unit of work. Adds are serialised within the process (one lock for
+every instance, so SQLite never has to refuse a lock upgrade between them). A unique violation
+on a deduplication key, raised by another writer, is read back as a duplicate; a
+``display_no`` clash, unreachable while the serving process is the only writer (AD-13),
+surfaces as :class:`StoreError`.
+"""
+
+import threading
+from collections.abc import Callable
+from datetime import UTC, date, datetime
+from typing import Final
+from uuid import UUID
+
+from pydantic import ValidationError
+from sqlalchemy import Integer, Select, Text, func, or_, select
+from sqlalchemy.exc import IntegrityError, OperationalError, SQLAlchemyError
+from sqlalchemy.orm import Mapped, Session, mapped_column
+
+from propulse.adapters.store.audit_log import StoreBase
+from propulse.adapters.store.sessions import StoreSessions
+from propulse.domain.ids import uuid7
+from propulse.domain.offers import Hydration, Offer, OfferAddOutcome, RawOffer, fingerprint
+from propulse.observability import format_timestamp
+from propulse.ports.errors import StoreError, StoreUnavailable
+from propulse.ports.offers import OfferRepository
+
+type Clock = Callable[[], datetime]
+
+_READ_FAILED: Final = "the store failed to read the Offers"
+_WRITE_FAILED: Final = "the store failed to write the Offer"
+_ROW_INVALID: Final = "an offers row could not be read back"
+_CONFLICT_UNRESOLVED: Final = "the Offer conflicted with a stored one that could not be read back"
+_ADDING: Final = threading.Lock()
+"""Serialises every add of this process: the look-up, the numbering and the insert."""
+
+
+class OfferRow(StoreBase):
+    """One ``offers`` row."""
+
+    __tablename__ = "offers"
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    display_no: Mapped[int] = mapped_column(Integer, unique=True)
+    source: Mapped[str] = mapped_column(Text)
+    native_id: Mapped[str] = mapped_column(Text)
+    title: Mapped[str] = mapped_column(Text)
+    company: Mapped[str] = mapped_column(Text)
+    location: Mapped[str | None] = mapped_column(Text, nullable=True)
+    posted_date: Mapped[str | None] = mapped_column(Text, nullable=True)
+    listing_url: Mapped[str] = mapped_column(Text)
+    snippet: Mapped[str] = mapped_column(Text)
+    fingerprint: Mapped[str] = mapped_column(Text)
+    hydration: Mapped[str] = mapped_column(Text)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    first_seen_at: Mapped[str] = mapped_column(Text)
+
+
+def _system_clock() -> datetime:
+    return datetime.now(UTC)
+
+
+def to_offer(row: OfferRow) -> Offer:
+    """Rebuild the stored Offer from ``row``.
+
+    Raises:
+        StoreError: The row does not hold a valid Offer. The message names no content.
+    """
+    try:
+        return Offer(
+            id=UUID(row.id),
+            display_no=row.display_no,
+            source=row.source,
+            native_id=row.native_id,
+            title=row.title,
+            company=row.company,
+            location=row.location,
+            posted_date=None if row.posted_date is None else date.fromisoformat(row.posted_date),
+            listing_url=row.listing_url,
+            snippet=row.snippet,
+            fingerprint=row.fingerprint,
+            hydration=row.hydration,  # validated by the model
+            description=row.description,
+            first_seen_at=row.first_seen_at,
+        )
+    except (ValidationError, ValueError) as err:
+        raise StoreError(_ROW_INVALID) from err
+
+
+def _duplicate(raw: RawOffer, key: str) -> Select[tuple[OfferRow]]:
+    """Select a stored Offer with the same source and native id, else the same fingerprint."""
+    same_native = (OfferRow.source == raw.source) & (OfferRow.native_id == raw.native_id)
+    return (
+        select(OfferRow)
+        .where(or_(same_native, OfferRow.fingerprint == key))
+        .order_by(same_native.desc(), OfferRow.display_no)
+        .limit(1)
+    )
+
+
+class StoreOffers:
+    """Reads and adds Offers, numbered and deduplicated."""
+
+    def __init__(self, sessions: StoreSessions, *, clock: Clock = _system_clock) -> None:
+        """Bind the repository to the store's sessions.
+
+        Args:
+            sessions: The :class:`StoreSessions` whose unit of work reads and writes.
+            clock: Returns the current UTC time, for ``first_seen_at``.
+        """
+        self._sessions = sessions
+        self._clock = clock
+
+    def add(
+        self, raw: RawOffer, *, hydration: Hydration, description: str | None
+    ) -> OfferAddOutcome:
+        """Store ``raw`` unless it duplicates a stored Offer; see the module docstring.
+
+        Raises:
+            StoreUnavailable: The database could not be read or written.
+            StoreError: Any other failure; nothing was written.
+        """
+        key = fingerprint(raw.company, raw.title, raw.location)
+        with _ADDING:
+            try:
+                return self._insert(raw, key, hydration, description)
+            except IntegrityError:
+                existing = self._read_one(_duplicate(raw, key))
+                if existing is None:
+                    raise StoreError(_CONFLICT_UNRESOLVED) from None
+                return OfferAddOutcome(offer=existing, created=False)
+            except StoreError:
+                raise
+            except OperationalError as err:
+                raise StoreUnavailable(_WRITE_FAILED) from err
+            except SQLAlchemyError as err:
+                raise StoreError(_WRITE_FAILED) from err
+
+    def _insert(
+        self, raw: RawOffer, key: str, hydration: Hydration, description: str | None
+    ) -> OfferAddOutcome:
+        """Look for a duplicate, else insert at ``max + 1``; one unit of work."""
+        with self._sessions.unit_of_work() as uow:
+            session = uow.session
+            found = session.scalars(_duplicate(raw, key)).first()
+            if found is not None:
+                return OfferAddOutcome(offer=to_offer(found), created=False)
+            row = self._row(session, raw, key, hydration, description)
+            session.add(row)
+            session.flush()
+            offer = to_offer(row)
+            uow.commit()
+            return OfferAddOutcome(offer=offer, created=True)
+
+    def _row(
+        self,
+        session: Session,
+        raw: RawOffer,
+        key: str,
+        hydration: Hydration,
+        description: str | None,
+    ) -> OfferRow:
+        highest = session.scalar(select(func.max(OfferRow.display_no)))
+        return OfferRow(
+            id=str(uuid7()),
+            display_no=(0 if highest is None else int(highest)) + 1,
+            source=raw.source,
+            native_id=raw.native_id,
+            title=raw.title,
+            company=raw.company,
+            location=raw.location,
+            posted_date=None if raw.posted_date is None else raw.posted_date.isoformat(),
+            listing_url=raw.listing_url,
+            snippet=raw.snippet,
+            fingerprint=key,
+            hydration=hydration,
+            description=description,
+            first_seen_at=format_timestamp(self._clock()),
+        )
+
+    def get(self, offer_id: UUID) -> Offer | None:
+        """The Offer with ``offer_id``, or ``None``."""
+        return self._read_one(select(OfferRow).where(OfferRow.id == str(offer_id)))
+
+    def get_by_display_no(self, display_no: int) -> Offer | None:
+        """The Offer numbered ``display_no``, or ``None``."""
+        return self._read_one(select(OfferRow).where(OfferRow.display_no == display_no))
+
+    def list(self) -> list[Offer]:
+        """Every Offer, newest ``display_no`` first."""
+        try:
+            with self._sessions.unit_of_work() as uow:
+                rows = uow.session.scalars(select(OfferRow).order_by(OfferRow.display_no.desc()))
+                return [to_offer(row) for row in rows]
+        except StoreError:
+            raise
+        except OperationalError as err:
+            raise StoreUnavailable(_READ_FAILED) from err
+        except SQLAlchemyError as err:
+            raise StoreError(_READ_FAILED) from err
+
+    def _read_one(self, statement: Select[tuple[OfferRow]]) -> Offer | None:
+        try:
+            with self._sessions.unit_of_work() as uow:
+                row = uow.session.scalars(statement).first()
+                return None if row is None else to_offer(row)
+        except StoreError:
+            raise
+        except OperationalError as err:
+            raise StoreUnavailable(_READ_FAILED) from err
+        except SQLAlchemyError as err:
+            raise StoreError(_READ_FAILED) from err
+
+
+# mypy --strict checks here that the store satisfies the port.
+_OFFERS_PORT: Final[type[OfferRepository]] = StoreOffers

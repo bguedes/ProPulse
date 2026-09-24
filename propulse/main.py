@@ -52,6 +52,9 @@ reads through a ``query_only`` engine and emits nothing.
 the serving app's CV endpoints on ``http://127.0.0.1:8000`` (AD-13): they never open the store.
 ``cv import`` prints the summary, then asks before saving; ``--yes`` skips the question.
 
+``offer add --url U --title T --company C [--location L]`` (text on stdin), ``offer show
+N|UUID`` and ``offer list`` are clients of the Offer endpoints in the same way (story 2.10).
+
 A server that cannot start (the port is taken) exits 4 with a remedy; an invalid model routing
 exits 5.
 
@@ -80,6 +83,7 @@ from propulse.adapters.store import (
     StoreAuditSink,
     StoreCostLedger,
     StoreInputs,
+    StoreOffers,
     StoreSessions,
     build_engine,
     compact_audit_log,
@@ -98,11 +102,14 @@ from propulse.api.cost_cli import COST_COMMAND, add_cost_parser, run_cost
 from propulse.api.cv import CvService
 from propulse.api.cv_cli import CV_COMMAND, CvClientFactory, add_cv_parser, run_cv
 from propulse.api.cv_client import CvClient
+from propulse.api.offer_cli import OFFER_COMMAND, OfferClientFactory, add_offer_parser, run_offer
+from propulse.api.offer_client import OfferClient
+from propulse.api.offers import OfferService
 from propulse.api.server import ServerStartError
 from propulse.config.models import (
     DEFAULT_MODELS_PATH,
-    ModelConfig,
     ImportBudgetError,
+    ModelConfig,
     ModelConfigError,
     cv_import_budget,
     load_model_config,
@@ -116,7 +123,7 @@ from propulse.config.settings import (
 )
 from propulse.domain.components import Component
 from propulse.domain.cost import MonthSpend, month_of
-from propulse.domain.llm import LlmRole, Provider
+from propulse.domain.llm import Provider
 from propulse.domain.preconditions import (
     CheckOutcome,
     CheckResult,
@@ -128,6 +135,7 @@ from propulse.observability import AuditCriteria
 from propulse.observability.query import SINCE_BEFORE_UNTIL
 from propulse.pipeline.cv_import import CvImportStage
 from propulse.pipeline.cv_inputs import CvInputsService
+from propulse.pipeline.manual_offer import ManualOfferService
 from propulse.ports.errors import StoreError, StoreKeyRejected
 
 REMEDY: Final = (
@@ -471,11 +479,13 @@ def _emit_gate(report: GateReport) -> None:
     )
 
 
-def _start_app(gate: Gate, serve: Serve, cv: CvService | None = None) -> int:
+def _start_app(
+    gate: Gate, serve: Serve, cv: CvService | None = None, offers: OfferService | None = None
+) -> int:
     """Evaluate the gate once, record the outcomes, then serve until shutdown."""
     _emit_gate(gate())
     try:
-        serve(create_app(gate, cv=cv))
+        serve(create_app(gate, cv=cv, offers=offers))
     except ServerStartError:
         return _refuse(PORT_REMEDY, EXIT_SERVER_FAILED)
     return EXIT_OK
@@ -583,7 +593,8 @@ def _serve(
                     routing=model_config,
                     cv_version=inputs.current_version,
                 )
-                return _start_app(gate, serve, cv=service)
+                offers = ManualOfferService(StoreOffers(sessions))
+                return _start_app(gate, serve, cv=service, offers=offers)
             finally:
                 gateway.close()
     finally:
@@ -804,6 +815,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     add_cost_parser(commands)
     add_cv_parser(commands)
+    add_offer_parser(commands)
     return parser
 
 
@@ -827,8 +839,9 @@ def main(
     models_path: Path = DEFAULT_MODELS_PATH,
     pricing_path: Path = DEFAULT_PRICING_PATH,
     cv_client: CvClientFactory = CvClient,
+    offer_client: OfferClientFactory = OfferClient,
 ) -> int:
-    """Serve, or run the ``audit``, ``gate``, ``cost`` or ``cv`` command.
+    """Serve, or run the ``audit``, ``gate``, ``cost``, ``cv`` or ``offer`` command.
 
     Arguments are parsed before anything else, so a usage error opens no store.
 
@@ -841,13 +854,15 @@ def main(
             ``cv import`` read timeout is derived from its ``CV_IMPORTER`` row too.
         pricing_path: The pricing file; the shipped ``pricing.toml`` by default.
         cv_client: Builds the ``cv`` command's client of the running app.
+        offer_client: Builds the ``offer`` command's client of the running app.
 
     Returns:
-        0 after a clean shutdown, a written report, a green gate or a ``cv`` action done; 1
-        when the settings are not valid, the ``audit`` key is missing, a report could not be
-        written, the gate is not green or a ``cv`` action failed; 2 when the ``audit`` key
-        does not open the database; 3 when the data directory or the store is not usable; 4
-        when the server could not start; 5 when the model routing or the pricing is not valid.
+        0 after a clean shutdown, a written report, a green gate or a ``cv`` or ``offer``
+        action done; 1 when the settings are not valid, the ``audit`` key is missing, a report
+        could not be written, the gate is not green or a ``cv`` or ``offer`` action failed; 2
+        when the ``audit`` key does not open the database or an ``offer`` input is invalid; 3
+        when the data directory or the store is not usable; 4 when the server could not start;
+        5 when the model routing or the pricing is not valid.
 
     Raises:
         SystemExit: The arguments are invalid (code 2), or ``--help`` was asked (code 0).
@@ -856,6 +871,8 @@ def main(
     args = parser.parse_args([] if argv is None else list(argv))
     if args.command == CV_COMMAND:  # a client of the running app: no settings, no store
         return run_cv(args, cv_client, models_path=models_path)
+    if args.command == OFFER_COMMAND:  # likewise: a client, reading the text from stdin
+        return run_offer(args, offer_client)
     criteria = _criteria(parser, args) if args.command == AUDIT_COMMAND else None
     settings, malformed = _load_settings()
     if settings is None:

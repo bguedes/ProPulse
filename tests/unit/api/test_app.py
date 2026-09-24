@@ -144,7 +144,7 @@ def test_health_is_200_once_green(green_client: TestClient) -> None:
     assert response.json()["ok"] is True
 
 
-@pytest.mark.parametrize("path", ["/api/offers", "/api/audit", "/api/gate/extra", "/api/"])
+@pytest.mark.parametrize("path", ["/api/applications", "/api/audit", "/api/gate/extra", "/api/"])
 def test_every_other_api_route_is_503_until_green(blocked_client: TestClient, path: str) -> None:
     for method in ("GET", "POST", "DELETE"):
         response = blocked_client.request(method, path)
@@ -154,7 +154,7 @@ def test_every_other_api_route_is_503_until_green(blocked_client: TestClient, pa
 
 
 def test_once_green_other_api_routes_are_no_longer_guarded(green_client: TestClient) -> None:
-    assert green_client.get("/api/offers").status_code == 404
+    assert green_client.get("/api/applications").status_code == 404
 
 
 def test_each_page_or_status_request_reruns_the_gate() -> None:
@@ -171,8 +171,8 @@ def test_each_page_or_status_request_reruns_the_gate() -> None:
 def test_the_guard_follows_a_green_to_red_transition() -> None:
     gate = Gate(GREEN, CV_MISSING)
     with TestClient(create_app(gate, ttl=0)) as client:
-        assert client.get("/api/offers").status_code == 404
-        assert client.get("/api/offers").status_code == 503
+        assert client.get("/api/applications").status_code == 404
+        assert client.get("/api/applications").status_code == 503
 
     assert gate.calls == 2
 
@@ -214,7 +214,7 @@ def test_every_route_shares_one_report_within_the_ttl() -> None:
         assert client.get("/").status_code == 503
         assert client.get("/api/health").status_code == 503
         assert client.get("/api/gate").json()["data"]["green"] is False
-        assert client.get("/api/offers").status_code == 503
+        assert client.get("/api/applications").status_code == 503
         assert gate.calls == 1
         clock.now += GATE_TTL_SECONDS
         assert client.get("/").status_code == 200

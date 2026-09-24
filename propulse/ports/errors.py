@@ -145,3 +145,27 @@ class CostCapExceeded(LlmError):  # noqa: N818 - name fixed by the spec
         self.month_to_date = month_to_date
         self.projection = projection
         self.cap = cap
+
+
+class OfferError(Exception):
+    """Base error for adding and reading Offers.
+
+    Messages name a field or an id, never Offer text.
+    """
+
+
+class OfferNotFound(OfferError):  # noqa: N818 - name fixed by the spec
+    """No Offer has this id or number."""
+
+
+class OfferInputInvalid(OfferError):  # noqa: N818 - named like its siblings
+    """A manual Offer's field is missing, malformed or too long.
+
+    Attributes:
+        field: The offending field: ``url``, ``title``, ``company``, ``location`` or ``text``.
+    """
+
+    def __init__(self, field: str, reason: str) -> None:
+        """Build the error; the message is ``<field>: <reason>``."""
+        super().__init__(f"{field}: {reason}")
+        self.field = field

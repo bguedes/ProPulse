@@ -2,9 +2,10 @@
 
 Until every precondition is green, the app serves only the gate page (``GET /``), the gate
 report (``GET /api/gate``) and the health check (``GET /api/health``); every other route,
-the CV endpoints of :mod:`propulse.api.cv` included, answers 503 (``preconditions_failed`` for
-``/api/*``, the gate page elsewhere). The gate, and the CV service, are injected by the
-composition root, so this ring never imports an adapter.
+the CV endpoints of :mod:`propulse.api.cv` and the Offer endpoints of
+:mod:`propulse.api.offers` included, answers 503 (``preconditions_failed`` for
+``/api/*``, the gate page elsewhere). The gate, the CV service and the Offer service are
+injected by the composition root, so this ring never imports an adapter.
 
 Every route reads the gate through one cache: a single-flight lock, so N simultaneous requests
 run the checks once, and a short TTL, ``GATE_TTL_SECONDS``, so a reload re-runs them. Checks
@@ -22,6 +23,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 
 from propulse.api.cv import CvService, build_cv_router
 from propulse.api.gate_page import render_gate_page
+from propulse.api.offers import OfferService, build_offers_router
 from propulse.api.server import APP_URL
 from propulse.domain.preconditions import GateReport
 
@@ -104,6 +106,7 @@ def create_app(
     gate: Gate,
     *,
     cv: CvService | None = None,
+    offers: OfferService | None = None,
     ttl: float | None = None,
     clock: Callable[[], float] = time.monotonic,
 ) -> FastAPI:
@@ -114,6 +117,8 @@ def create_app(
             the thread pool.
         cv: The CV import and claims service, whose routes then sit behind the guard; none
             in error mode, where no store is open.
+        offers: The Offer service, whose routes then sit behind the guard; none in error
+            mode.
         ttl: How long a report is reused, in seconds; ``GATE_TTL_SECONDS`` by default.
         clock: A monotonic clock, in seconds; for tests.
 
@@ -151,4 +156,6 @@ def create_app(
 
     if cv is not None:
         app.include_router(build_cv_router(cv))
+    if offers is not None:
+        app.include_router(build_offers_router(offers))
     return app

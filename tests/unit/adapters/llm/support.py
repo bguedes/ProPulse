@@ -3,8 +3,8 @@
 import threading
 
 from propulse.config.models import ModelConfig, ModelRow
-from propulse.domain.llm import LlmRole, Provider
 from propulse.domain.cost import CostEntry, RoleSpend, TokenUsage
+from propulse.domain.llm import LlmRole, Provider
 from propulse.ports.cost import CostLedger
 from propulse.ports.errors import StoreUnavailable
 
