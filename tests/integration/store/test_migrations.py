@@ -22,7 +22,7 @@ ALEMBIC_INI = REPO_ROOT / "propulse" / "adapters" / "store" / "alembic.ini"
 ENV_PY = MIGRATIONS_DIR / "env.py"
 SQLITE_HEADER = b"SQLite format 3\x00"
 PLAINTEXT_MARKER = b"alembic_version"
-HEAD_REVISION = "0006"
+HEAD_REVISION = "0007"
 FRESH_TABLES = {
     "alembic_version",
     "audit_log",
@@ -31,14 +31,16 @@ FRESH_TABLES = {
     "claim_requirements",
     "cost_ledger",
     "offers",
+    "criteria_versions",
+    "offer_scores",
 }
 
 REVISION_TEMPLATE = '''"""A revision that fails after its DDL ran."""
 
 from alembic import op
 
-revision = "0007"
-down_revision = "0006"
+revision = "0008"
+down_revision = "0007"
 branch_labels = None
 depends_on = None
 
@@ -72,7 +74,7 @@ def _scripts_with_failing_revision(tmp_path: Path, failure: str = SQL_FAILURE) -
     scripts = tmp_path / "scripts"
     shutil.copytree(MIGRATIONS_DIR, scripts, ignore=shutil.ignore_patterns("__pycache__"))
     revision = REVISION_TEMPLATE.format(failure=failure)
-    (scripts / "versions" / "0007_fails.py").write_text(revision, encoding="utf-8")
+    (scripts / "versions" / "0008_fails.py").write_text(revision, encoding="utf-8")
     return scripts
 
 

@@ -1,0 +1,254 @@
+"""The scoring store: ``criteria_versions`` and ``offer_scores``, append-only and encrypted."""
+
+from collections.abc import Callable
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+from alembic import command
+from sqlalchemy import Engine, delete, inspect, text, update
+
+from propulse.adapters.store import (
+    CriteriaVersionRow,
+    OfferScoreRow,
+    StoreCriteria,
+    StoreInputs,
+    StoreOffers,
+    StoreScores,
+    StoreSessions,
+    run_migrations,
+)
+from propulse.adapters.store.migrate import migration_config
+from propulse.domain.ids import uuid7
+from propulse.domain.inputs import NewInputVersion
+from propulse.domain.offers import MANUAL_SOURCE, Offer, RawOffer
+from propulse.domain.scoring import Criteria
+from propulse.ports.errors import ScoringAppendOnlyViolation, StoreError, StoreUnavailable
+from tests.fixtures.scoring import CRITERIA, cv_version, new_score
+
+MARKER = "PROPULSE-RATIONALE-7f1"
+CLOCK = datetime(2026, 9, 24, 8, 0, tzinfo=UTC)
+
+
+@pytest.fixture
+def migrated(make_engine: Callable[..., Engine]) -> Engine:
+    engine = make_engine()
+    run_migrations(engine)
+    return engine
+
+
+@pytest.fixture
+def sessions(migrated: Engine) -> StoreSessions:
+    return StoreSessions(migrated)
+
+
+@pytest.fixture
+def criteria(sessions: StoreSessions) -> StoreCriteria:
+    return StoreCriteria(sessions, clock=lambda: CLOCK)
+
+
+@pytest.fixture
+def scores(sessions: StoreSessions) -> StoreScores:
+    return StoreScores(sessions, clock=lambda: CLOCK)
+
+
+@pytest.fixture
+def offers(sessions: StoreSessions) -> StoreOffers:
+    return StoreOffers(sessions, clock=lambda: CLOCK)
+
+
+def _offer(offers: StoreOffers, number: int) -> Offer:
+    raw = RawOffer(
+        source=MANUAL_SOURCE,
+        native_id=f"https://example.com/{number}",
+        title=f"Architect {number}",
+        company="Corp",
+        listing_url=f"https://example.com/{number}",
+        snippet="text",
+    )
+    return offers.add(raw, hydration="pasted", description="text").offer
+
+
+def test_criteria_versions_are_numbered_and_the_latest_is_current(criteria: StoreCriteria) -> None:
+    assert criteria.current() is None
+
+    first = criteria.add(CRITERIA)
+    second = criteria.add(Criteria(working_languages=("en",), seniority="lead"))
+
+    assert (first.version, second.version) == (1, 2)
+    assert first.created_at == "2026-09-24T08:00:00.000Z"
+    assert criteria.current() == second
+    assert first.criteria == CRITERIA
+
+
+def test_scores_append_and_the_latest_row_is_current(
+    scores: StoreScores, offers: StoreOffers
+) -> None:
+    one, two, three = (_offer(offers, number) for number in (1, 2, 3))
+    old = scores.add(new_score(one.id, score=40, key="a" * 16))
+    newer = scores.add(
+        new_score(one.id, score=90, key="b" * 16).model_copy(update={"cache_key": "a" * 16})
+    )
+    other = scores.add(new_score(two.id, score=70))
+
+    assert newer.created_at == "2026-09-24T08:00:00.000Z"
+    assert scores.current([one.id, two.id, three.id]) == {one.id: newer, two.id: other}
+    assert scores.current([]) == {}
+    assert scores.latest_cached("a" * 16) == newer
+    assert scores.latest_cached("f" * 16) is None
+    assert scores.stale_or_unscored() == [three.id]  # no criteria nor CV stored: none stale
+    assert old.matched == ("RAG",) and old.required_languages == ("en",)
+
+
+def test_a_run_key_is_written_once(scores: StoreScores, offers: StoreOffers) -> None:
+    item = _offer(offers, 1)
+    scores.add(new_score(item.id, key="c" * 16))
+
+    with pytest.raises(StoreError):
+        scores.add(new_score(item.id, key="c" * 16))
+
+
+def test_a_score_needs_a_stored_offer(scores: StoreScores) -> None:
+    with pytest.raises(StoreError):
+        scores.add(new_score(uuid7()))
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        update(OfferScoreRow).values(score=100),
+        delete(OfferScoreRow),
+        update(CriteriaVersionRow).values(criteria="{}"),
+        delete(CriteriaVersionRow),
+    ],
+)
+def test_both_tables_are_append_only(
+    scores: StoreScores,
+    criteria: StoreCriteria,
+    offers: StoreOffers,
+    migrated: Engine,
+    statement: object,
+) -> None:
+    criteria.add(CRITERIA)
+    scores.add(new_score(_offer(offers, 1).id))
+
+    with pytest.raises(ScoringAppendOnlyViolation), migrated.begin() as connection:
+        connection.execute(statement)  # type: ignore[call-overload]
+
+
+@pytest.mark.parametrize("table", ["offer_scores", "criteria_versions"])
+def test_insert_or_replace_cannot_overwrite(
+    scores: StoreScores,
+    criteria: StoreCriteria,
+    offers: StoreOffers,
+    migrated: Engine,
+    table: str,
+) -> None:
+    criteria.add(CRITERIA)
+    scores.add(new_score(_offer(offers, 1).id))
+
+    with pytest.raises(ScoringAppendOnlyViolation), migrated.begin() as connection:
+        connection.execute(text(f"INSERT OR REPLACE INTO {table} SELECT * FROM {table}"))
+
+
+def test_the_rationale_is_encrypted_at_rest(
+    scores: StoreScores, offers: StoreOffers, db_path: Path
+) -> None:
+    scores.add(new_score(_offer(offers, 1).id))
+
+    for path in db_path.parent.glob("propulse.db*"):
+        assert MARKER.encode() not in path.read_bytes()
+
+
+@pytest.mark.parametrize("table", ["criteria_versions", "offer_scores"])
+def test_the_0007_downgrade_refuses_while_either_table_holds_a_row(
+    criteria: StoreCriteria,
+    scores: StoreScores,
+    offers: StoreOffers,
+    migrated: Engine,
+    table: str,
+) -> None:
+    if table == "criteria_versions":
+        criteria.add(CRITERIA)
+    else:
+        scores.add(new_score(_offer(offers, 1).id))
+
+    with pytest.raises(RuntimeError, match="refusing to drop"), migrated.begin() as connection:
+        command.downgrade(migration_config(connection), "0006")
+
+    assert {"criteria_versions", "offer_scores"} <= set(inspect(migrated).get_table_names())
+
+
+def test_the_0007_downgrade_drops_empty_tables(migrated: Engine) -> None:
+    with migrated.begin() as connection:
+        command.downgrade(migration_config(connection), "0006")
+
+    assert not {"criteria_versions", "offer_scores"} & set(inspect(migrated).get_table_names())
+    assert run_migrations(migrated) == ("0006", "0007")
+
+
+@pytest.mark.parametrize("call", ["criteria", "add_criteria", "scores", "stale", "cached"])
+def test_an_unusable_store_is_unavailable(make_engine: Callable[..., Engine], call: str) -> None:
+    sessions = StoreSessions(make_engine())  # never migrated: no tables
+    store_criteria, store_scores = StoreCriteria(sessions), StoreScores(sessions)
+    with pytest.raises(StoreUnavailable):
+        if call == "criteria":
+            store_criteria.current()
+        elif call == "add_criteria":
+            store_criteria.add(CRITERIA)
+        elif call == "scores":
+            store_scores.current([uuid7()])
+        elif call == "stale":
+            store_scores.stale_or_unscored()
+        else:
+            store_scores.latest_cached("a" * 16)
+
+
+def test_an_unreadable_row_is_a_store_error(
+    criteria: StoreCriteria, scores: StoreScores, offers: StoreOffers, migrated: Engine
+) -> None:
+    item = _offer(offers, 1)
+    with migrated.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO criteria_versions (id, version, created_at, criteria) "
+                "VALUES ('x', 1, 't', '{\"bad\": 1}')"
+            )
+        )
+        connection.execute(
+            text(
+                "INSERT INTO offer_scores VALUES ('y', 'dddddddddddddddd', 'dddddddddddddddd', "
+                f"'{item.id}', 50, 'r', 'not json', '[]', '[]', 'en', 'p', 1, 1, 't')"
+            )
+        )
+
+    with pytest.raises(StoreError, match="could not be read back"):
+        criteria.current()
+    with pytest.raises(StoreError, match="could not be read back"):
+        scores.current([item.id])
+
+
+def test_stale_or_unscored_follows_the_current_versions_in_stored_order(
+    criteria: StoreCriteria, scores: StoreScores, offers: StoreOffers, sessions: StoreSessions
+) -> None:
+    inputs = StoreInputs(sessions)
+    inputs.add_version(
+        NewInputVersion(**cv_version().model_dump(exclude={"version", "imported_at"}))
+    )
+    criteria.add(CRITERIA)
+    items = [_offer(offers, number) for number in (1, 2, 3, 4, 5)]
+    for item in items[1:4]:
+        scores.add(new_score(item.id))  # criteria 1, CV 1: current
+
+    assert scores.stale_or_unscored() == [items[0].id, items[4].id]
+
+    criteria.add(Criteria(working_languages=("en",), seniority="lead"))
+
+    assert scores.stale_or_unscored() == [item.id for item in items]
+
+    for item in items:
+        scores.add(new_score(item.id).model_copy(update={"criteria_version": 2}))
+    newer_cv = cv_version().model_copy(update={"source_hash": "f" * 16})
+    inputs.add_version(NewInputVersion(**newer_cv.model_dump(exclude={"version", "imported_at"})))
+
+    assert scores.stale_or_unscored() == [item.id for item in items]

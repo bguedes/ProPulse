@@ -30,6 +30,10 @@ class CostLedgerAppendOnlyViolation(StoreError):  # noqa: N818 - named like its 
     """The database refused to change or delete a ``cost_ledger`` row."""
 
 
+class ScoringAppendOnlyViolation(StoreError):  # noqa: N818 - named like its siblings
+    """The database refused to change or delete a ``criteria_versions`` or ``offer_scores`` row."""
+
+
 class InputsError(Exception):
     """Base error for the CV import and the claims it yields.
 
@@ -163,6 +167,37 @@ class OfferInputInvalid(OfferError):  # noqa: N818 - named like its siblings
 
     Attributes:
         field: The offending field: ``url``, ``title``, ``company``, ``location`` or ``text``.
+    """
+
+    def __init__(self, field: str, reason: str) -> None:
+        """Build the error; the message is ``<field>: <reason>``."""
+        super().__init__(f"{field}: {reason}")
+        self.field = field
+
+
+class ScoringError(Exception):
+    """Base error for Bruno's criteria and the Scorer's preconditions.
+
+    Messages name a field or a command, never Offer or CV text.
+    """
+
+
+class CriteriaMissing(ScoringError):  # noqa: N818 - name fixed by the spec
+    """No criteria are stored yet, so nothing can be scored."""
+
+    def __init__(self) -> None:
+        """Build the error; the message names the command that stores them."""
+        super().__init__(
+            "no scoring criteria are stored: pipe a TOML file (see criteria.example.toml) to "
+            "`uv run python -m companion criteria set`"
+        )
+
+
+class CriteriaInvalid(ScoringError):  # noqa: N818 - named like OfferInputInvalid
+    """The criteria are not valid; nothing was stored.
+
+    Attributes:
+        field: The offending field, or ``criteria`` for the whole document.
     """
 
     def __init__(self, field: str, reason: str) -> None:

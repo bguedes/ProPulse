@@ -1,27 +1,41 @@
-"""The ``offer`` command: ``add --url U --title T --company C [--location L]``, ``show``, ``list``.
+"""The ``offer`` command: ``add``, ``show N|UUID``, ``list [--all]``, ``score N|UUID [--force]``.
+
+``offer add --url U --title T --company C [--location L]`` adds a manual Offer.
 
 ``offer add`` reads the Offer's full text from stdin until end of input. It is a client of the
 serving app's Offer endpoints over ``http://127.0.0.1:8000`` (AD-13): it never opens the store
 and never fetches the URL. Every line it prints goes through the observability projection; the
 Offer's text never reaches stdout. A refusal is named on stderr: exit 2 for invalid input, 1
-for anything else.
+for anything else. ``list`` shows the default queue (``--all``: every Offer) with each Score,
+its band and the aging flag, all computed by the server; the rationale is not printed.
+``score``'s read timeout follows the ``SCORER`` row of ``models.toml``.
 """
 
 import argparse
 import sys
 from collections.abc import Callable
+from pathlib import Path
 from typing import Final
 from uuid import UUID
 
 from propulse import observability
-from propulse.api.offer_client import OfferApiError, OfferClient
+from propulse.api.offer_client import OfferApiError, OfferClient, score_read_timeout
 from propulse.api.offers import INVALID_INPUT, parse_ref
+from propulse.config.models import (
+    DEFAULT_MODELS_PATH,
+    ImportBudgetError,
+    ModelConfigError,
+    call_budget,
+    load_model_config,
+)
+from propulse.domain.llm import LlmRole
 from propulse.pipeline.manual_offer import MAX_TEXT_LENGTH
 
 OFFER_COMMAND: Final = "offer"
 OFFER_ADD: Final = "add"
 OFFER_SHOW: Final = "show"
 OFFER_LIST: Final = "list"
+OFFER_SCORE: Final = "score"
 UTF8_BOM_BYTES: Final = 3
 MAX_STDIN_BYTES: Final = 4 * MAX_TEXT_LENGTH + UTF8_BOM_BYTES
 """The most UTF-8 bytes a valid text can take, plus 3 for a leading BOM (which is dropped);
@@ -67,7 +81,15 @@ def add_offer_parser(commands: "argparse._SubParsersAction[argparse.ArgumentPars
     adder.add_argument("--location", default=None, help="where the job is")
     shower = actions.add_parser(OFFER_SHOW, help="show one Offer, by number or UUID")
     shower.add_argument("ref", type=offer_ref, help="its number, from `offer list`, or its UUID")
-    actions.add_parser(OFFER_LIST, help="list every Offer, newest first")
+    lister = actions.add_parser(
+        OFFER_LIST, help="list the default queue: unscored Offers and those at the threshold"
+    )
+    lister.add_argument("--all", action="store_true", help="list every Offer, below it too")
+    scorer = actions.add_parser(OFFER_SCORE, help="score one Offer now, by number or UUID")
+    scorer.add_argument("ref", type=offer_ref, help="its number, from `offer list`, or its UUID")
+    scorer.add_argument(
+        "--force", action="store_true", help="call the model even if these inputs were scored"
+    )
 
 
 def _refused(line: str, code: int) -> int:
@@ -100,8 +122,31 @@ def _add(client: OfferClient, args: argparse.Namespace, text: str) -> int:
     return _written([observability.render_offer_added(offer, created=created)])
 
 
+def score_timeout(models_path: Path = DEFAULT_MODELS_PATH) -> float:
+    """The read timeout of ``offer score``, from the ``SCORER`` chain the app also reads.
+
+    Raises:
+        ModelConfigError: The routing file is not valid.
+        ImportBudgetError: The budget or the timeout is not a positive finite number.
+    """
+    return score_read_timeout(call_budget(load_model_config(models_path), LlmRole.SCORER))
+
+
+def _score(client: OfferClient, args: argparse.Namespace, models_path: Path) -> int:
+    try:
+        timeout = score_timeout(models_path)
+    except (ModelConfigError, ImportBudgetError) as err:  # each names a file, role or key
+        return _refused(str(err), EXIT_FAILED)
+    offer, cache_hit = client.score(args.ref, force=args.force, read_timeout_s=timeout)
+    return _written([observability.render_scored(offer, cache_hit=cache_hit)])
+
+
 def run_offer(
-    args: argparse.Namespace, client_factory: OfferClientFactory, *, read: TextReader = read_stdin
+    args: argparse.Namespace,
+    client_factory: OfferClientFactory,
+    *,
+    read: TextReader = read_stdin,
+    models_path: Path = DEFAULT_MODELS_PATH,
 ) -> int:
     """Run one ``offer`` action against the running app.
 
@@ -109,6 +154,7 @@ def run_offer(
         args: The parsed arguments: ``offer_command``, then its own.
         client_factory: Builds the client of the running app.
         read: Reads at most N bytes of stdin; for ``offer add`` only.
+        models_path: The model routing file ``offer score``'s read timeout is derived from.
 
     Returns:
         0 once done; 2 when the input is invalid; 1 when the app refused otherwise or could
@@ -126,7 +172,10 @@ def run_offer(
             return _add(client, args, text)
         if args.offer_command == OFFER_SHOW:
             return _written(observability.render_offer(client.get(args.ref)))
-        return _written(observability.render_offers(client.list()))
+        if args.offer_command == OFFER_SCORE:
+            return _score(client, args, models_path)
+        offers, hidden = client.queue(include_all=args.all)
+        return _written(observability.render_offers(offers, hidden=hidden))
     except OfferApiError as err:
         code = EXIT_INVALID if err.code == INVALID_INPUT else EXIT_FAILED
         return _refused(f"{err.code}: {err.message}", code)

@@ -24,7 +24,10 @@ The ``cost`` command's report is written here too: the month, its spend, the cap
 spent, then one line per role with its calls, tokens and cost. Amounts are shown in euros.
 
 The ``offer`` command's output is written here too: the add result, one Offer's fields and the
-listing. An Offer's text never reaches stdout: ``offer show`` gives its length and hash only.
+listing, with the Score, its band and the aging flag once computed by the server. An Offer's
+text never reaches stdout: ``offer show`` gives its length and hash only; nor does the Scorer's
+rationale, which the API and the audit ``detail`` carry. The ``criteria`` command's output is
+Bruno's own stated criteria, one field per line.
 """
 
 import json
@@ -42,6 +45,7 @@ from propulse.domain.inputs import ConfirmResult, DraftStarted
 from propulse.domain.llm import Provider
 from propulse.domain.offers import OfferDTO
 from propulse.domain.preconditions import CheckOutcome, CheckResult, GateReport
+from propulse.domain.scoring import CriteriaVersion
 from propulse.observability.envelope import AuditEntry
 
 MISSING: Final = "-"
@@ -61,6 +65,9 @@ CACHE_LABEL: Final = "cache"
 COST_REPORT_FAILED: Final = "observability: the cost report could not be written to stdout"
 GATE_REPORT_FAILED: Final = "observability: the gate report could not be written to stdout"
 OFFER_REPORT_FAILED: Final = "observability: the Offer report could not be written to stdout"
+HIDDEN_LINE: Final = (
+    "{count} hidden (below the threshold or in a language you do not work in): offer list --all"
+)
 _SEPARATORS: Final = (",", ":")
 _BARE_TOKEN: Final = re.compile(r"[\x21-\x7e]+")
 
@@ -428,25 +435,36 @@ def render_offer(offer: OfferDTO) -> list[str]:
         f"url: {_display(offer.listing_url)}",
         f"hydration: {offer.hydration}",
         f"first seen: {offer.first_seen_at}",
+        f"aging: {'yes' if offer.is_aging else 'no'}",
         "text: none" if text is None else f"text: {len(text)} characters, hash {short_hash(text)}",
     ]
     if offer.score is not None:
+        lines.append(f"target language: {offer.target_language or MISSING}")
         lines.append(f"score: {offer.score} ({offer.score_band or MISSING})")
     return lines
 
 
-def render_offers(offers: Sequence[OfferDTO]) -> list[str]:
-    """Render one line per Offer, ``#N title | company | location``, then the count.
-
-    The count reads ``1 offer`` or ``N offers``.
-    """
-    lines = [
+def _offer_line(offer: OfferDTO) -> str:
+    line = (
         f"#{offer.display_no} {_display(offer.title)} | {_display(offer.company)} | "
         f"{MISSING if offer.location is None else _display(offer.location)}"
-        for offer in offers
-    ]
+    )
+    if offer.score is not None:
+        line += f" | {offer.score} {offer.score_band or MISSING}"
+    return f"{line} | aging" if offer.is_aging else line
+
+
+def render_offers(offers: Sequence[OfferDTO], *, hidden: int = 0) -> list[str]:
+    """Render one line per Offer, ``#N title | company | location``, then the count.
+
+    A scored Offer adds ``| <score> <band>``, an aging one ``| aging``. The count reads
+    ``1 offer`` or ``N offers``; when the default list left Offers out, a last line says how
+    many and how to see them.
+    """
+    lines = [_offer_line(offer) for offer in offers]
     noun = "offer" if len(offers) == 1 else "offers"
-    return [*lines, f"{len(offers)} {noun}"]
+    tail = [HIDDEN_LINE.format(count=hidden)] if hidden > 0 else []
+    return [*lines, f"{len(offers)} {noun}", *tail]
 
 
 def write_offer_lines(lines: Sequence[str], *, stream: TextIO | None = None) -> bool:
@@ -458,3 +476,21 @@ def write_offer_lines(lines: Sequence[str], *, stream: TextIO | None = None) -> 
         ``True`` when every line was written, ``False`` otherwise.
     """
     return _write_lines(lines, OFFER_REPORT_FAILED, stream)
+
+
+def render_scored(offer: OfferDTO, *, cache_hit: bool) -> str:
+    """``Offer #N scored 92 (high)``, or ``... (stored result)`` for a cache hit."""
+    suffix = " (stored result)" if cache_hit else ""
+    band = offer.score_band or MISSING
+    score = MISSING if offer.score is None else str(offer.score)
+    return f"Offer #{offer.display_no} scored {score} ({band}){suffix}"
+
+
+def render_criteria(version: CriteriaVersion) -> list[str]:
+    """Render the criteria version, then one ``field: a, b`` line per field."""
+    lines = [f"criteria version {version.version} ({version.created_at})"]
+    for name, value in version.criteria.model_dump().items():
+        items = value if isinstance(value, tuple | list) else (value,)
+        shown = ", ".join(_display(str(item)) for item in items) or MISSING
+        lines.append(f"{name}: {shown}")
+    return lines

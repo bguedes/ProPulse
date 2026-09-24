@@ -1,10 +1,12 @@
-"""The HTTP client the ``offer`` command uses to reach the serving app's Offer endpoints (AD-13).
+"""The HTTP clients of the ``offer`` and ``criteria`` commands, on the serving app (AD-13).
 
 The serving process is the only writer, so ``python -m propulse.main offer ...``, run inside
 the container, never opens the store: it calls the endpoints of :mod:`propulse.api.offers` over
 ``http://127.0.0.1:8000`` and parses the envelope into :class:`OfferDTO` models.
 """
 
+import builtins
+import math
 from collections.abc import Callable
 from typing import Any, Final, NoReturn
 from uuid import UUID
@@ -12,19 +14,43 @@ from uuid import UUID
 import httpx
 from pydantic import TypeAdapter, ValidationError
 
+from propulse.api.criteria import CRITERIA_PATH
 from propulse.api.cv import CLIENT_HEADER, CLIENT_VALUE
 from propulse.api.cv_client import BAD_RESPONSE, CONNECT_TIMEOUT_SECONDS, TIMED_OUT, UNREACHABLE
-from propulse.api.offers import OFFER_PATH, OFFERS_PATH
+from propulse.api.offers import OFFER_PATH, OFFERS_PATH, SCORE_PATH
 from propulse.api.server import APP_URL
+from propulse.config.models import ImportBudgetError
 from propulse.domain.offers import OfferDTO
+from propulse.domain.scoring import CriteriaVersion
 
 READ_TIMEOUT_SECONDS: Final = 60.0
+SCORE_MARGIN_SECONDS: Final = 60.0
+"""What scoring may need beyond one gateway call: waiting for the worker's current Offer."""
+MAX_SCORE_READ_TIMEOUT_SECONDS: Final = 6 * 60 * 60.0
 _UNREACHABLE_MESSAGE: Final = (
     f"ProPulse did not answer on {APP_URL}: start it with `uv run python -m companion start`"
 )
 _TIMEOUT_MESSAGE: Final = "ProPulse did not answer in time: check the app's output, then retry"
 _BAD_RESPONSE_MESSAGE: Final = "ProPulse answered with something that is not a valid envelope"
 _OFFERS: Final = TypeAdapter(list[OfferDTO])
+
+
+def score_read_timeout(call_budget_s: float) -> float:
+    """The read timeout of ``POST .../score``: two gateway calls (the worker's, then this one).
+
+    Returns:
+        ``2 × call_budget_s + 60``, in seconds, at most six hours.
+
+    Raises:
+        ImportBudgetError: The timeout is not a positive finite number.
+    """
+    timeout = 2 * call_budget_s + SCORE_MARGIN_SECONDS
+    if not (math.isfinite(timeout) and timeout > 0):
+        raise ImportBudgetError(
+            "the scoring read timeout is not a positive finite number of seconds: lower "
+            "timeout_s or max_retries for SCORER in models.toml"
+        )
+    return min(timeout, MAX_SCORE_READ_TIMEOUT_SECONDS)
 
 
 class OfferApiError(Exception):
@@ -44,7 +70,7 @@ class OfferApiError(Exception):
 
 
 class OfferClient:
-    """Calls the three Offer endpoints and returns validated DTOs."""
+    """Calls the Offer and criteria endpoints and returns validated DTOs."""
 
     def __init__(self, client: httpx.Client | None = None) -> None:
         """Bind the client.
@@ -82,20 +108,80 @@ class OfferClient:
         data = self._call("GET", OFFER_PATH.format(ref=ref))
         return self._parse(lambda: OfferDTO.model_validate(data))
 
-    def list(self) -> list[OfferDTO]:
-        """``GET /api/offers``."""
-        data = self._call("GET", OFFERS_PATH)
-        return self._parse(lambda: _OFFERS.validate_python(data))
+    def list(self, *, include_all: bool = False) -> list[OfferDTO]:
+        """``GET /api/offers``, with ``?all=true`` when ``include_all``."""
+        return self.queue(include_all=include_all)[0]
 
-    def _call(self, method: str, path: str, *, body: dict[str, Any] | None = None) -> object:
+    def queue(self, *, include_all: bool = False) -> tuple[builtins.list[OfferDTO], int]:
+        """``GET /api/offers``: the Offers, and ``meta.hidden`` (0 when absent)."""
+        path = f"{OFFERS_PATH}?all=true" if include_all else OFFERS_PATH
+        data, meta = self._envelope("GET", path)
+        hidden = meta.get("hidden", 0) if isinstance(meta, dict) else 0
+        if not isinstance(hidden, int) or isinstance(hidden, bool) or hidden < 0:
+            raise OfferApiError(BAD_RESPONSE, _BAD_RESPONSE_MESSAGE)
+        return self._parse(lambda: _OFFERS.validate_python(data)), hidden
+
+    def score(
+        self, ref: UUID | int, *, force: bool = False, read_timeout_s: float = READ_TIMEOUT_SECONDS
+    ) -> tuple[OfferDTO, bool]:
+        """``POST /api/offers/{ref}/score``, with ``?force=true`` when ``force``.
+
+        Returns:
+            The Offer as scored, and whether the stored result was returned.
+        """
+        path = SCORE_PATH.format(ref=ref) + ("?force=true" if force else "")
+        data = self._call("POST", path, read_timeout_s=read_timeout_s)
+        if not isinstance(data, dict) or not isinstance(data.get("cache_hit"), bool):
+            raise OfferApiError(BAD_RESPONSE, _BAD_RESPONSE_MESSAGE)
+        cache_hit: bool = data["cache_hit"]
+        return self._parse(lambda: OfferDTO.model_validate(data.get("offer"))), cache_hit
+
+    def criteria(self) -> CriteriaVersion:
+        """``GET /api/criteria``."""
+        data = self._call("GET", CRITERIA_PATH)
+        return self._parse(lambda: CriteriaVersion.model_validate(data))
+
+    def set_criteria(self, criteria: dict[str, Any]) -> CriteriaVersion:
+        """``PUT /api/criteria``."""
+        data = self._call("PUT", CRITERIA_PATH, body=criteria)
+        return self._parse(lambda: CriteriaVersion.model_validate(data))
+
+    def _call(
+        self,
+        method: str,
+        path: str,
+        *,
+        body: dict[str, Any] | None = None,
+        read_timeout_s: float | None = None,
+    ) -> object:
         """Send one request and return the envelope's ``data``.
 
         Raises:
             OfferApiError: The app is unreachable, answered no envelope, or answered an error.
         """
+        return self._envelope(method, path, body=body, read_timeout_s=read_timeout_s)[0]
+
+    def _envelope(
+        self,
+        method: str,
+        path: str,
+        *,
+        body: dict[str, Any] | None = None,
+        read_timeout_s: float | None = None,
+    ) -> tuple[object, object]:
+        """Send one request and return the envelope's ``data`` and ``meta``.
+
+        Raises:
+            OfferApiError: The app is unreachable, answered no envelope, or answered an error.
+        """
+        extra: dict[str, Any] = (
+            {}
+            if read_timeout_s is None
+            else {"timeout": httpx.Timeout(CONNECT_TIMEOUT_SECONDS, read=read_timeout_s)}
+        )
         try:
             response = self._client.request(
-                method, path, json=body, headers={CLIENT_HEADER: CLIENT_VALUE}
+                method, path, json=body, headers={CLIENT_HEADER: CLIENT_VALUE}, **extra
             )
         except httpx.TimeoutException as err:
             raise OfferApiError(TIMED_OUT, _TIMEOUT_MESSAGE) from err
@@ -108,7 +194,7 @@ class OfferClient:
         if not isinstance(envelope, dict) or not isinstance(envelope.get("ok"), bool):
             raise OfferApiError(BAD_RESPONSE, _BAD_RESPONSE_MESSAGE)
         if envelope["ok"]:
-            return envelope.get("data")
+            return envelope.get("data"), envelope.get("meta")
         _raise_error(envelope.get("error"))
 
     @staticmethod

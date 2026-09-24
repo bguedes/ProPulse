@@ -13,6 +13,8 @@ from typing import Final
 from pydantic import AliasChoices, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from propulse.domain.scoring import DEFAULT_THRESHOLD, MAX_SCORE
+
 DB_KEY_PATTERN: Final = re.compile(r"[0-9a-fA-F]{64}")
 DB_FILE_NAME: Final = "propulse.db"
 DEFAULT_DATA_DIR: Final = Path("/data")
@@ -45,6 +47,8 @@ class Settings(BaseSettings):
         anthropic_api_key: The optional cloud key (``PROPULSE_ANTHROPIC_API_KEY``), which the
             companion reads from the ``propulse/anthropic-api-key`` keychain item; ``None``
             disables the cloud provider.
+        score_threshold: The Score below which an Offer leaves the default list
+            (``PROPULSE_SCORE_THRESHOLD``), 0 to 100; 50 by default, until Settings (Epic 5).
     """
 
     model_config = SettingsConfigDict(
@@ -63,6 +67,7 @@ class Settings(BaseSettings):
     keychain_status: str | None = None
     host_data_dir: str | None = None
     anthropic_api_key: SecretStr | None = None
+    score_threshold: int = Field(default=DEFAULT_THRESHOLD, ge=0, le=MAX_SCORE)
 
     @field_validator("db_key")
     @classmethod

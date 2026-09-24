@@ -2,8 +2,9 @@
 
 A :class:`RawOffer` is what a source yields; the store turns it into an :class:`Offer` by giving
 it an id, a monotonic ``display_no`` and a fingerprint. :class:`OfferDTO` is what the API
-answers: the Offer plus the server-computed fields, which are omitted until a later stage sets
-them.
+answers: the Offer plus the server-computed fields; the scoring fields are omitted until the
+Scorer sets them, ``is_aging`` is always present. :func:`propulse.domain.scoring.describe` builds
+it.
 
 Two pure helpers live here: :func:`fingerprint`, the secondary deduplication key, and
 :func:`snippet`. URL canonicalisation is not here: the domain parses no URL.
@@ -11,6 +12,7 @@ Two pure helpers live here: :func:`fingerprint`, the secondary deduplication key
 
 import re
 import unicodedata
+from collections.abc import Mapping
 from datetime import date
 from typing import Any, Final, Literal
 from uuid import UUID
@@ -22,7 +24,14 @@ from propulse.domain.hashing import short_hash
 MANUAL_SOURCE: Final = "manual"
 SNIPPET_LENGTH: Final = 280
 FINGERPRINT_SEPARATOR: Final = "|"
-SERVER_FIELDS: Final = ("score", "score_band", "target_language")
+SERVER_FIELDS: Final = (
+    "score",
+    "score_band",
+    "rationale",
+    "matched",
+    "missed",
+    "target_language",
+)
 """The fields the API omits, rather than sending ``null``, until a stage sets them."""
 _WHITESPACE: Final = re.compile(r"\s+")
 
@@ -83,17 +92,33 @@ class OfferDTO(Offer):
     Attributes:
         score: The Score in ``[0, 100]``, once scored.
         score_band: ``high``, ``mid`` or ``low``, once scored.
+        rationale: Why, naming matches and misses, once scored.
+        matched: The criteria and skills the Offer matches, once scored.
+        missed: Those it misses, once scored.
         target_language: ``en`` or ``fr``, once scored.
+        is_aging: More than 7 days since it was first seen; always sent.
     """
 
     score: int | None = Field(default=None, ge=0, le=100)
     score_band: ScoreBand | None = None
+    rationale: str | None = None
+    matched: tuple[str, ...] | None = None
+    missed: tuple[str, ...] | None = None
     target_language: TargetLanguage | None = None
+    is_aging: bool = False
 
     @classmethod
-    def of(cls, offer: Offer) -> "OfferDTO":
-        """The DTO of ``offer``, before any stage set a server-computed field."""
-        return cls.model_validate(offer.model_dump())
+    def of(
+        cls, offer: Offer, *, is_aging: bool = False, scored: Mapping[str, object] | None = None
+    ) -> "OfferDTO":
+        """The DTO of ``offer``, with the server-computed fields given.
+
+        Args:
+            offer: The stored Offer.
+            is_aging: Whether it is aging.
+            scored: The scoring fields (names in :data:`SERVER_FIELDS`), when it was scored.
+        """
+        return cls.model_validate({**offer.model_dump(), **(scored or {}), "is_aging": is_aging})
 
     def to_json(self) -> dict[str, Any]:
         """Serialise for the envelope; an unset server-computed field is omitted, not null."""

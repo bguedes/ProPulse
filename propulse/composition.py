@@ -1,0 +1,353 @@
+"""Composition helpers of the root: the first-run gate and the serving services' wiring.
+
+Like :mod:`propulse.main`, this module may construct concrete adapters (the import-linter
+contract names both); nothing else may. It writes nothing to stderr: the root does.
+
+The gate: keychain, CV location, then local inference, a failure blocking the checks after it.
+The services: the CV import (story 1.8), manual Offers (2.10), and scoring (2.4): the Scorer
+stage, the background worker that scores each stored Offer, and the criteria.
+"""
+
+import re
+import time
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Final
+
+from fastapi import FastAPI
+
+from propulse.adapters.llm.probe import LMSTUDIO_PROBE_PATHS, OLLAMA_PROBE_PATHS
+from propulse.adapters.render.extract import extract_text
+from propulse.adapters.render.inbox import Inbox, cv_candidates, resolve_cv_source
+from propulse.adapters.store import (
+    StoreCostLedger,
+    StoreCriteria,
+    StoreInputs,
+    StoreOffers,
+    StoreScores,
+    StoreSessions,
+)
+from propulse.api import app as api_app
+from propulse.config.models import ModelConfig, chain_version
+from propulse.config.settings import LMSTUDIO_BASE_URL_VAR, OLLAMA_BASE_URL_VAR, Settings
+from propulse.domain.llm import LlmRole, Provider
+from propulse.domain.preconditions import (
+    CheckOutcome,
+    CheckResult,
+    GateReport,
+    Precondition,
+    evaluate,
+)
+from propulse.pipeline.cv_import import CvImportStage
+from propulse.pipeline.cv_inputs import CvInputsService
+from propulse.pipeline.manual_offer import ManualOfferService
+from propulse.pipeline.offer_scoring import OfferScoring
+from propulse.pipeline.scoring_worker import ScoringWorker
+from propulse.pipeline.stages.score import ScoreStage
+from propulse.ports.llm import LLMGateway
+
+CONTAINER_PATH_LABEL: Final = " (a path inside the container)"
+KEYCHAIN_RESOLVED: Final = "PROPULSE_DB_KEY, from the propulse/db-key keychain item"
+_WINDOWS_PATH: Final = re.compile(r"^(?:[A-Za-z]:[\\/]|\\\\)")
+
+type Probe = Callable[[str, Sequence[str]], bool]
+type Gate = Callable[[], GateReport]
+type CvVersion = Callable[[], int | None]
+
+
+def keychain_check(remedy: str | None) -> CheckResult:
+    """The keychain result: ``pass`` when ``remedy`` is ``None``, otherwise ``fail``."""
+    return CheckResult(
+        precondition=Precondition.KEYCHAIN,
+        outcome=CheckOutcome.PASS if remedy is None else CheckOutcome.FAIL,
+        resolved=KEYCHAIN_RESOLVED,
+        remedy=remedy,
+    )
+
+
+def host_path(settings: Settings, path: Path) -> str:
+    """Show ``path`` as Bruno sees it on the host, when it lies under the data directory.
+
+    Args:
+        settings: The settings, for the data directory and ``PROPULSE_HOST_DATA_DIR``.
+        path: A path inside the container.
+
+    Returns:
+        The host path, joined with the host's own separator; ``path`` itself when it lies
+        outside the data directory or the host data directory is unknown.
+    """
+    host = (settings.host_data_dir or "").strip()
+    if not host or not path.is_relative_to(settings.data_dir):
+        return path.as_posix()
+    separator = "\\" if _WINDOWS_PATH.match(host) else "/"
+    parts = path.relative_to(settings.data_dir).parts
+    return separator.join([host.rstrip("/\\"), *parts])
+
+
+def _on_host(settings: Settings, path: Path) -> bool:
+    """Whether :func:`host_path` can show ``path`` as a host path."""
+    return bool((settings.host_data_dir or "").strip()) and path.is_relative_to(settings.data_dir)
+
+
+def _no_cv_version() -> int | None:
+    return None
+
+
+def _cv_location(settings: Settings, cv_version: CvVersion = _no_cv_version) -> CheckResult:
+    """Pass when the CV file exists, or when a CV version was imported into the store."""
+    path = resolve_cv_source(settings)
+    resolved = host_path(settings, path)
+    if path.is_file():
+        return CheckResult(
+            precondition=Precondition.CV_LOCATION, outcome=CheckOutcome.PASS, resolved=resolved
+        )
+    version = cv_version()
+    if version is not None:
+        return CheckResult(
+            precondition=Precondition.CV_LOCATION,
+            outcome=CheckOutcome.PASS,
+            resolved=f"CV version {version} imported",
+        )
+    label = "" if _on_host(settings, path) else CONTAINER_PATH_LABEL
+    alternative = "" if len(cv_candidates(settings)) == 1 else " (or cv.pdf beside it)"
+    return CheckResult(
+        precondition=Precondition.CV_LOCATION,
+        outcome=CheckOutcome.FAIL,
+        resolved=resolved,
+        remedy=(
+            f"put your master CV at {resolved}{alternative}{label}, or point "
+            "PROPULSE_CV_SOURCE at it"
+        ),
+    )
+
+
+@dataclass(frozen=True)
+class LocalServer:
+    """How the gate reaches one local provider's server.
+
+    Attributes:
+        url: Reads its base URL from the settings.
+        paths: The listing paths that prove it answers.
+        advice: What to do when it does not answer, for the remedy.
+    """
+
+    url: Callable[[Settings], str]
+    paths: tuple[str, ...]
+    advice: str
+
+
+LOCAL_SERVERS: Final[Mapping[Provider, LocalServer]] = {
+    Provider.OLLAMA: LocalServer(
+        lambda settings: settings.ollama_base_url,
+        OLLAMA_PROBE_PATHS,
+        f"start Ollama on the host, or set {OLLAMA_BASE_URL_VAR}",
+    ),
+    Provider.LMSTUDIO: LocalServer(
+        lambda settings: settings.lmstudio_base_url,
+        LMSTUDIO_PROBE_PATHS,
+        f"start LM Studio's local server on the host, or set {LMSTUDIO_BASE_URL_VAR}, or set "
+        'provider = "ollama" in models.toml to use Ollama instead',
+    ),
+}
+NO_LOCAL_PROVIDER: Final = "no local model in models.toml"
+URL_SEPARATOR: Final = ", "
+REMEDY_SEPARATOR: Final = "; also "
+
+
+def check_local_servers(servers: Mapping[Provider, LocalServer]) -> None:
+    """Refuse a table that misses a local provider, so boot never meets a ``KeyError``.
+
+    Raises:
+        RuntimeError: A local :class:`Provider` has no entry; it names the provider.
+    """
+    missing = [p.value for p in Provider if p.is_local and p not in servers]
+    if missing:
+        raise RuntimeError(f"no local server entry for provider {', '.join(missing)}")
+
+
+check_local_servers(LOCAL_SERVERS)
+
+
+def _local_urls(settings: Settings, local: Sequence[Provider]) -> str:
+    """Every local server's URL, in probing order; what an unexpected failure resolves to."""
+    urls = [LOCAL_SERVERS[provider].url(settings) for provider in local]
+    return URL_SEPARATOR.join(urls) or NO_LOCAL_PROVIDER
+
+
+def _local_inference(settings: Settings, probe: Probe, local: Sequence[Provider]) -> CheckResult:
+    """Pass when every local server ``models.toml`` routes to answers its probe.
+
+    Every routed server is probed, in order; ``resolved`` lists every URL tried and the remedy
+    names each server that did not answer.
+    """
+    tried: list[str] = []
+    failures: list[str] = []
+    for provider in local:
+        server = LOCAL_SERVERS[provider]
+        url = server.url(settings)
+        tried.append(url)
+        if not probe(url, server.paths):
+            failures.append(f"{server.advice}; ProPulse tried {url}")
+    resolved = URL_SEPARATOR.join(tried) or NO_LOCAL_PROVIDER
+    if failures:
+        return CheckResult(
+            precondition=Precondition.LOCAL_INFERENCE,
+            outcome=CheckOutcome.FAIL,
+            resolved=resolved,
+            remedy=REMEDY_SEPARATOR.join(failures),
+        )
+    return CheckResult(
+        precondition=Precondition.LOCAL_INFERENCE, outcome=CheckOutcome.PASS, resolved=resolved
+    )
+
+
+def build_gate(
+    settings: Settings,
+    keychain: CheckResult,
+    probe: Probe,
+    *,
+    routing: ModelConfig,
+    cv_version: CvVersion = _no_cv_version,
+) -> Gate:
+    """Build the gate: the keychain result settled at boot, then the checks that re-run.
+
+    Args:
+        settings: The settings.
+        keychain: The keychain result.
+        probe: Probes one local inference server on the given listing paths.
+        routing: The validated model routing: which local servers to probe.
+        cv_version: The latest imported CV version, or ``None``; none without a store.
+
+    Returns:
+        A callable that evaluates the three checks in order, afresh on every call.
+    """
+    local = routing.local_providers()
+    checks = {
+        Precondition.KEYCHAIN: lambda: keychain,
+        Precondition.CV_LOCATION: _guarded(
+            Precondition.CV_LOCATION, lambda: _cv_location(settings, cv_version)
+        ),
+        Precondition.LOCAL_INFERENCE: _guarded(
+            Precondition.LOCAL_INFERENCE,
+            lambda: _local_inference(settings, probe, local),
+            resolved=_local_urls(settings, local),
+        ),
+    }
+    return lambda: evaluate(checks)
+
+
+def _guarded(
+    precondition: Precondition, check: Callable[[], CheckResult], *, resolved: str = "unknown"
+) -> Callable[[], CheckResult]:
+    """Turn an exception raised by ``check`` into ``fail``, naming only the exception type."""
+
+    def run() -> CheckResult:
+        try:
+            return check()
+        except Exception as err:  # the message could carry a path or content: type only
+            return CheckResult(
+                precondition=precondition,
+                outcome=CheckOutcome.FAIL,
+                resolved=resolved,
+                remedy=(
+                    f"the {precondition.value} check raised {type(err).__name__}: fix the "
+                    "cause, then check again"
+                ),
+            )
+
+    return run
+
+
+def shared_gate(gate: Gate) -> Gate:
+    """``gate`` behind the app's single-flight cache and TTL, for every reader in the process.
+
+    The app and the background Scorer read the same cache, so a busy Scorer never probes more
+    often than the TTL the app uses.
+    """
+    return api_app.CachedGate(gate, api_app.GATE_TTL_SECONDS, time.monotonic).report
+
+
+@dataclass(frozen=True)
+class Services:
+    """What the serving app is built from, once the store is open.
+
+    Attributes:
+        cv: The CV import and claims service.
+        offers: The manual Offer service; a created Offer is queued for scoring.
+        scoring: The Scores, the default queue and the criteria.
+        worker: The background Scorer; started and stopped by the root.
+        cv_version: The latest imported CV version, for the gate.
+    """
+
+    cv: CvInputsService
+    offers: ManualOfferService
+    scoring: OfferScoring
+    worker: ScoringWorker
+    cv_version: CvVersion
+
+    def app(self, gate: Gate) -> FastAPI:
+        """The app around ``gate``, serving every service."""
+        return api_app.create_app(
+            gate, cv=self.cv, offers=self.offers, scoring=self.scoring, criteria=self.scoring
+        )
+
+
+def wire_services(
+    settings: Settings,
+    sessions: StoreSessions,
+    gateway: LLMGateway,
+    routing: ModelConfig,
+    *,
+    cv_budget_s: float,
+    score_budget_s: float,
+) -> Services:
+    """Build the serving services on the open store.
+
+    Args:
+        settings: The settings: the inbox, and the score threshold.
+        sessions: The store's one :class:`StoreSessions`.
+        gateway: The LLM gateway.
+        routing: The validated model routing, for the ``SCORER`` chain's version.
+        cv_budget_s: The budget of one CV import call, in seconds.
+        score_budget_s: The budget of one Scorer call, in seconds.
+
+    Returns:
+        The services; the worker is not started.
+    """
+    inputs = StoreInputs(sessions)
+    inbox = Inbox(settings)
+    offers, scores, criteria = StoreOffers(sessions), StoreScores(sessions), StoreCriteria(sessions)
+    stage = ScoreStage(
+        gateway,
+        criteria=criteria,
+        inputs=inputs,
+        scores=scores,
+        ledger=StoreCostLedger(sessions),
+        call_budget_s=score_budget_s,
+        chain_version=chain_version(routing, LlmRole.SCORER),
+    )
+    worker = ScoringWorker(stage.run, offers, scores)
+    cv = CvInputsService(
+        CvImportStage(gateway, extract_text, call_budget_s=cv_budget_s),
+        inputs,
+        inbox.locate,
+        inbox.discard,
+        inbox.digest,
+        on_confirmed=worker.enqueue_stale,
+    )
+    scoring = OfferScoring(
+        offers,
+        scores,
+        criteria,
+        stage.run,
+        threshold=settings.score_threshold,
+        on_criteria=worker.enqueue_stale,
+    )
+    return Services(
+        cv=cv,
+        offers=ManualOfferService(offers, on_created=worker.enqueue),
+        scoring=scoring,
+        worker=worker,
+        cv_version=inputs.current_version,
+    )

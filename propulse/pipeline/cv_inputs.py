@@ -64,6 +64,13 @@ class _Pending:
     created: float
 
 
+HAND_OVER_FAILED_EVENT: Final = "cv.confirm_hand_over_failed"
+
+
+def _nothing() -> None:
+    return None
+
+
 class CvInputsService:
     """Runs the import, holds drafts, confirms or discards them, and lists and flags claims."""
 
@@ -77,6 +84,7 @@ class CvInputsService:
         *,
         clock: Callable[[], float] = time.monotonic,
         ttl: float = DRAFT_TTL_SECONDS,
+        on_confirmed: Callable[[], None] = _nothing,
     ) -> None:
         """Wire the service.
 
@@ -90,6 +98,9 @@ class CvInputsService:
             digest: The short hash of a file's bytes; raises ``OSError`` when unreadable.
             clock: A monotonic clock in seconds, for the drafts' lifetime.
             ttl: How long a draft may be confirmed, in seconds.
+            on_confirmed: Called once a confirmation created a new version (the background
+                Scorer queues the Offers now stale); whatever it raises is emitted, never
+                raised.
         """
         self._stage = stage
         self._repository = repository
@@ -98,6 +109,7 @@ class CvInputsService:
         self._digest = digest
         self._clock = clock
         self._ttl = ttl
+        self._on_confirmed = on_confirmed
         self._lock = threading.Lock()
         self._importing = threading.Lock()
         self._drafts: dict[UUID, _Pending] = {}
@@ -175,7 +187,21 @@ class CvInputsService:
                 "kept_count": len(kept),
             },
         )
+        if result.status == "created":
+            self._hand_over()
         return result
+
+    def _hand_over(self) -> None:
+        try:
+            self._on_confirmed()
+        except Exception as err:  # the version is stored: the caller must not see this
+            observability.emit(
+                HAND_OVER_FAILED_EVENT,
+                component=Component.CV_ADAPTER,
+                level="error",
+                status="failed",
+                payload=observability.describe_error(err),
+            )
 
     def discard_draft(self, draft_id: UUID) -> None:
         """Drop a draft Bruno declined; nothing is stored and no file is touched.

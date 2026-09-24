@@ -22,12 +22,14 @@ from sqlalchemy.engine import URL, ExceptionContext
 from propulse.adapters.store.append_only import (
     COST_TRIGGER_MESSAGES,
     INPUTS_TRIGGER_MESSAGES,
+    SCORING_TRIGGER_MESSAGES,
     TRIGGER_MESSAGES,
 )
 from propulse.ports.errors import (
     AuditAppendOnlyViolation,
     CostLedgerAppendOnlyViolation,
     InputsAppendOnlyViolation,
+    ScoringAppendOnlyViolation,
     StoreKeyRejected,
     StoreUnavailable,
 )
@@ -167,16 +169,18 @@ def _raise_append_only_violation(context: ExceptionContext) -> None:
     """``handle_error`` listener: turn an append-only trigger abort into a typed store error.
 
     Only the append-only trigger messages of ``audit_log``, ``audit_archive``,
-    ``input_versions`` and ``cost_ledger`` are recognised; every other error passes through
-    untouched. The raised error carries the trigger's message, which holds no SQL and no row
-    data. SQLAlchemy builds its SQL-bearing wrapper before calling this listener, but does not
-    chain it to the raised error: the chain holds only the bare driver error, whose text is
-    that same trigger message.
+    ``input_versions``, ``cost_ledger``, ``criteria_versions`` and ``offer_scores`` are
+    recognised; every other error passes through untouched. The raised error carries the
+    trigger's message, which holds no SQL and no row data. SQLAlchemy builds its SQL-bearing
+    wrapper before calling this listener, but does not chain it to the raised error: the chain
+    holds only the bare driver error, whose text is that same trigger message.
 
     Raises:
         AuditAppendOnlyViolation: An audit table's append-only trigger aborted the statement.
         InputsAppendOnlyViolation: The ``input_versions`` trigger aborted the statement.
         CostLedgerAppendOnlyViolation: The ``cost_ledger`` trigger aborted the statement.
+        ScoringAppendOnlyViolation: A ``criteria_versions`` or ``offer_scores`` trigger aborted
+            the statement.
     """
     original = context.original_exception
     if isinstance(original, sqlcipher3.dbapi2.IntegrityError):
@@ -187,6 +191,8 @@ def _raise_append_only_violation(context: ExceptionContext) -> None:
             raise InputsAppendOnlyViolation(message)
         if message in COST_TRIGGER_MESSAGES:
             raise CostLedgerAppendOnlyViolation(message)
+        if message in SCORING_TRIGGER_MESSAGES:
+            raise ScoringAppendOnlyViolation(message)
 
 
 def build_engine(

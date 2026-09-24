@@ -1,6 +1,6 @@
 """The CV inputs service: drafts in memory, single-use confirmation, claims and their flags."""
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from uuid import UUID
 
@@ -16,6 +16,7 @@ from propulse.pipeline.cv_inputs import (
     DECLINED_EVENT,
     DRAFT_TTL_SECONDS,
     EXPIRED_EVENT,
+    HAND_OVER_FAILED_EVENT,
     REQUIREMENT_EVENT,
     CvInputsService,
     CvSource,
@@ -54,7 +55,9 @@ def sink() -> Iterator[RecordingSink]:
 class Harness:
     """A service over a copy of the DOCX fixture in ``tmp_path``, with every double exposed."""
 
-    def __init__(self, tmp_path: Path, *, voice: bool = False) -> None:
+    def __init__(
+        self, tmp_path: Path, *, voice: bool = False, on_confirmed: Callable[[], None] | None = None
+    ) -> None:
         self.cv = tmp_path / "inbox" / "cv.docx"
         self.cv.parent.mkdir(parents=True)
         self.cv.write_bytes(DOCX_FIXTURE.read_bytes())
@@ -76,6 +79,7 @@ class Harness:
             self.discard,
             digest,
             clock=self.clock,
+            **({} if on_confirmed is None else {"on_confirmed": on_confirmed}),
         )
 
     def discard(self, path: Path) -> bool:
@@ -368,3 +372,22 @@ def test_a_new_version_reports_its_claim_changes_and_orphaned_flags(tmp_path: Pa
     assert (result.version, result.previous_version) == (2, 1)
     assert (result.claims_added, result.claims_removed) == (0, 1)
     assert result.orphaned_required == (dropped.fingerprint,)
+
+
+def test_a_created_version_is_handed_over_and_a_failing_hook_is_only_emitted(
+    tmp_path: Path, sink: RecordingSink
+) -> None:
+    calls: list[str] = []
+
+    def refuse() -> None:
+        calls.append("called")
+        raise RuntimeError("queue gone")
+
+    harness = Harness(tmp_path, on_confirmed=refuse)
+
+    result = harness.service.confirm(harness.start())
+
+    assert result.status == "created"
+    assert calls == ["called"]
+    [failed] = sink.by_event(HAND_OVER_FAILED_EVENT)
+    assert failed.payload == {"error_type": "RuntimeError"}

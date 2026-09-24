@@ -75,6 +75,7 @@ GATE_COMMAND: Final = "gate"
 COST_COMMAND: Final = "cost"
 CV_COMMAND: Final = "cv"
 OFFER_COMMAND: Final = "offer"
+CRITERIA_COMMAND: Final = "criteria"
 OFFER_ADD: Final = "add"
 OFFER_PASTE_HINT: Final = (
     "paste the Offer text, then end input with Ctrl-Z then Enter on Windows, or Ctrl-D elsewhere"
@@ -227,7 +228,7 @@ def exec_in_app(
     """Run a ``propulse.main`` command inside the running app container.
 
     Args:
-        command: ``audit``, ``gate``, ``cost``, ``cv`` or ``offer``.
+        command: ``audit``, ``gate``, ``cost``, ``cv``, ``offer`` or ``criteria``.
         args: The command's arguments, passed through verbatim.
         runner: Runs ``docker compose exec`` with an argv list and a child environment.
         probe: Runs ``docker compose ps`` and returns its exit code and output.
@@ -391,6 +392,29 @@ def offer(
     if list(args[:1]) == [OFFER_ADD] and is_tty():
         console.say(OFFER_PASTE_HINT)
     return exec_in_app(OFFER_COMMAND, args, runner=runner, probe=probe, base_env=base_env)
+
+
+def criteria(
+    args: Sequence[str],
+    *,
+    runner: ComposeRunner = run_compose,
+    probe: ComposeProbe = capture_compose,
+    base_env: Mapping[str, str] | None = None,
+) -> int:
+    """Show or set the scoring criteria: ``propulse.main criteria`` in the running container.
+
+    The child inherits this process's stdin, so ``criteria set`` reads the TOML file piped in.
+
+    Args:
+        args: The arguments for ``propulse.main criteria``, passed through verbatim.
+        runner: Runs ``docker compose exec`` with an argv list and a child environment.
+        probe: Runs ``docker compose ps`` and returns its exit code and output.
+        base_env: The environment the children inherit; ``os.environ`` by default.
+
+    Returns:
+        As :func:`exec_in_app`.
+    """
+    return exec_in_app(CRITERIA_COMMAND, args, runner=runner, probe=probe, base_env=base_env)
 
 
 def keychain_status(error: BaseException) -> str:

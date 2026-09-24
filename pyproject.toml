@@ -173,7 +173,8 @@ forbidden_modules = [
 name = "Only the composition root imports adapters"
 type = "protected"
 protected_modules = ["propulse.adapters"]
-allowed_importers = ["propulse.main"]
+# propulse.composition holds the root's gate and service wiring, split out of main.py.
+allowed_importers = ["propulse.main", "propulse.composition"]
 
 [[tool.importlinter.contracts]]
 # Direct and indirect imports are both checked, so reaching LangGraph through propulse.ensemble

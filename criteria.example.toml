@@ -1,0 +1,22 @@
+# ProPulse scoring criteria (story 2.4). Pipe this file, edited to taste, to:
+#
+#   uv run python -m companion criteria set < criteria.example.toml
+#
+# Every `criteria set` stores a new version in the encrypted store; the Scorer always reads the
+# latest. These are what you state, never inferred from your CV or your network location.
+# Unknown keys are refused. Pre-filled from the PRD (FR-2).
+
+# Where you would work.
+locations = ["Paris region"]
+# A subset of "onsite", "hybrid" and "remote".
+work_arrangements = ["hybrid", "remote"]
+# Where a remote role may be based.
+remote_regions = ["Europe"]
+# ISO 639-1 codes of the languages you work in. An Offer requiring another one is capped at 69.
+working_languages = ["en", "fr"]
+seniority = "senior"
+sectors_preferred = ["financial services", "insurance", "consulting", "software"]
+sectors_avoided = []
+# Skill keywords an Offer should ask for, then those that are a plus.
+must_haves = ["solution architecture", "generative AI", "RAG", "cloud data platforms"]
+nice_to_haves = ["Oracle OCI", "Docker", "FastAPI", "pre-sales", "algorithmic trading"]

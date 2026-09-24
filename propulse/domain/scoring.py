@@ -1,0 +1,447 @@
+"""Scoring (FR-2, AD-8, AD-17, AD-31): Bruno's criteria, the Scorer's schema and its fixed rules.
+
+The Scorer model reads an Offer, Bruno's stated :class:`Criteria` and his CV profile, and
+answers a :class:`ScorerOutput`. The rules here are then applied to it, deterministically:
+
+- an Offer requiring a language outside Bruno's working languages is capped at
+  :data:`LANGUAGE_CAP`, and its rationale names the language;
+- ``target_language`` is ``fr`` for an Offer written in French, ``en`` otherwise;
+- the band is ``high`` from 85, ``mid`` from 70, ``low`` below;
+- an Offer is aging more than 7 days after it was first seen.
+
+Criteria are stated by Bruno, never inferred from the CV or the network. The run key follows
+AD-8: ``short_hash("score" | offer_id | input_hash | config_version)``.
+"""
+
+import json
+import re
+from collections.abc import Collection, Iterable, Sequence
+from datetime import datetime, timedelta
+from typing import Annotated, Final, Literal
+from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
+
+from propulse.domain.hashing import short_hash
+from propulse.domain.offers import Offer, OfferDTO, ScoreBand, TargetLanguage
+
+STAGE: Final = "score"
+KEY_SEPARATOR: Final = "|"
+LANGUAGE_CAP: Final = 69
+HIGH_FROM: Final = 85
+MID_FROM: Final = 70
+AGING_AFTER: Final = timedelta(days=7)
+MAX_RATIONALE: Final = 400
+MAX_KEYWORDS: Final = 8
+MAX_LIST: Final = 50
+MAX_TEXT: Final = 200
+DEFAULT_THRESHOLD: Final = 50
+MAX_SCORE: Final = 100
+LANGUAGE_PATTERN: Final = r"^[a-z]{2}$"
+LANGUAGE_NAMES: Final = {
+    "ar": "Arabic",
+    "cs": "Czech",
+    "da": "Danish",
+    "de": "German",
+    "el": "Greek",
+    "en": "English",
+    "es": "Spanish",
+    "fi": "Finnish",
+    "fr": "French",
+    "he": "Hebrew",
+    "hi": "Hindi",
+    "hu": "Hungarian",
+    "it": "Italian",
+    "ja": "Japanese",
+    "ko": "Korean",
+    "nl": "Dutch",
+    "no": "Norwegian",
+    "pl": "Polish",
+    "pt": "Portuguese",
+    "ro": "Romanian",
+    "ru": "Russian",
+    "sv": "Swedish",
+    "tr": "Turkish",
+    "uk": "Ukrainian",
+    "zh": "Chinese",
+}
+"""English names of ISO 639-1 codes, for the rationale; another code is shown upper-cased."""
+
+type LanguageCode = Annotated[str, StringConstraints(pattern=LANGUAGE_PATTERN)]
+type Text = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_TEXT)
+]
+type WorkArrangement = Literal["onsite", "hybrid", "remote"]
+
+
+def _lowered(value: object) -> object:
+    """Lower-case a language code, or each code of a list, before the pattern check."""
+    if isinstance(value, str):
+        return value.strip().lower()
+    if isinstance(value, list | tuple):
+        return [item.strip().lower() if isinstance(item, str) else item for item in value]
+    return value
+
+
+def _unique[T](values: Sequence[T]) -> Sequence[T]:
+    if len(set(values)) != len(values):
+        raise ValueError("must not repeat a value")
+    return values
+
+
+class Criteria(BaseModel):
+    """What Bruno is looking for, as he stated it.
+
+    Attributes:
+        locations: The places he would work in, for example ``Paris region``.
+        work_arrangements: A subset of ``onsite``, ``hybrid`` and ``remote``.
+        remote_regions: Where a remote role may be based, for example ``Europe``.
+        working_languages: ISO 639-1 codes of the languages he works in, for example
+            ``["en", "fr"]``; at least one.
+        seniority: The level he targets, for example ``senior``.
+        sectors_preferred: Sectors he prefers.
+        sectors_avoided: Sectors he avoids.
+        must_haves: Skill keywords an Offer should ask for.
+        nice_to_haves: Skill keywords that are a plus.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    locations: tuple[Text, ...] = Field(default=(), max_length=MAX_LIST)
+    work_arrangements: tuple[WorkArrangement, ...] = Field(default=(), max_length=3)
+    remote_regions: tuple[Text, ...] = Field(default=(), max_length=MAX_LIST)
+    working_languages: tuple[LanguageCode, ...] = Field(min_length=1, max_length=MAX_LIST)
+    seniority: Text
+    sectors_preferred: tuple[Text, ...] = Field(default=(), max_length=MAX_LIST)
+    sectors_avoided: tuple[Text, ...] = Field(default=(), max_length=MAX_LIST)
+    must_haves: tuple[Text, ...] = Field(default=(), max_length=MAX_LIST)
+    nice_to_haves: tuple[Text, ...] = Field(default=(), max_length=MAX_LIST)
+
+    @field_validator("working_languages", mode="before")
+    @classmethod
+    def _lower_languages(cls, value: object) -> object:
+        return _lowered(value)
+
+    @field_validator("work_arrangements", "working_languages")
+    @classmethod
+    def _no_repeats(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        return tuple(_unique(value))
+
+
+class CriteriaVersion(BaseModel):
+    """One stored version of the criteria.
+
+    Attributes:
+        version: 1 for the first, then monotonic.
+        created_at: UTC ISO-8601 with a trailing ``Z``.
+        criteria: The criteria.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    version: int = Field(gt=0)
+    created_at: str
+    criteria: Criteria
+
+
+class ScorerOutput(BaseModel):
+    """What the Scorer model answers; the rules of this module are applied afterwards."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    score: int = Field(ge=0, le=100, description="Overall fit, 0 to 100.")
+    rationale: str = Field(
+        max_length=MAX_RATIONALE,
+        description="At most 400 characters, in English, naming the main matches and misses.",
+    )
+    matched: tuple[str, ...] = Field(
+        max_length=MAX_KEYWORDS, description="Up to 8 criteria or skills the Offer matches."
+    )
+    missed: tuple[str, ...] = Field(
+        max_length=MAX_KEYWORDS, description="Up to 8 criteria or skills the Offer misses."
+    )
+    required_languages: tuple[LanguageCode, ...] = Field(
+        description="ISO 639-1 codes of the languages the Offer states as mandatory."
+    )
+    offer_language: LanguageCode = Field(
+        description="ISO 639-1 code of the language the Offer is written in."
+    )
+
+    @field_validator("required_languages", "offer_language", mode="before")
+    @classmethod
+    def _lower(cls, value: object) -> object:
+        return _lowered(value)
+
+
+class ScoreInputs(BaseModel):
+    """Everything a Score depends on, hashed into the run key (AD-8).
+
+    Attributes:
+        offer_id: The Offer.
+        title: Its title.
+        company: Its company.
+        location: Its location, when stated.
+        snippet: Its snippet.
+        description: Its full text, when known.
+        criteria_version: The criteria version scored against.
+        cv_version: The CV input version scored against.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    offer_id: UUID
+    title: str
+    company: str
+    location: str | None
+    snippet: str
+    description: str | None
+    criteria_version: int
+    cv_version: int
+
+    @classmethod
+    def of(cls, offer: Offer, *, criteria_version: int, cv_version: int) -> "ScoreInputs":
+        """The inputs of scoring ``offer`` against those versions."""
+        return cls(
+            offer_id=offer.id,
+            title=offer.title,
+            company=offer.company,
+            location=offer.location,
+            snippet=offer.snippet,
+            description=offer.description,
+            criteria_version=criteria_version,
+            cv_version=cv_version,
+        )
+
+    def input_hash(self) -> str:
+        """The short hash of the canonical JSON (sorted keys, no whitespace)."""
+        canonical = json.dumps(self.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
+        return short_hash(canonical)
+
+
+class NewOfferScore(BaseModel):
+    """One scoring run's result, before the store dates it.
+
+    Attributes:
+        run_key: This run's key; unique.
+        cache_key: The key of its inputs and configuration: equal to ``run_key`` except for a
+            forced re-run of inputs already scored.
+        offer_id: The Offer.
+        score: The Score, after the rules.
+        rationale: The rationale, after the rules.
+        matched: What the Offer matches.
+        missed: What it misses.
+        required_languages: The languages it states as mandatory.
+        target_language: ``en`` or ``fr``.
+        prompt_version: The short hash of the prompt text.
+        criteria_version: The criteria version scored against.
+        cv_version: The CV input version scored against.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    run_key: str = Field(pattern=r"^[0-9a-f]{16}$")
+    cache_key: str = Field(pattern=r"^[0-9a-f]{16}$")
+    offer_id: UUID
+    score: int = Field(ge=0, le=100)
+    rationale: str
+    matched: tuple[str, ...]
+    missed: tuple[str, ...]
+    required_languages: tuple[str, ...]
+    target_language: TargetLanguage
+    prompt_version: str
+    criteria_version: int
+    cv_version: int
+
+
+class OfferScore(NewOfferScore):
+    """A stored scoring run.
+
+    Attributes:
+        created_at: UTC ISO-8601 with a trailing ``Z``.
+    """
+
+    created_at: str
+
+    @property
+    def band(self) -> ScoreBand:
+        """The Score's band."""
+        return score_band(self.score)
+
+
+class Verdict(BaseModel):
+    """The model's answer once the rules were applied.
+
+    Attributes:
+        score: The Score, capped when a required language is not Bruno's.
+        rationale: The rationale, naming each such language.
+        target_language: ``fr`` or ``en``.
+        required_languages: The languages the Offer requires: those the model named, then the
+            language it is written in, which counts as required.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    score: int
+    rationale: str
+    target_language: TargetLanguage
+    required_languages: tuple[str, ...]
+
+
+def language_name(code: str) -> str:
+    """The English name of ``code``, or the code upper-cased when unknown."""
+    return LANGUAGE_NAMES.get(code, code.upper())
+
+
+def blocked_languages(required: Iterable[str], working: Iterable[str]) -> tuple[str, ...]:
+    """The required languages Bruno does not work in, in order, without repeats."""
+    spoken = set(working)
+    seen: list[str] = []
+    for code in required:
+        if code not in spoken and code not in seen:
+            seen.append(code)
+    return tuple(seen)
+
+
+def target_language(offer_language: str) -> TargetLanguage:
+    """``fr`` when the Offer is written in French, ``en`` otherwise (AD-31)."""
+    return "fr" if offer_language == "fr" else "en"
+
+
+def score_band(score: int) -> ScoreBand:
+    """``high`` at 85 and above, ``mid`` from 70 to 84, ``low`` below 70."""
+    if score >= HIGH_FROM:
+        return "high"
+    if score >= MID_FROM:
+        return "mid"
+    return "low"
+
+
+def is_aging(first_seen_at: str, now: datetime) -> bool:
+    """Whether more than 7 days passed since ``first_seen_at`` (UTC ISO-8601).
+
+    Raises:
+        ValueError: ``first_seen_at`` is not an ISO-8601 time with a zone, or ``now`` is naive.
+    """
+    seen = datetime.fromisoformat(first_seen_at)
+    if seen.tzinfo is None or now.tzinfo is None:
+        raise ValueError("both times must carry a time zone")
+    return now - seen > AGING_AFTER
+
+
+def _names(rationale: str, name: str) -> bool:
+    """Whether ``rationale`` names ``name`` as a whole word (``Germany`` does not name German)."""
+    return re.search(rf"\b{re.escape(name)}\b", rationale, re.IGNORECASE) is not None
+
+
+def requirements(output: ScorerOutput) -> tuple[str, ...]:
+    """The required languages, then the Offer's own language, without repeats."""
+    return tuple(dict.fromkeys((*output.required_languages, output.offer_language)))
+
+
+def apply_rules(output: ScorerOutput, criteria: Criteria) -> Verdict:
+    """Apply the language cap and choose the target language.
+
+    The language an Offer is written in counts as required. A required language outside
+    ``criteria.working_languages`` caps the Score at 69; each such language the rationale does
+    not already name as a word is prepended as ``Requires <Language>.``, and the model's part
+    is shortened so the whole stays within :data:`MAX_RATIONALE` characters.
+
+    Args:
+        output: The model's answer.
+        criteria: Bruno's criteria.
+
+    Returns:
+        The verdict.
+    """
+    required = requirements(output)
+    blocked = blocked_languages(required, criteria.working_languages)
+    score = min(output.score, LANGUAGE_CAP) if blocked else output.score
+    prefix = " ".join(
+        f"Requires {language_name(code)}."
+        for code in blocked
+        if not _names(output.rationale, language_name(code))
+    )
+    if prefix:
+        room = MAX_RATIONALE - len(prefix) - 1
+        rest = output.rationale.strip()[: max(room, 0)].rstrip()
+        rationale = f"{prefix} {rest}".strip()[:MAX_RATIONALE]
+    else:
+        rationale = output.rationale.strip()
+    return Verdict(
+        score=score,
+        rationale=rationale,
+        target_language=target_language(output.offer_language),
+        required_languages=required,
+    )
+
+
+def config_version(prompt_version: str, chain_version: str) -> str:
+    """The configuration's short hash: the prompt version and the SCORER chain's rows."""
+    return short_hash(KEY_SEPARATOR.join((prompt_version, chain_version)))
+
+
+def run_key(offer_id: UUID, input_hash: str, config: str) -> str:
+    """``short_hash("score" | offer_id | input_hash | config_version)`` (AD-8)."""
+    return short_hash(KEY_SEPARATOR.join((STAGE, str(offer_id), input_hash, config)))
+
+
+def forced_run_key(cache_key: str, nonce: str) -> str:
+    """The key of a forced re-run of inputs already scored under ``cache_key``."""
+    return short_hash(KEY_SEPARATOR.join((cache_key, "force", nonce)))
+
+
+def describe(offer: Offer, *, now: datetime, score: OfferScore | None = None) -> OfferDTO:
+    """The DTO of ``offer``, with its current Score when it has one."""
+    scored = (
+        None
+        if score is None
+        else {
+            "score": score.score,
+            "score_band": score.band,
+            "rationale": score.rationale,
+            "matched": score.matched,
+            "missed": score.missed,
+            "target_language": score.target_language,
+        }
+    )
+    return OfferDTO.of(offer, is_aging=is_aging(offer.first_seen_at, now), scored=scored)
+
+
+def is_blocked(score: OfferScore | None, working_languages: Collection[str] | None) -> bool:
+    """Whether a stored Score requires a language outside the current working languages."""
+    if score is None or working_languages is None:
+        return False
+    return bool(blocked_languages(score.required_languages, working_languages))
+
+
+def default_queue(
+    offers: Sequence[tuple[OfferDTO, OfferScore | None]],
+    threshold: int,
+    working_languages: Collection[str] | None,
+) -> list[OfferDTO]:
+    """The default list: unscored Offers and those at or above ``threshold``.
+
+    An Offer whose Score requires a language outside the current ``working_languages`` is left
+    out whatever its Score. Sorted by Score, highest first, unscored last; ties keep the newest
+    number first.
+
+    Args:
+        offers: Each Offer's DTO with its current Score, if any.
+        threshold: The Score below which an Offer is left out.
+        working_languages: The current criteria's languages; ``None`` without criteria.
+    """
+    kept = [
+        dto
+        for dto, score in offers
+        if (dto.score is None or dto.score >= threshold)
+        and not is_blocked(score, working_languages)
+    ]
+    return rank(kept)
+
+
+def rank(offers: Sequence[OfferDTO]) -> list[OfferDTO]:
+    """Sort by Score, highest first, unscored last, then newest number first."""
+    return sorted(
+        offers,
+        key=lambda offer: (offer.score is None, -(offer.score or 0), -offer.display_no),
+    )

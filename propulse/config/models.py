@@ -6,6 +6,7 @@ the first problem with a :class:`ModelConfigError` whose one-line message names 
 and the fix. Nothing here calls a model.
 """
 
+import json
 import math
 import tomllib
 from collections.abc import Iterator, Mapping
@@ -16,6 +17,7 @@ from typing import Annotated, Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, ValidationError
 
+from propulse.domain.hashing import short_hash
 from propulse.domain.llm import LlmRole, Provider
 
 DEFAULT_MODELS_PATH: Final = Path(__file__).with_name("models.toml")
@@ -94,27 +96,66 @@ class ModelConfig:
             row = None if row.fallback is None else self.rows[row.fallback]
 
 
-def cv_import_budget(config: ModelConfig) -> float:
-    """The budget of one CV import gateway call: every attempt the chain allows, at full length.
+def call_budget(config: ModelConfig, role: LlmRole) -> float:
+    """The budget of one gateway call for ``role``: every attempt its chain allows, at full length.
 
     Args:
         config: The validated routing.
+        role: The role.
 
     Returns:
-        The sum of ``timeout_s × (1 + max_retries)`` over the ``CV_IMPORTER`` row and each of
-        its fallback rows, in seconds.
+        The sum of ``timeout_s × (1 + max_retries)`` over the role's row and each of its
+        fallback rows, in seconds.
 
     Raises:
         ImportBudgetError: The sum is not a positive finite number.
     """
-    rows = tuple(config.chain(LlmRole.CV_IMPORTER))
+    rows = tuple(config.chain(role))
     budget = sum(row.timeout_s * (1 + row.max_retries) for row in rows)
     if not (math.isfinite(budget) and budget > 0):
         raise ImportBudgetError(
-            f"[roles.{LlmRole.CV_IMPORTER.value}] timeout_s × (1 + max_retries), summed over its "
+            f"[roles.{role.value}] timeout_s × (1 + max_retries), summed over its "
             "fallback chain, must be a positive finite number of seconds"
         )
     return budget
+
+
+def cv_import_budget(config: ModelConfig) -> float:
+    """The budget of one CV import gateway call: :func:`call_budget` of ``CV_IMPORTER``.
+
+    Raises:
+        ImportBudgetError: The sum is not a positive finite number.
+    """
+    return call_budget(config, LlmRole.CV_IMPORTER)
+
+
+OUTPUT_FIELDS: Final = (
+    "provider",
+    "endpoint",
+    "model",
+    "effort",
+    "temperature",
+    "seed",
+    "max_output_tokens",
+)
+"""The row fields that can change a model's answer; timeouts and retries cannot."""
+
+
+def chain_version(config: ModelConfig, role: LlmRole) -> str:
+    """The short hash of the output-affecting fields of the role's chain; for run keys.
+
+    Only :data:`OUTPUT_FIELDS` count, so editing a timeout or a retry count keeps every stored
+    result; a field a row does not have is left out.
+    """
+    rows = [
+        {
+            field: value
+            for field, value in row.model_dump(mode="json").items()
+            if field in OUTPUT_FIELDS
+        }
+        for row in config.chain(role)
+    ]
+    return short_hash(json.dumps(rows, sort_keys=True, separators=(",", ":")))
 
 
 def _fail(path: Path, message: str) -> ModelConfigError:

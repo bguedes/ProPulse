@@ -19,9 +19,11 @@ With no arguments, ``main`` serves. Boot runs in a fixed order:
    at ``LMSTUDIO_BASE_URL``) and passes only when each one answers; the remedy names every
    server that did not;
 7. the LLM gateway is built on the cost ledger (story 2.2) and injected into the CV import
-   service (story 1.8), then the API server, through the injected ``serve``, until SIGTERM or
-   SIGINT;
-8. on the way out the gateway is closed, the sink is unwired, then the engine is disposed.
+   service (story 1.8) and the Scorer (story 2.4), wired by ``propulse.composition``; the
+   background Scorer starts, then the API server, through the injected ``serve``, until
+   SIGTERM or SIGINT;
+8. on the way out the Scorer and the gateway are stopped, the sink is unwired, then the engine
+   is disposed.
 
 Error mode: a missing or malformed key, or one the database rejects, no longer exits. One
 stderr line names the remedy, and the app serves the gate page with keychain ``fail`` and the
@@ -53,7 +55,9 @@ the serving app's CV endpoints on ``http://127.0.0.1:8000`` (AD-13): they never 
 ``cv import`` prints the summary, then asks before saving; ``--yes`` skips the question.
 
 ``offer add --url U --title T --company C [--location L]`` (text on stdin), ``offer show
-N|UUID`` and ``offer list`` are clients of the Offer endpoints in the same way (story 2.10).
+N|UUID``, ``offer list [--all]`` and ``offer score N|UUID [--force]`` are clients of the Offer
+endpoints in the same way (stories 2.10, 2.4); so are ``criteria show`` and ``criteria set``
+(TOML on stdin).
 
 A server that cannot start (the port is taken) exits 4 with a remedy; an invalid model routing
 exits 5.
@@ -62,10 +66,8 @@ Each failure writes one stderr line naming a remedy, never the key and never a h
 """
 
 import argparse
-import re
 import sys
-from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Final
@@ -75,15 +77,12 @@ from pydantic import ValidationError
 
 from propulse import observability
 from propulse.adapters.llm import build_gateway
-from propulse.adapters.llm.probe import LMSTUDIO_PROBE_PATHS, OLLAMA_PROBE_PATHS, probe_inference
-from propulse.adapters.render.extract import extract_text
-from propulse.adapters.render.inbox import Inbox, cv_candidates, resolve_cv_source
+from propulse.adapters.llm.probe import probe_inference
 from propulse.adapters.store import (
     StoreAuditQuery,
     StoreAuditSink,
     StoreCostLedger,
     StoreInputs,
-    StoreOffers,
     StoreSessions,
     build_engine,
     compact_audit_log,
@@ -99,43 +98,43 @@ from propulse.api.audit_cli import (  # noqa: F401 - parse_moment and OUT_OF_RAN
     parse_moment,
 )
 from propulse.api.cost_cli import COST_COMMAND, add_cost_parser, run_cost
-from propulse.api.cv import CvService
+from propulse.api.criteria_cli import CRITERIA_COMMAND, add_criteria_parser, run_criteria
 from propulse.api.cv_cli import CV_COMMAND, CvClientFactory, add_cv_parser, run_cv
 from propulse.api.cv_client import CvClient
 from propulse.api.offer_cli import OFFER_COMMAND, OfferClientFactory, add_offer_parser, run_offer
 from propulse.api.offer_client import OfferClient
-from propulse.api.offers import OfferService
 from propulse.api.server import ServerStartError
+from propulse.composition import (  # noqa: F401 - the gate names are re-exported
+    KEYCHAIN_RESOLVED,
+    LOCAL_SERVERS,
+    NO_LOCAL_PROVIDER,
+    Gate,
+    Probe,
+    Services,
+    build_gate,
+    check_local_servers,
+    host_path,
+    keychain_check,
+    shared_gate,
+    wire_services,
+)
 from propulse.config.models import (
     DEFAULT_MODELS_PATH,
     ImportBudgetError,
     ModelConfig,
     ModelConfigError,
+    call_budget,
     cv_import_budget,
     load_model_config,
 )
 from propulse.config.pricing import DEFAULT_PRICING_PATH, load_pricing
-from propulse.config.settings import (
-    DB_FILE_NAME,
-    LMSTUDIO_BASE_URL_VAR,
-    OLLAMA_BASE_URL_VAR,
-    Settings,
-)
+from propulse.config.settings import DB_FILE_NAME, Settings
 from propulse.domain.components import Component
 from propulse.domain.cost import MonthSpend, month_of
-from propulse.domain.llm import Provider
-from propulse.domain.preconditions import (
-    CheckOutcome,
-    CheckResult,
-    GateReport,
-    Precondition,
-    evaluate,
-)
+from propulse.domain.llm import LlmRole
+from propulse.domain.preconditions import CheckOutcome, CheckResult, GateReport
 from propulse.observability import AuditCriteria
 from propulse.observability.query import SINCE_BEFORE_UNTIL
-from propulse.pipeline.cv_import import CvImportStage
-from propulse.pipeline.cv_inputs import CvInputsService
-from propulse.pipeline.manual_offer import ManualOfferService
 from propulse.ports.errors import StoreError, StoreKeyRejected
 
 REMEDY: Final = (
@@ -170,7 +169,6 @@ PORT_REMEDY: Final = (
     f"port {server.PORT} is not available inside the container: stop whatever else listens "
     "on it, then start ProPulse again with `uv run python -m companion start`"
 )
-CONTAINER_PATH_LABEL: Final = " (a path inside the container)"
 _RESTART: Final = "then start ProPulse again with `uv run python -m companion start`"
 # Keyed by the companion's PROPULSE_KEYCHAIN_STATUS codes; a test keeps the two in sync.
 KEYCHAIN_STATUS_REMEDIES: Final = {
@@ -188,7 +186,6 @@ KEYCHAIN_STATUS_REMEDIES: Final = {
         "database"
     ),
 }
-KEYCHAIN_RESOLVED: Final = "PROPULSE_DB_KEY, from the propulse/db-key keychain item"
 EXIT_OK: Final = 0
 EXIT_NO_KEY: Final = 1
 EXIT_KEY_REJECTED: Final = 2
@@ -205,12 +202,8 @@ GATE_COMMAND: Final = "gate"
 SINCE_BEFORE_UNTIL_USAGE: Final = "--since must come before --until"
 INVALID_CRITERIA: Final = "the audit filters are not valid"
 COMPACTION_FAILED_EVENT: Final = "store.audit_compaction_failed"
-_WINDOWS_PATH: Final = re.compile(r"^(?:[A-Za-z]:[\\/]|\\\\)")
 
 type Serve = Callable[[FastAPI], None]
-type Probe = Callable[[str, Sequence[str]], bool]
-type Gate = Callable[[], GateReport]
-type CvVersion = Callable[[], int | None]
 
 
 def load_settings() -> Settings | None:
@@ -266,209 +259,6 @@ def _key_remedy(settings: Settings, malformed: bool) -> str:
     return MALFORMED_KEY_REMEDY if malformed else keychain_remedy(settings.keychain_status)
 
 
-def _keychain(remedy: str | None) -> CheckResult:
-    """The keychain result: ``pass`` when ``remedy`` is ``None``, otherwise ``fail``."""
-    return CheckResult(
-        precondition=Precondition.KEYCHAIN,
-        outcome=CheckOutcome.PASS if remedy is None else CheckOutcome.FAIL,
-        resolved=KEYCHAIN_RESOLVED,
-        remedy=remedy,
-    )
-
-
-def host_path(settings: Settings, path: Path) -> str:
-    """Show ``path`` as Bruno sees it on the host, when it lies under the data directory.
-
-    Args:
-        settings: The settings, for the data directory and ``PROPULSE_HOST_DATA_DIR``.
-        path: A path inside the container.
-
-    Returns:
-        The host path, joined with the host's own separator; ``path`` itself when it lies
-        outside the data directory or the host data directory is unknown.
-    """
-    host = (settings.host_data_dir or "").strip()
-    if not host or not path.is_relative_to(settings.data_dir):
-        return path.as_posix()
-    separator = "\\" if _WINDOWS_PATH.match(host) else "/"
-    parts = path.relative_to(settings.data_dir).parts
-    return separator.join([host.rstrip("/\\"), *parts])
-
-
-def _on_host(settings: Settings, path: Path) -> bool:
-    """Whether :func:`host_path` can show ``path`` as a host path."""
-    return bool((settings.host_data_dir or "").strip()) and path.is_relative_to(settings.data_dir)
-
-
-def _no_cv_version() -> int | None:
-    return None
-
-
-def _cv_location(settings: Settings, cv_version: CvVersion = _no_cv_version) -> CheckResult:
-    """Pass when the CV file exists, or when a CV version was imported into the store."""
-    path = resolve_cv_source(settings)
-    resolved = host_path(settings, path)
-    if path.is_file():
-        return CheckResult(
-            precondition=Precondition.CV_LOCATION, outcome=CheckOutcome.PASS, resolved=resolved
-        )
-    version = cv_version()
-    if version is not None:
-        return CheckResult(
-            precondition=Precondition.CV_LOCATION,
-            outcome=CheckOutcome.PASS,
-            resolved=f"CV version {version} imported",
-        )
-    label = "" if _on_host(settings, path) else CONTAINER_PATH_LABEL
-    alternative = "" if len(cv_candidates(settings)) == 1 else " (or cv.pdf beside it)"
-    return CheckResult(
-        precondition=Precondition.CV_LOCATION,
-        outcome=CheckOutcome.FAIL,
-        resolved=resolved,
-        remedy=(
-            f"put your master CV at {resolved}{alternative}{label}, or point "
-            "PROPULSE_CV_SOURCE at it"
-        ),
-    )
-
-
-@dataclass(frozen=True)
-class LocalServer:
-    """How the gate reaches one local provider's server.
-
-    Attributes:
-        url: Reads its base URL from the settings.
-        paths: The listing paths that prove it answers.
-        advice: What to do when it does not answer, for the remedy.
-    """
-
-    url: Callable[[Settings], str]
-    paths: tuple[str, ...]
-    advice: str
-
-
-LOCAL_SERVERS: Final[Mapping[Provider, LocalServer]] = {
-    Provider.OLLAMA: LocalServer(
-        lambda settings: settings.ollama_base_url,
-        OLLAMA_PROBE_PATHS,
-        f"start Ollama on the host, or set {OLLAMA_BASE_URL_VAR}",
-    ),
-    Provider.LMSTUDIO: LocalServer(
-        lambda settings: settings.lmstudio_base_url,
-        LMSTUDIO_PROBE_PATHS,
-        f"start LM Studio's local server on the host, or set {LMSTUDIO_BASE_URL_VAR}, or set "
-        'provider = "ollama" in models.toml to use Ollama instead',
-    ),
-}
-NO_LOCAL_PROVIDER: Final = "no local model in models.toml"
-URL_SEPARATOR: Final = ", "
-REMEDY_SEPARATOR: Final = "; also "
-
-
-def check_local_servers(servers: Mapping[Provider, LocalServer]) -> None:
-    """Refuse a table that misses a local provider, so boot never meets a ``KeyError``.
-
-    Raises:
-        RuntimeError: A local :class:`Provider` has no entry; it names the provider.
-    """
-    missing = [p.value for p in Provider if p.is_local and p not in servers]
-    if missing:
-        raise RuntimeError(f"no local server entry for provider {', '.join(missing)}")
-
-
-check_local_servers(LOCAL_SERVERS)
-
-
-def _local_urls(settings: Settings, local: Sequence[Provider]) -> str:
-    """Every local server's URL, in probing order; what an unexpected failure resolves to."""
-    urls = [LOCAL_SERVERS[provider].url(settings) for provider in local]
-    return URL_SEPARATOR.join(urls) or NO_LOCAL_PROVIDER
-
-
-def _local_inference(settings: Settings, probe: Probe, local: Sequence[Provider]) -> CheckResult:
-    """Pass when every local server ``models.toml`` routes to answers its probe.
-
-    Every routed server is probed, in order; ``resolved`` lists every URL tried and the remedy
-    names each server that did not answer.
-    """
-    tried: list[str] = []
-    failures: list[str] = []
-    for provider in local:
-        server = LOCAL_SERVERS[provider]
-        url = server.url(settings)
-        tried.append(url)
-        if not probe(url, server.paths):
-            failures.append(f"{server.advice}; ProPulse tried {url}")
-    resolved = URL_SEPARATOR.join(tried) or NO_LOCAL_PROVIDER
-    if failures:
-        return CheckResult(
-            precondition=Precondition.LOCAL_INFERENCE,
-            outcome=CheckOutcome.FAIL,
-            resolved=resolved,
-            remedy=REMEDY_SEPARATOR.join(failures),
-        )
-    return CheckResult(
-        precondition=Precondition.LOCAL_INFERENCE, outcome=CheckOutcome.PASS, resolved=resolved
-    )
-
-
-def build_gate(
-    settings: Settings,
-    keychain: CheckResult,
-    probe: Probe,
-    *,
-    routing: ModelConfig,
-    cv_version: CvVersion = _no_cv_version,
-) -> Gate:
-    """Build the gate: the keychain result settled at boot, then the checks that re-run.
-
-    Args:
-        settings: The settings.
-        keychain: The keychain result.
-        probe: Probes one local inference server on the given listing paths.
-        routing: The validated model routing: which local servers to probe.
-        cv_version: The latest imported CV version, or ``None``; none without a store.
-
-    Returns:
-        A callable that evaluates the three checks in order, afresh on every call.
-    """
-    local = routing.local_providers()
-    checks = {
-        Precondition.KEYCHAIN: lambda: keychain,
-        Precondition.CV_LOCATION: _guarded(
-            Precondition.CV_LOCATION, lambda: _cv_location(settings, cv_version)
-        ),
-        Precondition.LOCAL_INFERENCE: _guarded(
-            Precondition.LOCAL_INFERENCE,
-            lambda: _local_inference(settings, probe, local),
-            resolved=_local_urls(settings, local),
-        ),
-    }
-    return lambda: evaluate(checks)
-
-
-def _guarded(
-    precondition: Precondition, check: Callable[[], CheckResult], *, resolved: str = "unknown"
-) -> Callable[[], CheckResult]:
-    """Turn an exception raised by ``check`` into ``fail``, naming only the exception type."""
-
-    def run() -> CheckResult:
-        try:
-            return check()
-        except Exception as err:  # the message could carry a path or content: type only
-            return CheckResult(
-                precondition=precondition,
-                outcome=CheckOutcome.FAIL,
-                resolved=resolved,
-                remedy=(
-                    f"the {precondition.value} check raised {type(err).__name__}: fix the "
-                    "cause, then check again"
-                ),
-            )
-
-    return run
-
-
 def _emit_gate(report: GateReport) -> None:
     """Record the three outcomes; no path and no URL."""
     observability.emit(
@@ -479,13 +269,11 @@ def _emit_gate(report: GateReport) -> None:
     )
 
 
-def _start_app(
-    gate: Gate, serve: Serve, cv: CvService | None = None, offers: OfferService | None = None
-) -> int:
+def _start_app(gate: Gate, serve: Serve, services: Services | None = None) -> int:
     """Evaluate the gate once, record the outcomes, then serve until shutdown."""
     _emit_gate(gate())
     try:
-        serve(create_app(gate, cv=cv, offers=offers))
+        serve(create_app(gate) if services is None else services.app(gate))
     except ServerStartError:
         return _refuse(PORT_REMEDY, EXIT_SERVER_FAILED)
     return EXIT_OK
@@ -507,7 +295,7 @@ def _serve_error_mode(
         0 after a clean shutdown, 4 when the server could not start.
     """
     _refuse(remedy, EXIT_OK)
-    return _start_app(build_gate(settings, _keychain(remedy), probe, routing=routing), serve)
+    return _start_app(build_gate(settings, keychain_check(remedy), probe, routing=routing), serve)
 
 
 def _serve(
@@ -546,7 +334,7 @@ def _serve(
     except ModelConfigError as err:  # PricingError included; it names a key or model only
         return _refuse(str(err), EXIT_MODEL_CONFIG_INVALID)
     try:
-        cv_budget = cv_import_budget(model_config)
+        budgets = cv_import_budget(model_config), call_budget(model_config, LlmRole.SCORER)
     except ImportBudgetError as err:  # it names the row only
         return _refuse(str(err), EXIT_MODEL_CONFIG_INVALID)
     if settings.db_key is None:
@@ -577,24 +365,27 @@ def _serve(
                 settings, model_config, ledger=StoreCostLedger(sessions), pricing=pricing
             )
             try:
-                inputs = StoreInputs(sessions)
-                inbox = Inbox(settings)
-                service = CvInputsService(
-                    CvImportStage(gateway, extract_text, call_budget_s=cv_budget),
-                    inputs,
-                    inbox.locate,
-                    inbox.discard,
-                    inbox.digest,
+                services = wire_services(
+                    settings,
+                    sessions,
+                    gateway,
+                    model_config,
+                    cv_budget_s=budgets[0],
+                    score_budget_s=budgets[1],
                 )
                 gate = build_gate(
                     settings,
-                    _keychain(None),
+                    keychain_check(None),
                     probe,
                     routing=model_config,
-                    cv_version=inputs.current_version,
+                    cv_version=services.cv_version,
                 )
-                offers = ManualOfferService(StoreOffers(sessions))
-                return _start_app(gate, serve, cv=service, offers=offers)
+                cached = shared_gate(gate)  # the app and the Scorer share one cache
+                services.worker.start(lambda: cached().green)
+                try:
+                    return _start_app(cached, serve, services)
+                finally:
+                    services.worker.stop()
             finally:
                 gateway.close()
     finally:
@@ -644,14 +435,14 @@ def _gate_keychain(read_state: Callable[[], str] | None) -> CheckResult:
     unreadable.
     """
     if read_state is None:
-        return _keychain(NO_STORE_REMEDY)
+        return keychain_check(NO_STORE_REMEDY)
     try:
         state = read_state()
     except StoreKeyRejected:
-        return _keychain(KEY_REJECTED_REMEDY)
+        return keychain_check(KEY_REJECTED_REMEDY)
     except StoreError:  # StoreUnavailable included
-        return _keychain(DATA_DIR_REMEDY)
-    return _keychain(_SCHEMA_REMEDIES[state])
+        return keychain_check(DATA_DIR_REMEDY)
+    return keychain_check(_SCHEMA_REMEDIES[state])
 
 
 def _gate_status(
@@ -678,7 +469,7 @@ def _gate_status(
     except ModelConfigError as err:  # it names a role or key only
         return _refuse(str(err), EXIT_MODEL_CONFIG_INVALID)
     if settings.db_key is None:
-        keychain = _keychain(_key_remedy(settings, malformed))
+        keychain = keychain_check(_key_remedy(settings, malformed))
         report = build_gate(settings, keychain, probe, routing=routing)()
     else:
         db_path = settings.data_dir / DB_FILE_NAME
@@ -816,6 +607,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_cost_parser(commands)
     add_cv_parser(commands)
     add_offer_parser(commands)
+    add_criteria_parser(commands)
     return parser
 
 
@@ -872,7 +664,9 @@ def main(
     if args.command == CV_COMMAND:  # a client of the running app: no settings, no store
         return run_cv(args, cv_client, models_path=models_path)
     if args.command == OFFER_COMMAND:  # likewise: a client, reading the text from stdin
-        return run_offer(args, offer_client)
+        return run_offer(args, offer_client, models_path=models_path)
+    if args.command == CRITERIA_COMMAND:  # likewise, on the same client
+        return run_criteria(args, offer_client)
     criteria = _criteria(parser, args) if args.command == AUDIT_COMMAND else None
     settings, malformed = _load_settings()
     if settings is None:

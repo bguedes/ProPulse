@@ -1,8 +1,8 @@
-"""Command line: ``uv run python -m companion start|audit|gate|cost|cv|offer``.
+"""Command line: ``uv run python -m companion start|audit|gate|cost|cv|offer|criteria``.
 
-Everything after ``audit``, ``gate``, ``cost``, ``cv`` or ``offer`` is handed, verbatim, to
-the same ``propulse.main`` command inside the running container, which parses and validates
-it; the companion never interprets it.
+Everything after ``audit``, ``gate``, ``cost``, ``cv``, ``offer`` or ``criteria`` is handed,
+verbatim, to the same ``propulse.main`` command inside the running container, which parses and
+validates it; the companion never interprets it.
 """
 
 import argparse
@@ -17,7 +17,8 @@ GATE: Final = launcher.GATE_COMMAND
 COST: Final = launcher.COST_COMMAND
 CV: Final = launcher.CV_COMMAND
 OFFER: Final = launcher.OFFER_COMMAND
-PASSTHROUGH: Final = (AUDIT, GATE, COST, CV, OFFER)
+CRITERIA: Final = launcher.CRITERIA_COMMAND
+PASSTHROUGH: Final = (AUDIT, GATE, COST, CV, OFFER, CRITERIA)
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -48,7 +49,12 @@ def _parser() -> argparse.ArgumentParser:
     )
     commands.add_parser(
         OFFER,
-        help="add an Offer by hand (text on stdin), show or list Offers; see `offer --help`",
+        help="add an Offer by hand (text on stdin), list, show or score Offers; see `offer --help`",
+        add_help=False,
+    )
+    commands.add_parser(
+        CRITERIA,
+        help="show the scoring criteria, or set them from a TOML file on stdin",
         add_help=False,
     )
     return parser
@@ -57,9 +63,9 @@ def _parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     """Parse the command line and run the chosen command.
 
-    The command is chosen by argparse. For ``audit``, ``gate``, ``cost``, ``cv`` and ``offer``,
-    every argument after the command token is passed on verbatim, including ``--help``; the
-    container validates them.
+    The command is chosen by argparse. For ``audit``, ``gate``, ``cost``, ``cv``, ``offer`` and
+    ``criteria``, every argument after the command token is passed on verbatim, including
+    ``--help``; the container validates them.
 
     Args:
         argv: The arguments after the program name; ``sys.argv[1:]`` by default.
@@ -78,6 +84,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             COST: launcher.cost,
             CV: launcher.cv,
             OFFER: launcher.offer,
+            CRITERIA: launcher.criteria,
         }
         return handlers[parsed.command](rest)
     if extras:

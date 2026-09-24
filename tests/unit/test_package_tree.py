@@ -109,7 +109,8 @@ def test_composition_root_exists() -> None:
 def test_propulse_children_are_exactly_the_namespace_map() -> None:
     children = {info.name for info in pkgutil.iter_modules(propulse.__path__)}
 
-    assert children == {*RINGS, "main"}
+    # composition is the root's own helper module, split out of main.py (story 2.4)
+    assert children == {*RINGS, "main", "composition"}
 
 
 def test_adapter_children_are_exactly_the_namespace_map() -> None:

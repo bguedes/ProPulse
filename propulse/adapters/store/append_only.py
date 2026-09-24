@@ -32,6 +32,14 @@ COST_UPDATE_REJECTED: Final = "cost_ledger is append-only: updates are rejected"
 COST_DELETE_REJECTED: Final = "cost_ledger is append-only: deletes are rejected"
 COST_REPLACE_REJECTED: Final = "cost_ledger is append-only: an id is written once"
 
+CRITERIA_UPDATE_REJECTED: Final = "criteria_versions is append-only: updates are rejected"
+CRITERIA_DELETE_REJECTED: Final = "criteria_versions is append-only: deletes are rejected"
+CRITERIA_REPLACE_REJECTED: Final = "criteria_versions is append-only: a version is written once"
+
+SCORES_UPDATE_REJECTED: Final = "offer_scores is append-only: updates are rejected"
+SCORES_DELETE_REJECTED: Final = "offer_scores is append-only: deletes are rejected"
+SCORES_REPLACE_REJECTED: Final = "offer_scores is append-only: a run is written once"
+
 TRIGGER_MESSAGES: Final = frozenset(
     {
         UPDATE_REJECTED,
@@ -55,6 +63,19 @@ COST_TRIGGER_MESSAGES: Final = frozenset(
 )
 """The ``cost_ledger`` messages (migration ``0005``), mapped onto
 ``CostLedgerAppendOnlyViolation``."""
+
+SCORING_TRIGGER_MESSAGES: Final = frozenset(
+    {
+        CRITERIA_UPDATE_REJECTED,
+        CRITERIA_DELETE_REJECTED,
+        CRITERIA_REPLACE_REJECTED,
+        SCORES_UPDATE_REJECTED,
+        SCORES_DELETE_REJECTED,
+        SCORES_REPLACE_REJECTED,
+    }
+)
+"""The ``criteria_versions`` and ``offer_scores`` messages (migration ``0007``), mapped onto
+``ScoringAppendOnlyViolation``."""
 
 RETENTION_CUTOFF_SQL: Final = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-90 days')"
 """The rolling 90-day cutoff, computed by SQLite itself.

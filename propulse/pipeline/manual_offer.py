@@ -6,8 +6,11 @@ URL, its snippet the start of the text, and its hydration ``pasted``. Title, com
 location are typed by Bruno; no model extracts them. The URL is never fetched.
 
 Each add emits ``offer.created`` or ``offer.deduplicated`` with the text's hash, never the text.
+A created Offer is then handed to ``on_created`` (the background Scorer's queue, story 2.4);
+whatever that hook raises is emitted and never reaches the adder.
 """
 
+from collections.abc import Callable
 from typing import Final
 from uuid import UUID
 
@@ -25,6 +28,7 @@ SCHEMES: Final = frozenset({"http", "https"})
 UTM_PREFIX: Final = "utm_"
 CREATED_EVENT: Final = "offer.created"
 DEDUPLICATED_EVENT: Final = "offer.deduplicated"
+ENQUEUE_FAILED_EVENT: Final = "offer.enqueue_failed"
 _SCHEME_SEPARATOR: Final = "://"
 _NOT_FOUND: Final = "no Offer has this id or number: list them with `offer list`"
 
@@ -100,16 +104,24 @@ def _check_url(url: str) -> None:
         raise _invalid_url(f"must be at most {MAX_URL_LENGTH} characters")
 
 
+def _ignore(offer: Offer) -> None:
+    return None
+
+
 class ManualOfferService:
     """Adds manual Offers, and reads Offers back."""
 
-    def __init__(self, repository: OfferRepository) -> None:
+    def __init__(
+        self, repository: OfferRepository, *, on_created: Callable[[Offer], None] = _ignore
+    ) -> None:
         """Wire the service to the Offer store.
 
         Args:
             repository: The Offer store.
+            on_created: Called with each newly created Offer, after it is stored.
         """
         self._repository = repository
+        self._on_created = on_created
 
     def add(
         self, *, url: str, title: str, company: str, location: str | None, text: str
@@ -156,7 +168,22 @@ class ManualOfferService:
             status="created" if outcome.created else "deduplicated",
             payload={"display_no": outcome.offer.display_no, "source": MANUAL_SOURCE},
         )
+        if outcome.created:
+            self._hand_over(outcome.offer)
         return outcome
+
+    def _hand_over(self, offer: Offer) -> None:
+        try:
+            self._on_created(offer)
+        except Exception as err:  # the Offer is stored: the adder must not see this
+            observability.emit(
+                ENQUEUE_FAILED_EVENT,
+                component=Component.API,
+                level="error",
+                offer_id=offer.id,
+                status="failed",
+                payload=observability.describe_error(err),
+            )
 
     def get(self, ref: UUID | int) -> Offer:
         """The Offer with id ``ref``, or numbered ``ref``.

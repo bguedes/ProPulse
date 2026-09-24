@@ -1,4 +1,4 @@
-"""Store adapter: the keyed engine, migrations, sessions, audit, retention, inputs, cost, Offers.
+"""Store adapter: engine, migrations, sessions, audit, retention, inputs, cost, Offers, Scores.
 
 Imported only by ``propulse.main``. The database key arrives through the environment, so
 this package never imports ``keyring``, ``playwright``, ``companion``, LangGraph or LangChain.
@@ -11,11 +11,13 @@ from propulse.adapters.store.audit_log import (
     StoreAuditSink,
 )
 from propulse.adapters.store.cost_ledger import CostLedgerRow, StoreCostLedger
+from propulse.adapters.store.criteria import CriteriaVersionRow, StoreCriteria
 from propulse.adapters.store.engine import build_engine
 from propulse.adapters.store.inputs import ClaimRequirementRow, InputVersionRow, StoreInputs
 from propulse.adapters.store.migrate import SchemaState, run_migrations, schema_state
 from propulse.adapters.store.offers import OfferRow, StoreOffers
 from propulse.adapters.store.retention import Compaction, compact_audit_log
+from propulse.adapters.store.scores import OfferScoreRow, StoreScores
 from propulse.adapters.store.sessions import AuditSession, SqlAlchemyUnitOfWork, StoreSessions
 
 __all__ = [
@@ -25,15 +27,19 @@ __all__ = [
     "ClaimRequirementRow",
     "Compaction",
     "CostLedgerRow",
+    "CriteriaVersionRow",
     "InputVersionRow",
     "OfferRow",
+    "OfferScoreRow",
     "SchemaState",
     "SqlAlchemyUnitOfWork",
     "StoreAuditQuery",
     "StoreAuditSink",
     "StoreCostLedger",
+    "StoreCriteria",
     "StoreInputs",
     "StoreOffers",
+    "StoreScores",
     "StoreSessions",
     "build_engine",
     "compact_audit_log",

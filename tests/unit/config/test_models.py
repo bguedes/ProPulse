@@ -10,6 +10,8 @@ from propulse.config.models import (
     ImportBudgetError,
     ModelConfigError,
     ModelRow,
+    call_budget,
+    chain_version,
     cv_import_budget,
     load_model_config,
 )
@@ -338,3 +340,23 @@ def test_an_invalid_cv_import_budget_is_refused(timeout_s: float, max_retries: i
 
     with pytest.raises(ImportBudgetError, match=r"\[roles\.CV_IMPORTER\] .*positive finite"):
         cv_import_budget(routing(row))
+
+
+def test_the_scorer_budget_and_chain_version_follow_its_rows() -> None:
+    config = load_model_config()
+
+    expected = sum(r.timeout_s * (1 + r.max_retries) for r in config.chain(LlmRole.SCORER))
+    assert call_budget(config, LlmRole.SCORER) == expected
+    assert len(chain_version(config, LlmRole.SCORER)) == 16
+    assert chain_version(config, LlmRole.SCORER) == chain_version(config, LlmRole.SCORER)
+
+
+def test_the_chain_version_ignores_timeouts_and_retries_but_not_the_model() -> None:
+    base = routing(local_row(LlmRole.SCORER.value))
+    slower = routing(local_row(LlmRole.SCORER.value, timeout_s=999.0, max_retries=5))
+    other = routing(
+        local_row(LlmRole.SCORER.value).model_copy(update={"model": "test/other-model"})
+    )
+
+    assert chain_version(slower, LlmRole.SCORER) == chain_version(base, LlmRole.SCORER)
+    assert chain_version(other, LlmRole.SCORER) != chain_version(base, LlmRole.SCORER)
