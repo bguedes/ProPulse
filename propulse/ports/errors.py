@@ -95,6 +95,22 @@ class LlmUnavailable(LlmError):  # noqa: N818 - name fixed by the spec
         self.transient = transient
 
 
+class LlmBudgetSpent(LlmUnavailable):  # noqa: N818 - named like its parent
+    """The call's whole budget was spent before an answer came; always transient.
+
+    Every handler of :class:`LlmUnavailable` handles it too; the type only lets a caller that
+    owns the budget name its own remedy.
+
+    Attributes:
+        budget_s: The call's budget, in seconds.
+    """
+
+    def __init__(self, message: str, *, budget_s: float) -> None:
+        """Build the error from a displayable message and the budget that was spent."""
+        super().__init__(message, transient=True)
+        self.budget_s = budget_s
+
+
 class LlmSchemaViolation(LlmError):  # noqa: N818 - name fixed by the spec
     """The model answered, but not with JSON matching the schema; truncation included."""
 

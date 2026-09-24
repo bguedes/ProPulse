@@ -14,6 +14,8 @@ from propulse.observability import AuditEntry, format_timestamp
 FIXTURES: Final = Path(__file__).resolve().parent
 DOCX_FIXTURE: Final = FIXTURES / "alex_example.docx"
 PDF_FIXTURE: Final = FIXTURES / "alex_example.pdf"
+CALL_BUDGET_S: Final = 900.0
+"""The stage's per-call budget in tests; production derives it from the ``CV_IMPORTER`` row."""
 
 type Reply = BaseModel | Exception
 

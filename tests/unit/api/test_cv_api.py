@@ -173,7 +173,7 @@ def test_an_error_envelope_becomes_a_typed_error_with_its_detail() -> None:
     body = b'{"ok": false, "error": {"code": "cv_not_faithful", "message": "m", "detail": ["x"]}}'
 
     with pytest.raises(CvApiError) as raised:
-        _answering(422, body).start_import()
+        _answering(422, body).start_import(1860.0)
 
     assert (raised.value.code, raised.value.message, raised.value.detail) == (
         "cv_not_faithful",
@@ -303,7 +303,7 @@ def test_a_timeout_is_reported_as_still_running() -> None:
     client = CvClient(httpx.Client(base_url="http://app", transport=httpx.MockTransport(slow)))
 
     with pytest.raises(CvApiError) as raised:
-        client.start_import()
+        client.start_import(1860.0)
 
     assert raised.value.code == TIMED_OUT
     assert "still running" in raised.value.message

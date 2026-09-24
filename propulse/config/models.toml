@@ -30,15 +30,15 @@
 
 [roles.SCORER]
 provider = "lmstudio"
-model = "qwen/qwen3-14b"
-timeout_s = 120
+model = "openai/gpt-oss-20b"
+timeout_s = 180
 max_retries = 2
 temperature = 0.0
 seed = 42
 
 [roles.CV_ADAPTER]
 provider = "lmstudio"
-model = "qwen/qwen3-14b"
+model = "openai/gpt-oss-20b"
 timeout_s = 300
 max_retries = 2
 temperature = 0.0
@@ -46,7 +46,7 @@ seed = 42
 
 [roles.CLAIM_EXTRACTOR]
 provider = "lmstudio"
-model = "qwen/qwen3-14b"
+model = "openai/gpt-oss-20b"
 timeout_s = 120
 max_retries = 2
 temperature = 0.0
@@ -54,7 +54,7 @@ seed = 42
 
 [roles.ENSEMBLE_ATS]
 provider = "lmstudio"
-model = "qwen/qwen3-14b"
+model = "openai/gpt-oss-20b"
 timeout_s = 300
 max_retries = 2
 temperature = 0.0
@@ -62,7 +62,7 @@ seed = 42
 
 [roles.ENSEMBLE_RECRUITER]
 provider = "lmstudio"
-model = "qwen/qwen3-14b"
+model = "openai/gpt-oss-20b"
 timeout_s = 300
 max_retries = 2
 temperature = 0.0
@@ -70,7 +70,7 @@ seed = 42
 
 [roles.ENSEMBLE_BALANCED]
 provider = "lmstudio"
-model = "qwen/qwen3-14b"
+model = "openai/gpt-oss-20b"
 timeout_s = 300
 max_retries = 2
 temperature = 0.0
@@ -78,7 +78,7 @@ seed = 42
 
 [roles.JUDGE]
 provider = "lmstudio"
-model = "qwen/qwen3-14b"
+model = "openai/gpt-oss-20b"
 timeout_s = 180
 max_retries = 2
 temperature = 0.0
@@ -96,7 +96,7 @@ max_output_tokens = 16000
 
 [roles.ANSWER_DRAFTER]
 provider = "lmstudio"
-model = "qwen/qwen3-14b"
+model = "openai/gpt-oss-20b"
 timeout_s = 180
 max_retries = 2
 temperature = 0.0
@@ -104,7 +104,7 @@ seed = 42
 
 [roles.CV_IMPORTER]
 provider = "lmstudio"
-model = "qwen/qwen3-14b"
+model = "openai/gpt-oss-20b"
 timeout_s = 300
 max_retries = 2
 temperature = 0.0

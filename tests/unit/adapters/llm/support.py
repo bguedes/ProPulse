@@ -1,7 +1,9 @@
-"""Shared fakes for the LLM adapter tests: an in-memory cost ledger and a usage sink."""
+"""Shared fakes for the LLM adapter tests: an in-memory cost ledger, a usage sink, a routing."""
 
 import threading
 
+from propulse.config.models import ModelConfig, ModelRow
+from propulse.domain.llm import LlmRole, Provider
 from propulse.domain.cost import CostEntry, RoleSpend, TokenUsage
 from propulse.ports.cost import CostLedger
 from propulse.ports.errors import StoreUnavailable
@@ -45,3 +47,28 @@ _PORT: type[CostLedger] = InMemoryLedger
 
 def ignore_usage(usage: TokenUsage | None) -> None:
     """An ``on_usage`` that drops the usage."""
+
+
+def local_row(
+    name: str, *, timeout_s: float = 60.0, max_retries: int = 1, **extra: object
+) -> ModelRow:
+    """An LM Studio row, independent of the shipped ``models.toml``."""
+    return ModelRow.model_validate(
+        {
+            "name": name,
+            "provider": Provider.LMSTUDIO,
+            "model": "test/model",
+            "timeout_s": timeout_s,
+            "max_retries": max_retries,
+            "temperature": 0.0,
+            "seed": 42,
+            **extra,
+        }
+    )
+
+
+def routing(*rows: ModelRow) -> ModelConfig:
+    """A routing with a default local row per role, replaced or extended by ``rows``."""
+    table = {role.value: local_row(role.value) for role in LlmRole}
+    table.update({row.name: row for row in rows})
+    return ModelConfig(rows=table)

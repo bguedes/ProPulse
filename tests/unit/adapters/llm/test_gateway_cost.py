@@ -26,7 +26,12 @@ from propulse.domain.cost import (
 )
 from propulse.domain.llm import ChatMessage, LlmRole, Provider
 from propulse.observability import AuditEntry
-from propulse.ports.errors import CostCapExceeded, LlmSchemaViolation, LlmUnavailable
+from propulse.ports.errors import (
+    CostCapExceeded,
+    LlmBudgetSpent,
+    LlmSchemaViolation,
+    LlmUnavailable,
+)
 from tests.unit.adapters.llm.support import InMemoryLedger
 from tests.unit.adapters.llm.test_gateway import (
     MESSAGES,
@@ -528,6 +533,8 @@ def test_a_count_that_spends_the_budget_sends_nothing(sink: RecordingSink) -> No
         gateway.complete(LlmRole.SCORER, MESSAGES, Verdict, timeout_s=30)
 
     assert caught.value.transient
+    assert isinstance(caught.value, LlmBudgetSpent)
+    assert caught.value.budget_s == 30
     assert cloud.count_timeouts == [30]
     assert cloud.calls == []
     assert gateway.meter.reserved == 0

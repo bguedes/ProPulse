@@ -10,6 +10,7 @@ carry hashes and counts only, never CV content.
 """
 
 import json
+import math
 import time
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -26,12 +27,11 @@ from propulse.domain.hashing import short_hash
 from propulse.domain.inputs import NewInputVersion
 from propulse.domain.llm import ChatMessage, LlmRole
 from propulse.domain.profile import Profile, derive_profile
-from propulse.ports.errors import CvNotFaithful, DocumentUnreadable
+from propulse.ports.errors import CvNotFaithful, DocumentUnreadable, LlmBudgetSpent
 from propulse.ports.inputs import TextExtractor
 from propulse.ports.llm import LLMGateway
 
 PROMPT_PATH: Final = Path(__file__).resolve().parent / "prompts" / "cv_import.md"
-TIMEOUT_S: Final = 120.0
 DRAFTED_EVENT: Final = "cv.import_drafted"
 REJECTED_EVENT: Final = "cv.import_rejected"
 SOURCE_SEPARATOR: Final = "\x1e"  # ASCII record separator: never inside extracted text
@@ -40,6 +40,13 @@ REASK: Final = (
     "Answer again with the whole document. Replace each of them with the exact text from the "
     "CV, or leave it out. Change nothing else."
 )
+BUDGET_SPENT: Final = (
+    "the {budget:g}s budget for {role} was spent: raise timeout_s for {role} in models.toml, "
+    "or use a faster model / disable its reasoning mode, then restart ProPulse with "
+    "`uv run python -m companion start`"
+)
+IMPORT_CALLS: Final = 2
+"""The most gateway calls one import makes: the first one and the fidelity re-ask."""
 _MS_PER_S: Final = 1000
 
 
@@ -116,6 +123,7 @@ class CvImportStage:
         extractor: TextExtractor,
         clock: Callable[[], float] = time.monotonic,
         *,
+        call_budget_s: float,
         prompt: str | None = None,
     ) -> None:
         """Wire the stage.
@@ -124,12 +132,25 @@ class CvImportStage:
             gateway: The one door to the models.
             extractor: Reads a document's text.
             clock: A monotonic clock in seconds, for the duration.
+            call_budget_s: The budget of each gateway call, in seconds; the composition root
+                derives it from the ``CV_IMPORTER`` row.
             prompt: The system prompt; ``pipeline/prompts/cv_import.md`` by default.
+
+        Raises:
+            ValueError: ``call_budget_s`` is not a positive finite number.
         """
+        if not (math.isfinite(call_budget_s) and call_budget_s > 0):
+            raise ValueError("call_budget_s must be a positive finite number of seconds")
+        self._call_budget_s = call_budget_s
         self._gateway = gateway
         self._extractor = extractor
         self._clock = clock
         self._prompt = load_prompt() if prompt is None else prompt
+
+    @property
+    def call_budget_s(self) -> float:
+        """The budget of each gateway call, in seconds."""
+        return self._call_budget_s
 
     @property
     def prompt_version(self) -> str:
@@ -227,7 +248,19 @@ class CvImportStage:
         raise CvNotFaithful(unsupported)
 
     def _complete(self, messages: Sequence[ChatMessage]) -> CvDocument:
-        return self._gateway.complete(LlmRole.CV_IMPORTER, messages, CvDocument, TIMEOUT_S)
+        """One gateway call; a spent budget names the row to change."""
+        role = LlmRole.CV_IMPORTER
+        try:
+            return self._gateway.complete(role, messages, CvDocument, self._call_budget_s)
+        except LlmBudgetSpent as err:
+            budget = self._call_budget_s
+            spent = LlmBudgetSpent(
+                BUDGET_SPENT.format(budget=budget, role=role.value), budget_s=budget
+            )
+            spent.add_note(f"the gateway said: {err}")
+            for note in getattr(err, "__notes__", ()):
+                spent.add_note(note)
+            raise spent from err
 
     def _elapsed_ms(self, started: float) -> int:
         return max(0, round((self._clock() - started) * _MS_PER_S))

@@ -1,6 +1,6 @@
 # ADR-0006 — Local-first inference, with a metered cloud fallback
 
-- **Status:** Accepted
+- **Status:** Accepted · **Amended by** [ADR-0009](0009-any-role-may-run-on-a-hosted-model-the-user-chooses.md) (2026-09-24): its one-cloud-role limit is replaced by "any role, by the user's choice"; local-by-default and the pre-flight cap stand.
 - **Date:** 2026-09-22
 - **Binds:** FR-2, FR-4, FR-5, FR-6, FR-12 · **Spine invariants:** AD-3, AD-4, AD-16, AD-24
 

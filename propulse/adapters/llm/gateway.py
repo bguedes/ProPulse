@@ -54,6 +54,7 @@ from propulse.domain.llm import ChatMessage, LlmRole, Provider
 from propulse.ports.cost import CostLedger
 from propulse.ports.errors import (
     CostCapExceeded,
+    LlmBudgetSpent,
     LlmError,
     LlmRefused,
     LlmSchemaViolation,
@@ -152,10 +153,13 @@ def _may_continue(error: LlmError) -> bool:
 class _Call:
     """What one ``complete`` call has done so far, for its single audit entry."""
 
-    def __init__(self, role: LlmRole, digest: str, started: float, run_key: str | None) -> None:
+    def __init__(
+        self, role: LlmRole, digest: str, started: float, run_key: str | None, budget_s: float
+    ) -> None:
         self.role = role
         self.input_hash = digest
         self.started = started
+        self.budget_s = budget_s
         self.run_key = run_key
         self.attempts = 0
         self.fallback_used = False
@@ -164,6 +168,19 @@ class _Call:
         self.counts: dict[str, int] = {}
         self.first_error: LlmError | None = None
         self.first_row: ModelRow | None = None
+
+
+def _budget_spent(call: _Call, cause: LlmError | None = None) -> LlmBudgetSpent:
+    """The call's budget is spent; ``cause``, the last attempt's failure, is kept as a note."""
+    spent = LlmBudgetSpent(
+        f"the {call.budget_s:g}s budget for {call.role.value} was spent", budget_s=call.budget_s
+    )
+    if cause is not None:
+        spent.add_note(f"the last attempt failed: {cause}")
+        for note in getattr(cause, "__notes__", ()):
+            spent.add_note(note)
+        spent.__cause__ = cause
+    return spent
 
 
 class Gateway:
@@ -254,7 +271,7 @@ class Gateway:
             raise ValueError("timeout_s must be a positive finite number of seconds")
         if run_key is not None and RUN_KEY.fullmatch(run_key) is None:
             raise ValueError("run_key must be 16 lowercase hexadecimal characters")
-        call = _Call(role, input_hash(messages, schema), self._clock(), run_key)
+        call = _Call(role, input_hash(messages, schema), self._clock(), run_key, timeout_s)
         deadline = call.started + timeout_s
         error: LlmError | None = None
         for hop, row in enumerate(self._config.chain(role)):
@@ -270,10 +287,7 @@ class Gateway:
             for _ in range(1 + row.max_retries):
                 remaining = deadline - self._clock()
                 if remaining <= 0:
-                    spent = LlmUnavailable(
-                        f"the {timeout_s:g}s budget for {role.value} was spent", transient=True
-                    )
-                    self._fail(call, spent)
+                    self._fail(call, _budget_spent(call))
                 call.attempts += 1
                 call.row = row
                 try:
@@ -289,6 +303,8 @@ class Gateway:
                 return result
         if error is None:  # unreachable: the role's own row is always attempted
             error = LlmUnavailable(f"no row could be tried for {role.value}")
+        if isinstance(error, LlmUnavailable) and error.transient and deadline <= self._clock():
+            error = _budget_spent(call, error)  # the last attempt ran into the deadline
         self._fail(call, error)
 
     def _attempt[T: BaseModel](
@@ -328,8 +344,9 @@ class Gateway:
         """
         remaining = deadline - self._clock()
         if remaining <= 0:
-            raise LlmUnavailable(
-                f"the budget for {call.role.value} was spent counting tokens", transient=True
+            raise LlmBudgetSpent(
+                f"the budget for {call.role.value} was spent counting tokens",
+                budget_s=call.budget_s,
             )
         return remaining
 

@@ -18,9 +18,10 @@ from fastapi.testclient import TestClient
 from propulse import main as entry
 from propulse.api import app as app_module
 from propulse.api.cv_cli import NOT_SAVED
-from propulse.api.cv_client import CvClient
+from propulse.api.cv_client import READ_TIMEOUT_SECONDS, CvClient
 from propulse.domain.cv import CvDocument, ExperienceEntry
-from propulse.ports.errors import LlmUnavailable
+from propulse.domain.llm import LlmRole
+from propulse.ports.errors import LlmBudgetSpent, LlmUnavailable
 from tests.fixtures.cv.fakes import DOCX_FIXTURE, PDF_FIXTURE, FakeGateway
 from tests.fixtures.cv.persona import faithful_document
 
@@ -533,3 +534,147 @@ def test_a_malformed_fingerprint_is_a_usage_error(
 
     assert raised.value.code == 2
     assert "16 lowercase hexadecimal" in capsys.readouterr().err
+
+
+# --------------------------------------------------------------------------- the import budget
+
+_ROW = (
+    '[roles.{name}]\nprovider = "ollama"\nmodel = "qwen3:14b"\n'
+    "timeout_s = {timeout_s}\nmax_retries = {max_retries}\ntemperature = 0.0\nseed = 42\n"
+)
+
+
+def _routing(directory: Path, *, timeout_s: float = 300, max_retries: int = 2) -> Path:
+    """A routing file whose ``CV_IMPORTER`` row is the one given; not the shipped file."""
+    rows = [
+        _ROW.format(name=role.value, timeout_s=60, max_retries=1)
+        if role is not LlmRole.CV_IMPORTER
+        else _ROW.format(name=role.value, timeout_s=timeout_s, max_retries=max_retries)
+        for role in LlmRole
+    ]
+    path = directory / "models.toml"
+    path.write_text("\n".join(rows), encoding="utf-8")
+    return path
+
+
+def test_the_served_stage_gets_the_budget_of_the_configured_row(
+    data_dir: Path, gateway: FakeGateway, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    routing = _routing(tmp_path_factory.mktemp("routing"), timeout_s=300, max_retries=2)
+    _drop(data_dir)
+    gateway.script(faithful_document())
+
+    def scenario(client: TestClient) -> None:
+        assert client.post("/api/cv/import").json()["ok"] is True
+
+    assert entry.main(Serve(scenario), probe=Probe(), models_path=routing) == entry.EXIT_OK
+    [(role, _, _, timeout)] = gateway.calls
+    assert (role, timeout) == (LlmRole.CV_IMPORTER, 900.0)
+
+
+def test_a_spent_budget_is_llm_unavailable_with_the_remedy(
+    data_dir: Path, gateway: FakeGateway, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    routing = _routing(tmp_path_factory.mktemp("routing"), timeout_s=300, max_retries=2)
+    _drop(data_dir)
+    gateway.script(LlmBudgetSpent("the 900s budget for CV_IMPORTER was spent", budget_s=900.0))
+
+    def scenario(client: TestClient) -> None:
+        response = client.post("/api/cv/import")
+        assert response.status_code == 503
+        assert response.json()["error"] == {
+            "code": "llm_unavailable",
+            "message": (
+                "the 900s budget for CV_IMPORTER was spent: raise timeout_s for CV_IMPORTER "
+                "in models.toml, or use a faster model / disable its reasoning mode, then "
+                "restart ProPulse with `uv run python -m companion start`"
+            ),
+        }
+
+    assert entry.main(Serve(scenario), probe=Probe(), models_path=routing) == entry.EXIT_OK
+    assert (data_dir / "inbox" / "cv.docx").is_file()
+
+
+def test_an_overflowing_importer_budget_refuses_to_serve(
+    data_dir: Path, capsys: pytest.CaptureFixture[str], tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    routing = _routing(tmp_path_factory.mktemp("routing"), timeout_s=1e308, max_retries=10)
+    serve = Serve(lambda client: None)
+
+    assert entry.main(serve, probe=Probe(), models_path=routing) == 5
+
+    assert serve.apps == []
+    assert "CV_IMPORTER" in capsys.readouterr().err
+
+
+class _Recorder:
+    """Answers every request with an envelope error, and keeps each request."""
+
+    def __init__(self) -> None:
+        self.requests: list[httpx.Request] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        error = {"code": "llm_unavailable", "message": "m"}
+        return httpx.Response(503, json={"ok": False, "data": None, "error": error, "meta": {}})
+
+    def client(self) -> CvClient:
+        timeout = httpx.Timeout(30.0, read=READ_TIMEOUT_SECONDS)  # as the default client
+        transport = httpx.MockTransport(self)
+        return CvClient(httpx.Client(base_url="http://app", transport=transport, timeout=timeout))
+
+
+def test_the_cli_import_waits_for_both_calls_and_a_margin(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    recorder = _Recorder()
+    routing = _routing(tmp_path, timeout_s=300, max_retries=2)
+
+    code = entry.main(
+        argv=["cv", "import", "--yes"], models_path=routing, cv_client=recorder.client
+    )
+
+    assert code == 1
+    [request] = recorder.requests
+    assert request.url.path == "/api/cv/import"
+    assert request.extensions["timeout"]["read"] == 1860.0
+    assert capsys.readouterr().err.startswith("llm_unavailable: m")
+
+
+def test_the_cli_import_timeout_follows_the_row(tmp_path: Path) -> None:
+    recorder = _Recorder()
+    routing = _routing(tmp_path, timeout_s=45, max_retries=0)
+
+    entry.main(argv=["cv", "import", "--yes"], models_path=routing, cv_client=recorder.client)
+
+    assert recorder.requests[0].extensions["timeout"]["read"] == 2 * 45 + 60
+
+
+def test_other_cv_calls_keep_their_timeout_and_need_no_routing(tmp_path: Path) -> None:
+    recorder = _Recorder()
+
+    code = entry.main(
+        argv=["cv", "claims"], models_path=tmp_path / "missing.toml", cv_client=recorder.client
+    )
+
+    assert code == 1
+    assert recorder.requests[0].extensions["timeout"]["read"] == READ_TIMEOUT_SECONDS
+    default = CvClient()
+    try:
+        assert default._client.timeout.read == READ_TIMEOUT_SECONDS == 900.0
+    finally:
+        default.close()
+
+
+def test_an_invalid_routing_stops_the_cli_import_before_any_request(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    recorder = _Recorder()
+
+    code = entry.main(
+        argv=["cv", "import"], models_path=tmp_path / "missing.toml", cv_client=recorder.client
+    )
+
+    assert code == 1
+    assert recorder.requests == []
+    assert capsys.readouterr().err.startswith("missing.toml: could not be read")

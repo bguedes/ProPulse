@@ -6,6 +6,7 @@ the first problem with a :class:`ModelConfigError` whose one-line message names 
 and the fix. Nothing here calls a model.
 """
 
+import math
 import tomllib
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
@@ -28,6 +29,10 @@ type Effort = Literal["low", "medium", "high"]
 
 class ModelConfigError(Exception):
     """``models.toml`` is not valid; the message is one remedy line naming the role or key."""
+
+
+class ImportBudgetError(ValueError):
+    """The CV import budget, or the read timeout derived from it, is not usable."""
 
 
 class ModelRow(BaseModel):
@@ -87,6 +92,29 @@ class ModelConfig:
         while row is not None:
             yield row
             row = None if row.fallback is None else self.rows[row.fallback]
+
+
+def cv_import_budget(config: ModelConfig) -> float:
+    """The budget of one CV import gateway call: every attempt the chain allows, at full length.
+
+    Args:
+        config: The validated routing.
+
+    Returns:
+        The sum of ``timeout_s × (1 + max_retries)`` over the ``CV_IMPORTER`` row and each of
+        its fallback rows, in seconds.
+
+    Raises:
+        ImportBudgetError: The sum is not a positive finite number.
+    """
+    rows = tuple(config.chain(LlmRole.CV_IMPORTER))
+    budget = sum(row.timeout_s * (1 + row.max_retries) for row in rows)
+    if not (math.isfinite(budget) and budget > 0):
+        raise ImportBudgetError(
+            f"[roles.{LlmRole.CV_IMPORTER.value}] timeout_s × (1 + max_retries), summed over its "
+            "fallback chain, must be a positive finite number of seconds"
+        )
+    return budget
 
 
 def _fail(path: Path, message: str) -> ModelConfigError:

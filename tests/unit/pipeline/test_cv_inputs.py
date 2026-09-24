@@ -29,6 +29,7 @@ from propulse.ports.errors import (
     StoreError,
 )
 from tests.fixtures.cv.fakes import (
+    CALL_BUDGET_S,
     DOCX_FIXTURE,
     Clock,
     FakeGateway,
@@ -69,7 +70,7 @@ class Harness:
         self.undeletable: set[Path] = set()
         self.outside: set[Path] = set()
         self.service = CvInputsService(
-            CvImportStage(self.gateway, extract_text, self.clock),
+            CvImportStage(self.gateway, extract_text, self.clock, call_budget_s=CALL_BUDGET_S),
             self.repository,
             lambda: CvSource(cv=self.cv, voice=self.voice),
             self.discard,

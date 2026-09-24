@@ -10,7 +10,7 @@ done in :class:`~decimal.Decimal` and rounded once:
   can be billed;
 - an **actual** cost (from the response usage) rounds to the **nearest** micro-euro, half up.
 
-Months are UTC ``YYYY-MM`` strings: the slim image has no tz database, and a Europe/Berlin
+Months are UTC ``YYYY-MM`` strings: the slim image has no tz database, and a Europe/Paris
 boundary would move spend by a few hours at most.
 """
 

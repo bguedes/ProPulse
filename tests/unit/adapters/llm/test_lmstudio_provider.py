@@ -113,7 +113,7 @@ def test_the_shipped_routing_sends_every_local_role_to_lm_studio() -> None:
 
     for role in LlmRole:
         row = config.for_role(role)
-        assert (row.provider, row.model) == (Provider.LMSTUDIO, "qwen/qwen3-14b")
+        assert (row.provider, row.model) == (Provider.LMSTUDIO, "openai/gpt-oss-20b")
 
 
 def test_the_request_carries_the_strict_schema_and_the_pinned_sampling() -> None:

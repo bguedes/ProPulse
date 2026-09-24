@@ -14,13 +14,24 @@ from propulse.pipeline import cv_import
 from propulse.pipeline.cv_import import (
     DRAFTED_EVENT,
     REJECTED_EVENT,
-    TIMEOUT_S,
     CvImportStage,
     load_prompt,
     source_hash,
 )
-from propulse.ports.errors import CvNotFaithful, DocumentUnreadable, LlmUnavailable
-from tests.fixtures.cv.fakes import DOCX_FIXTURE, PDF_FIXTURE, Clock, FakeGateway, RecordingSink
+from propulse.ports.errors import (
+    CvNotFaithful,
+    DocumentUnreadable,
+    LlmBudgetSpent,
+    LlmUnavailable,
+)
+from tests.fixtures.cv.fakes import (
+    CALL_BUDGET_S,
+    DOCX_FIXTURE,
+    PDF_FIXTURE,
+    Clock,
+    FakeGateway,
+    RecordingSink,
+)
 from tests.fixtures.cv.persona import faithful_document
 
 INVENTED = "Led a team of 200 engineers at a Fortune 500 company."
@@ -43,7 +54,7 @@ def _with_bullet(bullet: str) -> CvDocument:
 
 
 def _stage(gateway: FakeGateway, clock: Clock | None = None) -> CvImportStage:
-    return CvImportStage(gateway, extract_text, clock or Clock())
+    return CvImportStage(gateway, extract_text, clock or Clock(), call_budget_s=CALL_BUDGET_S)
 
 
 @pytest.mark.parametrize("fixture", [DOCX_FIXTURE, PDF_FIXTURE], ids=["docx", "pdf"])
@@ -60,7 +71,7 @@ def test_a_faithful_document_becomes_a_draft(
     assert draft.source_hash == source_hash(cv_import.short_hash(extract_text(fixture)), ())
     assert draft.summary().source_coverage_percent == draft.coverage.percent >= 80
     [(role, messages, schema, timeout)] = gateway.calls
-    assert (role, schema, timeout) == (LlmRole.CV_IMPORTER, CvDocument, TIMEOUT_S)
+    assert (role, schema, timeout) == (LlmRole.CV_IMPORTER, CvDocument, CALL_BUDGET_S)
     assert messages[0].role == "system"
     assert messages[0].content == load_prompt()
     assert messages[1].content == extract_text(fixture)
@@ -73,15 +84,89 @@ def test_a_faithful_document_becomes_a_draft(
     assert "Example Corp" not in sink.dumps()
 
 
-def test_the_call_uses_the_importer_role_and_a_120_second_budget() -> None:
-    gateway = FakeGateway(faithful_document())
+def test_every_call_uses_the_importer_role_and_the_injected_budget() -> None:
+    gateway = FakeGateway(_with_bullet(REPHRASED), faithful_document())
+    stage = CvImportStage(gateway, extract_text, Clock(), call_budget_s=900.0)
 
-    _stage(gateway).run(DOCX_FIXTURE)
+    stage.run(DOCX_FIXTURE)
 
-    [(role, _, schema, timeout)] = gateway.calls
-    assert role is LlmRole.CV_IMPORTER
-    assert schema is CvDocument
-    assert timeout == 120.0
+    assert stage.call_budget_s == 900.0
+    assert [(role, schema, timeout) for role, _, schema, timeout in gateway.calls] == [
+        (LlmRole.CV_IMPORTER, CvDocument, 900.0),
+        (LlmRole.CV_IMPORTER, CvDocument, 900.0),
+    ]
+
+
+class BudgetedGateway(FakeGateway):
+    """Takes ``step`` seconds of the clock per call, and spends the budget like the gateway."""
+
+    def __init__(self, clock: Clock, step: float, *replies: object) -> None:
+        super().__init__(*replies)  # type: ignore[arg-type]
+        self.clock = clock
+        self.step = step
+
+    def complete(self, *args: object, **kwargs: object) -> object:  # type: ignore[override]
+        started = self.clock.now
+        self.clock.now += self.step
+        timeout_s = args[3]
+        assert isinstance(timeout_s, float)
+        if self.clock.now - started > timeout_s:
+            raise LlmBudgetSpent(
+                f"the {timeout_s:g}s budget for CV_IMPORTER was spent", budget_s=timeout_s
+            )
+        return super().complete(*args, **kwargs)  # type: ignore[arg-type]
+
+
+def test_a_slow_model_within_the_row_budget_is_not_cut_at_120_seconds() -> None:
+    clock = Clock()
+    gateway = BudgetedGateway(clock, 400.0, faithful_document())
+    stage = CvImportStage(gateway, extract_text, clock, call_budget_s=900.0)
+
+    draft = stage.run(DOCX_FIXTURE)
+
+    assert draft.document == faithful_document()
+    assert clock.now == 400.0 > 120.0
+
+
+def test_a_spent_budget_names_the_role_the_seconds_and_the_remedy() -> None:
+    clock = Clock()
+    gateway = BudgetedGateway(clock, 1000.0, faithful_document())
+    stage = CvImportStage(gateway, extract_text, clock, call_budget_s=900.0)
+
+    with pytest.raises(LlmUnavailable) as raised:
+        stage.run(DOCX_FIXTURE)
+
+    assert isinstance(raised.value, LlmBudgetSpent)
+    assert raised.value.transient
+    assert raised.value.budget_s == 900.0
+    assert str(raised.value) == (
+        "the 900s budget for CV_IMPORTER was spent: raise timeout_s for CV_IMPORTER in "
+        "models.toml, or use a faster model / disable its reasoning mode, then restart "
+        "ProPulse with `uv run python -m companion start`"
+    )
+    assert isinstance(raised.value.__cause__, LlmBudgetSpent)
+
+
+def test_a_spent_budget_keeps_the_gateway_notes() -> None:
+    spent = LlmBudgetSpent("the 60s budget for CV_IMPORTER was spent", budget_s=60.0)
+    spent.add_note("the earlier failure")
+
+    with pytest.raises(LlmBudgetSpent) as raised:
+        _stage(FakeGateway(spent)).run(DOCX_FIXTURE)
+
+    assert raised.value.__notes__ == [
+        "the gateway said: the 60s budget for CV_IMPORTER was spent",
+        "the earlier failure",
+    ]
+    assert f"{CALL_BUDGET_S:g}s budget" in str(raised.value)
+
+
+@pytest.mark.parametrize(
+    "budget", [0.0, -1.0, float("inf"), float("nan")], ids=["zero", "negative", "inf", "nan"]
+)
+def test_an_invalid_budget_is_refused_at_construction(budget: float) -> None:
+    with pytest.raises(ValueError, match="call_budget_s"):
+        CvImportStage(FakeGateway(), extract_text, Clock(), call_budget_s=budget)
 
 
 def test_the_prompt_instructs_verbatim_copying_and_is_versioned() -> None:
@@ -149,7 +234,9 @@ def test_a_cv_without_text_is_unreadable(tmp_path: Path) -> None:
         return "  \n"
 
     with pytest.raises(DocumentUnreadable, match=r"^scan\.pdf holds no extractable text$"):
-        CvImportStage(FakeGateway(), blank, Clock()).run(tmp_path / "scan.pdf")
+        CvImportStage(FakeGateway(), blank, Clock(), call_budget_s=CALL_BUDGET_S).run(
+            tmp_path / "scan.pdf"
+        )
 
 
 def test_voice_samples_are_kept_verbatim_and_change_the_source_hash(tmp_path: Path) -> None:
@@ -187,7 +274,7 @@ def test_the_source_hash_uses_the_file_digest_so_a_new_extractor_changes_nothing
         return extract_text(path, plain_text=plain_text) + "\n"  # a newer extractor's output
 
     old = _stage(first).run(DOCX_FIXTURE, source_digest="aaaaaaaaaaaaaaaa")
-    new = CvImportStage(first, reworded, Clock()).run(
+    new = CvImportStage(first, reworded, Clock(), call_budget_s=CALL_BUDGET_S).run(
         DOCX_FIXTURE, source_digest="aaaaaaaaaaaaaaaa"
     )
 

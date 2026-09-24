@@ -28,9 +28,9 @@ from propulse.domain.cost import TokenUsage
 from propulse.domain.hashing import short_hash
 from propulse.domain.llm import ChatMessage, LlmRole, Provider
 from propulse.observability import AuditEntry
-from propulse.ports.errors import LlmRefused, LlmSchemaViolation, LlmUnavailable
+from propulse.ports.errors import LlmBudgetSpent, LlmRefused, LlmSchemaViolation, LlmUnavailable
 from propulse.ports.llm import LLMGateway
-from tests.unit.adapters.llm.support import InMemoryLedger
+from tests.unit.adapters.llm.support import InMemoryLedger, local_row, routing
 
 SECRET_PROMPT = "Bruno's CV says: led the RAG platform at ACME"
 SECRET_OUTPUT = "matches RAG and OCI"
@@ -188,7 +188,7 @@ def test_local_success_returns_a_typed_instance_and_one_completed_entry(
     assert entry.event == COMPLETED_EVENT
     assert entry.component == "gateway"
     assert entry.provider == "lmstudio"
-    assert entry.model == "qwen/qwen3-14b"
+    assert entry.model == "openai/gpt-oss-20b"
     assert entry.status == "ok"
     assert entry.cost_micro_eur == 0
     assert entry.duration_ms == 1000
@@ -202,7 +202,7 @@ def test_the_row_timeout_caps_the_callers_budget(sink: RecordingSink) -> None:
 
     _gateway(local).complete(LlmRole.SCORER, MESSAGES, Verdict, timeout_s=10_000)
 
-    assert local.calls == [("SCORER", 120)]
+    assert local.calls == [("SCORER", 180)]
 
 
 @pytest.mark.parametrize("budget", [0, -1.0, float("nan"), float("inf")])
@@ -226,6 +226,8 @@ def test_the_budget_covers_every_attempt_and_stops_when_spent(sink: RecordingSin
         _gateway(local, clock=clock).complete(LlmRole.SCORER, MESSAGES, Verdict, timeout_s=100)
 
     assert caught.value.transient
+    assert isinstance(caught.value, LlmBudgetSpent)
+    assert caught.value.budget_s == 100
     assert local.calls == [("SCORER", 100), ("SCORER", 50)]
     [entry] = sink.entries
     assert entry.event == FAILED_EVENT
@@ -541,3 +543,49 @@ def test_build_gateway_without_a_key_disables_the_cloud(monkeypatch: pytest.Monk
     assert isinstance(lmstudio, LmStudioProvider)
     assert lmstudio.base_url == "http://lmstudio.test:1234"
     gateway.close()
+
+
+def _importer_gateway(local: ScriptedProvider, clock: Clock, *rows: ModelRow) -> Gateway:
+    providers: dict[Provider, ProviderClient] = {
+        Provider.LMSTUDIO: local,
+        Provider.ANTHROPIC: ScriptedProvider(),
+    }
+    return Gateway(
+        routing(*rows), providers, pricing=load_pricing(), ledger=InMemoryLedger(), clock=clock
+    )
+
+
+def test_every_attempt_timing_out_to_the_deadline_is_a_spent_budget(sink: RecordingSink) -> None:
+    clock = Clock()
+    timeouts = [LlmUnavailable("lmstudio timed out", transient=True) for _ in range(3)]
+    local = ScriptedProvider(*timeouts, clock=clock, step=300.0)
+    gateway = _importer_gateway(
+        local, clock, local_row("CV_IMPORTER", timeout_s=300, max_retries=2)
+    )
+
+    with pytest.raises(LlmBudgetSpent) as caught:
+        gateway.complete(LlmRole.CV_IMPORTER, MESSAGES, Verdict, timeout_s=900)
+
+    assert caught.value.budget_s == 900
+    assert caught.value.transient
+    assert str(caught.value) == "the 900s budget for CV_IMPORTER was spent"
+    assert caught.value.__notes__ == ["the last attempt failed: lmstudio timed out"]
+    assert caught.value.__cause__ is timeouts[-1]
+    assert local.calls == [("CV_IMPORTER", 300), ("CV_IMPORTER", 300), ("CV_IMPORTER", 300)]
+    [entry] = sink.entries
+    assert (entry.event, entry.status) == (FAILED_EVENT, "unavailable")
+
+
+def test_a_transient_failure_with_budget_left_keeps_its_own_error(sink: RecordingSink) -> None:
+    clock = Clock()
+    down = [LlmUnavailable("lmstudio is down", transient=True) for _ in range(3)]
+    local = ScriptedProvider(*down, clock=clock, step=1.0)
+    gateway = _importer_gateway(
+        local, clock, local_row("CV_IMPORTER", timeout_s=300, max_retries=2)
+    )
+
+    with pytest.raises(LlmUnavailable) as caught:
+        gateway.complete(LlmRole.CV_IMPORTER, MESSAGES, Verdict, timeout_s=900)
+
+    assert caught.value is down[-1]
+    assert not isinstance(caught.value, LlmBudgetSpent)

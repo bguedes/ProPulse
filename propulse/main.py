@@ -102,7 +102,9 @@ from propulse.api.server import ServerStartError
 from propulse.config.models import (
     DEFAULT_MODELS_PATH,
     ModelConfig,
+    ImportBudgetError,
     ModelConfigError,
+    cv_import_budget,
     load_model_config,
 )
 from propulse.config.pricing import DEFAULT_PRICING_PATH, load_pricing
@@ -114,7 +116,7 @@ from propulse.config.settings import (
 )
 from propulse.domain.components import Component
 from propulse.domain.cost import MonthSpend, month_of
-from propulse.domain.llm import Provider
+from propulse.domain.llm import LlmRole, Provider
 from propulse.domain.preconditions import (
     CheckOutcome,
     CheckResult,
@@ -533,6 +535,10 @@ def _serve(
         pricing.require_models(model_config)
     except ModelConfigError as err:  # PricingError included; it names a key or model only
         return _refuse(str(err), EXIT_MODEL_CONFIG_INVALID)
+    try:
+        cv_budget = cv_import_budget(model_config)
+    except ImportBudgetError as err:  # it names the row only
+        return _refuse(str(err), EXIT_MODEL_CONFIG_INVALID)
     if settings.db_key is None:
         return _serve_error_mode(
             settings, _key_remedy(settings, malformed), serve, probe, model_config
@@ -564,7 +570,7 @@ def _serve(
                 inputs = StoreInputs(sessions)
                 inbox = Inbox(settings)
                 service = CvInputsService(
-                    CvImportStage(gateway, extract_text),
+                    CvImportStage(gateway, extract_text, call_budget_s=cv_budget),
                     inputs,
                     inbox.locate,
                     inbox.discard,
@@ -831,7 +837,8 @@ def main(
         argv: The arguments after the program name; none, which serves, by default.
         probe: Probes one local inference server on the given listing paths; the ``httpx``
             probe by default.
-        models_path: The model routing file; the shipped ``models.toml`` by default.
+        models_path: The model routing file; the shipped ``models.toml`` by default. The
+            ``cv import`` read timeout is derived from its ``CV_IMPORTER`` row too.
         pricing_path: The pricing file; the shipped ``pricing.toml`` by default.
         cv_client: Builds the ``cv`` command's client of the running app.
 
@@ -848,7 +855,7 @@ def main(
     parser = build_parser()
     args = parser.parse_args([] if argv is None else list(argv))
     if args.command == CV_COMMAND:  # a client of the running app: no settings, no store
-        return run_cv(args, cv_client)
+        return run_cv(args, cv_client, models_path=models_path)
     criteria = _criteria(parser, args) if args.command == AUDIT_COMMAND else None
     settings, malformed = _load_settings()
     if settings is None:

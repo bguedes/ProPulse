@@ -7,11 +7,19 @@ named on stderr, with the offending strings of ``cv_not_faithful``.
 
 import argparse
 from collections.abc import Callable
+from pathlib import Path
 from typing import Final
 
 from propulse import observability
 from propulse.api.cv import FINGERPRINT
-from propulse.api.cv_client import CvApiError, CvClient
+from propulse.api.cv_client import CvApiError, CvClient, import_read_timeout
+from propulse.config.models import (
+    DEFAULT_MODELS_PATH,
+    ImportBudgetError,
+    ModelConfigError,
+    cv_import_budget,
+    load_model_config,
+)
 
 CV_COMMAND: Final = "cv"
 CV_IMPORT: Final = "import"
@@ -59,13 +67,29 @@ def _failed(err: CvApiError) -> int:
     return EXIT_FAILED
 
 
+def import_timeout(models_path: Path = DEFAULT_MODELS_PATH) -> float:
+    """The import's read timeout, from the ``CV_IMPORTER`` chain the serving app also reads.
+
+    Args:
+        models_path: The model routing file; the shipped ``models.toml`` by default.
+
+    Returns:
+        ``2 × cv_import_budget(config) + 60``, in seconds, capped.
+
+    Raises:
+        ModelConfigError: The routing file is not valid.
+        ImportBudgetError: The budget or the timeout is not a positive finite number.
+    """
+    return import_read_timeout(cv_import_budget(load_model_config(models_path)))
+
+
 def _written(lines: list[str]) -> int:
     return EXIT_OK if observability.write_cv_lines(lines) else EXIT_FAILED
 
 
-def _import(client: CvClient, *, yes: bool) -> int:
+def _import(client: CvClient, *, yes: bool, read_timeout_s: float) -> int:
     """Import, show the summary, ask, then confirm; a declined draft is discarded."""
-    started = client.start_import()
+    started = client.start_import(read_timeout_s)
     if not observability.write_cv_lines(observability.render_cv_summary(started)):
         return EXIT_FAILED
     if not yes and not observability.ask_yes_no(SAVE_QUESTION):
@@ -74,21 +98,34 @@ def _import(client: CvClient, *, yes: bool) -> int:
     return _written(observability.render_confirm_result(client.confirm(started.draft_id)))
 
 
-def run_cv(args: argparse.Namespace, client_factory: CvClientFactory) -> int:
+def run_cv(
+    args: argparse.Namespace,
+    client_factory: CvClientFactory,
+    *,
+    models_path: Path = DEFAULT_MODELS_PATH,
+) -> int:
     """Run one ``cv`` action against the running app.
 
     Args:
         args: The parsed arguments: ``cv_command``, and ``yes`` or ``fingerprint``.
         client_factory: Builds the client of the running app.
+        models_path: The model routing file the import's read timeout is derived from.
 
     Returns:
-        0 once done or declined; 1 when the app refused or could not be reached, or stdout
-        failed.
+        0 once done or declined; 1 when the app refused or could not be reached, the model
+        routing is not valid (import only), or stdout failed.
     """
+    read_timeout_s = 0.0
+    if args.cv_command == CV_IMPORT:
+        try:
+            read_timeout_s = import_timeout(models_path)
+        except (ModelConfigError, ImportBudgetError) as err:  # each names a file, role or key
+            observability.write_cv_error([str(err)])
+            return EXIT_FAILED
     client = client_factory()
     try:
         if args.cv_command == CV_IMPORT:
-            return _import(client, yes=args.yes)
+            return _import(client, yes=args.yes, read_timeout_s=read_timeout_s)
         if args.cv_command == CV_CLAIMS:
             return _written(observability.render_claims(client.claims()))
         claim = client.set_required(args.fingerprint, args.cv_command == CV_REQUIRE)

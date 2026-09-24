@@ -95,12 +95,14 @@ Only the composition root knows a concrete adapter exists. Every other arrow int
 
 - **Binds:** FR-2, FR-4, FR-5, FR-6, FR-12
 - **Prevents:** model names scattered across the codebase, so that changing the Judge's model once the eval lands is one edit rather than a grep — and a new stage silently inventing an eighth model.
+- **Amended 2026-09-24 ([ADR-0009](adr/0009-any-role-may-run-on-a-hosted-model-the-user-chooses.md)).** `provider` also takes `openai_compatible`, which requires an `endpoint` key naming an entry of `config/providers.toml` (name, HTTPS base URL, structured mode `strict_schema` | `json_object`, reasoning style `reasoning_effort` | `enable_thinking` | `thinking`, data-policy note). `effort` is honoured on every provider with reasoning control, local rows included (LM Studio takes `reasoning_effort`; `none` turns a reasoning model's thinking off), sent in the endpoint's style; an effort the style cannot express fails at boot. The shipped file routes every role locally.
 - **Rule:** `LlmRole` is a closed enum in `domain` — `SCORER`, `CV_ADAPTER`, `CLAIM_EXTRACTOR`, `ENSEMBLE_ATS`, `ENSEMBLE_RECRUITER`, `ENSEMBLE_BALANCED`, `JUDGE`, `ANSWER_DRAFTER`. `config/models.toml` maps each role to provider, model, effort, timeout, sampling parameters (temperature and seed, pinned so FR-2's same-rationale idempotence holds) and fallback. Adding a role means adding an enum member and a config row; a role with no config row fails at boot, not at first call. Per-role **overrides** may be set at runtime from Settings and are stored in the database, per AD-23 — the file supplies defaults, the database supplies the live value, and boot validation applies to the merged result.
 
 ### AD-4 — The cost cap is enforced pre-flight, inside the gateway
 
 - **Binds:** FR-12
 - **Prevents:** overshooting the cap by one expensive call, and each stage inventing its own idea of what "blocked" means.
+- **Amended 2026-09-24 ([ADR-0009](adr/0009-any-role-may-run-on-a-hosted-model-the-user-chooses.md)).** The rule covers every hosted provider, not only Anthropic. Where a provider has no token-counting API, the projection is a deliberate overestimate: the request's UTF-8 byte length divided by 3, plus the 5 % headroom, plus the row's full `max_output_tokens`. Every hosted model named in `models.toml` needs a `pricing.toml` row, or boot fails.
 - **Rule:** before issuing a cloud call the gateway counts input tokens, projects `cost_micro_eur` from the pinned price table in `config/pricing.toml` — which pins both per-model USD rates **and** `eur_per_usd`, because Anthropic bills in dollars and the cap is denominated in euros — and refuses if month-to-date plus the projection exceeds the live cap. Local-provider calls are always zero cost and are never blocked. A refusal raises `CostCapExceeded`, which the job runner converts to a `degraded` stage result — never an unhandled crash, never a silent skip. Actual cost is recorded from response usage after the call; the projection is only the gate. A **cache hit under AD-8 records zero cost** and references the run key of the original call, so replays never inflate the meter. The live cap is the Settings value per AD-23; `config/pricing.toml` supplies its default of EUR 10 per month.
 
 ### AD-5 — The egress allowlist is closed, and nothing hidden ever reaches a recruiter
@@ -108,12 +110,13 @@ Only the composition root knows a concrete adapter exists. Every other arrow int
 - **Binds:** all
 - **Prevents:** the rejected in-app "Send?" model re-entering by accident, a later contributor adding auto-apply as a two-line change, and a component quietly opening a connection to a recruiter's system outside the one place permitted to.
 - **Amended 2026-09-22.** The first version of this rule forbade *any* connection to a recruiter system. Submission model A2 was then promoted into MVP by the user, which supersedes that position: the surviving invariant is not "no connection" but **no hidden connection, and never a Submit**.
+- **Amended 2026-09-24 ([ADR-0009](adr/0009-any-role-may-run-on-a-hosted-model-the-user-chooses.md)).** The cloud-inference row becomes hosted inference: `api.anthropic.com` plus each `base_url` declared in `config/providers.toml`, HTTPS and POST only, owned by `adapters/llm`. The contract test asserts that the runtime set of hosted hosts equals the declared set. Declaring a hosted endpoint is configuration; every other destination class still needs an ADR.
 - **Rule:** exactly four destination classes exist, each owned by one component, and no HTTP, socket or browser client may be constructed anywhere else:
 
   | Destination | Purpose | Owner | Permitted |
   | --- | --- | --- | --- |
   | `OLLAMA_BASE_URL`, `LMSTUDIO_BASE_URL` (host loopback) | local inference: Ollama (`/api/chat`; probed on `/api/tags` and `/v1/models`) and LM Studio (`/v1/chat/completions`; probed on `/v1/models`) | `adapters/llm/ollama_provider.py`, `adapters/llm/lmstudio_provider.py`, `adapters/llm/probe.py` | GET, POST |
-  | `api.anthropic.com` | cloud inference | `adapters/llm/cloud` | POST |
+  | `api.anthropic.com` and each `base_url` in `config/providers.toml` (HTTPS) | hosted inference, per role, by the user's choice (ADR-0009) | `adapters/llm` | POST |
   | the configured IMAP host | Offer discovery | `adapters/mailbox` | IMAP read-only, no SMTP, no message mutation |
   | hosts on the employer-ATS allowlist | read a posting, read a form, pre-fill a form | the host companion's form driver (AD-30) | a **visible** browser only: navigate, read, type. Never submit. |
 
@@ -176,6 +179,7 @@ Only the composition root knows a concrete adapter exists. Every other arrow int
 - **Binds:** FR-13
 - **Prevents:** the plaintext-fallback failure mode, and a second code path opening the database unkeyed. It also resolves a genuine conflict between two inherited requirements: FR-13 mandates an OS-keychain-derived key, while the deployment mandate is Docker Compose — and a Linux container cannot reach Windows Credential Manager or the macOS Keychain.
 - **Amended 2026-09-22.** The launcher became the host companion of AD-29 when A2 put a visible browser on the host too. Its key-custody role is unchanged; it simply is no longer the only thing living out there.
+- **Amended 2026-09-24 ([ADR-0009](adr/0009-any-role-may-run-on-a-hosted-model-the-user-chooses.md)).** Hosted-provider keys join the inventory, one per declared endpoint (table below). A role routed to an endpoint whose key is missing fails at boot, naming the role, the endpoint and `uv run python -m companion key set <endpoint>`.
 - **Rule:** the `companion` package is the only code permitted to import `keyring`. It runs natively on the host and owns this exhaustive secret inventory — **there is no "`.env` or keychain" choice anywhere**:
 
   | Secret | Custody | Reaches the container as |
@@ -183,6 +187,7 @@ Only the composition root knows a concrete adapter exists. Every other arrow int
   | Database key | OS keychain, service `propulse`, account `db-key` | `PROPULSE_DB_KEY` in the process environment |
   | IMAP app password | OS keychain, service `propulse`, account `imap-password` | `PROPULSE_IMAP_PASSWORD` in the process environment |
   | Anthropic API key | OS keychain, service `propulse`, account `anthropic-api-key` | `PROPULSE_ANTHROPIC_API_KEY` in the process environment |
+  | Hosted-provider API keys, one per endpoint declared in `config/providers.toml` | OS keychain, service `propulse`, account `llm-key-<endpoint>` | `PROPULSE_LLM_KEY_<ENDPOINT>` in the process environment |
 
   The companion's per-start protocol token (AD-29) travels the same way and is never persisted anywhere. No secret is ever written to a file, placed in `.env`, baked into an image, or stored in the database; `.env` carries non-secret configuration only and `.env.example` ships with no values. Inside the container, a SQLAlchemy connect-event listener issues `PRAGMA key` as the **first statement on every pooled connection**, on the single engine every session and every migration shares. A bare `docker compose up` with `PROPULSE_DB_KEY` unset fails fast with a named remedy; it never generates a key and never falls back to plaintext. There is **one key for the whole database and no per-blob keys** — the soft-delete purge of AD-28 deletes rows and blobs, it does not rotate keys. **Stated threat model:** at-rest disk or backup compromise. A local attacker already running as Bruno can read the key from the container environment; defending against that is explicitly out of scope, and the ADR says so.
 
@@ -280,7 +285,7 @@ Only the composition root knows a concrete adapter exists. Every other arrow int
 
 - **Binds:** FR-2, FR-4, FR-5, FR-10, FR-13
 - **Prevents:** AD-11 resting on a canonical claim set with no defined origin; FR-2 scoring against a profile that exists nowhere; the PRD's "structured file at a known path" quietly violating FR-13 by leaving Bruno's CV in plaintext on disk; and the eval corpus colliding with FR-10's "no personal data in the repository".
-- **Rule:** the master CV, the canonical profile (skills, seniority, locations, sector preferences and the scoring criteria FR-2 uses) and the voice-profile samples are **entities in the encrypted store**, not files on disk. Onboarding imports them once — Bruno points at a file, the app parses it into a `CvDocument` plus a `ClaimSet` plus a `Profile`, persists them encrypted, and does not retain the source file. Each is **versioned**: a Package snapshot records which version produced it, so History stays truthful after Bruno updates his CV, and a claim may be marked `required` for the AD-11 drop check. The **eval corpus lives in the host data directory, not the repository**; the repository ships the harness, the regression script and anonymised fixtures only.
+- **Rule:** the master CV, the canonical profile (skills, seniority, target locations and work arrangement, working languages, sector preferences and the scoring criteria FR-2 uses; target locations and working languages are **stated by Bruno, never inferred** — not from the CV's header, and not from network location, which a VPN makes meaningless) and the voice-profile samples are **entities in the encrypted store**, not files on disk. Onboarding imports them once — Bruno points at a file, the app parses it into a `CvDocument` plus a `ClaimSet` plus a `Profile`, persists them encrypted, and does not retain the source file. Each is **versioned**: a Package snapshot records which version produced it, so History stays truthful after Bruno updates his CV, and a claim may be marked `required` for the AD-11 drop check. The **eval corpus lives in the host data directory, not the repository**; the repository ships the harness, the regression script and anonymised fixtures only.
 
 ### AD-28 — One freeze point, one owner for an Application's lifecycle
 
@@ -301,6 +306,12 @@ Only the composition root knows a concrete adapter exists. Every other arrow int
 - **Prevents:** the one failure that would make ProPulse a different product from the one specified. A pre-fill driver is a submit driver with one line commented out, so the difference has to be structural rather than procedural. It also prevents the hidden-automation pattern the compliance position rejects.
 - **Rule:** the driver launches a **visible, non-headless** browser window on an allowlisted employer-ATS host, and Bruno watches it work. Its interface exposes exactly three operations — `read_posting`, `read_form`, `fill_form` — and **no operation that clicks, submits, or dispatches an event to a submit control**; the capability is absent from the interface, not guarded by a flag. Before filling, the driver enumerates submit-like controls and records them as untouched. It never answers or bypasses a CAPTCHA, never fills a credential field, never creates an account, and stops with a named status at an authentication wall. **LinkedIn and every other job board are outside the allowlist by name** — offers that live only there fall back to Copy Package (AD-15). One window at a time, closed when the operation ends. Every operation writes an audit entry naming the host and the fields touched. After a fill the driver stops and hands the window over; the Application does not reach `submitted_manually` until Bruno says so (AD-17).
 
+### AD-31 — Output language is decided once per Offer, and checked
+
+- **Binds:** FR-2, FR-4, FR-5, FR-6
+- **Prevents:** each generator guessing a language on its own; a German, or mixed-language, document reaching an export for a user who cannot read it.
+- **Rule:** every Offer carries a `target_language`, `en` or `fr`, set once when the Offer is scored: `fr` when the Offer is written in French, `en` otherwise. It is never another language, since Bruno's working languages are English and French (AD-27). Every generating stage — baseline adaptation, the Ensemble adapters, answer drafting — receives `target_language` as an input and folds it into its run key (AD-8). Before persistence, a deterministic language check in `domain` rejects a generated text whose detected language differs from `target_language`, alongside the claim gate (AD-11) and the tone gate. Separately, an Offer that requires a language outside Bruno's working languages is scored as a mismatch, and its rationale names the language.
+
 ## Consistency Conventions
 
 | Concern | Convention |
@@ -311,7 +322,7 @@ Only the composition root knows a concrete adapter exists. Every other arrow int
 | Immutability | Domain models are frozen; a change produces a new instance. No in-place mutation of an entity outside a repository. |
 | Identifiers | UUIDv7 for every internal id. The source-native id is stored verbatim. `Offer.display_no` is a monotonic integer assigned by the store inside the insert transaction — it is the dossier file number the UX renders and must never be derived from the UUID or computed by the frontend. |
 | Dedup key | Primary key is source plus source-native id. Secondary is a content fingerprint, `blake2s` over the normalised company, title and location — defined now so v1.1 cross-source dedup needs no table reshape. |
-| Dates and time | UTC everywhere in storage and on the wire, ISO-8601 with a trailing Z, stored as TEXT. Europe/Berlin appears only in frontend rendering. No naive datetime crosses a boundary. |
+| Dates and time | UTC everywhere in storage and on the wire, ISO-8601 with a trailing Z, stored as TEXT. Europe/Paris appears only in frontend rendering. No naive datetime crosses a boundary. |
 | Money | Integer micro-euros (one millionth of a euro) in storage and on the wire — a single local-model call rounds to zero cents, which would destroy the Cost Meter's signal. Formatted for display only at the rendering edge. |
 | Hashes | `blake2s`, hex, truncated to 16 characters, for input hash, output hash and run key. One helper, in `domain/hashing.py`. |
 | API envelope | Every response is an object with `ok`, `data`, `error` and `meta`. `error` carries a code, message and optional detail, the code drawn from a closed enum shared with the frontend through the generated schema. HTTP status carries transport semantics; `ok` carries domain semantics. Absent and null are distinguished: an optional field omitted means not yet computed, null means computed and empty. |
@@ -478,18 +489,18 @@ tests/             # unit / integration / eval
 | Capability | Lives in | Governed by |
 | --- | --- | --- |
 | FR-1 Watcher, Offer discovery | `adapters/mailbox`, `pipeline/stages/discover.py` | AD-5, AD-6, AD-19, the dedup convention |
-| FR-2 Relevance Scoring | `domain/scoring`, `pipeline/stages/score.py` | AD-2, AD-3, AD-8, AD-17, AD-27 |
+| FR-2 Relevance Scoring | `domain/scoring`, `pipeline/stages/score.py` | AD-2, AD-3, AD-8, AD-17, AD-27, AD-31, ADR-0009 |
 | FR-3 Target-form field anticipation | `domain/ats/registry.py`, `pipeline/stages/anticipate.py`, `companion/driver` | AD-7, AD-17, AD-19, AD-29, AD-30 |
-| FR-4 CV Adaptation, baseline | `pipeline/stages/adapt_cv.py`, `domain/claims`, `domain/cv.py` | AD-2, AD-8, AD-11, AD-20, AD-26 |
-| FR-5 Ensemble and Judge, flagship | `ensemble` | AD-11, AD-12, AD-2, AD-4, AD-20, AD-24, AD-26 |
-| FR-6 Open-question answer generation | `pipeline/stages/draft_answers.py` | AD-2, AD-3, AD-6, AD-7, AD-26 |
+| FR-4 CV Adaptation, baseline | `pipeline/stages/adapt_cv.py`, `domain/claims`, `domain/cv.py` | AD-2, AD-8, AD-11, AD-20, AD-26, AD-31, ADR-0009 |
+| FR-5 Ensemble and Judge, flagship | `ensemble` | AD-11, AD-12, AD-2, AD-4, AD-20, AD-24, AD-26, AD-31, ADR-0009 |
+| FR-6 Open-question answer generation | `pipeline/stages/draft_answers.py` | AD-2, AD-3, AD-6, AD-7, AD-26, AD-31, ADR-0009 |
 | FR-7 Application Brief | `api/routers/brief.py`, `frontend/src/surfaces/Dashboard` | AD-9, AD-10, AD-17, AD-19, AD-21 |
 | FR-8 Copy Package and form pre-fill | `adapters/export`, `adapters/render`, `adapters/driver`, `companion/driver`, frontend clipboard call | AD-5, AD-15, AD-20, AD-28, AD-29, AD-30 |
 | FR-9a Application history | `adapters/store/repositories/applications.py` | AD-9, AD-13, AD-17, AD-28 |
 | FR-9b Action Audit Log | `observability` | AD-18, AD-9, AD-13 |
 | FR-10 Public repository and README | repository root, `docs` | AD-14 secret inventory, AD-27 corpus location, AD-5 |
 | FR-11 Architecture Decision Records | `docs/adr` | this spine — one ADR per load-bearing decision |
-| FR-12 Cost Meter | `adapters/llm/cost.py`, `observability` | AD-2, AD-4, AD-18, AD-23, the micro-euro convention |
+| FR-12 Cost Meter | `adapters/llm/cost.py`, `observability` | AD-2, AD-4, AD-18, AD-23, the micro-euro convention, ADR-0009 |
 | FR-13 Local Encrypted Storage | `companion`, `adapters/store` | AD-14, AD-9, AD-15, AD-22, AD-27, AD-29 |
 | Settings surface | `api/routers/settings.py`, `settings` table | AD-23, AD-3, AD-4 |
 | Onboarding and first run | `api/routers/onboarding.py`, `companion` | AD-14, AD-16, AD-27, AD-29 |

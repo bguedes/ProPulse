@@ -5,6 +5,7 @@ container, never opens the store: it calls the endpoints of :mod:`propulse.api.c
 ``http://127.0.0.1:8000`` and parses the envelope into the domain models.
 """
 
+import math
 from collections.abc import Callable
 from typing import Any, Final, NoReturn
 from urllib.parse import quote
@@ -23,11 +24,17 @@ from propulse.api.cv import (
     REQUIRED_PATH,
 )
 from propulse.api.server import APP_URL
+from propulse.config.models import ImportBudgetError
 from propulse.domain.claims import ClaimStatus
 from propulse.domain.inputs import ConfirmResult, DraftStarted
+from propulse.pipeline.cv_import import IMPORT_CALLS
 
-IMPORT_TIMEOUT_SECONDS: Final = 900.0
-"""The read budget: the import runs the model up to twice, each with retries and fallback."""
+READ_TIMEOUT_SECONDS: Final = 900.0
+"""The read budget of every call but the import, whose budget follows the model row."""
+IMPORT_MARGIN_SECONDS: Final = 60.0
+"""What the server may need beyond its gateway calls: extraction, checks, the response."""
+MAX_IMPORT_READ_TIMEOUT_SECONDS: Final = 6 * 60 * 60.0
+"""The longest the CLI waits for an import, whatever the row says; well under socket limits."""
 CONNECT_TIMEOUT_SECONDS: Final = 30.0
 UNREACHABLE: Final = "app_unreachable"
 TIMED_OUT: Final = "app_timeout"
@@ -40,6 +47,28 @@ _TIMEOUT_MESSAGE: Final = (
 )
 _BAD_RESPONSE_MESSAGE: Final = "ProPulse answered with something that is not a valid envelope"
 _CLAIMS: Final = TypeAdapter(list[ClaimStatus])
+
+
+def import_read_timeout(call_budget_s: float) -> float:
+    """The read timeout of ``POST /api/cv/import``: both gateway calls, plus a margin.
+
+    Args:
+        call_budget_s: The budget of one gateway call, from :func:`cv_import_budget`.
+
+    Returns:
+        ``2 × call_budget_s + 60``, in seconds, so the client never gives up before the server;
+        at most :data:`MAX_IMPORT_READ_TIMEOUT_SECONDS`.
+
+    Raises:
+        ImportBudgetError: The timeout is not a positive finite number.
+    """
+    timeout = IMPORT_CALLS * call_budget_s + IMPORT_MARGIN_SECONDS
+    if not (math.isfinite(timeout) and timeout > 0):
+        raise ImportBudgetError(
+            "the CV import read timeout is not a positive finite number of seconds: lower "
+            "timeout_s or max_retries for CV_IMPORTER in models.toml"
+        )
+    return min(timeout, MAX_IMPORT_READ_TIMEOUT_SECONDS)
 
 
 class CvApiError(Exception):
@@ -70,7 +99,7 @@ class CvClient:
             client: The HTTP client; one on ``APP_URL`` by default, a test client in tests.
         """
         if client is None:
-            timeout = httpx.Timeout(CONNECT_TIMEOUT_SECONDS, read=IMPORT_TIMEOUT_SECONDS)
+            timeout = httpx.Timeout(CONNECT_TIMEOUT_SECONDS, read=READ_TIMEOUT_SECONDS)
             client = httpx.Client(base_url=APP_URL, timeout=timeout)
         self._client = client
 
@@ -78,9 +107,14 @@ class CvClient:
         """Release the connections."""
         self._client.close()
 
-    def start_import(self) -> DraftStarted:
-        """``POST /api/cv/import``."""
-        data = self._call("POST", IMPORT_PATH)
+    def start_import(self, read_timeout_s: float) -> DraftStarted:
+        """``POST /api/cv/import``.
+
+        Args:
+            read_timeout_s: How long to wait for the answer; see :func:`import_read_timeout`.
+        """
+        timeout = httpx.Timeout(CONNECT_TIMEOUT_SECONDS, read=read_timeout_s)
+        data = self._call("POST", IMPORT_PATH, timeout=timeout)
         return self._parse(lambda: DraftStarted.model_validate(data))
 
     def discard(self, draft_id: UUID) -> None:
@@ -103,7 +137,14 @@ class CvClient:
         data = self._call("PUT", path, body={"required": required})
         return self._parse(lambda: ClaimStatus.model_validate(data))
 
-    def _call(self, method: str, path: str, *, body: dict[str, Any] | None = None) -> object:
+    def _call(
+        self,
+        method: str,
+        path: str,
+        *,
+        body: dict[str, Any] | None = None,
+        timeout: httpx.Timeout | None = None,
+    ) -> object:
         """Send one request and return the envelope's ``data``.
 
         Raises:
@@ -111,7 +152,11 @@ class CvClient:
         """
         try:
             response = self._client.request(
-                method, path, json=body, headers={CLIENT_HEADER: CLIENT_VALUE}
+                method,
+                path,
+                json=body,
+                headers={CLIENT_HEADER: CLIENT_VALUE},
+                timeout=httpx.USE_CLIENT_DEFAULT if timeout is None else timeout,
             )
         except httpx.TimeoutException as err:
             raise CvApiError(TIMED_OUT, _TIMEOUT_MESSAGE) from err

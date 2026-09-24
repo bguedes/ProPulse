@@ -7,10 +7,14 @@ import pytest
 
 from propulse.config.models import (
     DEFAULT_MODELS_PATH,
+    ImportBudgetError,
     ModelConfigError,
+    ModelRow,
+    cv_import_budget,
     load_model_config,
 )
 from propulse.domain.llm import LlmRole, Provider
+from tests.unit.adapters.llm.support import local_row, routing
 
 SHIPPED = DEFAULT_MODELS_PATH.read_text(encoding="utf-8")
 
@@ -58,13 +62,13 @@ def _fails(tmp_path: Path, text: str, *names: str) -> str:
     return message
 
 
-def test_the_shipped_file_maps_every_role_to_qwen_on_lm_studio() -> None:
+def test_the_shipped_file_maps_every_role_to_gpt_oss_on_lm_studio() -> None:
     config = load_model_config()
 
     for role in LlmRole:
         row = config.for_role(role)
         assert row.provider is Provider.LMSTUDIO
-        assert row.model == "qwen/qwen3-14b"
+        assert row.model == "openai/gpt-oss-20b"
         assert row.temperature is not None
         assert row.seed is not None
     assert config.local_providers() == (Provider.LMSTUDIO,)
@@ -292,3 +296,45 @@ def test_the_output_budget_defaults_and_can_be_set(tmp_path: Path) -> None:
 
     assert config.rows["SCORER"].max_output_tokens == 4096
     assert config.rows["JUDGE"].max_output_tokens == 16000
+
+
+# --------------------------------------------------------------------------- the CV import budget
+
+
+def test_the_cv_import_budget_covers_every_attempt_of_the_row() -> None:
+    config = routing(local_row("CV_IMPORTER", timeout_s=300, max_retries=2))
+
+    assert cv_import_budget(config) == 900.0
+    assert (
+        cv_import_budget(routing(local_row("CV_IMPORTER", timeout_s=45.5, max_retries=0))) == 45.5
+    )
+
+
+def test_the_cv_import_budget_adds_every_fallback_row() -> None:
+    config = routing(
+        local_row("CV_IMPORTER", timeout_s=300, max_retries=2, fallback="SCORER"),
+        local_row("SCORER", timeout_s=60, max_retries=1),
+    )
+
+    assert cv_import_budget(config) == 900.0 + 120.0
+
+
+def test_the_shipped_cv_import_budget_follows_its_chain() -> None:
+    config = load_model_config()
+
+    expected = sum(r.timeout_s * (1 + r.max_retries) for r in config.chain(LlmRole.CV_IMPORTER))
+    assert cv_import_budget(config) == expected
+
+
+@pytest.mark.parametrize(
+    ("timeout_s", "max_retries"),
+    [(1e308, 10), (float("inf"), 0), (float("nan"), 0), (0.0, 2), (-5.0, 1)],
+    ids=["overflow", "infinite", "nan", "zero", "negative"],
+)
+def test_an_invalid_cv_import_budget_is_refused(timeout_s: float, max_retries: int) -> None:
+    row = ModelRow.model_construct(  # bypasses validation, as a hand-built row could
+        name=LlmRole.CV_IMPORTER.value, timeout_s=timeout_s, max_retries=max_retries
+    )
+
+    with pytest.raises(ImportBudgetError, match=r"\[roles\.CV_IMPORTER\] .*positive finite"):
+        cv_import_budget(routing(row))

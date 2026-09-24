@@ -16,7 +16,7 @@ updated: 2026-09-21
 
 ## 0. Document Purpose
 
-This PRD specifies **ProPulse**, a personal, locally-deployed AI job-search automation app whose sole primary user is its author, Bruno Guedes (data / cloud / GenAI solution architect, Frankfurt am Main). Two audiences read this document: (a) Bruno-as-PM/dev, who will iterate through BMAD Solutioning and Implementation phases using this PRD as the binding scope contract; and (b) a hypothetical GenAI-recruiter or engineer who lands on the ProPulse GitHub repository and needs, in one document, the full "why and what" of the app before opening the architecture doc. The PRD is anchored by the Glossary in §3 — every Feature (§4), User Journey (§2.3), and Success Metric (§7) uses those terms verbatim. Assumptions are tagged inline as `[ASSUMPTION]` and consolidated in §9. This PRD builds directly on a prior brainstorming session (a session synthesis and a MoSCoW feature backlog) and does not duplicate it.
+This PRD specifies **ProPulse**, a personal, locally-deployed AI job-search automation app whose sole primary user is its author, Bruno Guedes (data / cloud / GenAI solution architect, Paris region, France; works in French and English). Two audiences read this document: (a) Bruno-as-PM/dev, who will iterate through BMAD Solutioning and Implementation phases using this PRD as the binding scope contract; and (b) a hypothetical GenAI-recruiter or engineer who lands on the ProPulse GitHub repository and needs, in one document, the full "why and what" of the app before opening the architecture doc. The PRD is anchored by the Glossary in §3 — every Feature (§4), User Journey (§2.3), and Success Metric (§7) uses those terms verbatim. Assumptions are tagged inline as `[ASSUMPTION]` and consolidated in §9. This PRD builds directly on a prior brainstorming session (a session synthesis and a MoSCoW feature backlog) and does not duplicate it.
 
 ## 1. Vision
 
@@ -43,7 +43,7 @@ Because the app is also its author's public GenAI portfolio piece, every design 
 ### 2.3 Key User Journeys
 
 **UJ-1. Bruno's morning Application ritual.**
-Bruno, coffee in hand at his desk in Frankfurt, opens ProPulse's local dashboard. Already authenticated (single-user local app, no login screen). Overnight the Watcher has pulled fresh LinkedIn Offers; Relevance Scoring has ranked them; two Offers scored above his threshold. He clicks the top one and lands on its **Application Brief**: the Offer summary, the fit rationale, the Ensemble-selected adapted CV preview, drafted answers to the open-ended questions the target form will ask, and the list of fields the target form expects (name, email, LinkedIn URL, salary expectation, availability, "why us"). Bruno skims the CV — it looks right, the keyword mix is credible, the recruiter-facing summary paragraph reads like him. He reads the two open-answer drafts, edits one word in the salary answer. He clicks **Copy Package** — every field, in order, is placed on his clipboard as a labeled block. He opens the recruiter's site in his browser and pastes each field into the target form, attaches the CV file the app has just exported, and clicks Submit on the recruiter's own site. Total elapsed time: under five minutes. **Climax:** the moment he sees the Application Brief already contains a plausible salary-expectation answer he hadn't planned. **Resolution:** the Application is logged as `submitted-manually` in the local history; Bruno moves to Offer #2.
+Bruno, coffee in hand at his desk in the Paris region, opens ProPulse's local dashboard. Already authenticated (single-user local app, no login screen). Overnight the Watcher has pulled fresh LinkedIn Offers; Relevance Scoring has ranked them; two Offers scored above his threshold. He clicks the top one and lands on its **Application Brief**: the Offer summary, the fit rationale, the Ensemble-selected adapted CV preview, drafted answers to the open-ended questions the target form will ask, and the list of fields the target form expects (name, email, LinkedIn URL, salary expectation, availability, "why us"). Bruno skims the CV — it looks right, the keyword mix is credible, the recruiter-facing summary paragraph reads like him. He reads the two open-answer drafts, edits one word in the salary answer. He clicks **Copy Package** — every field, in order, is placed on his clipboard as a labeled block. He opens the recruiter's site in his browser and pastes each field into the target form, attaches the CV file the app has just exported, and clicks Submit on the recruiter's own site. Total elapsed time: under five minutes. **Climax:** the moment he sees the Application Brief already contains a plausible salary-expectation answer he hadn't planned. **Resolution:** the Application is logged as `submitted-manually` in the local history; Bruno moves to Offer #2.
 **Edge case:** the target form uses a custom ATS ProPulse hasn't seen. The Brief flags "field list may be incomplete — please verify on submission site." Bruno proceeds anyway; the flow degrades gracefully to "adapted CV + cover-letter draft only."
 
 **UJ-2. A GenAI recruiter opens the ProPulse GitHub repository.**
@@ -100,10 +100,11 @@ _Backlog origin: 1.1_
 
 #### FR-2: Relevance Scoring
 
-The Scorer can compute a Relevance Score for each collected Offer, using Bruno's canonical profile and stated criteria (location, seniority, GenAI/architecture fit, sector). Realizes UJ-1.
+The Scorer can compute a Relevance Score for each collected Offer, using Bruno's canonical profile and stated criteria (location: Paris region, hybrid, or remote in Europe; working language: English or French; seniority, GenAI/architecture fit, sector). Realizes UJ-1.
 
 **Consequences (testable):**
-- Every persisted Offer has a Score in `[0, 100]` and a short, human-readable rationale ("matches: RAG, LangChain, Frankfurt; misses: 10+ years explicit").
+- Every persisted Offer has a Score in `[0, 100]` and a short, human-readable rationale ("matches: RAG, LangChain, Paris hybrid; misses: 10+ years explicit").
+- An Offer that requires a language Bruno does not speak (for example German) is scored as a mismatch, whatever its skills match, and its rationale names the language.
 - Offers below a configurable threshold do not appear on the default Application Brief queue but remain queryable in the local store.
 - Re-scoring an Offer with the same profile and criteria is idempotent (same Score, same rationale).
 
@@ -146,6 +147,7 @@ ProPulse can produce an adapted CV for a given Offer from Bruno's canonical CV, 
 - The adapted CV preserves all factual claims from the canonical CV (no invented experience, dates, or employers). This is verifiable by a diff against the canonical claim set.
 - The adapted CV surfaces, in its opening sections, at least the top-5 keywords the Scorer identified as matches for this Offer.
 - Generation completes within the per-Offer processing budget defined in §Cross-Cutting NFRs.
+- Application documents (the adapted CV, any cover text, drafted answers) are written in English by default, and in French when the Offer itself is written in French; never in another language.
 - Adapted CV is rejected and re-generated up to 3 times if any fabrication is detected by the diff mechanism; a hard error is raised after 3 unsuccessful attempts, and the pipeline surfaces the fabricated claim(s) to Bruno.
 
 _Backlog origin: 3.1_
@@ -285,9 +287,10 @@ _Backlog origin: 6.3_
 The ProPulse background job can, after every LLM call, log the estimated USD/EUR cost of that call, aggregate spend monthly, and hard-stop LLM traffic when a configurable threshold (default €10/month) is reached. Realizes the Cost constraint (§Constraints and Guardrails / Cost).
 
 **Consequences (testable):**
-- Every LLM call writes a `{timestamp, model, tokens_in, tokens_out, estimated_cost_eur, feature_id}` entry to the audit log (see FR-9b).
+- Every LLM call writes a `{timestamp, provider, model, tokens_in, tokens_out, estimated_cost_eur, feature_id}` entry to the audit log (see FR-9b).
 - When the monthly aggregate reaches the configured threshold, all subsequent LLM calls are blocked with a clear user-facing message; Bruno must explicitly raise the cap to proceed.
 - Bruno can query the current month's spend via a dashboard tile at any time.
+- The cost tile breaks the month's spend down by provider.
 
 **Out of Scope:** automated payment top-up; per-feature quotas; API-side spend caps.
 
@@ -331,13 +334,13 @@ _Backlog origin: derived from Constraints §Privacy (previously implicit — sur
 - **All personal data stays local.** Canonical CV, Application history, Application Packages, Cover Letters, Company Research (v1.1) — all stored locally on Bruno's machine. No cloud sync. No telemetry beyond opt-in local logs.
 - **Local encrypted storage.** The local data store is encrypted at rest. `[ASSUMPTION]` filesystem-level or SQLite-with-encryption; mechanism chosen in Solutioning.
 - **Secrets never in repo.** All API keys, credentials, Source auth tokens live in `.env` (git-ignored) and are loaded via `python-dotenv` or equivalent.
-- **Local Inference as default.** Wherever LLM quality permits, ProPulse uses Local Inference (Ollama / LM Studio) so that Offer content, adapted CV content, and drafted answers never leave the device. Cloud LLM is used only where local quality is insufficient (see §Cost and addendum §2).
+- **Local Inference as default; hosted inference by explicit choice.** Out of the box every role uses Local Inference (Ollama / LM Studio), so Offer content, adapted CV content and drafted answers never leave the device. Bruno may route any role to a hosted model — Anthropic, or any OpenAI-compatible provider (OpenAI, Gemini, Mistral, DeepSeek, Qwen, Kimi, GLM, OpenRouter, Groq…) — when his hardware cannot run a good enough local model; that role's input, CV included, then goes to that provider. The routing is configuration he sets, is listed at every start, and is traced in the audit log. Storage stays local and encrypted either way. See ADR-0009.
 
 ### Cost
 
 - **Near-zero marginal cost target.** ProPulse is a personal tool; ongoing operating cost must be effectively free.
 - **Local Inference default.** Ollama and LM Studio (already installed on Bruno's machine) are the default inference path.
-- **Cloud LLM allowed only where required.** Bruno's existing Claude and Perplexity subscriptions cover the cases where local quality is insufficient (most likely: the Ensemble Judge; possibly Company Research in v1.1).
+- **Hosted LLM allowed for any role, by choice.** Low-cost hosted models cost a fraction of a euro cent per application, so the cap, not a per-role ban, bounds spend. Each role's model is sized to the role — light for extraction, mid for high-volume scoring, mid+ for recruiter-facing writing, strong for the Judge — and moved only on measured gate pass-rates (see the 2026-09-24 sprint change proposal).
 - **Hard cap: €10/month absolute maximum in LLM API charges for personal use.** If usage would exceed this cap, the app must degrade to local inference for the affected role or block the action.
 
 ## External Platform Compliance

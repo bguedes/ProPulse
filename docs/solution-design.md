@@ -46,7 +46,7 @@ The stages run in this order:
 5. **Package assembly** — the winning document, the field list, the scoring and Judge rationales.
 6. **Answer drafting** — one drafted answer per open question the registry expects, each tone-gated.
 
-Median target is 90 seconds on Apple Silicon, 120 on the Windows desktop, with per-stage timeouts summing under the budget.
+Median target is 90 seconds on Apple Silicon, 120 on the Windows desktop, with per-stage timeouts summing under the budget. The one-off CV import (onboarding) sits outside this budget: each of its gateway calls gets the `CV_IMPORTER` chain's own budget from `models.toml`, `timeout_s × (1 + max_retries)` summed over the row and its fallbacks, rather than a fixed per-stage timeout.
 
 **Review.** The brief renders section by section from the stage results. Every generated element is marked with the provider and model that produced it. The user can expand the Ensemble comparison to see the three candidates, the per-criterion scorelines and the Judge's verdict, and can override the selection — an event recorded in the audit log with its from and to. In-place edits are persisted on a 600 ms debounce, stored against the application rather than inside the stage artifact, so a later regeneration cannot silently erase them.
 
@@ -144,7 +144,7 @@ Two shapes deserve emphasis because getting them wrong was the largest risk the 
 
 ## 6. Cross-cutting behaviour
 
-**Cost.** Every inference call goes through one gateway; the gateway is the only object holding an inference client. Before a cloud call it counts tokens, projects the cost from a pinned price table that also pins the currency rate, and refuses if the projection would breach the monthly ceiling. Local calls cost zero and are never blocked. A cache hit records zero and points at the original call, so replays never inflate the meter. Costs are stored in integer micro-euros.
+**Cost.** Every inference call goes through one gateway; the gateway is the only object holding an inference client. Before a cloud call it counts tokens, projects the cost from a pinned price table that also pins the currency rate, and refuses if the projection would breach the monthly ceiling. Local calls cost zero and are never blocked. Any role may instead be routed, by the user's explicit choice, to a hosted model — Anthropic or any OpenAI-compatible endpoint declared in `config/providers.toml` — under the same meter; where a provider cannot count tokens, the projection is a deliberate overestimate, and every role that leaves the machine is listed at start ([ADR-0009](adr/0009-any-role-may-run-on-a-hosted-model-the-user-chooses.md)). A cache hit records zero and points at the original call, so replays never inflate the meter. Costs are stored in integer micro-euros.
 
 **Errors and degradation.** Adapters raise typed exceptions. The job runner is the single place that converts one into a stage result. Three statuses with fixed, interface-binding meanings: `ok` is complete and trustworthy; `degraded` has a usable artifact from a fallback path and renders with a banner naming it; `failed` has no artifact and renders the banner alone. None of the three blocks the other sections, the export, or Copy Package.
 
