@@ -8,7 +8,8 @@ With no arguments, ``main`` serves. Boot runs in a fixed order:
    then the hosted endpoints, ``config/providers.toml``, the model routing,
    ``config/models.toml``, and the pricing, ``config/pricing.toml``: an invalid file, or a
    hosted model without pricing, exits 5 with one remedy line naming the entry, role, key or
-   model, before any store is opened;
+   model, before any store is opened; so does a role whose own row is hosted when its key did
+   not reach the container, one line per role naming the ``companion key set`` command;
 2. the keyed engine on ``<data_dir>/propulse.db``;
 3. schema migrations to ``head``, in-process (AD-22);
 4. the audit sink is wired to the store, and ``store.migrated`` records the revision pair;
@@ -21,8 +22,8 @@ With no arguments, ``main`` serves. Boot runs in a fixed order:
    server that did not;
 7. the LLM gateway is built on the cost ledger (story 2.2) and injected into the CV import
    service (story 1.8) and the Scorer (story 2.4), wired by ``propulse.composition``; the
-   background Scorer starts, then the API server, through the injected ``serve``, until
-   SIGTERM or SIGINT;
+   background Scorer starts; the roles that leave the machine are printed on stdout; then the
+   API server runs, through the injected ``serve``, until SIGTERM or SIGINT;
 8. on the way out the Scorer and the gateway are stopped, the sink is unwired, then the engine
    is disposed.
 
@@ -38,8 +39,9 @@ nothing. Bad arguments are argparse's usage error (exit 2) and open no store.
 
 ``gate`` prints the three checks, one line each with the value it resolved, and exits 0 when
 all are green, 1 otherwise; the keychain line also reports a store that is missing, behind or
-ahead of this app. It opens the store read-only and emits nothing. It reads ``models.toml`` to
-know which local servers to probe; an invalid routing exits 5 before anything else.
+ahead of this app. The roles that leave the machine follow. It opens the store read-only and
+emits nothing. It reads ``models.toml`` to know which local servers to probe; an invalid
+routing, or a hosted role without its key, exits 5 before anything else.
 
 The CV location check passes when the CV file exists, or when a CV version was imported. With
 ``PROPULSE_CV_SOURCE`` unset, the CV is ``inbox/cv.docx`` or ``inbox/cv.pdf`` in the data
@@ -48,7 +50,9 @@ directory, the DOCX winning when both exist; voice samples are the ``.txt``, ``.
 
 ``cost [--month YYYY-MM]`` prints the month's model spend (the current UTC month by default),
 the cap from ``pricing.toml`` and the percentage, then one line per role and provider
-(``cloud``, ``local``, or ``cache`` for stage-cache hits). Like ``audit``, it
+(``anthropic``, ``ollama``, ``lmstudio``, an endpoint's name, or ``cache`` for stage-cache
+hits), then a ``by provider`` section, one
+line per provider or endpoint, summing to the month's spend. Like ``audit``, it
 reads through a ``query_only`` engine and emits nothing.
 
 ``cv import [--yes]``, ``cv claims`` and ``cv require|unrequire FINGERPRINT`` are clients of
@@ -116,6 +120,7 @@ from propulse.composition import (  # noqa: F401 - the gate names are re-exporte
     check_local_servers,
     host_path,
     keychain_check,
+    missing_key_lines,
     shared_gate,
     wire_services,
 )
@@ -272,8 +277,10 @@ def _emit_gate(report: GateReport) -> None:
 
 
 def _start_app(gate: Gate, serve: Serve, services: Services | None = None) -> int:
-    """Evaluate the gate once, record the outcomes, then serve until shutdown."""
-    _emit_gate(gate())
+    """Evaluate the gate once, record the outcomes, list what leaves the machine, then serve."""
+    report = gate()
+    _emit_gate(report)
+    observability.write_hosted_routes(report.hosted)
     try:
         serve(create_app(gate) if services is None else services.app(gate))
     except ServerStartError:
@@ -329,7 +336,7 @@ def _serve(
     Returns:
         0 after a clean shutdown, 3 when the data directory or the store is not usable,
         retention included, 4 when the server could not start, 5 when the model routing or
-        the pricing is not valid.
+        the pricing is not valid, or a role's own hosted row has no key.
     """
     try:
         model_config = load_model_config(models_path, load_endpoints(providers_path))
@@ -345,6 +352,9 @@ def _serve(
         return _serve_error_mode(
             settings, _key_remedy(settings, malformed), serve, probe, model_config
         )
+    missing = missing_key_lines(settings, model_config)  # names the role and endpoint only
+    if missing:
+        return _refuse("\n".join(missing), EXIT_MODEL_CONFIG_INVALID)
     engine = build_engine(settings.data_dir / DB_FILE_NAME, settings.db_key.get_secret_value())
     try:
         try:
@@ -468,12 +478,15 @@ def _gate_status(
 
     Returns:
         0 when all are green, 1 otherwise or when stdout failed, 5 when the model routing is
-        not valid.
+        not valid or a role's own hosted row has no key.
     """
     try:
         routing = load_model_config(models_path, load_endpoints(providers_path))
     except ModelConfigError as err:  # it names an entry, a role or a key only
         return _refuse(str(err), EXIT_MODEL_CONFIG_INVALID)
+    missing = missing_key_lines(settings, routing)
+    if missing:
+        return _refuse("\n".join(missing), EXIT_MODEL_CONFIG_INVALID)
     if settings.db_key is None:
         keychain = keychain_check(_key_remedy(settings, malformed))
         report = build_gate(settings, keychain, probe, routing=routing)()

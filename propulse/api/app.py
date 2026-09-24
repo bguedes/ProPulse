@@ -59,9 +59,10 @@ def envelope(
 
 
 def report_data(report: GateReport) -> dict[str, Any]:
-    """Serialise ``report`` for the envelope's ``data``."""
+    """Serialise ``report`` for the envelope's ``data``: the checks and the hosted routes."""
     checks = [result.model_dump(mode="json") for result in report.results]
-    return {"green": report.green, "checks": checks}
+    hosted = [route.model_dump(mode="json") for route in report.hosted]
+    return {"green": report.green, "checks": checks, "hosted": hosted}
 
 
 def normalise(path: str) -> str:

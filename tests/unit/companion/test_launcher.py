@@ -700,3 +700,270 @@ def test_the_app_reads_the_cloud_key_the_companion_passes(
     assert key is not None
     assert key.get_secret_value() == CLOUD_KEY
     assert CLOUD_KEY not in repr(Settings())
+
+
+# --------------------------------------------------------------------------- endpoint keys (2.12)
+
+ENDPOINT_KEY = "sk-or-v1-sentinel-9b4e"
+ENDPOINTS = (
+    '[endpoints.openrouter]\nname = "openrouter"\nbase_url = "https://openrouter.ai/api/v1"\n'
+    'structured_mode = "strict_schema"\nreasoning_style = "reasoning_effort"\n'
+    'data_policy = "an aggregator"\n'
+    '[endpoints.my-llm]\nname = "my-llm"\nbase_url = "https://llm.example.test/v1"\n'
+    'structured_mode = "json_object"\nreasoning_style = "none"\ndata_policy = "test"\n'
+)
+
+
+class StdinRunner:
+    """Stands in for Compose up: records the argv, the env and the override piped on stdin."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[list[str], dict[str, str], str | None]] = []
+
+    def __call__(self, argv: list[str], env: dict[str, str], *, stdin: str | None = None) -> int:
+        self.calls.append((argv, env, stdin))
+        return 0
+
+
+@pytest.fixture
+def endpoints(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    path = tmp_path_factory.mktemp("config") / "providers.toml"
+    path.write_text(ENDPOINTS, encoding="utf-8")
+    return path
+
+
+def _start_with(runner: StdinRunner, providers: Path, base: dict[str, str] | None = None) -> int:
+    return launcher.start(runner=runner, base_env=base or BASE_ENV, providers_path=providers)
+
+
+def test_a_stored_endpoint_key_reaches_compose_by_env_and_its_name_by_stdin(
+    memory_keyring: MemoryKeyring, endpoints: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    memory_keyring.items[(SERVICE, "llm-key-openrouter")] = ENDPOINT_KEY
+    runner = StdinRunner()
+
+    assert _start_with(runner, endpoints) == 0
+
+    [(argv, env, override)] = runner.calls
+    assert argv == [*launcher.COMPOSE_OVERRIDE_ARGV]
+    assert argv[:6] == ["docker", "compose", "-f", "docker-compose.yml", "-f", "-"]
+    assert argv[6:] == list(launcher.COMPOSE_ARGV[2:])
+    assert env["PROPULSE_LLM_KEY_OPENROUTER"] == ENDPOINT_KEY
+    assert "PROPULSE_LLM_KEY_MY_LLM" not in env  # no key stored for it
+    assert override == (
+        "services:\n  propulse:\n    environment:\n      - PROPULSE_LLM_KEY_OPENROUTER\n"
+    )
+    captured = capsys.readouterr()
+    assert ENDPOINT_KEY not in captured.out + captured.err + (override or "")
+    assert ENDPOINT_KEY not in " ".join(argv)
+
+
+def test_without_endpoint_keys_compose_runs_as_before(
+    memory_keyring: MemoryKeyring, endpoints: Path
+) -> None:
+    runner = StdinRunner()
+
+    assert _start_with(runner, endpoints) == 0
+
+    [(argv, env, override)] = runner.calls
+    assert argv == list(launcher.COMPOSE_ARGV)
+    assert override is None
+    assert not any(launcher.is_llm_key_var(name) for name in env)
+
+
+def test_an_inherited_endpoint_key_is_stripped_before_compose_and_exec(
+    memory_keyring: MemoryKeyring, endpoints: Path
+) -> None:
+    base = {**BASE_ENV, "PROPULSE_LLM_KEY_X": "leak", "PROPULSE_LLM_KEY_OPENROUTER": "leak"}
+    runner = StdinRunner()
+
+    assert _start_with(runner, endpoints, base) == 0
+
+    [(_, env, _)] = runner.calls
+    assert "PROPULSE_LLM_KEY_X" not in env
+    assert "PROPULSE_LLM_KEY_OPENROUTER" not in env
+    assert "leak" not in env.values()
+    exec_children = launcher.exec_env(base)
+    assert not any(launcher.is_llm_key_var(name) for name in exec_children)
+
+
+def test_an_unreadable_endpoint_key_is_named_and_the_start_goes_on(
+    memory_keyring: MemoryKeyring,
+    endpoints: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    memory_keyring.items[(SERVICE, "llm-key-my-llm")] = ENDPOINT_KEY
+    real_get = memory_keyring.get_password
+
+    def flaky(service: str, username: str) -> str | None:
+        if username == "llm-key-openrouter":
+            raise KeyringError("locked")
+        return real_get(service, username)
+
+    monkeypatch.setattr(memory_keyring, "get_password", flaky)
+    runner = StdinRunner()
+
+    assert _start_with(runner, endpoints) == 0
+
+    [(_, env, override)] = runner.calls
+    assert "PROPULSE_LLM_KEY_OPENROUTER" not in env
+    assert env["PROPULSE_LLM_KEY_MY_LLM"] == ENDPOINT_KEY
+    assert override is not None and "PROPULSE_LLM_KEY_MY_LLM" in override
+    err = capsys.readouterr().err
+    assert "llm-key-openrouter could not be read (KeyringError); continuing without it" in err
+    assert ENDPOINT_KEY not in err
+
+
+def test_a_malformed_endpoint_key_is_named_and_never_passed(
+    memory_keyring: MemoryKeyring, endpoints: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    memory_keyring.items[(SERVICE, "llm-key-openrouter")] = "two words"
+    runner = StdinRunner()
+
+    assert _start_with(runner, endpoints) == 0
+
+    [(_, env, _)] = runner.calls
+    assert "PROPULSE_LLM_KEY_OPENROUTER" not in env
+    err = capsys.readouterr().err
+    assert "key set openrouter" in err
+    assert "two words" not in err
+
+
+def test_an_invalid_providers_file_starts_without_endpoint_keys(
+    memory_keyring: MemoryKeyring,
+    tmp_path_factory: pytest.TempPathFactory,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    broken = tmp_path_factory.mktemp("broken") / "providers.toml"
+    broken.write_text("not toml [", encoding="utf-8")
+    runner = StdinRunner()
+
+    assert _start_with(runner, broken) == 0
+
+    [(argv, _, override)] = runner.calls
+    assert argv == list(launcher.COMPOSE_ARGV)
+    assert override is None
+    assert "continuing without provider keys" in capsys.readouterr().err
+
+
+def test_an_unsafe_backend_is_never_read_for_endpoint_keys(endpoints: Path) -> None:
+    backend = UnlistedKeyring()
+    backend.items[(SERVICE, "llm-key-openrouter")] = ENDPOINT_KEY
+    runner = StdinRunner()
+
+    code = launcher.start(
+        runner=runner, backend_factory=lambda: backend, base_env=BASE_ENV, providers_path=endpoints
+    )
+
+    assert code == launcher.EXIT_FAILURE
+    [(_, env, override)] = runner.calls
+    assert ENDPOINT_KEY not in env.values()
+    assert override is None
+    assert backend.reads == []
+
+
+def test_the_override_holds_names_only() -> None:
+    text = launcher.compose_override(["PROPULSE_LLM_KEY_B", "PROPULSE_LLM_KEY_A"])
+
+    assert text.splitlines() == [
+        "services:",
+        "  propulse:",
+        "    environment:",
+        "      - PROPULSE_LLM_KEY_A",
+        "      - PROPULSE_LLM_KEY_B",
+    ]
+    assert "=" not in text
+    with pytest.raises(ValueError, match="PROPULSE_LLM_KEY_"):
+        launcher.compose_override(["PROPULSE_DB_KEY"])
+
+
+def test_compose_env_only_takes_endpoint_key_variables() -> None:
+    with pytest.raises(ValueError, match="PROPULSE_LLM_KEY_"):
+        launcher.compose_env(
+            BASE_ENV,
+            db_key="0" * 64,
+            token="t",
+            port=1,
+            host_data_dir=Path("/x"),
+            llm_keys={"OTHER": "v"},
+        )
+
+
+def test_run_compose_pipes_the_override_and_closes_stdin(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: dict[str, Any] = {}
+
+    class Pipe:
+        def __init__(self) -> None:
+            self.data = b""
+            self.closed = False
+
+        def write(self, data: bytes) -> int:
+            self.data += data
+            return len(data)
+
+        def close(self) -> None:
+            self.closed = True
+
+    class FakePopen:
+        def __init__(self, argv: list[str], **kwargs: Any) -> None:  # noqa: ANN401
+            captured.update(kwargs)
+            self.stdin = Pipe()
+            captured["pipe"] = self.stdin
+
+        def __enter__(self) -> "FakePopen":
+            return self
+
+        def __exit__(self, *exc: object) -> None:
+            return None
+
+        def wait(self) -> int:
+            return 0
+
+    monkeypatch.setattr(launcher.subprocess, "Popen", FakePopen)
+
+    assert launcher.run_compose(["docker"], {}, stdin="services: {}\n") == 0
+
+    assert captured["stdin"] is launcher.subprocess.PIPE
+    assert captured["pipe"].data == b"services: {}\n"
+    assert captured["pipe"].closed
+
+
+@pytest.mark.parametrize("breaks", ["write", "close"])
+def test_a_broken_override_pipe_names_the_docker_remedy_and_waits(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], breaks: str
+) -> None:
+    waited: list[bool] = []
+
+    class BrokenPipe:
+        def write(self, data: bytes) -> int:
+            if breaks == "write":
+                raise BrokenPipeError
+            return len(data)
+
+        def close(self) -> None:
+            if breaks == "close":
+                raise BrokenPipeError
+
+    class FakePopen:
+        def __init__(self, argv: list[str], **kwargs: Any) -> None:  # noqa: ANN401
+            self.stdin = BrokenPipe()
+
+        def __enter__(self) -> "FakePopen":
+            return self
+
+        def __exit__(self, *exc: object) -> None:
+            return None
+
+        def wait(self) -> int:
+            waited.append(True)
+            return 0
+
+    monkeypatch.setattr(launcher.subprocess, "Popen", FakePopen)
+
+    assert launcher.run_compose(["docker"], {}, stdin="x") == launcher.EXIT_FAILURE
+
+    assert waited == [True]
+    err = capsys.readouterr().err
+    assert "did not read the provider key names on its stdin" in err
+    assert "Remedy: start Docker Desktop" in err

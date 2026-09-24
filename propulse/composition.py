@@ -3,11 +3,13 @@
 Like :mod:`propulse.main`, this module may construct concrete adapters (the import-linter
 contract names both); nothing else may. It writes nothing to stderr: the root does.
 
-The gate: keychain, CV location, then local inference, a failure blocking the checks after it.
+The gate: keychain, CV location, then local inference, a failure blocking the checks after it;
+its report also lists the roles that leave the machine (story 2.12).
 The services: the CV import (story 1.8), manual Offers (2.10), and scoring (2.4): the Scorer
 stage, the background worker that scores each stored Offer, and the criteria.
 """
 
+import os
 import re
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -29,6 +31,7 @@ from propulse.adapters.store import (
     StoreSessions,
 )
 from propulse.api import app as api_app
+from propulse.config.hosted import HasKey, hosted_routes, key_presence, missing_keys
 from propulse.config.models import ModelConfig, chain_version
 from propulse.config.settings import LMSTUDIO_BASE_URL_VAR, OLLAMA_BASE_URL_VAR, Settings
 from propulse.domain.llm import LlmRole, Provider
@@ -202,6 +205,35 @@ def _local_inference(settings: Settings, probe: Probe, local: Sequence[Provider]
     )
 
 
+def hosted_keys(
+    settings: Settings, routing: ModelConfig, environ: Mapping[str, str] | None = None
+) -> HasKey:
+    """Whether a hosted row's key reached this process.
+
+    Anthropic's is the settings' key; an endpoint's is ``PROPULSE_LLM_KEY_<ENDPOINT>`` in
+    ``environ``, the process environment by default.
+    """
+    anthropic = settings.anthropic_api_key
+    return key_presence(
+        routing,
+        anthropic_key=None if anthropic is None else anthropic.get_secret_value(),
+        environ=os.environ if environ is None else environ,
+    )
+
+
+def missing_key_lines(
+    settings: Settings, routing: ModelConfig, environ: Mapping[str, str] | None = None
+) -> tuple[str, ...]:
+    """One refusal line per role whose own hosted row has no key; empty when none is missing.
+
+    Empty too when the keychain step failed (no database key, or a keychain status): the
+    companion then read no provider key, and the keychain error page must be served instead.
+    """
+    if settings.db_key is None or settings.keychain_status is not None:
+        return ()
+    return missing_keys(routing, hosted_keys(settings, routing, environ))
+
+
 def build_gate(
     settings: Settings,
     keychain: CheckResult,
@@ -209,6 +241,7 @@ def build_gate(
     *,
     routing: ModelConfig,
     cv_version: CvVersion = _no_cv_version,
+    environ: Mapping[str, str] | None = None,
 ) -> Gate:
     """Build the gate: the keychain result settled at boot, then the checks that re-run.
 
@@ -216,13 +249,17 @@ def build_gate(
         settings: The settings.
         keychain: The keychain result.
         probe: Probes one local inference server on the given listing paths.
-        routing: The validated model routing: which local servers to probe.
+        routing: The validated model routing: which local servers to probe, and which roles
+            leave the machine.
         cv_version: The latest imported CV version, or ``None``; none without a store.
+        environ: Where the endpoint keys are read; the process environment by default.
 
     Returns:
-        A callable that evaluates the three checks in order, afresh on every call.
+        A callable that evaluates the three checks in order, afresh on every call; each
+        report carries the roles that leave the machine, settled here once.
     """
     local = routing.local_providers()
+    hosted = hosted_routes(routing, hosted_keys(settings, routing, environ))
     checks = {
         Precondition.KEYCHAIN: lambda: keychain,
         Precondition.CV_LOCATION: _guarded(
@@ -234,7 +271,7 @@ def build_gate(
             resolved=_local_urls(settings, local),
         ),
     }
-    return lambda: evaluate(checks)
+    return lambda: evaluate(checks, hosted)
 
 
 def _guarded(

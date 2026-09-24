@@ -39,7 +39,7 @@ class CostLedger(Protocol):
         ...
 
     def breakdown(self, month: str) -> tuple[RoleSpend, ...]:
-        """Each role's calls, tokens and cost in ``month``, per provider, by role name.
+        """Each role's calls, tokens and cost in ``month``, per provider and endpoint, by role.
 
         Raises:
             StoreError: The ledger could not be read.

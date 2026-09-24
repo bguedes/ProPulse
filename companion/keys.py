@@ -6,8 +6,9 @@ is one of the OS keychains on the allowlist (matched by module and class name, s
 module is imported). It then reads the key, creating it exactly once when it is absent. There is
 no fallback of any kind.
 
-It also reads the optional Anthropic API key, ``propulse/anthropic-api-key``, which Bruno adds
-himself: it is never created, and its absence is never an error.
+It also reads the optional Anthropic API key, ``propulse/anthropic-api-key``, and the key of each
+declared hosted endpoint, ``propulse/llm-key-<endpoint>`` (story 2.12). Bruno stores them himself
+with ``companion key set``: they are never created, and their absence is never an error here.
 """
 
 import re
@@ -202,3 +203,130 @@ def read_anthropic_api_key(backend: KeyringBackend) -> str | None:
             f"store the key from the Anthropic console in {SERVICE}/{ANTHROPIC_KEY_ACCOUNT}",
         )
     return key
+
+
+LLM_KEY_ACCOUNT_PREFIX: Final = "llm-key-"
+ANTHROPIC_KEY_NAME: Final = "anthropic"
+_LLM_KEY_RULE: Final = "an API key is one word: it cannot be blank or contain whitespace"
+
+
+class LlmKeyRejectedError(Exception):
+    """The key typed for ``key set`` breaks a rule; the message names the rule, never the value."""
+
+
+def llm_key_account(name: str) -> str:
+    """The keychain account of a provider key: ``llm-key-<endpoint>``, or Anthropic's own.
+
+    Args:
+        name: A ``providers.toml`` endpoint's name, or ``anthropic``.
+
+    Returns:
+        ``anthropic-api-key`` for ``anthropic``, which keeps its existing item; otherwise
+        ``llm-key-<name>``.
+    """
+    return ANTHROPIC_KEY_ACCOUNT if name == ANTHROPIC_KEY_NAME else LLM_KEY_ACCOUNT_PREFIX + name
+
+
+def llm_key_problem(name: str, key: str) -> str | None:
+    """Why ``key``, already stripped, cannot be stored for ``name``; ``None`` when it can.
+
+    The answer names the rule only, never the value.
+    """
+    if not key or any(char.isspace() for char in key):
+        return _LLM_KEY_RULE
+    if name == ANTHROPIC_KEY_NAME and not key.startswith(ANTHROPIC_KEY_PREFIX):
+        return f"an Anthropic API key starts with {ANTHROPIC_KEY_PREFIX}"
+    return None
+
+
+def store_llm_key(backend: KeyringBackend, name: str, key: str) -> None:
+    """Store a provider key in the OS keychain, under ``propulse/<llm_key_account(name)>``.
+
+    Args:
+        backend: The backend ``keyring.get_keyring()`` resolved.
+        name: A declared endpoint's name, or ``anthropic``; the caller checks it is one.
+        key: The key as typed; it is stripped before it is checked and stored.
+
+    Raises:
+        UnsafeBackendError: The backend is not an allowlisted OS keychain; nothing was written.
+        LlmKeyRejectedError: The stripped key is blank, holds whitespace, or is not an
+            Anthropic key for ``anthropic``; nothing was written.
+        KeychainUnavailableError: The keychain raised an error while writing.
+    """
+    ensure_safe_backend(backend)
+    value = key.strip()
+    problem = llm_key_problem(name, value)
+    if problem is not None:
+        raise LlmKeyRejectedError(problem)
+    account = llm_key_account(name)
+    try:
+        backend.set_password(SERVICE, account, value)
+    except Exception as error:  # any backend failure, e.g. pywintypes.error from CredWrite
+        raise KeychainUnavailableError(
+            f"the key could not be stored in {SERVICE}/{account} ({type(error).__name__})",
+            _KEYCHAIN_FIX,
+        ) from error
+
+
+def read_llm_key(backend: KeyringBackend, name: str) -> str | None:
+    """Read an endpoint's key for the container; never create it, and never fail when absent.
+
+    Call it only with a backend :func:`ensure_safe_backend` accepted. Anthropic's key is read
+    by :func:`read_anthropic_api_key`.
+
+    Args:
+        backend: The backend ``keyring.get_keyring()`` resolved.
+        name: A declared endpoint's name.
+
+    Returns:
+        The key, stripped; ``None`` when the item is absent or blank.
+
+    Raises:
+        KeychainUnavailableError: The keychain raised an error while reading the item, or the
+            stripped value holds whitespace; the message never contains the value.
+    """
+    account = llm_key_account(name)
+    try:
+        value = backend.get_password(SERVICE, account)
+    except Exception as error:  # any backend failure; the caller decides
+        raise KeychainUnavailableError(
+            f"the keychain item {SERVICE}/{account} could not be read ({type(error).__name__})",
+            _KEYCHAIN_FIX,
+        ) from error
+    key = (value or "").strip()
+    if not key:
+        return None
+    if llm_key_problem(name, key) is not None:
+        raise KeychainUnavailableError(
+            f"the keychain item {SERVICE}/{account} does not hold an API key ({_LLM_KEY_RULE})",
+            f"store it again with `uv run python -m companion key set {name}`",
+        )
+    return key
+
+
+LLM_KEY_SET: Final = "set"
+LLM_KEY_MISSING: Final = "missing"
+LLM_KEY_INVALID: Final = "invalid"
+
+
+def llm_key_state(backend: KeyringBackend, name: str) -> str:
+    """Whether the keychain item for ``name`` is ``set``, ``missing`` or ``invalid``.
+
+    ``invalid`` is a stored value the start would refuse (:func:`llm_key_problem`). The value
+    never leaves here. Call it only with a backend :func:`ensure_safe_backend` accepted.
+
+    Raises:
+        KeychainUnavailableError: The keychain raised an error while reading the item.
+    """
+    account = llm_key_account(name)
+    try:
+        value = backend.get_password(SERVICE, account)
+    except Exception as error:  # any backend failure; the caller decides
+        raise KeychainUnavailableError(
+            f"the keychain item {SERVICE}/{account} could not be read ({type(error).__name__})",
+            _KEYCHAIN_FIX,
+        ) from error
+    key = (value or "").strip()
+    if not key:
+        return LLM_KEY_MISSING
+    return LLM_KEY_INVALID if llm_key_problem(name, key) is not None else LLM_KEY_SET

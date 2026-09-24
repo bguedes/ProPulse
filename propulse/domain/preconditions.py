@@ -11,6 +11,8 @@ from typing import Final
 
 from pydantic import BaseModel, ConfigDict
 
+from propulse.domain.llm import HostedRoute
+
 NOT_CHECKED: Final = "not checked"
 
 
@@ -54,15 +56,18 @@ class CheckResult(BaseModel):
 
 
 class GateReport(BaseModel):
-    """The three results, in check order.
+    """The three results, in check order, and the roles that leave the machine.
 
     Attributes:
         results: One result per precondition, in ``ORDER``.
+        hosted: Every route a role's input may take off the machine (ADR-0009); it is shown
+            beside the checks and never changes :attr:`green`.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     results: tuple[CheckResult, ...]
+    hosted: tuple[HostedRoute, ...] = ()
 
     @property
     def green(self) -> bool:
@@ -92,11 +97,14 @@ def blocked(precondition: Precondition, by: Precondition) -> CheckResult:
     )
 
 
-def evaluate(checks: Mapping[Precondition, Check]) -> GateReport:
+def evaluate(
+    checks: Mapping[Precondition, Check], hosted: tuple[HostedRoute, ...] = ()
+) -> GateReport:
     """Run the checks in the fixed order; after the first failure, the rest are blocked.
 
     Args:
         checks: One callable per precondition. A blocked check is never called.
+        hosted: The roles that leave the machine, carried into the report unchanged.
 
     Returns:
         The report, in ``ORDER``.
@@ -122,4 +130,4 @@ def evaluate(checks: Mapping[Precondition, Check]) -> GateReport:
         if result.outcome is CheckOutcome.FAIL:
             failed = precondition
         results.append(result)
-    return GateReport(results=tuple(results))
+    return GateReport(results=tuple(results), hosted=hosted)

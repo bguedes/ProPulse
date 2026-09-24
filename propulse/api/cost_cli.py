@@ -1,4 +1,4 @@
-"""The ``cost [--month YYYY-MM]`` command: the month's spend, the cap and a per-role breakdown.
+"""The ``cost [--month YYYY-MM]`` command: the month's spend, the cap, per role and per provider.
 
 The composition root reads the ledger on a read-only engine and hands the result here; this
 module parses the arguments and prints through the observability projection. It never opens
@@ -27,8 +27,11 @@ def add_cost_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParse
     """Add ``cost [--month YYYY-MM]``."""
     cost = commands.add_parser(
         COST_COMMAND,
-        help="print the month's model spend, the cap and a per-role breakdown (read-only)",
-        description="Print the month's spend against the cap, then one line per role.",
+        help="print the month's model spend, the cap, per role and per provider (read-only)",
+        description=(
+            "Print the month's spend against the cap, then one line per role, then one per "
+            "provider."
+        ),
     )
     cost.add_argument(
         "--month",

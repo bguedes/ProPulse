@@ -21,6 +21,9 @@ services:
       # The optional Anthropic API key, from the propulse/anthropic-api-key keychain item; unset
       # means local models only (story 2.1).
       - PROPULSE_ANTHROPIC_API_KEY
+      # Each hosted endpoint's key, PROPULSE_LLM_KEY_<ENDPOINT>, is not listed here: the
+      # companion adds those names (never a value) in a second compose file piped on stdin,
+      # `-f -`, for the endpoints whose key is in the keychain (story 2.12).
       # Non-secret first-run settings; unset means the defaults (story 1.7).
       - OLLAMA_BASE_URL
       - LMSTUDIO_BASE_URL

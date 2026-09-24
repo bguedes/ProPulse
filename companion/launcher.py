@@ -10,6 +10,14 @@ writes anything inside it. When the keychain step fails, the
 remedy is printed and Compose still runs, without a key and with ``PROPULSE_KEYCHAIN_STATUS``
 naming the failure, so the app can serve the page that explains it.
 
+Each hosted endpoint declared in ``providers.toml`` whose key is in the keychain
+(``propulse/llm-key-<endpoint>``, stored with ``companion key set``) is passed the same way, as
+``PROPULSE_LLM_KEY_<ENDPOINT>`` (story 2.12). Compose learns those names from a second compose
+file piped on its stdin (``-f -``) that lists the names only, never a value; nothing is written
+to disk. A key that cannot be read is named on stderr and left out: the app then refuses to
+start if a role needs it, naming the ``key set`` command. Every inherited
+``PROPULSE_LLM_KEY_*`` variable is dropped first.
+
 ``audit``, ``gate``, ``cost`` and ``cv`` run their ``propulse.main`` commands inside the running
 container with ``docker compose exec``, so the key never leaves the container's own
 environment: their child environment carries the host data directory, which Compose
@@ -24,7 +32,7 @@ import subprocess
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Final
+from typing import IO, Final, Protocol
 
 import keyring
 import platformdirs
@@ -39,8 +47,16 @@ from companion.keys import (
     UnsafeBackendError,
     get_or_create_db_key,
     read_anthropic_api_key,
+    read_llm_key,
 )
 from companion.protocol import CompanionServer
+from propulse.config.providers import (
+    DEFAULT_PROVIDERS_PATH,
+    KEY_VARIABLE_PREFIX,
+    ModelConfigError,
+    key_variable,
+    load_endpoints,
+)
 
 DB_KEY_VAR: Final = "PROPULSE_DB_KEY"
 TOKEN_VAR: Final = "PROPULSE_COMPANION_TOKEN"
@@ -63,6 +79,12 @@ CONTAINER_HOST: Final = "host.docker.internal"
 # --exit-code-from makes Compose exit with the app's own code (3 when the store is not usable,
 # 4 when the server could not start).
 COMPOSE_ARGV: Final = ("docker", "compose", "up", "--build", "--exit-code-from", "propulse")
+COMPOSE_FILE: Final = "docker-compose.yml"
+# With provider keys: the project file, then the names-only override Compose reads on stdin.
+COMPOSE_OVERRIDE_ARGV: Final = (
+    *("docker", "compose", "-f", COMPOSE_FILE, "-f", "-"),
+    *COMPOSE_ARGV[2:],
+)
 RUNNING_ARGV: Final = ("docker", "compose", "ps", "--status", "running", "-q", "propulse")
 # -T: no TTY, so the report pipes cleanly and the command's own exit code comes back. stdin
 # stays attached: Compose's exec keeps it open by default, and run_compose never redirects it.
@@ -104,6 +126,16 @@ _DATA_DIR_FIX: Final = (
 _DOCKER_FIX: Final = "start Docker Desktop and make sure you may run docker, then try again"
 
 type ComposeRunner = Callable[[list[str], dict[str, str]], int]
+
+
+class StartRunner(Protocol):
+    """Runs ``docker compose up``; ``stdin`` is the names-only override, when there is one."""
+
+    def __call__(self, argv: list[str], env: dict[str, str], /, *, stdin: str | None = None) -> int:
+        """Run ``argv`` with ``env``, feeding ``stdin`` to the child when given."""
+        ...
+
+
 type ComposeProbe = Callable[[list[str], dict[str, str]], tuple[int, str]]
 type BackendFactory = Callable[[], KeyringBackend]
 
@@ -151,7 +183,7 @@ def prepare_host_data_dir(path: Path) -> bool:
     return True
 
 
-def run_compose(argv: list[str], env: dict[str, str]) -> int:
+def run_compose(argv: list[str], env: dict[str, str], *, stdin: str | None = None) -> int:
     """Run Compose in the project root as a child process, without a shell.
 
     On Ctrl+C the child receives the same interrupt and stops its containers, so every interrupt
@@ -160,16 +192,44 @@ def run_compose(argv: list[str], env: dict[str, str]) -> int:
     Args:
         argv: The command, as an argv list.
         env: The child's complete environment, secrets included.
+        stdin: Text written to the child's stdin, which is then closed: the names-only compose
+            override. ``None`` leaves stdin inherited.
 
     Returns:
-        The child's exit code.
+        The child's exit code; when the override could not be written (the child closed its
+        stdin), a Docker remedy is named and the exit code is 1 unless the child's own is not 0.
     """
-    with subprocess.Popen(argv, env=env, cwd=PROJECT_ROOT) as child:
+    child = (
+        subprocess.Popen(argv, env=env, cwd=PROJECT_ROOT)  # stdin inherited
+        if stdin is None
+        else subprocess.Popen(argv, env=env, cwd=PROJECT_ROOT, stdin=subprocess.PIPE)
+    )
+    with child:
+        fed = stdin is None or child.stdin is None or _feed(child.stdin, stdin)
         while True:
             try:
-                return child.wait()
+                code = child.wait()
+                break
             except KeyboardInterrupt:
                 continue
+    if fed:
+        return code
+    console.remedy("Docker Compose did not read the provider key names on its stdin", _DOCKER_FIX)
+    return code or EXIT_FAILURE
+
+
+def _feed(pipe: IO[bytes], text: str) -> bool:
+    """Write ``text`` to the child's stdin, then close it; ``False`` when the pipe broke."""
+    fed = True
+    try:
+        pipe.write(text.encode("utf-8"))
+    except OSError:  # BrokenPipeError included: the child is gone or closed its stdin
+        fed = False
+    try:
+        pipe.close()
+    except OSError:  # the flush on close can meet the same broken pipe
+        fed = False
+    return fed
 
 
 def capture_compose(argv: list[str], env: dict[str, str]) -> tuple[int, str]:
@@ -199,6 +259,11 @@ def capture_compose(argv: list[str], env: dict[str, str]) -> tuple[int, str]:
     return completed.returncode, completed.stdout
 
 
+def is_llm_key_var(name: str) -> bool:
+    """Whether ``name`` is a provider key variable, ``PROPULSE_LLM_KEY_*``."""
+    return name.startswith(KEY_VARIABLE_PREFIX)
+
+
 def exec_env(base: Mapping[str, str]) -> dict[str, str]:
     """Build the ``audit`` and ``gate`` children's environment: the parent's, minus secrets.
 
@@ -207,13 +272,18 @@ def exec_env(base: Mapping[str, str]) -> dict[str, str]:
 
     Returns:
         A new mapping with ``PROPULSE_HOST_DATA_DIR`` set, which Compose interpolation needs,
-        and without the key, the token or the protocol URL, even when ``base`` had them.
+        and without the key, the token, the protocol URL or any ``PROPULSE_LLM_KEY_*``
+        variable, even when ``base`` had them.
 
     Raises:
         RuntimeError: The home directory could not be resolved.
         OSError: The host data directory could not be resolved.
     """
-    kept = {name: value for name, value in base.items() if name not in SECRET_VARS}
+    kept = {
+        name: value
+        for name, value in base.items()
+        if name not in SECRET_VARS and not is_llm_key_var(name)
+    }
     return {**kept, HOST_DATA_DIR_VAR: str(resolve_host_data_dir(base))}
 
 
@@ -443,6 +513,7 @@ def compose_env(
     host_data_dir: Path,
     status: str | None = None,
     anthropic_api_key: str | None = None,
+    llm_keys: Mapping[str, str] | None = None,
 ) -> dict[str, str]:
     """Build the Compose child's environment: the parent's, plus the companion variables.
 
@@ -454,25 +525,35 @@ def compose_env(
         host_data_dir: The host directory Compose bind-mounts at ``/data``.
         status: Why there is no key; given exactly when ``db_key`` is ``None``.
         anthropic_api_key: The optional cloud key from the keychain, or ``None``.
+        llm_keys: The endpoint keys from the keychain, by ``PROPULSE_LLM_KEY_<ENDPOINT>``.
 
     Returns:
         A new mapping for the child process only. With a key it carries ``PROPULSE_DB_KEY``
         and no keychain status; without one, ``PROPULSE_KEYCHAIN_STATUS`` and no
         ``PROPULSE_DB_KEY``, even when ``base`` had one. ``PROPULSE_ANTHROPIC_API_KEY`` is
-        present exactly when ``anthropic_api_key`` is given, never inherited from ``base``.
+        present exactly when ``anthropic_api_key`` is given, never inherited from ``base``;
+        likewise, the ``PROPULSE_LLM_KEY_*`` variables are exactly ``llm_keys``.
 
     Raises:
         ValueError: ``status`` is missing without a key, given with one, or not a known code.
     """
     if (db_key is None) != (status is not None):
         raise ValueError("a keychain status goes with a missing key, and only then")
-    kept = {name: value for name, value in base.items() if name not in _KEY_VARS}
+    kept = {
+        name: value
+        for name, value in base.items()
+        if name not in _KEY_VARS and not is_llm_key_var(name)
+    }
     cloud = {} if anthropic_api_key is None else {ANTHROPIC_KEY_VAR: anthropic_api_key}
+    endpoints = dict(llm_keys or {})
+    if any(not is_llm_key_var(name) for name in endpoints):
+        raise ValueError(f"an endpoint key must be passed as {KEY_VARIABLE_PREFIX}<ENDPOINT>")
     companion = {
         TOKEN_VAR: token,
         URL_VAR: f"http://{CONTAINER_HOST}:{port}",
         HOST_DATA_DIR_VAR: str(host_data_dir),
         **cloud,
+        **endpoints,
     }
     if db_key is not None:
         return {**kept, **companion, DB_KEY_VAR: db_key}
@@ -530,11 +611,62 @@ def _cloud_key(backend: KeyringBackend | None) -> str | None:
         return None
 
 
+def _llm_keys(backend: KeyringBackend | None, providers_path: Path) -> dict[str, str]:
+    """Read each declared endpoint's key from a proven-safe backend; never fails the start.
+
+    Args:
+        backend: The backend the database key came from, or ``None`` when that step failed.
+        providers_path: The endpoints file.
+
+    Returns:
+        ``PROPULSE_LLM_KEY_<ENDPOINT>`` to key, for each endpoint whose key could be read. An
+        invalid endpoints file, or a key that cannot be read, is named on stderr and left out;
+        the app refuses to start if a role needs it.
+    """
+    if backend is None:
+        return {}
+    try:
+        declared = load_endpoints(providers_path).endpoints
+    except ModelConfigError as error:  # the app names it again, and exits 5
+        console.say(f"propulse companion: {error}; continuing without provider keys")
+        return {}
+    keys: dict[str, str] = {}
+    for name in declared:
+        try:
+            key = read_llm_key(backend, name)
+        except CustodyError as error:
+            console.remedy(f"{error.problem}; continuing without it", error.remedy)
+            continue
+        if key is not None:
+            keys[key_variable(name)] = key
+    return keys
+
+
+def compose_override(names: Sequence[str]) -> str:
+    """The second compose file, piped on stdin: ``services.propulse.environment``, names only.
+
+    Args:
+        names: The ``PROPULSE_LLM_KEY_<ENDPOINT>`` variables to pass through by name.
+
+    Returns:
+        YAML text that holds each name and never a value.
+
+    Raises:
+        ValueError: A name is not a ``PROPULSE_LLM_KEY_*`` variable.
+    """
+    if any(not is_llm_key_var(name) for name in names):
+        raise ValueError(f"only {KEY_VARIABLE_PREFIX}* names go in the override")
+    lines = ["services:", "  propulse:", "    environment:"]
+    entries = [f"      - {name}" for name in sorted(names)]
+    return "".join(f"{line}\n" for line in [*lines, *entries])
+
+
 def start(
     *,
     backend_factory: BackendFactory = keyring.get_keyring,
-    runner: ComposeRunner = run_compose,
+    runner: StartRunner = run_compose,
     base_env: Mapping[str, str] | None = None,
+    providers_path: Path = DEFAULT_PROVIDERS_PATH,
 ) -> int:
     """Start ProPulse: data directory, key, token, protocol server, then Compose.
 
@@ -543,8 +675,10 @@ def start(
 
     Args:
         backend_factory: Resolves the keyring backend; ``keyring.get_keyring`` by default.
-        runner: Runs Compose with an argv list and a child environment.
+        runner: Runs Compose with an argv list, a child environment and, when provider keys
+            are passed, the names-only override on stdin.
         base_env: The environment the child inherits; ``os.environ`` by default.
+        providers_path: The endpoints file whose keys are passed; the shipped one by default.
 
     Returns:
         The process exit code: Compose's own, 1 when the companion refuses to start or when
@@ -558,6 +692,7 @@ def start(
         database_exists = (host_data_dir / DB_FILE_NAME).exists()
         db_key, status, backend = _custody(backend_factory, may_create=not database_exists)
         anthropic_api_key = _cloud_key(backend)
+        llm_keys = _llm_keys(backend, providers_path)
         if not prepare_host_data_dir(host_data_dir):
             return EXIT_FAILURE
         token = secrets.token_urlsafe(TOKEN_BYTES)
@@ -571,12 +706,17 @@ def start(
             host_data_dir=host_data_dir,
             status=status,
             anthropic_api_key=anthropic_api_key,
+            llm_keys=llm_keys,
         )
         mode = "" if status is None else f", without a key ({status}): see {APP_URL}"
         console.say(
             f"propulse companion: protocol on 127.0.0.1:{server.port}; starting Compose{mode}"
         )
-        code = runner(list(COMPOSE_ARGV), env)
+        if llm_keys:
+            override = compose_override(list(llm_keys))
+            code = runner(list(COMPOSE_OVERRIDE_ARGV), env, stdin=override)
+        else:
+            code = runner(list(COMPOSE_ARGV), env)
         # An error-mode run never counts as a success, even after a clean stop.
         return code if status is None or code != 0 else EXIT_FAILURE
     except FileNotFoundError:

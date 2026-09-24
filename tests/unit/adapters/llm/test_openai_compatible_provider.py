@@ -474,6 +474,7 @@ def test_a_strict_reply_is_validated_priced_and_audited_with_the_host(
     assert len(seen) == 1
     [entry] = ledger.entries
     assert (entry.provider, entry.model) == ("openai_compatible", "gpt-x")
+    assert entry.endpoint == "acme"  # the ledger records where the spend went (story 2.12)
     assert (entry.input_tokens, entry.output_tokens) == (1000, 200)
     assert entry.cost_micro_eur == 1000 * 2 + 200 * 8  # USD 1:1 EUR, per million tokens
     assert not entry.estimated
@@ -558,6 +559,7 @@ def test_a_reply_without_usage_records_the_projection_as_an_estimate() -> None:
     gateway.complete(LlmRole.SCORER, MESSAGES, Verdict, timeout_s=30)
 
     [entry] = ledger.entries
+    assert entry.endpoint == "acme"
     counted = provider.count_tokens(hosted_row(), MESSAGES, Verdict, 5)
     assert entry.estimated
     assert entry.cost_micro_eur == project_cost(RATES, Decimal(1), counted, 500)

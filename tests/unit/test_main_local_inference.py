@@ -185,9 +185,10 @@ def test_an_ollama_only_routing_never_probes_lm_studio(
 
 
 def test_a_cloud_only_routing_probes_nothing_and_passes(
-    data_dir: Path, tmp_path_factory: pytest.TempPathFactory
+    data_dir: Path, tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     routing = _routing(tmp_path_factory.mktemp("routing"), {}, default="anthropic")
+    monkeypatch.setenv("PROPULSE_ANTHROPIC_API_KEY", "sk-ant-test")  # a hosted role needs its key
     serve, probe = Serve(), Probe()
 
     entry.main(serve, probe=probe, models_path=routing)
@@ -246,7 +247,7 @@ def test_the_gate_command_probes_the_routed_servers(
     )
 
     assert code == entry.EXIT_NOT_GREEN
-    last = capsys.readouterr().out.splitlines()[-1]
+    last = capsys.readouterr().out.splitlines()[-2]  # the hosted roles' line follows
     assert last == (
         f"local_inference: fail - {OLLAMA}, {LMSTUDIO}; remedy: {OLLAMA_ADVICE}; "
         f"ProPulse tried {OLLAMA}"

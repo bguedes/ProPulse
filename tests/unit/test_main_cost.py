@@ -39,14 +39,19 @@ def _entry(
     month: str,
     cost: int,
     tokens: tuple[int, int] = (100, 50),
-    provider: str = "anthropic",
+    provider: str | None = "anthropic",
+    endpoint: str | None = None,
+    run_key: str | None = None,
 ) -> CostEntry:
     return CostEntry(
         occurred_at=datetime(2026, 9, 23, tzinfo=UTC),
         month=month,
         role=role,
         provider=provider,
-        model="claude-opus-5" if provider == "anthropic" else "qwen3:14b",
+        model=None if provider is None else "claude-opus-5" if provider == "anthropic" else "m",
+        endpoint=endpoint,
+        run_key=run_key,
+        cache_hit_of=None if provider is not None else run_key,
         input_tokens=tokens[0],
         output_tokens=tokens[1],
         cost_micro_eur=cost,
@@ -71,13 +76,91 @@ def test_the_report_names_total_cap_percentage_and_each_role(
     spent = 2_340_000
     assert lines == [
         f"month 2026-09 spent {format_eur(spent)} cap {format_eur(CAP)} {spent * 100 // CAP}%",
-        f"  JUDGE cloud 2 calls 8000 in 4500 out {format_eur(spent)}",
-        "  JUDGE local 1 calls 3000 in 900 out €0.00",
-        "  SCORER local 1 calls 120 in 40 out €0.00",
+        f"  JUDGE anthropic 2 calls 8000 in 4500 out {format_eur(spent)}",
+        "  JUDGE ollama 1 calls 3000 in 900 out €0.00",
+        "  SCORER ollama 1 calls 120 in 40 out €0.00",
+        "by provider",
+        f"  anthropic 2 calls 8000 in 4500 out {format_eur(spent)}",
+        "  ollama 2 calls 3120 in 940 out €0.00",
     ]
 
 
-def test_lm_studio_spend_is_labelled_local(
+def test_spend_is_broken_down_by_provider_and_endpoint_summing_to_the_month(
+    data_dir: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _ledger(
+        data_dir,
+        _entry("SCORER", "2026-09", 0, (120, 40), provider="lmstudio"),
+        _entry("SCORER", "2026-09", 1_230_000, (900, 300), "openai_compatible", "openrouter"),
+        _entry("JUDGE", "2026-09", 40_000, (100, 20), "openai_compatible", "openrouter"),
+        _entry("CV_ADAPTER", "2026-09", 500_000, (50, 10), "openai_compatible", "mistral"),
+        _entry("SCORER", "2026-09", 0, (0, 0), None, run_key="0123456789abcdef"),
+    )
+
+    assert entry.main(argv=["cost", "--month", "2026-09"]) == entry.EXIT_OK
+
+    lines = capsys.readouterr().out.splitlines()
+    section = lines[lines.index("by provider") + 1 :]
+    assert section == [
+        "  cache 1 calls 0 in 0 out €0.00",
+        "  lmstudio 1 calls 120 in 40 out €0.00",
+        "  mistral 1 calls 50 in 10 out €0.50",
+        "  openrouter 2 calls 1000 in 320 out €1.27",
+    ]
+    assert lines[0].startswith(f"month 2026-09 spent {format_eur(1_770_000)} ")
+    by_provider = MonthSpend(
+        month="2026-09",
+        spent_micro_eur=1_770_000,
+        cap_micro_eur=CAP,
+        roles=_breakdown(data_dir, "2026-09"),
+    ).by_provider()
+    assert sum(line.cost_micro_eur for line in by_provider) == 1_770_000
+
+
+def _breakdown(data_dir: Path, month: str) -> tuple[RoleSpend, ...]:
+    engine = build_engine(data_dir / DB_FILE_NAME, VALID_KEY)
+    try:
+        return StoreCostLedger(StoreSessions(engine)).breakdown(month)
+    finally:
+        engine.dispose()
+
+
+def test_the_ledger_records_each_entry_s_endpoint(data_dir: Path) -> None:
+    _ledger(
+        data_dir,
+        _entry("SCORER", "2026-09", 5, (1, 1), "openai_compatible", "openrouter"),
+        _entry("SCORER", "2026-09", 0, (1, 1), provider="lmstudio"),
+    )
+
+    lines = _breakdown(data_dir, "2026-09")
+
+    assert [(line.provider, line.endpoint) for line in lines] == [
+        ("lmstudio", None),
+        ("openai_compatible", "openrouter"),
+    ]
+
+
+def test_an_older_openai_compatible_entry_without_an_endpoint_keeps_the_provider_name() -> None:
+    spend = MonthSpend(
+        month="2026-09",
+        spent_micro_eur=7,
+        cap_micro_eur=CAP,
+        roles=(
+            RoleSpend(
+                role="SCORER",
+                provider="openai_compatible",
+                calls=1,
+                input_tokens=1,
+                output_tokens=1,
+                cost_micro_eur=7,
+            ),
+        ),
+    )
+
+    assert render_cost_report(spend)[-1] == "  openai_compatible 1 calls 1 in 1 out €0.00"
+
+
+def test_lm_studio_spend_is_labelled_lmstudio(
     data_dir: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     _ledger(data_dir, _entry("SCORER", "2026-09", 0, (120, 40), provider="lmstudio"))
@@ -85,7 +168,7 @@ def test_lm_studio_spend_is_labelled_local(
     assert entry.main(argv=["cost", "--month", "2026-09"]) == entry.EXIT_OK
 
     lines = capsys.readouterr().out.splitlines()
-    assert lines[1] == "  SCORER local 1 calls 120 in 40 out €0.00"
+    assert lines[1] == "  SCORER lmstudio 1 calls 120 in 40 out €0.00"
 
 
 def test_an_empty_month_shows_zero(data_dir: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -185,7 +268,7 @@ def test_a_role_name_cannot_break_its_line() -> None:
         roles=(RoleSpend(role="X\nY", calls=1, input_tokens=0, output_tokens=0, cost_micro_eur=0),),
     )
 
-    [_, line] = render_cost_report(spend)
+    [_, line, _, _] = render_cost_report(spend)
     assert "\n" not in line
     assert "X\\nY" in line
 
@@ -264,7 +347,10 @@ def test_cache_hits_are_labelled_and_the_total_is_the_sum_of_the_lines() -> None
 
     assert render_cost_report(spend)[1:] == [
         "  SCORER cache 2 calls 0 in 0 out €0.00",
-        "  SCORER cloud 1 calls 10 in 5 out €0.01",
+        "  SCORER anthropic 1 calls 10 in 5 out €0.01",
+        "by provider",
+        "  anthropic 1 calls 10 in 5 out €0.01",
+        "  cache 2 calls 0 in 0 out €0.00",
     ]
 
 
@@ -275,3 +361,25 @@ def test_the_month_argument_is_ascii_only(
         entry.main(argv=["cost", "--month", "٢٠٢٦-09"])
 
     assert caught.value.code == 2
+
+
+def test_a_role_on_two_endpoints_gets_one_distinct_line_per_endpoint(
+    data_dir: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _ledger(
+        data_dir,
+        _entry("SCORER", "2026-09", 10_000, (10, 5), "openai_compatible", "openrouter"),
+        _entry("SCORER", "2026-09", 20_000, (20, 5), "openai_compatible", "mistral"),
+        _entry("SCORER", "2026-09", 30_000, (30, 5), "openai_compatible"),  # before 0008
+    )
+
+    assert entry.main(argv=["cost", "--month", "2026-09"]) == entry.EXIT_OK
+
+    lines = capsys.readouterr().out.splitlines()
+    role_lines = lines[1 : lines.index("by provider")]
+    assert role_lines == [
+        "  SCORER openai_compatible 1 calls 30 in 5 out €0.03",
+        "  SCORER mistral 1 calls 20 in 5 out €0.02",
+        "  SCORER openrouter 1 calls 10 in 5 out €0.01",
+    ]
+    assert len(set(role_lines)) == len(role_lines)

@@ -23,6 +23,7 @@ from typing import Annotated, Final, Literal
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, ValidationError
 
 from propulse.config.providers import (
+    DEFAULT_ANTHROPIC_DATA_POLICY,
     STYLE_EFFORTS,
     Endpoint,
     EndpointConfig,
@@ -100,10 +101,12 @@ class ModelConfig:
     Attributes:
         rows: Every row, by name, read-only.
         endpoints: The declared ``providers.toml`` endpoints, by name, read-only.
+        anthropic_data_policy: The note shown beside a role routed to Anthropic.
     """
 
     rows: Mapping[str, ModelRow]
     endpoints: Mapping[str, Endpoint] = field(default_factory=lambda: MappingProxyType({}))
+    anthropic_data_policy: str = DEFAULT_ANTHROPIC_DATA_POLICY
 
     def for_role(self, role: LlmRole) -> ModelRow:
         """The row configured for ``role``; validation guarantees it exists."""
@@ -348,7 +351,8 @@ def load_model_config(
         ModelConfigError: The file is unreadable or invalid; the message names the role or key.
             ``providers.toml`` failing to load raises its own subclass, naming the entry.
     """
-    declared = (load_endpoints() if endpoints is None else endpoints).endpoints
+    loaded = load_endpoints() if endpoints is None else endpoints
+    declared = loaded.endpoints
     document = _read(path)
     unknown = sorted(set(document) - {ROLES_TABLE})
     if unknown:
@@ -359,4 +363,8 @@ def load_model_config(
     rows = {name: _row(path, name, raw, declared) for name, raw in table.items()}
     _check_fallbacks(path, rows)
     _check_coverage(path, rows)
-    return ModelConfig(rows=MappingProxyType(rows), endpoints=declared)
+    return ModelConfig(
+        rows=MappingProxyType(rows),
+        endpoints=declared,
+        anthropic_data_policy=loaded.anthropic_data_policy,
+    )

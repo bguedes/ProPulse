@@ -511,7 +511,8 @@ def _archives(data_dir: Path) -> list[AuditArchiveRow]:
 
 def _stdout_events(captured: str) -> list[dict[str, Any]]:
     """The store's boot events on stdout; the closing ``app.gate_evaluated`` is checked apart."""
-    events = [json.loads(line) for line in captured.splitlines()]
+    # every start also lists the roles that leave the machine, as plain lines (story 2.12)
+    events = [json.loads(line) for line in captured.splitlines() if line.startswith("{")]
     if events and events[-1]["event"] == entry.GATE_EVENT:
         assert events[-1]["component"] == "api"
         return events[:-1]

@@ -2,7 +2,8 @@
 
 :class:`StoreCostLedger` implements :class:`propulse.ports.cost.CostLedger` on the domain unit
 of work, never the audit session: spend is domain state the cap is enforced on. Migration
-``0005`` triggers reject every update and delete. Money is summed in SQL as integers.
+``0005`` triggers reject every update and delete; migration ``0008`` adds the nullable
+``endpoint`` (story 2.12). Money is summed in SQL as integers.
 """
 
 from collections.abc import Callable
@@ -40,6 +41,7 @@ class CostLedgerRow(StoreBase):
     role: Mapped[str] = mapped_column(Text)
     provider: Mapped[str | None] = mapped_column(Text, nullable=True)
     model: Mapped[str | None] = mapped_column(Text, nullable=True)
+    endpoint: Mapped[str | None] = mapped_column(Text, nullable=True)
     run_key: Mapped[str | None] = mapped_column(Text, nullable=True)
     input_tokens: Mapped[int] = mapped_column(Integer)
     output_tokens: Mapped[int] = mapped_column(Integer)
@@ -61,6 +63,7 @@ def to_row(entry: CostEntry) -> CostLedgerRow:
         role=entry.role,
         provider=entry.provider,
         model=entry.model,
+        endpoint=entry.endpoint,
         run_key=entry.run_key,
         input_tokens=entry.input_tokens,
         output_tokens=entry.output_tokens,
@@ -142,7 +145,9 @@ class StoreCostLedger:
         self.record(entry)
 
     def breakdown(self, month: str) -> tuple[RoleSpend, ...]:
-        """Each role's entries, tokens and cost in ``month``, per provider, by role name.
+        """Each role's entries, tokens and cost in ``month``, per provider and endpoint.
+
+        Ordered by role name, then provider, then endpoint.
 
         Raises:
             StoreUnavailable: The database could not be read.
@@ -152,14 +157,15 @@ class StoreCostLedger:
             select(
                 CostLedgerRow.role,
                 CostLedgerRow.provider,
+                CostLedgerRow.endpoint,
                 func.count(),
                 func.sum(CostLedgerRow.input_tokens),
                 func.sum(CostLedgerRow.output_tokens),
                 func.sum(CostLedgerRow.cost_micro_eur),
             )
             .where(CostLedgerRow.month == month)
-            .group_by(CostLedgerRow.role, CostLedgerRow.provider)
-            .order_by(CostLedgerRow.role, CostLedgerRow.provider)
+            .group_by(CostLedgerRow.role, CostLedgerRow.provider, CostLedgerRow.endpoint)
+            .order_by(CostLedgerRow.role, CostLedgerRow.provider, CostLedgerRow.endpoint)
         )
         try:
             with self._sessions.unit_of_work() as uow:
@@ -168,12 +174,13 @@ class StoreCostLedger:
                     RoleSpend(
                         role=role,
                         provider=provider,
+                        endpoint=endpoint,
                         calls=int(calls),
                         input_tokens=int(input_tokens or 0),
                         output_tokens=int(output_tokens or 0),
                         cost_micro_eur=int(cost or 0),
                     )
-                    for role, provider, calls, input_tokens, output_tokens, cost in rows
+                    for role, provider, endpoint, calls, input_tokens, output_tokens, cost in rows
                 )
         except StoreError:
             raise

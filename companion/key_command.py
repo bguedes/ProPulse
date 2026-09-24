@@ -1,0 +1,197 @@
+"""``key set <endpoint>`` and ``key list``: provider keys in the OS keychain (story 2.12, AD-14).
+
+Handled by the companion itself, on the host; nothing is passed to the container. A name is a
+``providers.toml`` endpoint (read with :func:`propulse.config.providers.load_endpoints`) or
+``anthropic``. ``key set`` reads the key with :func:`getpass.getpass`, so it is never echoed
+and never an argument; it is stored under ``propulse/llm-key-<endpoint>`` (Anthropic keeps
+``propulse/anthropic-api-key``). ``key list`` says, for each name, whether a key is
+``set``, ``missing`` or ``invalid`` (stored, but refused at start); it never shows a value.
+No message carries a key.
+"""
+
+import argparse
+import getpass
+from collections.abc import Callable, Sequence
+from pathlib import Path
+from typing import Final
+
+import keyring
+from keyring.backend import KeyringBackend
+
+from companion import console
+from companion.keys import (
+    ANTHROPIC_KEY_NAME,
+    CustodyError,
+    LlmKeyRejectedError,
+    ensure_safe_backend,
+    llm_key_state,
+    store_llm_key,
+)
+from propulse.config.providers import (
+    DEFAULT_PROVIDERS_PATH,
+    ModelConfigError,
+    load_endpoints,
+)
+
+KEY_COMMAND: Final = "key"
+SET: Final = "set"
+LIST: Final = "list"
+EXIT_OK: Final = 0
+EXIT_FAILURE: Final = 1
+EXIT_USAGE: Final = 2
+PROMPT: Final = "API key for {name} (input hidden): "
+STORED: Final = "key stored for {name}"
+
+type BackendFactory = Callable[[], KeyringBackend]
+type ReadSecret = Callable[[str], str]
+
+_LOAD_FIX: Final = (
+    "make sure Windows Credential Manager or the macOS login keychain is available, and remove "
+    "any PYTHON_KEYRING_BACKEND or keyringrc.cfg override"
+)
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="python -m companion key",
+        description="Store a hosted provider's API key in the OS keychain, or list which are set.",
+    )
+    actions = parser.add_subparsers(dest="action", required=True)
+    store = actions.add_parser(
+        SET, help="store a key; it is read without echo, never as an argument"
+    )
+    store.add_argument("endpoint", help="a providers.toml endpoint, or anthropic")
+    actions.add_parser(LIST, help="say, for each endpoint and anthropic, whether a key is set")
+    return parser
+
+
+def _names(providers_path: Path) -> tuple[str, ...] | None:
+    """The declared endpoints then ``anthropic``; ``None`` after naming why the file failed."""
+    try:
+        declared = load_endpoints(providers_path).endpoints
+    except ModelConfigError as error:  # it names the entry and the fix, never a key
+        console.say(f"propulse companion: {error}")
+        return None
+    return tuple(dict.fromkeys((*declared, ANTHROPIC_KEY_NAME)))  # each name once
+
+
+def _safe_backend(backend_factory: BackendFactory) -> KeyringBackend | None:
+    """Resolve the backend and prove it is an OS keychain; ``None`` after its remedy."""
+    try:
+        backend = backend_factory()
+    except Exception as error:  # a bad PYTHON_KEYRING_BACKEND raises almost anything
+        console.remedy(f"the OS keychain could not be loaded ({type(error).__name__})", _LOAD_FIX)
+        return None
+    try:
+        ensure_safe_backend(backend)
+    except CustodyError as error:
+        console.remedy(error.problem, error.remedy)
+        return None
+    return backend
+
+
+def key_set(
+    name: str,
+    *,
+    backend_factory: BackendFactory = keyring.get_keyring,
+    read_secret: ReadSecret = getpass.getpass,
+    providers_path: Path = DEFAULT_PROVIDERS_PATH,
+) -> int:
+    """Store the key for ``name``, read without echo.
+
+    Args:
+        name: A declared endpoint's name, or ``anthropic``.
+        backend_factory: Resolves the keyring backend; ``keyring.get_keyring`` by default.
+        read_secret: Reads the key after a prompt, without echo; ``getpass.getpass`` by default.
+        providers_path: The endpoints file; the shipped ``providers.toml`` by default.
+
+    Returns:
+        0 once stored; 2 when ``name`` is not declared or the key breaks a rule; 1 when the
+        endpoints file is invalid, the keychain is unsafe or unusable, or input ended.
+    """
+    names = _names(providers_path)
+    if names is None:
+        return EXIT_FAILURE
+    if name not in names:
+        console.say(
+            f"propulse companion: {name!r} is not a declared endpoint; declared: {', '.join(names)}"
+        )
+        return EXIT_USAGE
+    backend = _safe_backend(backend_factory)
+    if backend is None:
+        return EXIT_FAILURE
+    try:
+        key = read_secret(PROMPT.format(name=name))
+    except (EOFError, KeyboardInterrupt):
+        console.say("propulse companion: no key was read; nothing was stored")
+        return EXIT_FAILURE
+    try:
+        store_llm_key(backend, name, key)
+    except LlmKeyRejectedError as error:
+        console.say(f"propulse companion: nothing was stored: {error}")
+        return EXIT_USAGE
+    except CustodyError as error:
+        console.remedy(error.problem, error.remedy)
+        return EXIT_FAILURE
+    console.say(STORED.format(name=name))
+    return EXIT_OK
+
+
+def key_list(
+    *,
+    backend_factory: BackendFactory = keyring.get_keyring,
+    providers_path: Path = DEFAULT_PROVIDERS_PATH,
+) -> int:
+    """Say, for each declared endpoint then ``anthropic``, whether its key is set, missing, invalid.
+
+    Returns:
+        0 once listed; 1 when the endpoints file is invalid or the keychain is unsafe or
+        cannot be read.
+    """
+    names = _names(providers_path)
+    if names is None:
+        return EXIT_FAILURE
+    backend = _safe_backend(backend_factory)
+    if backend is None:
+        return EXIT_FAILURE
+    width = max(len(name) for name in names)
+    for name in names:
+        try:
+            state = llm_key_state(backend, name)
+        except CustodyError as error:
+            console.remedy(error.problem, error.remedy)
+            return EXIT_FAILURE
+        console.say(f"{name.ljust(width)}  {state}")
+    return EXIT_OK
+
+
+def key(
+    args: Sequence[str],
+    *,
+    backend_factory: BackendFactory = keyring.get_keyring,
+    read_secret: ReadSecret = getpass.getpass,
+    providers_path: Path = DEFAULT_PROVIDERS_PATH,
+) -> int:
+    """Run ``key set <endpoint>`` or ``key list``.
+
+    Args:
+        args: The arguments after ``key``.
+        backend_factory: Resolves the keyring backend.
+        read_secret: Reads the key without echo, for ``set``.
+        providers_path: The endpoints file.
+
+    Returns:
+        As :func:`key_set` or :func:`key_list`.
+
+    Raises:
+        SystemExit: The arguments are invalid (code 2), or ``--help`` was asked (code 0).
+    """
+    parsed = _parser().parse_args(list(args))
+    if parsed.action == SET:
+        return key_set(
+            parsed.endpoint,
+            backend_factory=backend_factory,
+            read_secret=read_secret,
+            providers_path=providers_path,
+        )
+    return key_list(backend_factory=backend_factory, providers_path=providers_path)

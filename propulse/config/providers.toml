@@ -12,8 +12,16 @@
 # Routing a role to an endpoint sends that role's whole input, CV included, to the provider.
 # Every hosted model also needs a [models."<endpoint>:<model>"] row in pricing.toml, and the
 # key comes from the environment variable PROPULSE_LLM_KEY_<ENDPOINT> (upper-cased, "-"
-# becomes "_"); it is never written to a file.
+# becomes "_"); it is never written to a file. Store it once in the OS keychain with
+# `uv run python -m companion key set <endpoint>`: the companion passes it to the container at
+# every start. A role routed to an endpoint whose key is missing stops boot, naming the command.
 #
+# Anthropic is not an endpoint: a models.toml row reaches it with provider = "anthropic", and
+# its key is stored with `uv run python -m companion key set anthropic`. This note is shown
+# beside every role routed to it, at every start.
+[anthropic]
+data_policy = "Anthropic API, under Anthropic's commercial terms (anthropic.com/legal/commercial-terms): check them for retention and training"
+
 # Keys per [endpoints.<name>] table:
 #   name              the table's own name: a lowercase slug (a-z, 0-9, -)
 #   base_url          https:// only, no query and no fragment; the path is kept (e.g. /v1).

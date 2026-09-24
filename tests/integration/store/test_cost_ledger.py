@@ -12,7 +12,8 @@ from sqlalchemy.orm import Session
 from propulse.adapters.store import CostLedgerRow, StoreCostLedger, StoreSessions, run_migrations
 from propulse.adapters.store.append_only import COST_TRIGGER_MESSAGES
 from propulse.adapters.store.migrate import migration_config
-from propulse.domain.cost import CostEntry
+from propulse.domain.cost import CostEntry, MonthSpend
+from propulse.observability import render_cost_report
 from propulse.ports.errors import CostLedgerAppendOnlyViolation, StoreError, StoreUnavailable
 
 MOMENT = datetime(2026, 9, 23, 8, 0, tzinfo=UTC)
@@ -241,3 +242,91 @@ def test_a_cache_hit_needs_two_well_formed_run_keys(
 
     assert caught.value.__cause__ is None
     assert ledger.breakdown("2026-09") == ()
+
+
+# --------------------------------------------------------------------------- endpoint (2.12)
+
+
+def test_each_entry_records_its_endpoint_and_the_breakdown_groups_on_it(
+    ledger: StoreCostLedger, migrated: Engine
+) -> None:
+    compatible = {"provider": "openai_compatible", "model": "gpt-x"}
+    ledger.record(_entry("SCORER", cost=10, endpoint="openrouter", **compatible))
+    ledger.record(_entry("SCORER", cost=20, endpoint="openrouter", **compatible))
+    ledger.record(_entry("SCORER", cost=5, endpoint="mistral", **compatible))
+    ledger.record(_entry("SCORER", cost=0, provider="lmstudio", model="m"))
+
+    lines = ledger.breakdown("2026-09")
+
+    assert [(line.provider, line.endpoint, line.calls, line.cost_micro_eur) for line in lines] == [
+        ("lmstudio", None, 1, 0),
+        ("openai_compatible", "mistral", 1, 5),
+        ("openai_compatible", "openrouter", 2, 30),
+    ]
+    with Session(migrated) as session:
+        stored = sorted(str(row.endpoint) for row in session.query(CostLedgerRow))
+    assert stored == ["None", "mistral", "openrouter", "openrouter"]
+
+
+def test_the_endpoint_column_cannot_be_updated(ledger: StoreCostLedger, migrated: Engine) -> None:
+    ledger.record(_entry(endpoint="openrouter", provider="openai_compatible"))
+
+    with pytest.raises(CostLedgerAppendOnlyViolation), Session(migrated) as session:
+        session.execute(update(CostLedgerRow).values(endpoint="elsewhere"))
+        session.commit()
+
+
+def test_the_0008_downgrade_refuses_while_an_endpoint_is_recorded(
+    ledger: StoreCostLedger, migrated: Engine
+) -> None:
+    ledger.record(_entry(endpoint="openrouter", provider="openai_compatible"))
+
+    with pytest.raises(RuntimeError, match="refusing to drop"), migrated.begin() as connection:
+        command.downgrade(migration_config(connection), "0007")
+
+    columns = [column["name"] for column in inspect(migrated).get_columns("cost_ledger")]
+    assert "endpoint" in columns
+
+
+def test_the_0008_downgrade_drops_the_column_when_no_endpoint_is_recorded(
+    ledger: StoreCostLedger, migrated: Engine
+) -> None:
+    ledger.record(_entry())
+
+    with migrated.begin() as connection:
+        command.downgrade(migration_config(connection), "0007")
+
+    columns = [column["name"] for column in inspect(migrated).get_columns("cost_ledger")]
+    assert "endpoint" not in columns
+    with migrated.connect() as connection:
+        assert connection.execute(text("SELECT count(*) FROM cost_ledger")).scalar_one() == 1
+
+
+def test_the_0008_upgrade_keeps_earlier_entries_with_no_endpoint(
+    make_engine: Callable[..., Engine],
+) -> None:
+    engine = make_engine()
+    with engine.begin() as connection:
+        command.upgrade(migration_config(connection), "0007")
+        connection.execute(
+            text(
+                "INSERT INTO cost_ledger (id, occurred_at, month, role, provider, model, "
+                "run_key, input_tokens, output_tokens, cost_micro_eur, cache_hit_of, estimated) "
+                "VALUES ('01', '2026-09-01T00:00:00Z', '2026-09', 'SCORER', "
+                "'openai_compatible', 'gpt-x', NULL, 10, 5, 42000, NULL, 0)"
+            )
+        )
+
+    run_migrations(engine)
+
+    with engine.connect() as connection:
+        rows = connection.execute(text("SELECT endpoint, cost_micro_eur FROM cost_ledger")).all()
+    assert [tuple(row) for row in rows] == [(None, 42000)]
+    [line] = StoreCostLedger(StoreSessions(engine)).breakdown("2026-09")
+    assert (line.provider, line.endpoint, line.cost_micro_eur) == ("openai_compatible", None, 42000)
+    spend = MonthSpend(month="2026-09", spent_micro_eur=42000, cap_micro_eur=10**7, roles=(line,))
+    assert render_cost_report(spend)[1:] == [
+        "  SCORER openai_compatible 1 calls 10 in 5 out €0.04",
+        "by provider",
+        "  openai_compatible 1 calls 10 in 5 out €0.04",
+    ]

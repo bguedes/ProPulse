@@ -77,8 +77,13 @@ def _drop_cv(data_dir: Path) -> Path:
     return cv
 
 
+NONE_LEAVES = "Roles that leave the machine: none - everything runs locally"
+
+
 def _gate_events(out: str) -> list[dict[str, object]]:
-    events = [json.loads(line) for line in out.splitlines()]
+    lines = out.splitlines()
+    assert NONE_LEAVES in lines  # every start lists what leaves the machine (story 2.12)
+    events = [json.loads(line) for line in lines if line.startswith("{")]
     return [event for event in events if event["event"] == entry.GATE_EVENT]
 
 
@@ -433,6 +438,7 @@ def test_gate_prints_three_passes_with_their_values_and_exits_0(
         f"keychain: pass - {entry.KEYCHAIN_RESOLVED}",
         f"cv_location: pass - {(booted / 'inbox' / 'cv.docx').as_posix()}",
         f"local_inference: pass - {INFERENCE}",
+        NONE_LEAVES,
     ]
     assert captured.err == ""
 
@@ -458,8 +464,9 @@ def test_gate_with_inference_down_exits_1(booted: Path, capsys: pytest.CaptureFi
 
     assert _gate(Probe(answers=False)) == entry.EXIT_NOT_GREEN
 
-    last = capsys.readouterr().out.splitlines()[-1]
+    *_, last, leaves = capsys.readouterr().out.splitlines()
     assert last == (f"local_inference: fail - {INFERENCE}; remedy: {INFERENCE_REMEDY}")
+    assert leaves == NONE_LEAVES
 
 
 def test_gate_without_a_key_reports_the_keychain_and_opens_nothing(
@@ -472,7 +479,8 @@ def test_gate_without_a_key_reports_the_keychain_and_opens_nothing(
 
     lines = capsys.readouterr().out.splitlines()
     assert lines[0] == f"keychain: fail - {entry.KEYCHAIN_RESOLVED}; remedy: {entry.REMEDY}"
-    assert [line.split(" ")[1] for line in lines] == ["fail", "blocked", "blocked"]
+    assert [line.split(" ")[1] for line in lines[:3]] == ["fail", "blocked", "blocked"]
+    assert lines[3:] == [NONE_LEAVES]
     assert list(tmp_path.iterdir()) == []
 
 
@@ -499,7 +507,8 @@ def test_gate_without_a_database_prints_three_lines_and_creates_nothing(
     assert (
         lines[0] == f"keychain: fail - {entry.KEYCHAIN_RESOLVED}; remedy: {entry.NO_STORE_REMEDY}"
     )
-    assert [line.split(" ")[1] for line in lines] == ["fail", "blocked", "blocked"]
+    assert [line.split(" ")[1] for line in lines[:3]] == ["fail", "blocked", "blocked"]
+    assert lines[3:] == [NONE_LEAVES]
     assert captured.err == ""
     assert list(data_dir.iterdir()) == []
 
@@ -536,8 +545,9 @@ def test_gate_on_an_unreadable_store_still_prints_three_lines(
     assert _gate() == entry.EXIT_NOT_GREEN
 
     lines = capsys.readouterr().out.splitlines()
-    assert len(lines) == 3
+    assert len(lines) == 4
     assert lines[0].endswith(f"; remedy: {entry.DATA_DIR_REMEDY}")
+    assert lines[3] == NONE_LEAVES
 
 
 def test_gate_on_an_unmigrated_store_fails_the_keychain(

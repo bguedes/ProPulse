@@ -204,6 +204,7 @@ class CostMeter:
             role=role.value,
             provider=row.provider.value,
             model=row.model,
+            endpoint=row.endpoint,
             run_key=run_key,
             input_tokens=input_tokens,
             output_tokens=output_tokens,

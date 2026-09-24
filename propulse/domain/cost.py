@@ -21,6 +21,8 @@ from typing import Annotated, Final
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator
 
+from propulse.domain.llm import provider_label
+
 MICRO_PER_EUR: Final = 1_000_000
 MONTH_PATTERN: Final = re.compile(r"^[0-9]{4}-(0[1-9]|1[0-2])$")
 RUN_KEY_PATTERN: Final = r"^[0-9a-f]{16}$"
@@ -163,6 +165,8 @@ class CostEntry(BaseModel):
         provider: ``ollama``, ``lmstudio``, ``anthropic`` or ``openai_compatible``; ``None``
             for a cache hit.
         model: The provider's model name; ``None`` for a cache hit.
+        endpoint: The ``providers.toml`` endpoint of an ``openai_compatible`` request;
+            ``None`` otherwise, and on entries written before story 2.12.
         run_key: The caller's run key, if any.
         input_tokens: Every input token, cached or not.
         output_tokens: Output tokens, thinking included.
@@ -179,6 +183,7 @@ class CostEntry(BaseModel):
     role: Annotated[str, Field(min_length=1)]
     provider: str | None = None
     model: str | None = None
+    endpoint: str | None = None
     run_key: Annotated[str, Field(pattern=RUN_KEY_PATTERN)] | None = None
     input_tokens: NonNegativeInt = 0
     output_tokens: NonNegativeInt = 0
@@ -195,12 +200,13 @@ class CostEntry(BaseModel):
 
 
 class RoleSpend(BaseModel):
-    """One role's share of a month, on one provider.
+    """One role's share of a month, on one provider and endpoint.
 
     Attributes:
         role: The role.
         provider: ``anthropic``, ``openai_compatible``, ``ollama`` or ``lmstudio``; ``None``
             for stage-cache hits.
+        endpoint: The endpoint of ``openai_compatible`` entries; ``None`` otherwise.
         calls: How many ledger entries it has.
         input_tokens: Their input tokens.
         output_tokens: Their output tokens.
@@ -211,6 +217,27 @@ class RoleSpend(BaseModel):
 
     role: str
     provider: str | None = None
+    endpoint: str | None = None
+    calls: NonNegativeInt
+    input_tokens: NonNegativeInt
+    output_tokens: NonNegativeInt
+    cost_micro_eur: NonNegativeInt
+
+
+class ProviderSpend(BaseModel):
+    """One provider's share of a month, every role together.
+
+    Attributes:
+        label: What :func:`provider_label` names it.
+        calls: How many ledger entries it has.
+        input_tokens: Their input tokens.
+        output_tokens: Their output tokens.
+        cost_micro_eur: Their cost.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    label: str
     calls: NonNegativeInt
     input_tokens: NonNegativeInt
     output_tokens: NonNegativeInt
@@ -224,7 +251,7 @@ class MonthSpend(BaseModel):
         month: ``YYYY-MM``.
         spent_micro_eur: The month-to-date total.
         cap_micro_eur: The monthly cap.
-        roles: One line per role and provider, by role name.
+        roles: One line per role, provider and endpoint, by role name.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -238,3 +265,26 @@ class MonthSpend(BaseModel):
     def percent(self) -> int:
         """The share of the cap spent, as a whole percentage rounded down."""
         return percent_of(self.spent_micro_eur, self.cap_micro_eur)
+
+    def by_provider(self) -> tuple[ProviderSpend, ...]:
+        """The same entries summed per :func:`provider_label`, by label; they sum to the month."""
+        totals: dict[str, tuple[int, int, int, int]] = {}
+        for line in self.roles:
+            label = provider_label(line.provider, line.endpoint)
+            calls, tokens_in, tokens_out, cost = totals.get(label, (0, 0, 0, 0))
+            totals[label] = (
+                calls + line.calls,
+                tokens_in + line.input_tokens,
+                tokens_out + line.output_tokens,
+                cost + line.cost_micro_eur,
+            )
+        return tuple(
+            ProviderSpend(
+                label=label,
+                calls=calls,
+                input_tokens=tokens_in,
+                output_tokens=tokens_out,
+                cost_micro_eur=cost,
+            )
+            for label, (calls, tokens_in, tokens_out, cost) in sorted(totals.items())
+        )

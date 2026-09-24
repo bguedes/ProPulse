@@ -27,6 +27,7 @@ from propulse.observability.projection import (
     render_criteria,
     render_cv_summary,
     render_gate_line,
+    render_hosted_lines,
     render_json,
     render_line,
     render_offer,
@@ -37,6 +38,7 @@ from propulse.observability.projection import (
     write_cv_error,
     write_cv_lines,
     write_gate_report,
+    write_hosted_routes,
     write_offer_lines,
     write_report,
 )
@@ -62,6 +64,7 @@ __all__ = [
     "render_criteria",
     "render_cv_summary",
     "render_gate_line",
+    "render_hosted_lines",
     "render_json",
     "render_line",
     "render_offer",
@@ -74,6 +77,7 @@ __all__ = [
     "write_cv_error",
     "write_cv_lines",
     "write_gate_report",
+    "write_hosted_routes",
     "write_offer_lines",
     "write_report",
 ]

@@ -13,7 +13,9 @@ string, so one entry is always one line.
 
 The ``gate`` command's report is written here too: one line per precondition,
 ``<name>: <outcome> - <resolved>``, then ``; remedy: <remedy>`` when the check failed;
-ASCII-only, like the audit lines.
+ASCII-only, like the audit lines. The roles that leave the machine follow (story 2.12), one
+``  <ROLE> -> <provider> | <model>[ (fallback)] | <data policy>`` line each, or one line saying
+none does; every start prints the same list before serving.
 
 The ``cv`` command's output is written here too: the import summary, the confirmation
 question, the saved version and the claims listing. It is display to Bruno, like the
@@ -21,7 +23,8 @@ decrypted audit query, so it may show CV text; control characters are escaped so
 stays on one line.
 
 The ``cost`` command's report is written here too: the month, its spend, the cap and the share
-spent, then one line per role with its calls, tokens and cost. Amounts are shown in euros.
+spent, then one line per role with its calls, tokens and cost, then a ``by provider`` section
+(story 2.12) whose lines sum to the month's spend. Amounts are shown in euros.
 
 The ``offer`` command's output is written here too: the add result, one Offer's fields and the
 listing, with the Score, its band and the aging flag once computed by the server. An Offer's
@@ -42,7 +45,7 @@ from propulse.domain.cost import MonthSpend, format_eur
 from propulse.domain.cv import CvSummary
 from propulse.domain.hashing import short_hash
 from propulse.domain.inputs import ConfirmResult, DraftStarted
-from propulse.domain.llm import Provider
+from propulse.domain.llm import HostedRoute, provider_label
 from propulse.domain.offers import OfferDTO
 from propulse.domain.preconditions import CheckOutcome, CheckResult, GateReport
 from propulse.domain.scoring import CriteriaVersion
@@ -58,12 +61,15 @@ KEPT_REASONS: Final = {
     "outside_inbox": "it is outside the inbox",
     "delete_failed": "it could not be deleted",
 }
-PROVIDER_LABELS: Final = {
-    provider.value: "local" if provider.is_local else "cloud" for provider in Provider
-}
-CACHE_LABEL: Final = "cache"
+BY_PROVIDER_HEADER: Final = "by provider"
 COST_REPORT_FAILED: Final = "observability: the cost report could not be written to stdout"
 GATE_REPORT_FAILED: Final = "observability: the gate report could not be written to stdout"
+HOSTED_REPORT_FAILED: Final = (
+    "observability: the roles that leave the machine could not be written to stdout"
+)
+HOSTED_HEADER: Final = "Roles that leave the machine"
+NO_HOSTED: Final = "none - everything runs locally"
+FALLBACK_SUFFIX: Final = " (fallback)"
 OFFER_REPORT_FAILED: Final = "observability: the Offer report could not be written to stdout"
 HIDDEN_LINE: Final = (
     "{count} hidden (below the threshold or in a language you do not work in): offer list --all"
@@ -195,8 +201,42 @@ def write_gate_report(report: GateReport, *, stream: TextIO | None = None) -> bo
     Returns:
         ``True`` when every line was written, ``False`` otherwise.
     """
-    lines = [render_gate_line(result) for result in report.results]
+    lines = [
+        *(render_gate_line(result) for result in report.results),
+        *render_hosted_lines(report.hosted),
+    ]
     return _write_lines(lines, GATE_REPORT_FAILED, stream)
+
+
+def render_hosted_route(route: HostedRoute) -> str:
+    """Render one route as ``  <ROLE> -> <provider> | <model>[ (fallback)] | <data policy>``.
+
+    The provider is the endpoint's name on an ``openai_compatible`` row. Control and
+    non-ASCII characters in the provider, the model and the note are backslash-escaped.
+    """
+    suffix = FALLBACK_SUFFIX if route.fallback else ""
+    return (
+        f"  {route.role.value} -> {_escape(route.provider_label)} | {_escape(route.model)}"
+        f"{suffix} | {_escape(route.data_policy)}"
+    )
+
+
+def render_hosted_lines(routes: Sequence[HostedRoute]) -> list[str]:
+    """Render the roles that leave the machine: a header then one line each, or ``none``."""
+    if not routes:
+        return [f"{HOSTED_HEADER}: {NO_HOSTED}"]
+    return [f"{HOSTED_HEADER}:", *(render_hosted_route(route) for route in routes)]
+
+
+def write_hosted_routes(routes: Sequence[HostedRoute], *, stream: TextIO | None = None) -> bool:
+    """Write the roles that leave the machine to stdout (or ``stream``), at every start.
+
+    Failures are handled as in :func:`write_report`.
+
+    Returns:
+        ``True`` when every line was written, ``False`` otherwise.
+    """
+    return _write_lines(render_hosted_lines(routes), HOSTED_REPORT_FAILED, stream)
 
 
 def _write_lines(lines: Sequence[str], failure: str, stream: TextIO | None) -> bool:
@@ -375,8 +415,11 @@ def render_cost_report(spend: MonthSpend) -> list[str]:
 
     Returns:
         ``month <YYYY-MM> spent €x.xx cap €y.yy <n>%``, then per role and provider
-        ``  <ROLE> <cloud|local|cache> <n> calls <n> in <n> out €x.xx``; control characters in
-        a role are escaped.
+        ``  <ROLE> <label> <n> calls <n> in <n> out €x.xx``, the label as in the section below;
+        then, when the month has entries, ``by provider`` and per provider label
+        (``anthropic``, ``ollama``, ``lmstudio``, ``cache`` or an endpoint's name)
+        ``  <label> <n> calls <n> in <n> out €x.xx``. Control characters in a role or a label
+        are escaped.
     """
     header = (
         f"month {spend.month} spent {format_eur(spend.spent_micro_eur)} "
@@ -385,19 +428,29 @@ def render_cost_report(spend: MonthSpend) -> list[str]:
     return [
         header,
         *(
-            f"  {_escape(role.role)} {_provider_label(role.provider)} {role.calls} calls "
+            f"  {_escape(role.role)} {_escape(provider_label(role.provider, role.endpoint))} "
+            f"{role.calls} calls "
             f"{role.input_tokens} in "
             f"{role.output_tokens} out {format_eur(role.cost_micro_eur)}"
             for role in spend.roles
         ),
+        *_by_provider_lines(spend),
     ]
 
 
-def _provider_label(provider: str | None) -> str:
-    """``cloud`` for a hosted provider, ``local`` for Ollama or LM Studio, ``cache`` for hits."""
-    if provider is None:
-        return CACHE_LABEL
-    return PROVIDER_LABELS.get(provider, _escape(provider))
+def _by_provider_lines(spend: MonthSpend) -> list[str]:
+    """The ``by provider`` section; none for a month without entries."""
+    providers = spend.by_provider()
+    if not providers:
+        return []
+    return [
+        BY_PROVIDER_HEADER,
+        *(
+            f"  {_escape(line.label)} {line.calls} calls {line.input_tokens} in "
+            f"{line.output_tokens} out {format_eur(line.cost_micro_eur)}"
+            for line in providers
+        ),
+    ]
 
 
 def write_cost_report(spend: MonthSpend, *, stream: TextIO | None = None) -> bool:

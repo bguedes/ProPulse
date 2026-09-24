@@ -7,6 +7,9 @@ may route to with ``provider = "openai_compatible"`` and ``endpoint = "<name>"``
 problem with a :class:`ProvidersConfigError`, a :class:`ModelConfigError` so boot exits 5 on it
 too, whose one-line message names the entry and the fix. The shipped file declares none.
 
+The optional ``[anthropic]`` table holds one key, ``data_policy``: the note shown beside a role
+routed to Anthropic. Without it, :data:`DEFAULT_ANTHROPIC_DATA_POLICY` is shown.
+
 A declared endpoint's key is read from :func:`key_variable` in the process environment, never
 from a file. Nothing here reads a key or calls an endpoint.
 """
@@ -24,9 +27,17 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 DEFAULT_PROVIDERS_PATH: Final = Path(__file__).with_name("providers.toml")
 ENDPOINTS_TABLE: Final = "endpoints"
+ANTHROPIC_TABLE: Final = "anthropic"
+DATA_POLICY_KEY: Final = "data_policy"
+DEFAULT_ANTHROPIC_DATA_POLICY: Final = (
+    "Anthropic API, under Anthropic's commercial terms (anthropic.com/legal/commercial-terms): "
+    "check them for retention and training"
+)
 KEY_VARIABLE_PREFIX: Final = "PROPULSE_LLM_KEY_"
 NAME_PATTERN: Final = r"^[a-z][a-z0-9-]{0,31}$"
 HTTPS: Final = "https"
+RESERVED_NAMES: Final = frozenset({"anthropic", "cache", "ollama", "lmstudio", "openai_compatible"})
+"""Names an endpoint cannot take: Anthropic's keychain item, and the cost report's labels."""
 
 type StructuredMode = Literal["strict_schema", "json_object"]
 type ReasoningStyle = Literal["reasoning_effort", "enable_thinking", "thinking", "none"]
@@ -99,9 +110,11 @@ class EndpointConfig:
 
     Attributes:
         endpoints: Each declared endpoint, by name, read-only.
+        anthropic_data_policy: The one-line note shown beside a role routed to Anthropic.
     """
 
     endpoints: Mapping[str, Endpoint]
+    anthropic_data_policy: str = DEFAULT_ANTHROPIC_DATA_POLICY
 
 
 NO_ENDPOINTS: Final = EndpointConfig(endpoints=MappingProxyType({}))
@@ -166,10 +179,29 @@ def _endpoint(path: Path, name: str, raw: object) -> Endpoint:
         raise _fail(path, f"{where} key {key!r} {problem}: {first['msg']}") from None
     if endpoint.name != name:
         raise _fail(path, f"{where} key 'name' must be {name!r}, the table's own name")
+    if endpoint.name in RESERVED_NAMES:
+        raise _fail(path, f"{where} name {name!r} is reserved: choose another name")
     url_problem = _base_url_problem(endpoint.base_url)
     if url_problem is not None:
         raise _fail(path, f"{where} key 'base_url' {url_problem}: fix it")
     return endpoint.model_copy(update={"base_url": endpoint.base_url.rstrip("/")})
+
+
+def _anthropic_data_policy(path: Path, raw: object) -> str:
+    where = f"[{ANTHROPIC_TABLE}]"
+    if raw is None:
+        return DEFAULT_ANTHROPIC_DATA_POLICY
+    if not isinstance(raw, dict):
+        raise _fail(path, f"{where} must be a table of keys")
+    unknown = sorted(set(raw) - {DATA_POLICY_KEY})
+    if unknown:
+        raise _fail(path, f"{where} has the unknown key {unknown[0]!r}: remove it")
+    note = raw.get(DATA_POLICY_KEY)
+    if note is None:
+        return DEFAULT_ANTHROPIC_DATA_POLICY
+    if not isinstance(note, str) or not note.strip() or re.search(r"[\r\n]", note):
+        raise _fail(path, f"{where} key {DATA_POLICY_KEY!r} must be one non-empty line: fix it")
+    return note
 
 
 def load_endpoints(path: Path = DEFAULT_PROVIDERS_PATH) -> EndpointConfig:
@@ -185,11 +217,14 @@ def load_endpoints(path: Path = DEFAULT_PROVIDERS_PATH) -> EndpointConfig:
         ProvidersConfigError: The file is unreadable or invalid; the message names the entry.
     """
     document = _read(path)
-    unknown = sorted(set(document) - {ENDPOINTS_TABLE})
+    unknown = sorted(set(document) - {ENDPOINTS_TABLE, ANTHROPIC_TABLE})
     if unknown:
         raise _fail(path, f"unknown top-level key {unknown[0]!r}: remove it")
     table = document.get(ENDPOINTS_TABLE, {})
     if not isinstance(table, dict):
         raise _fail(path, "[endpoints] must hold one table per endpoint")
     endpoints = {name: _endpoint(path, name, raw) for name, raw in table.items()}
-    return EndpointConfig(endpoints=MappingProxyType(endpoints))
+    return EndpointConfig(
+        endpoints=MappingProxyType(endpoints),
+        anthropic_data_policy=_anthropic_data_policy(path, document.get(ANTHROPIC_TABLE)),
+    )
