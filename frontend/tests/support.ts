@@ -4,6 +4,7 @@
 import { vi } from "vitest";
 
 import type { Theme, ThemeChoice, UiSettings } from "../src/api/settings";
+import type { MorningApi } from "../src/offers/useMorningList";
 import type { SettingsApi } from "../src/theme/useTheme";
 
 export interface FakeColourScheme {
@@ -78,5 +79,24 @@ export function fakeSettings(
         ? Promise.reject(new Error("the encrypted store could not be read or written"))
         : Promise.resolve<ThemeChoice>({ theme });
     },
+  };
+}
+
+/** A morning list with nothing in it and no run yet: for tests about the shell alone. */
+export function quietMorning(): MorningApi {
+  const never = (): Promise<never> => Promise.reject(new Error("not used by this test"));
+  return {
+    list: () => Promise.resolve([]),
+    get: never,
+    setDream: never,
+    run: never,
+    watcher: () =>
+      Promise.resolve({
+        source_state: "never_run",
+        last_run: null,
+        last_successful_pull: null,
+        remedy: null,
+        schedule_running: false,
+      }),
   };
 }

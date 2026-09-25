@@ -113,6 +113,25 @@
   --text-data-tag--font-weight: 400;
   --text-data-tag--letter-spacing: 0.15em;
 
+  /* Helper sizes (DESIGN.md typography helpers), apart from the six-step ramp above, which
+     stays exactly six: the OfferRow and the dossier's small print. */
+  --text-card-title: 15px;
+  --text-card-title--font-weight: 700;
+  --text-card-employer: 13px;
+  --text-card-employer--font-weight: 400;
+  --text-score-numeric: 22px;
+  --text-score-numeric--font-weight: 700;
+  --text-score-numeric--line-height: 1;
+  --text-masthead-meta: 12px;
+  --text-masthead-meta--font-weight: 400;
+  --text-masthead-meta--letter-spacing: 0.04em;
+  --text-row-meta: 11px;
+  --text-row-meta--font-weight: 400;
+  --text-row-meta--letter-spacing: 0.03em;
+  --text-score-caption: 9px;
+  --text-score-caption--font-weight: 400;
+  --text-score-caption--letter-spacing: 0.15em;
+
   /* Spacing: 0/4/8/12/16/24/32/48, the gutter, the rail, the reading measure */
   --spacing-0: 0px;
   --spacing-1: 4px;
@@ -127,6 +146,9 @@
   --spacing-measure: 72ch;
   /* The masthead's top padding, from the locked mockup (18/32/12). */
   --spacing-masthead-top: 18px;
+  /* The OfferRow: 14px vertical padding (DESIGN.md Layout) and the 40px serial tab. */
+  --spacing-row-y: 14px;
+  --spacing-tab: 40px;
 
   /* Radius: paper does not round. 4px at most, 2px on toasts. */
   --radius-none: 0px;

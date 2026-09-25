@@ -245,3 +245,15 @@ def test_get_by_number_or_id_and_list_newest_first(service: ManualOfferService) 
 def test_an_unknown_offer_is_not_found(service: ManualOfferService, ref: UUID | int) -> None:
     with pytest.raises(OfferNotFound):
         service.get(ref)
+
+
+def test_a_dream_change_on_an_offer_gone_since_its_lookup_is_not_found(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    offers = MemoryOffers()
+    service = ManualOfferService(offers)
+    service.add(url="https://e.com/1", title="T", company="C", location=None, text="Text.")
+    monkeypatch.setattr(offers, "set_dream", lambda offer_id, is_dream: None)
+
+    with pytest.raises(OfferNotFound):
+        service.set_dream(1, True)

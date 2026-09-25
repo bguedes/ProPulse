@@ -175,6 +175,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/offers/{ref}/dream": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Set Dream */
+        put: operations["set_dream_api_offers__ref__dream_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/offers/{ref}/score": {
         parameters: {
             query?: never;
@@ -328,6 +345,29 @@ export interface components {
             message: string;
         };
         /**
+         * DigestProblem
+         * @description A digest whose format changed, as a run names it: its ``Date`` header and its counts.
+         *
+         *     Attributes:
+         *         sent_at: The digest's ``Date`` header in UTC; ``None`` when it could not be read.
+         *         cards: How many of its cards were read.
+         *         unparsed: How many of its anchored cards could not be read.
+         */
+        DigestProblem: {
+            /** Sent At */
+            sent_at: string | null;
+            /**
+             * Cards
+             * @default 0
+             */
+            cards: number;
+            /**
+             * Unparsed
+             * @default 0
+             */
+            unparsed: number;
+        };
+        /**
          * ErrorEnvelope
          * @description The envelope of a refused or failed request.
          */
@@ -347,7 +387,151 @@ export interface components {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
         };
+        /** @enum {string} */
+        Hydration: "snippet_only" | "driven" | "pasted";
         JsonValue: unknown;
+        /**
+         * OfferDTO
+         * @description An Offer as the API answers it, with the server-computed fields.
+         *
+         *     Attributes:
+         *         score: The Score in ``[0, 100]``, once scored.
+         *         score_band: ``high``, ``mid`` or ``low``, once scored.
+         *         rationale: Why, naming matches and misses, once scored.
+         *         matched: The criteria and skills the Offer matches, once scored.
+         *         missed: Those it misses, once scored.
+         *         target_language: ``en`` or ``fr``, once scored.
+         *         is_aging: More than 7 days since it was first seen; always sent.
+         *         age_label: How long ago it was first seen: ``Nm``, ``Nh`` or ``Nd``; always sent.
+         *         is_dream: Whether Bruno filed it as a dream role; always sent.
+         */
+        OfferDTO: {
+            /** Source */
+            source: string;
+            /** Native Id */
+            native_id: string;
+            /** Title */
+            title: string;
+            /** Company */
+            company: string;
+            /** Location */
+            location?: string | null;
+            /** Posted Date */
+            posted_date?: string | null;
+            /** Listing Url */
+            listing_url: string;
+            /** Snippet */
+            snippet: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Display No */
+            display_no: number;
+            /** Fingerprint */
+            fingerprint: string;
+            hydration: components["schemas"]["Hydration"];
+            /** Description */
+            description?: string | null;
+            /** First Seen At */
+            first_seen_at: string;
+            /** Is Dream */
+            is_dream: boolean;
+            /** Score */
+            score?: number | null;
+            score_band?: components["schemas"]["ScoreBand"] | null;
+            /** Rationale */
+            rationale?: string | null;
+            /** Matched */
+            matched?: string[] | null;
+            /** Missed */
+            missed?: string[] | null;
+            target_language?: components["schemas"]["TargetLanguage"] | null;
+            /** Is Aging */
+            is_aging: boolean;
+            /** Age Label */
+            age_label: string;
+        };
+        /**
+         * OfferEnvelope
+         * @description The envelope of ``GET /api/offers/{ref}`` and ``PUT /api/offers/{ref}/dream``.
+         */
+        OfferEnvelope: {
+            /** Ok */
+            ok: boolean;
+            data: components["schemas"]["OfferDTO"] | null;
+            error: components["schemas"]["ApiError"] | null;
+            /** Meta */
+            meta: {
+                [key: string]: components["schemas"]["JsonValue"];
+            };
+        };
+        /**
+         * OfferListEnvelope
+         * @description The envelope of ``GET /api/offers``; ``meta.hidden`` counts the Offers left out.
+         */
+        OfferListEnvelope: {
+            /** Ok */
+            ok: boolean;
+            /** Data */
+            data: components["schemas"]["OfferSummary"][] | null;
+            error: components["schemas"]["ApiError"] | null;
+            /** Meta */
+            meta: {
+                [key: string]: components["schemas"]["JsonValue"];
+            };
+        };
+        /**
+         * OfferSummary
+         * @description An Offer as ``GET /api/offers`` lists it: :class:`OfferDTO` without its text.
+         */
+        OfferSummary: {
+            /** Source */
+            source: string;
+            /** Native Id */
+            native_id: string;
+            /** Title */
+            title: string;
+            /** Company */
+            company: string;
+            /** Location */
+            location?: string | null;
+            /** Posted Date */
+            posted_date?: string | null;
+            /** Listing Url */
+            listing_url: string;
+            /** Snippet */
+            snippet: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Display No */
+            display_no: number;
+            /** Fingerprint */
+            fingerprint: string;
+            hydration: components["schemas"]["Hydration"];
+            /** First Seen At */
+            first_seen_at: string;
+            /** Is Dream */
+            is_dream: boolean;
+            /** Score */
+            score?: number | null;
+            score_band?: components["schemas"]["ScoreBand"] | null;
+            /** Rationale */
+            rationale?: string | null;
+            /** Matched */
+            matched?: string[] | null;
+            /** Missed */
+            missed?: string[] | null;
+            target_language?: components["schemas"]["TargetLanguage"] | null;
+            /** Is Aging */
+            is_aging: boolean;
+            /** Age Label */
+            age_label: string;
+        };
         /**
          * RequiredBody
          * @description The body of ``PUT .../required``.
@@ -356,6 +540,12 @@ export interface components {
             /** Required */
             required: boolean;
         };
+        /** @enum {string} */
+        ScoreBand: "high" | "mid" | "low";
+        /** @enum {string} */
+        SourceState: "never_run" | "ok" | "unconfigured" | "degraded" | "format_changed";
+        /** @enum {string} */
+        TargetLanguage: "en" | "fr";
         /** @enum {string} */
         Theme: "daylight" | "lamplight";
         /**
@@ -413,6 +603,119 @@ export interface components {
             /** Context */
             ctx?: Record<string, never>;
         };
+        /**
+         * WatcherRunEnvelope
+         * @description The envelope of ``POST /api/watcher/run``.
+         */
+        WatcherRunEnvelope: {
+            /** Ok */
+            ok: boolean;
+            data: components["schemas"]["WatcherRunReport"] | null;
+            error: components["schemas"]["ApiError"] | null;
+            /** Meta */
+            meta: {
+                [key: string]: components["schemas"]["JsonValue"];
+            };
+        };
+        /**
+         * WatcherRunReport
+         * @description One Watcher run, with ``remedy``: what to do when it is not ``ok``.
+         */
+        WatcherRunReport: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Started At
+             * Format: date-time
+             */
+            started_at: string;
+            /**
+             * Finished At
+             * Format: date-time
+             */
+            finished_at: string;
+            trigger: components["schemas"]["WatcherTrigger"];
+            status: components["schemas"]["WatcherStatus"];
+            /**
+             * Messages
+             * @default 0
+             */
+            messages: number;
+            /**
+             * Cards
+             * @default 0
+             */
+            cards: number;
+            /**
+             * Created
+             * @default 0
+             */
+            created: number;
+            /**
+             * Duplicates
+             * @default 0
+             */
+            duplicates: number;
+            /**
+             * Unparsed
+             * @default 0
+             */
+            unparsed: number;
+            /**
+             * Ignored
+             * @default 0
+             */
+            ignored: number;
+            /** Error Kind */
+            error_kind?: string | null;
+            /**
+             * Offending Digests
+             * @default []
+             */
+            offending_digests: components["schemas"]["DigestProblem"][];
+            /** Remedy */
+            remedy: string | null;
+        };
+        /**
+         * WatcherStateEnvelope
+         * @description The envelope of ``GET /api/watcher``.
+         */
+        WatcherStateEnvelope: {
+            /** Ok */
+            ok: boolean;
+            data: components["schemas"]["WatcherStateReport"] | null;
+            error: components["schemas"]["ApiError"] | null;
+            /** Meta */
+            meta: {
+                [key: string]: components["schemas"]["JsonValue"];
+            };
+        };
+        /**
+         * WatcherStateReport
+         * @description The Source state, the last run (with its remedy) and the last successful pull.
+         */
+        WatcherStateReport: {
+            source_state: components["schemas"]["SourceState"];
+            last_run: components["schemas"]["WatcherRunReport"] | null;
+            /** Last Successful Pull */
+            last_successful_pull: string | null;
+            /** Remedy */
+            remedy: string | null;
+            /**
+             * Schedule Running
+             * @default false
+             */
+            schedule_running: boolean;
+            /** Next Run */
+            next_run?: string | null;
+        };
+        /** @enum {string} */
+        WatcherStatus: "ok" | "unconfigured" | "degraded_unreachable" | "degraded_auth" | "degraded_config" | "format_changed" | "failed";
+        /** @enum {string} */
+        WatcherTrigger: "schedule" | "manual";
     };
     responses: never;
     parameters: never;
@@ -636,16 +939,34 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["OfferListEnvelope"];
                 };
             };
-            /** @description Validation Error */
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Content */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
         };
@@ -687,16 +1008,99 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["OfferEnvelope"];
                 };
             };
-            /** @description Validation Error */
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Content */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    set_dream_api_offers__ref__dream_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                ref: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Is Dream */
+                    is_dream: boolean;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OfferEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
         };
@@ -884,7 +1288,43 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["WatcherRunEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
         };
@@ -904,7 +1344,16 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["WatcherStateEnvelope"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
         };

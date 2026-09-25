@@ -43,6 +43,40 @@
  * Below 1280x800 CSS pixels, only the resize message shows: no responsive fallback. The shell
  * and the message are both in the document; these queries alone decide which one is displayed.
  */
+/*
+ * The OfferRow's states (DESIGN.md Offer Row). Selected is a surface-card background plus a 3px
+ * accent marker drawn by ::before on the leading edge, never a shadow; keyboard focus stays the
+ * global outline above, so the two never share a property.
+ */
+@layer components {
+  .offer-row {
+    position: relative;
+    background-color: var(--color-surface-base);
+  }
+
+  .offer-row:hover {
+    background-color: var(--color-surface-card);
+  }
+
+  .offer-row[aria-selected="true"] {
+    background-color: var(--color-surface-card);
+  }
+
+  .offer-row[aria-selected="true"]::before {
+    content: "";
+    position: absolute;
+    inset-block: 0;
+    inset-inline-start: 0;
+    width: 3px;
+    background-color: var(--color-accent-signal);
+  }
+
+  .offer-row[data-aging] {
+    opacity: 0.48;
+    filter: sepia(0.2);
+  }
+}
+
 @layer components {
   .viewport-notice {
     display: none;

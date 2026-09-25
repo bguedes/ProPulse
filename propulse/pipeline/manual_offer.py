@@ -8,6 +8,9 @@ location are typed by Bruno; no model extracts them. The URL is never fetched.
 Each add emits ``offer.created`` or ``offer.deduplicated`` with the text's hash, never the text.
 A created Offer is then handed to ``on_created`` (the background Scorer's queue, story 2.4);
 whatever that hook raises is emitted and never reaches the adder.
+
+:meth:`ManualOfferService.set_dream` files any Offer, manual or collected, as a dream role or
+takes it out (story 2.6); a change is recorded as ``offer.dream_changed``, by Bruno.
 """
 
 from collections.abc import Callable
@@ -29,6 +32,7 @@ UTM_PREFIX: Final = "utm_"
 CREATED_EVENT: Final = "offer.created"
 DEDUPLICATED_EVENT: Final = "offer.deduplicated"
 ENQUEUE_FAILED_EVENT: Final = "offer.enqueue_failed"
+DREAM_CHANGED_EVENT: Final = "offer.dream_changed"
 _SCHEME_SEPARATOR: Final = "://"
 _NOT_FOUND: Final = "no Offer has this id or number: list them with `offer list`"
 
@@ -208,3 +212,31 @@ class ManualOfferService:
             StoreError: The store could not be read.
         """
         return self._repository.list()
+
+    def set_dream(self, ref: UUID | int, is_dream: bool) -> Offer:
+        """File the Offer with id or number ``ref`` as a dream role, or take it out.
+
+        ``offer.dream_changed`` is recorded, by Bruno, only when the flag actually changed.
+
+        Returns:
+            The Offer as now stored.
+
+        Raises:
+            OfferNotFound: No Offer matches.
+            StoreError: The store could not be read or written.
+        """
+        found = self.get(ref)
+        outcome = self._repository.set_dream(found.id, is_dream)
+        if outcome is None:  # removed between the two calls; Offers are never deleted today
+            raise OfferNotFound(_NOT_FOUND)
+        offer, changed = outcome
+        if changed:
+            observability.emit(
+                DREAM_CHANGED_EVENT,
+                component=Component.API,
+                actor="bruno",
+                offer_id=offer.id,
+                status="updated",
+                payload={"display_no": offer.display_no, "is_dream": offer.is_dream},
+            )
+        return offer

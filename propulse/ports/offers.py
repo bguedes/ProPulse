@@ -56,3 +56,15 @@ class OfferRepository(Protocol):
             StoreError: The store could not be read.
         """
         ...
+
+    def set_dream(self, offer_id: UUID, is_dream: bool) -> tuple[Offer, bool] | None:
+        """Set the dream flag of the Offer with ``offer_id`` (story 2.6).
+
+        Returns:
+            The Offer as now stored and whether the flag changed; ``None`` when no Offer has
+            ``offer_id``.
+
+        Raises:
+            StoreError: The store could not be read or written; nothing was.
+        """
+        ...

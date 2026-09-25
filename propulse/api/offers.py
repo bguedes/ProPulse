@@ -2,15 +2,20 @@
 
 - ``POST /api/offers`` adds a manual Offer: 201 when created, 200 with the existing Offer when
   it duplicates one; ``data`` is ``{"created": bool, "offer": OfferDTO}``;
-- ``GET /api/offers/{ref}`` reads one Offer by its UUID or its number;
+- ``GET /api/offers/{ref}`` reads one Offer by its UUID or its number, its full text included;
 - ``GET /api/offers`` is the default queue: unscored Offers and those scored at or above the
   threshold, by Score, highest first, unscored last, leaving out any Offer that requires a
   language outside the working languages; ``meta.hidden`` counts those left out. ``?all=true``
-  lists every Offer;
+  lists every Offer. The list items are :data:`OfferSummary`: an Offer without ``description``;
+- ``PUT /api/offers/{ref}/dream`` takes ``{"is_dream": bool}`` and answers the Offer (story
+  2.6). It requires ``X-ProPulse-Client: app`` or ``cli`` and refuses a ``Sec-Fetch-Site`` other
+  than ``same-origin`` (see :mod:`propulse.api.guard`); a change is recorded as
+  ``offer.dream_changed``, by Bruno;
 - ``POST /api/offers/{ref}/score`` scores one Offer now; ``?force=true`` calls the model even
   for inputs already scored. ``data`` is ``{"status", "cache_hit", "offer": OfferDTO}``.
 
-``POST`` requires the header ``X-ProPulse-Client: cli``, like every state-changing route. The
+``POST`` requires the header ``X-ProPulse-Client: cli``. The two ``GET`` routes and the dream
+route declare their response envelopes, so the frontend's generated types name them. The
 work is done by an :class:`OfferService` and an :class:`OfferScoringService` the composition
 root injects, so this ring never imports an adapter. Errors use the ``{ok, data, error, meta}``
 envelope: ``invalid_input`` (422, the message naming the field; a malformed ``ref`` included),
@@ -22,17 +27,35 @@ Offer does not have yet is omitted, not null.
 """
 
 from collections.abc import Callable
+from datetime import UTC, datetime
 from typing import Any, Final, Protocol
 from uuid import UUID
 
 from fastapi import APIRouter, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, StrictStr, ValidationError
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    StrictBool,
+    StrictStr,
+    ValidationError,
+)
 
-from propulse.api.cv import CLIENT_HEADER, CLIENT_VALUE, FORBIDDEN_MESSAGE, NO_STORE, STORE_FAILED
-from propulse.domain.offers import Offer, OfferAddOutcome, OfferDTO
-from propulse.domain.scoring import OfferScore
+from propulse.api import guard
+from propulse.api.cv import (
+    APP_CLIENT_VALUE,
+    CLIENT_HEADER,
+    CLIENT_VALUE,
+    FORBIDDEN_MESSAGE,
+    NO_STORE,
+    STORE_FAILED,
+)
+from propulse.api.envelope import ApiError, ErrorEnvelope
+from propulse.domain.offers import Offer, OfferAddOutcome, OfferDTO, OfferSummary
+from propulse.domain.scoring import OfferScore, describe
 from propulse.pipeline.results import StageResult
 from propulse.ports.errors import (
     CriteriaMissing,
@@ -45,6 +68,10 @@ from propulse.ports.errors import (
 OFFERS_PATH: Final = "/api/offers"
 OFFER_PATH: Final = "/api/offers/{ref}"
 SCORE_PATH: Final = "/api/offers/{ref}/score"
+DREAM_PATH: Final = "/api/offers/{ref}/dream"
+DREAM_CLIENTS: Final = frozenset({APP_CLIENT_VALUE, CLIENT_VALUE})
+DREAM_BODY_MESSAGE: Final = 'the body must be exactly {"is_dream": true | false}'
+MAX_DREAM_BODY_BYTES: Final = 1_000
 INVALID_INPUT: Final = "invalid_input"
 OFFER_NOT_FOUND: Final = "offer_not_found"
 CRITERIA_MISSING: Final = "criteria_missing"
@@ -87,6 +114,10 @@ class OfferService(Protocol):
         """Every Offer, newest number first."""
         ...
 
+    def set_dream(self, ref: UUID | int, is_dream: bool) -> Offer:
+        """File the Offer as a dream role, or take it out; answer it as stored."""
+        ...
+
 
 class OfferScoringService(Protocol):
     """What scoring offers the endpoints; ``propulse.pipeline.offer_scoring.OfferScoring``."""
@@ -116,6 +147,47 @@ class ManualOfferBody(BaseModel):
     company: StrictStr
     location: StrictStr | None = None
     text: StrictStr = Field(repr=False)
+
+
+class DreamChoice(BaseModel):
+    """The body of ``PUT /api/offers/{ref}/dream``."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
+
+    is_dream: StrictBool
+
+
+class OfferListEnvelope(BaseModel):
+    """The envelope of ``GET /api/offers``; ``meta.hidden`` counts the Offers left out."""
+
+    ok: bool
+    data: list[OfferSummary] | None
+    error: ApiError | None
+    meta: dict[str, JsonValue]
+
+
+class OfferEnvelope(BaseModel):
+    """The envelope of ``GET /api/offers/{ref}`` and ``PUT /api/offers/{ref}/dream``."""
+
+    ok: bool
+    data: OfferDTO | None
+    error: ApiError | None
+    meta: dict[str, JsonValue]
+
+
+READ_ERRORS: Final[dict[int | str, dict[str, Any]]] = {
+    status: {"model": ErrorEnvelope} for status in (HTTP_NOT_FOUND, HTTP_INVALID, HTTP_ERROR)
+}
+DREAM_ERRORS: Final[dict[int | str, dict[str, Any]]] = {
+    status: {"model": ErrorEnvelope}
+    for status in (HTTP_FORBIDDEN, HTTP_NOT_FOUND, HTTP_INVALID, HTTP_ERROR)
+}
+DREAM_BODY: Final[dict[str, Any]] = {
+    "requestBody": {
+        "required": True,
+        "content": {"application/json": {"schema": DreamChoice.model_json_schema()}},
+    }
+}
 
 
 # The error codes, by exception type; the first match wins.
@@ -167,21 +239,40 @@ def _guarded(call: Callable[[], object], status: int = HTTP_OK) -> JSONResponse:
     return JSONResponse(_body(ok=True, data=data), status_code=status, headers=NO_STORE)
 
 
-def offer_json(offer: Offer, scoring: OfferScoringService | None = None) -> dict[str, Any]:
-    """The API form of ``offer``: its DTO, unset server-computed fields omitted."""
-    return (OfferDTO.of(offer) if scoring is None else scoring.describe(offer)).to_json()
+type Clock = Callable[[], datetime]
+
+
+def _system_clock() -> datetime:
+    return datetime.now(UTC)
+
+
+def offer_json(
+    offer: Offer, scoring: OfferScoringService | None = None, clock: Clock = _system_clock
+) -> dict[str, Any]:
+    """The API form of ``offer``: its DTO, unset server-computed fields omitted.
+
+    Without ``scoring``, the DTO is unscored, its age computed against ``clock``.
+    """
+    dto = describe(offer, now=clock()) if scoring is None else scoring.describe(offer)
+    return dto.to_json()
 
 
 def _listed(
-    service: OfferService, scoring: OfferScoringService | None, *, include_all: bool
+    service: OfferService,
+    scoring: OfferScoringService | None,
+    clock: Clock,
+    *,
+    include_all: bool,
 ) -> JSONResponse:
     try:
         if scoring is None:
-            return _listing([offer_json(offer) for offer in service.list()], 0)
+            now = clock()
+            unscored = [describe(offer, now=now) for offer in service.list()]
+            return _listing([dto.to_summary_json() for dto in unscored], 0)
         offers, hidden = scoring.queue(include_all=include_all)
     except Exception as err:  # every failure becomes an envelope; none leaks a message
         return error_response(err)
-    return _listing([dto.to_json() for dto in offers], hidden)
+    return _listing([dto.to_summary_json() for dto in offers], hidden)
 
 
 def parse_flag(value: str | None) -> bool | None:
@@ -247,8 +338,21 @@ def _score(
     return JSONResponse(_body(ok=True, data=data), headers=NO_STORE)
 
 
+def parse_dream(raw: bytes) -> DreamChoice | None:
+    """The choice in ``raw``, or ``None`` when it is not exactly ``{is_dream}`` with a bool."""
+    if len(raw) > MAX_DREAM_BODY_BYTES:
+        return None
+    try:
+        return DreamChoice.model_validate_json(raw)
+    except ValidationError:  # the body is never echoed back
+        return None
+
+
 def build_offers_router(
-    service: OfferService, scoring: OfferScoringService | None = None
+    service: OfferService,
+    scoring: OfferScoringService | None = None,
+    *,
+    clock: Clock = _system_clock,
 ) -> APIRouter:
     """Build the Offer routes around ``service``.
 
@@ -256,6 +360,7 @@ def build_offers_router(
         service: The injected Offer service.
         scoring: The injected scoring service; without it, Offers are listed unscored and
             newest first, and the score route is absent.
+        clock: The current UTC time, for the age of an unscored listing (without ``scoring``).
 
     Returns:
         The router. The blocking service calls run in the thread pool.
@@ -275,19 +380,37 @@ def build_offers_router(
             return error_response(_invalid_body(err))
         return await run_in_threadpool(_add, service, scoring, body)
 
-    @router.get(OFFERS_PATH)
+    @router.get(OFFERS_PATH, response_model=OfferListEnvelope, responses=READ_ERRORS)
     def list_offers(all: str | None = None) -> JSONResponse:
         include_all = parse_flag(all)
         if include_all is None:
             return error_response(OfferInputInvalid("all", _BAD_FLAG))
-        return _listed(service, scoring, include_all=include_all)
+        return _listed(service, scoring, clock, include_all=include_all)
 
-    @router.get(OFFER_PATH)
+    @router.get(OFFER_PATH, response_model=OfferEnvelope, responses=READ_ERRORS)
     def get_offer(ref: str) -> JSONResponse:
         parsed = parse_ref(ref)
         if parsed is None:
             return error_response(OfferInputInvalid("ref", _BAD_REF))
-        return _guarded(lambda: offer_json(service.get(parsed), scoring))
+        return _guarded(lambda: offer_json(service.get(parsed), scoring, clock))
+
+    @router.put(
+        DREAM_PATH, response_model=OfferEnvelope, responses=DREAM_ERRORS, openapi_extra=DREAM_BODY
+    )
+    async def set_dream(request: Request, ref: str) -> JSONResponse:
+        refusal = guard.refused(request, DREAM_CLIENTS)
+        if refusal is not None:
+            return refusal
+        parsed = parse_ref(ref)
+        if parsed is None:
+            return error_response(OfferInputInvalid("ref", _BAD_REF))
+        choice = parse_dream(await request.body())
+        if choice is None:
+            return _failure(INVALID_INPUT, DREAM_BODY_MESSAGE, HTTP_INVALID)
+        return await run_in_threadpool(
+            _guarded,
+            lambda: offer_json(service.set_dream(parsed, choice.is_dream), scoring, clock),
+        )
 
     if scoring is not None:
         scorer = scoring

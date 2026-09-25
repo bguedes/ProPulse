@@ -85,6 +85,12 @@ describe("token discipline", () => {
         "src/components/Masthead.tsx",
         "src/components/ThemeToggle.tsx",
         "src/components/ResizeNotice.tsx",
+        "src/components/OfferRail.tsx",
+        "src/components/OfferRow.tsx",
+        "src/components/OfferDetail.tsx",
+        "src/components/EmptyState.tsx",
+        "src/components/SkeletonRows.tsx",
+        "src/components/WatcherButton.tsx",
         "src/styles/app.css",
         "vite.config.ts",
       ]),
@@ -223,11 +229,51 @@ describe("tokens.css", () => {
     if (leading !== null) expect(tokens).toContain(`--text-${step}--line-height: ${leading};`);
   });
 
+  const RAMP = [
+    "masthead",
+    "dossier-title",
+    "body-prose",
+    "body-narrative",
+    "section-label",
+    "data-tag",
+  ];
+  const HELPERS = [
+    "card-title",
+    "card-employer",
+    "score-numeric",
+    "masthead-meta",
+    "row-meta",
+    "score-caption",
+  ];
+  const sizes = [...theme.matchAll(/--text-([\w-]+?):\s*([^;]+);/g)]
+    .filter((match) => !(match[1] ?? "").includes("--"))
+    .map((match) => match[1] ?? "");
+
+  it("keeps the ramp at exactly six steps, the helper sizes apart", () => {
+    expect(RAMP).toHaveLength(6);
+    expect(sizes.slice(0, 6)).toEqual(RAMP);
+    expect(sizes.slice(6)).toEqual(HELPERS);
+  });
+
+  it.each([
+    ["card-title", "15px", "700"],
+    ["card-employer", "13px", "400"],
+    ["score-numeric", "22px", "700"],
+    ["masthead-meta", "12px", "400"],
+    ["row-meta", "11px", "400"],
+    ["score-caption", "9px", "400"],
+  ])("carries the %s helper size", (name, size, weight) => {
+    expect(theme).toContain(`--text-${name}: ${size};`);
+    expect(theme).toContain(`--text-${name}--font-weight: ${weight};`);
+  });
+
   it("carries the spacing scale, the rail, the measure and the radii", () => {
     const spacing = ["0px", "4px", "8px", "12px", "16px", "24px", "32px", "48px"];
     spacing.forEach((value, step) => expect(tokens).toContain(`--spacing-${step}: ${value};`));
     expect(tokens).toContain("--spacing-rail: 380px;");
     expect(tokens).toContain("--spacing-measure: 72ch;");
+    expect(tokens).toContain("--spacing-row-y: 14px;");
+    expect(tokens).toContain("--spacing-tab: 40px;");
     expect(tokens).toContain("--radius-none: 0px;");
     expect(tokens).toContain("--radius-sm: 2px;");
     expect(tokens).toContain("--radius-md: 4px;");

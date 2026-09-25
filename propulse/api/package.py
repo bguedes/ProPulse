@@ -26,6 +26,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 
 from propulse import observability
+from propulse.api import guard
 from propulse.api.cv import CLIENT_HEADER, CLIENT_VALUE, FORBIDDEN_MESSAGE, NO_STORE
 from propulse.api.offers import (
     COST_CAP_EXCEEDED,
@@ -69,8 +70,6 @@ _BAD_FLAG: Final = "must be true or false"
 _EXPORT_MESSAGE: Final = "the adapted CV could not be exported: check the app's output"
 PAGE_CLIENT: Final = "page"
 PACKAGE_CLIENTS: Final = frozenset({CLIENT_VALUE, PAGE_CLIENT})
-FETCH_SITE_HEADER: Final = "Sec-Fetch-Site"
-SAME_ORIGIN: Final = "same-origin"
 CROSS_SITE_MESSAGE: Final = "the package is exported only from ProPulse's own page"
 UNEXPECTED_EVENT: Final = "api.request_failed"
 
@@ -179,12 +178,12 @@ def _package(service: PackageService, ref: UUID | int) -> JSONResponse:
 
 def _refused_origin(request: Request) -> JSONResponse | None:
     """Refuse a request without a client header, or sent from another site."""
-    if request.headers.get(CLIENT_HEADER) not in PACKAGE_CLIENTS:
-        return _failure("forbidden", FORBIDDEN_MESSAGE, HTTP_FORBIDDEN)
-    site = request.headers.get(FETCH_SITE_HEADER)
-    if site is not None and site != SAME_ORIGIN:
-        return _failure("forbidden", CROSS_SITE_MESSAGE, HTTP_FORBIDDEN)
-    return None
+    return guard.refused(
+        request,
+        PACKAGE_CLIENTS,
+        header_message=FORBIDDEN_MESSAGE,
+        site_message=CROSS_SITE_MESSAGE,
+    )
 
 
 def _page(service: PackageService, ref: str) -> HTMLResponse:

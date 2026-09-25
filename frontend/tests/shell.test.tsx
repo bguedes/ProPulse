@@ -5,14 +5,14 @@ import { render, screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
 import { App } from "../src/App";
-import { fakeSettings, osColourScheme } from "./support";
+import { fakeSettings, osColourScheme, quietMorning } from "./support";
 
 const APP_CSS = readFileSync(resolve(__dirname, "../src/styles/app.css"), "utf8");
 const INDEX_HTML = readFileSync(resolve(__dirname, "../index.html"), "utf8");
 
 function renderShell() {
   osColourScheme(false);
-  return render(<App settings={fakeSettings(null)} />);
+  return render(<App settings={fakeSettings(null)} morning={quietMorning()} />);
 }
 
 describe("the shell", () => {
@@ -29,13 +29,12 @@ describe("the shell", () => {
     expect(toggle).not.toHaveAttribute("aria-pressed");
   });
 
-  it("has an empty Offers rail and an empty main landmark, with no invented copy", () => {
+  it("puts the Offers rail beside the main landmark, split by a rule", () => {
     renderShell();
 
     const rail = screen.getByRole("complementary", { name: "Offers" });
     const main = screen.getByRole("main");
-    expect(rail).toBeEmptyDOMElement();
-    expect(main).toBeEmptyDOMElement();
+    expect(within(rail).getByRole("listbox", { name: "Offers" })).toBeInTheDocument();
     expect(rail.parentElement).toBe(main.parentElement);
     expect(rail.parentElement?.className).toContain("grid-cols-[var(--spacing-rail)_1fr]");
     expect(rail.className).toContain("border-r");

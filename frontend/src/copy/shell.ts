@@ -23,6 +23,7 @@ export const THEME_TOGGLE_NAMES = {
 
 /** Why a request to the app failed, when it gave no reason of its own. */
 export const NO_ANSWER = "the app did not answer";
+export const NO_ANSWER_IN_TIME = "the app did not answer in time";
 export const UNREADABLE = "the app's answer could not be read";
 
 /** The masthead's inline error when a colour-mode pick could not be stored. */

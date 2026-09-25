@@ -109,7 +109,7 @@ def test_a_raw_offer_rejects_unknown_fields() -> None:
 def test_the_dto_omits_unset_server_fields_but_keeps_null_offer_fields() -> None:
     offer = _offer()
 
-    data = OfferDTO.of(offer).to_json()
+    data = OfferDTO.of(offer, is_aging=False, age_label="3h").to_json()
 
     assert not {"score", "score_band", "target_language"} & data.keys()
     assert data["location"] is None
@@ -120,7 +120,14 @@ def test_the_dto_omits_unset_server_fields_but_keeps_null_offer_fields() -> None
 
 def test_the_dto_sends_set_server_fields() -> None:
     dto = OfferDTO.model_validate(
-        {**_offer().model_dump(), "score": 91, "score_band": "high", "target_language": "en"}
+        {
+            **_offer().model_dump(),
+            "score": 91,
+            "score_band": "high",
+            "target_language": "en",
+            "is_aging": False,
+            "age_label": "5m",
+        }
     )
 
     data = dto.to_json()

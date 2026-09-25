@@ -249,19 +249,41 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/OfferListEnvelope"
                 }
               }
             }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Internal Server Error"
           }
         }
       }
@@ -286,17 +308,130 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/OfferEnvelope"
+                }
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "404": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        }
+      }
+    },
+    "/api/offers/{ref}/dream": {
+      "put": {
+        "summary": "Set Dream",
+        "operationId": "set_dream_api_offers__ref__dream_put",
+        "parameters": [
+          {
+            "name": "ref",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Ref"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OfferEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "description": "The body of ``PUT /api/offers/{ref}/dream``.",
+                "properties": {
+                  "is_dream": {
+                    "title": "Is Dream",
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "is_dream"
+                ],
+                "title": "DreamChoice",
+                "type": "object"
               }
             }
           }
@@ -524,7 +659,49 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/WatcherRunEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Content",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
               }
             }
           }
@@ -540,7 +717,19 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/WatcherStateEnvelope"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
               }
             }
           }
@@ -653,6 +842,41 @@
         "title": "ApiError",
         "description": "The ``error`` of an envelope: a stable code and a message naming the remedy."
       },
+      "DigestProblem": {
+        "properties": {
+          "sent_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sent At"
+          },
+          "cards": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Cards",
+            "default": 0
+          },
+          "unparsed": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Unparsed",
+            "default": 0
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "sent_at"
+        ],
+        "title": "DigestProblem",
+        "description": "A digest whose format changed, as a run names it: its ``Date`` header and its counts.\n\nAttributes:\n    sent_at: The digest's ``Date`` header in UTC; ``None`` when it could not be read.\n    cards: How many of its cards were read.\n    unparsed: How many of its anchored cards could not be read."
+      },
       "ErrorEnvelope": {
         "properties": {
           "ok": {
@@ -697,7 +921,481 @@
         "type": "object",
         "title": "HTTPValidationError"
       },
+      "Hydration": {
+        "type": "string",
+        "enum": [
+          "snippet_only",
+          "driven",
+          "pasted"
+        ]
+      },
       "JsonValue": {},
+      "OfferDTO": {
+        "properties": {
+          "source": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Source"
+          },
+          "native_id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Native Id"
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Title"
+          },
+          "company": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Company"
+          },
+          "location": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Location"
+          },
+          "posted_date": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Posted Date"
+          },
+          "listing_url": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Listing Url"
+          },
+          "snippet": {
+            "type": "string",
+            "title": "Snippet"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "display_no": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Display No"
+          },
+          "fingerprint": {
+            "type": "string",
+            "title": "Fingerprint"
+          },
+          "hydration": {
+            "$ref": "#/components/schemas/Hydration"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "first_seen_at": {
+            "type": "string",
+            "title": "First Seen At"
+          },
+          "is_dream": {
+            "type": "boolean",
+            "title": "Is Dream"
+          },
+          "score": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 100.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Score"
+          },
+          "score_band": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ScoreBand"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "rationale": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rationale"
+          },
+          "matched": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Matched"
+          },
+          "missed": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Missed"
+          },
+          "target_language": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TargetLanguage"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "is_aging": {
+            "type": "boolean",
+            "title": "Is Aging"
+          },
+          "age_label": {
+            "type": "string",
+            "minLength": 2,
+            "title": "Age Label"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source",
+          "native_id",
+          "title",
+          "company",
+          "listing_url",
+          "snippet",
+          "id",
+          "display_no",
+          "fingerprint",
+          "hydration",
+          "first_seen_at",
+          "is_dream",
+          "is_aging",
+          "age_label"
+        ],
+        "title": "OfferDTO",
+        "description": "An Offer as the API answers it, with the server-computed fields.\n\nAttributes:\n    score: The Score in ``[0, 100]``, once scored.\n    score_band: ``high``, ``mid`` or ``low``, once scored.\n    rationale: Why, naming matches and misses, once scored.\n    matched: The criteria and skills the Offer matches, once scored.\n    missed: Those it misses, once scored.\n    target_language: ``en`` or ``fr``, once scored.\n    is_aging: More than 7 days since it was first seen; always sent.\n    age_label: How long ago it was first seen: ``Nm``, ``Nh`` or ``Nd``; always sent.\n    is_dream: Whether Bruno filed it as a dream role; always sent."
+      },
+      "OfferEnvelope": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "title": "Ok"
+          },
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OfferDTO"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "error": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ApiError"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "meta": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ok",
+          "data",
+          "error",
+          "meta"
+        ],
+        "title": "OfferEnvelope",
+        "description": "The envelope of ``GET /api/offers/{ref}`` and ``PUT /api/offers/{ref}/dream``."
+      },
+      "OfferListEnvelope": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "title": "Ok"
+          },
+          "data": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/OfferSummary"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Data"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ApiError"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "meta": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ok",
+          "data",
+          "error",
+          "meta"
+        ],
+        "title": "OfferListEnvelope",
+        "description": "The envelope of ``GET /api/offers``; ``meta.hidden`` counts the Offers left out."
+      },
+      "OfferSummary": {
+        "properties": {
+          "source": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Source"
+          },
+          "native_id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Native Id"
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Title"
+          },
+          "company": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Company"
+          },
+          "location": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Location"
+          },
+          "posted_date": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Posted Date"
+          },
+          "listing_url": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Listing Url"
+          },
+          "snippet": {
+            "type": "string",
+            "title": "Snippet"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "display_no": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Display No"
+          },
+          "fingerprint": {
+            "type": "string",
+            "title": "Fingerprint"
+          },
+          "hydration": {
+            "$ref": "#/components/schemas/Hydration"
+          },
+          "first_seen_at": {
+            "type": "string",
+            "title": "First Seen At"
+          },
+          "is_dream": {
+            "type": "boolean",
+            "title": "Is Dream"
+          },
+          "score": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 100.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Score"
+          },
+          "score_band": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ScoreBand"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "rationale": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rationale"
+          },
+          "matched": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Matched"
+          },
+          "missed": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Missed"
+          },
+          "target_language": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TargetLanguage"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "is_aging": {
+            "type": "boolean",
+            "title": "Is Aging"
+          },
+          "age_label": {
+            "type": "string",
+            "minLength": 2,
+            "title": "Age Label"
+          }
+        },
+        "type": "object",
+        "required": [
+          "source",
+          "native_id",
+          "title",
+          "company",
+          "listing_url",
+          "snippet",
+          "id",
+          "display_no",
+          "fingerprint",
+          "hydration",
+          "first_seen_at",
+          "is_dream",
+          "is_aging",
+          "age_label"
+        ],
+        "title": "OfferSummary",
+        "description": "An Offer as ``GET /api/offers`` lists it: :class:`OfferDTO` without its text."
+      },
       "RequiredBody": {
         "properties": {
           "required": {
@@ -712,6 +1410,31 @@
         ],
         "title": "RequiredBody",
         "description": "The body of ``PUT .../required``."
+      },
+      "ScoreBand": {
+        "type": "string",
+        "enum": [
+          "high",
+          "mid",
+          "low"
+        ]
+      },
+      "SourceState": {
+        "type": "string",
+        "enum": [
+          "never_run",
+          "ok",
+          "unconfigured",
+          "degraded",
+          "format_changed"
+        ]
+      },
+      "TargetLanguage": {
+        "type": "string",
+        "enum": [
+          "en",
+          "fr"
+        ]
       },
       "Theme": {
         "type": "string",
@@ -881,6 +1604,281 @@
           "type"
         ],
         "title": "ValidationError"
+      },
+      "WatcherRunEnvelope": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "title": "Ok"
+          },
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WatcherRunReport"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "error": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ApiError"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "meta": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ok",
+          "data",
+          "error",
+          "meta"
+        ],
+        "title": "WatcherRunEnvelope",
+        "description": "The envelope of ``POST /api/watcher/run``."
+      },
+      "WatcherRunReport": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Started At"
+          },
+          "finished_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Finished At"
+          },
+          "trigger": {
+            "$ref": "#/components/schemas/WatcherTrigger"
+          },
+          "status": {
+            "$ref": "#/components/schemas/WatcherStatus"
+          },
+          "messages": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Messages",
+            "default": 0
+          },
+          "cards": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Cards",
+            "default": 0
+          },
+          "created": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Created",
+            "default": 0
+          },
+          "duplicates": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Duplicates",
+            "default": 0
+          },
+          "unparsed": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Unparsed",
+            "default": 0
+          },
+          "ignored": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Ignored",
+            "default": 0
+          },
+          "error_kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Kind"
+          },
+          "offending_digests": {
+            "items": {
+              "$ref": "#/components/schemas/DigestProblem"
+            },
+            "type": "array",
+            "title": "Offending Digests",
+            "default": []
+          },
+          "remedy": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Remedy"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "started_at",
+          "finished_at",
+          "trigger",
+          "status",
+          "remedy"
+        ],
+        "title": "WatcherRunReport",
+        "description": "One Watcher run, with ``remedy``: what to do when it is not ``ok``."
+      },
+      "WatcherStateEnvelope": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "title": "Ok"
+          },
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WatcherStateReport"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "error": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ApiError"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "meta": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ok",
+          "data",
+          "error",
+          "meta"
+        ],
+        "title": "WatcherStateEnvelope",
+        "description": "The envelope of ``GET /api/watcher``."
+      },
+      "WatcherStateReport": {
+        "properties": {
+          "source_state": {
+            "$ref": "#/components/schemas/SourceState"
+          },
+          "last_run": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WatcherRunReport"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "last_successful_pull": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Successful Pull"
+          },
+          "remedy": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Remedy"
+          },
+          "schedule_running": {
+            "type": "boolean",
+            "title": "Schedule Running",
+            "default": false
+          },
+          "next_run": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Run"
+          }
+        },
+        "type": "object",
+        "required": [
+          "source_state",
+          "last_run",
+          "last_successful_pull",
+          "remedy"
+        ],
+        "title": "WatcherStateReport",
+        "description": "The Source state, the last run (with its remedy) and the last successful pull."
+      },
+      "WatcherStatus": {
+        "type": "string",
+        "enum": [
+          "ok",
+          "unconfigured",
+          "degraded_unreachable",
+          "degraded_auth",
+          "degraded_config",
+          "format_changed",
+          "failed"
+        ]
+      },
+      "WatcherTrigger": {
+        "type": "string",
+        "enum": [
+          "schedule",
+          "manual"
+        ]
       }
     }
   }

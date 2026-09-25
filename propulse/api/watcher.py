@@ -2,7 +2,8 @@
 
 - ``POST /api/watcher/run`` runs one discover now, synchronously, and answers the run row,
   with its ``remedy`` when it is not ``ok`` and the digests whose format changed, by ``Date``
-  header; it requires the header ``X-ProPulse-Client: cli``, like every state-changing route.
+  header; it requires the header ``X-ProPulse-Client: cli`` or ``app`` (the frontend's
+  ``RUN WATCHER``, story 2.6) and refuses a ``Sec-Fetch-Site`` other than ``same-origin``.
   ``?since=YYYY-MM-DD`` reads the mailbox from the earlier of that day and the computed one,
   for this run only: a day more than ``MAX_LOOKBACK_DAYS`` back, in the future, malformed or
   given twice is ``invalid_input`` (422) and nothing runs;
@@ -14,6 +15,8 @@ run never queues behind it), ``store_unavailable`` (500) and, for anything unexp
 ``watcher_failed`` (500), recorded as ``api.request_failed`` by type name, with no message
 leaked. The work is done by a
 :class:`WatcherService` the composition root injects, so this ring never imports an adapter.
+Both routes declare their response envelopes (:class:`WatcherRunEnvelope`,
+:class:`WatcherStateEnvelope`), so the frontend's generated types name them.
 """
 
 import re
@@ -24,9 +27,12 @@ from typing import Any, Final, Protocol
 from fastapi import APIRouter, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel, JsonValue, create_model
 
 from propulse import observability
-from propulse.api.cv import CLIENT_HEADER, CLIENT_VALUE, FORBIDDEN_MESSAGE, NO_STORE, STORE_FAILED
+from propulse.api import guard
+from propulse.api.cv import APP_CLIENT_VALUE, CLIENT_VALUE, NO_STORE, STORE_FAILED
+from propulse.api.envelope import ApiError, ErrorEnvelope
 from propulse.domain.components import Component
 from propulse.domain.watcher import WatcherRun, WatcherState, WatcherTrigger
 from propulse.ports.errors import StoreError, WatcherBusy, WatcherSinceInvalid
@@ -46,6 +52,52 @@ HTTP_FORBIDDEN: Final = 403
 HTTP_CONFLICT: Final = 409
 HTTP_INVALID: Final = 422
 HTTP_ERROR: Final = 500
+RUN_CLIENTS: Final = frozenset({APP_CLIENT_VALUE, CLIENT_VALUE})
+
+# The response schemas, derived from the domain records so they cannot drift: a run carries its
+# ``remedy`` too, and the state's last run is such a run.
+_RUN_FIELDS: Final[dict[str, Any]] = {
+    name: (field.annotation, field) for name, field in WatcherRun.model_fields.items()
+}
+WatcherRunReport: Final[type[BaseModel]] = create_model(
+    "WatcherRunReport",
+    __doc__="One Watcher run, with ``remedy``: what to do when it is not ``ok``.",
+    **_RUN_FIELDS,
+    remedy=(str | None, ...),
+)
+_STATE_FIELDS: Final[dict[str, Any]] = {
+    name: (field.annotation, field) for name, field in WatcherState.model_fields.items()
+}
+_STATE_FIELDS["last_run"] = (WatcherRunReport | None, ...)
+WatcherStateReport: Final[type[BaseModel]] = create_model(
+    "WatcherStateReport",
+    __doc__="The Source state, the last run (with its remedy) and the last successful pull.",
+    **_STATE_FIELDS,
+)
+
+
+class WatcherRunEnvelope(BaseModel):
+    """The envelope of ``POST /api/watcher/run``."""
+
+    ok: bool
+    data: WatcherRunReport | None
+    error: ApiError | None
+    meta: dict[str, JsonValue]
+
+
+class WatcherStateEnvelope(BaseModel):
+    """The envelope of ``GET /api/watcher``."""
+
+    ok: bool
+    data: WatcherStateReport | None
+    error: ApiError | None
+    meta: dict[str, JsonValue]
+
+
+RUN_ERRORS: Final[dict[int | str, dict[str, Any]]] = {
+    status: {"model": ErrorEnvelope}
+    for status in (HTTP_FORBIDDEN, HTTP_CONFLICT, HTTP_INVALID, HTTP_ERROR)
+}
 
 
 class WatcherService(Protocol):
@@ -122,10 +174,11 @@ def build_watcher_router(service: WatcherService) -> APIRouter:
     """Build the Watcher routes around ``service``; the blocking calls run in the thread pool."""
     router = APIRouter()
 
-    @router.post(WATCHER_RUN_PATH)
+    @router.post(WATCHER_RUN_PATH, response_model=WatcherRunEnvelope, responses=RUN_ERRORS)
     async def run_now(request: Request) -> JSONResponse:
-        if request.headers.get(CLIENT_HEADER) != CLIENT_VALUE:
-            return _failure("forbidden", FORBIDDEN_MESSAGE, HTTP_FORBIDDEN)
+        refusal = guard.refused(request, RUN_CLIENTS)
+        if refusal is not None:
+            return refusal
         try:
             values = request.query_params.getlist(SINCE_PARAM)
             if len(values) > 1:
@@ -137,7 +190,11 @@ def build_watcher_router(service: WatcherService) -> APIRouter:
             _guarded, lambda: run_json(service.run("manual", since=since))
         )
 
-    @router.get(WATCHER_PATH)
+    @router.get(
+        WATCHER_PATH,
+        response_model=WatcherStateEnvelope,
+        responses={HTTP_ERROR: {"model": ErrorEnvelope}},
+    )
     def watcher_state() -> JSONResponse:
         return _guarded(lambda: state_json(service.state()))
 

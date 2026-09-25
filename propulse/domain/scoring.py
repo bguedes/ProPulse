@@ -33,6 +33,9 @@ LANGUAGE_CAP: Final = 69
 HIGH_FROM: Final = 85
 MID_FROM: Final = 70
 AGING_AFTER: Final = timedelta(days=7)
+MINUTE: Final = timedelta(minutes=1)
+HOUR: Final = timedelta(hours=1)
+DAY: Final = timedelta(days=1)
 MAX_RATIONALE: Final = 400
 MAX_KEYWORDS: Final = 8
 MAX_LIST: Final = 50
@@ -318,8 +321,8 @@ def score_band(score: int) -> ScoreBand:
     return "low"
 
 
-def is_aging(first_seen_at: str, now: datetime) -> bool:
-    """Whether more than 7 days passed since ``first_seen_at`` (UTC ISO-8601).
+def _elapsed(first_seen_at: str, now: datetime) -> timedelta:
+    """The time from ``first_seen_at`` (UTC ISO-8601) to ``now``.
 
     Raises:
         ValueError: ``first_seen_at`` is not an ISO-8601 time with a zone, or ``now`` is naive.
@@ -327,7 +330,35 @@ def is_aging(first_seen_at: str, now: datetime) -> bool:
     seen = datetime.fromisoformat(first_seen_at)
     if seen.tzinfo is None or now.tzinfo is None:
         raise ValueError("both times must carry a time zone")
-    return now - seen > AGING_AFTER
+    return now - seen
+
+
+def is_aging(first_seen_at: str, now: datetime) -> bool:
+    """Whether more than 7 days passed since ``first_seen_at`` (UTC ISO-8601).
+
+    No Application entity exists yet: when Applications land (Epic 4), an Offer with an
+    Application is no longer aging, and that clause joins this rule.
+
+    Raises:
+        ValueError: ``first_seen_at`` is not an ISO-8601 time with a zone, or ``now`` is naive.
+    """
+    return _elapsed(first_seen_at, now) > AGING_AFTER
+
+
+def age_label(first_seen_at: str, now: datetime) -> str:
+    """How long ago ``first_seen_at`` was: ``Nm`` under an hour, ``Nh`` under a day, else ``Nd``.
+
+    Each unit is rounded down; a time in the future (clock skew) reads ``0m``.
+
+    Raises:
+        ValueError: ``first_seen_at`` is not an ISO-8601 time with a zone, or ``now`` is naive.
+    """
+    elapsed = max(_elapsed(first_seen_at, now), timedelta(0))
+    if elapsed < HOUR:
+        return f"{elapsed // MINUTE}m"
+    if elapsed < DAY:
+        return f"{elapsed // HOUR}h"
+    return f"{elapsed // DAY}d"
 
 
 def _names(rationale: str, name: str) -> bool:
@@ -396,7 +427,12 @@ def describe(offer: Offer, *, now: datetime, score: OfferScore | None = None) ->
             "target_language": score.target_language,
         }
     )
-    return OfferDTO.of(offer, is_aging=is_aging(offer.first_seen_at, now), scored=scored)
+    return OfferDTO.of(
+        offer,
+        is_aging=is_aging(offer.first_seen_at, now),
+        age_label=age_label(offer.first_seen_at, now),
+        scored=scored,
+    )
 
 
 def is_blocked(score: OfferScore | None, working_languages: Collection[str] | None) -> bool:

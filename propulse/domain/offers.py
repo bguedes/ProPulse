@@ -3,8 +3,9 @@
 A :class:`RawOffer` is what a source yields; the store turns it into an :class:`Offer` by giving
 it an id, a monotonic ``display_no`` and a fingerprint. :class:`OfferDTO` is what the API
 answers: the Offer plus the server-computed fields; the scoring fields are omitted until the
-Scorer sets them, ``is_aging`` is always present. :func:`propulse.domain.scoring.describe` builds
-it.
+Scorer sets them, ``is_aging``, ``age_label`` and ``is_dream`` are always present.
+:func:`propulse.domain.scoring.describe` builds it. :data:`OfferSummary` is the list form of the
+DTO: the same fields without ``description`` (story 2.6), which only the detail carries.
 
 Two pure helpers live here: :func:`fingerprint`, the secondary deduplication key, and
 :func:`snippet`. URL canonicalisation is not here: the domain parses no URL.
@@ -17,7 +18,7 @@ from datetime import date
 from typing import Any, Final, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, create_model
 
 from propulse.domain.hashing import short_hash
 
@@ -35,6 +36,8 @@ SERVER_FIELDS: Final = (
     "target_language",
 )
 """The fields the API omits, rather than sending ``null``, until a stage sets them."""
+LIST_OMITTED: Final = frozenset({"description"})
+"""The fields the list payload leaves out; ``GET /api/offers/{ref}`` still carries them."""
 _WHITESPACE: Final = re.compile(r"\s+")
 
 type Hydration = Literal["snippet_only", "driven", "pasted"]
@@ -78,6 +81,7 @@ class Offer(RawOffer):
         hydration: ``snippet_only``, ``driven`` or ``pasted`` (the full text is present).
         description: The full text, when known.
         first_seen_at: When it was first stored; UTC ISO-8601 with a trailing ``Z``.
+        is_dream: Whether Bruno filed it as a dream role (story 2.6); persisted.
     """
 
     id: UUID
@@ -86,6 +90,7 @@ class Offer(RawOffer):
     hydration: Hydration
     description: str | None = None
     first_seen_at: str
+    is_dream: bool = False
 
 
 class OfferDTO(Offer):
@@ -99,6 +104,8 @@ class OfferDTO(Offer):
         missed: Those it misses, once scored.
         target_language: ``en`` or ``fr``, once scored.
         is_aging: More than 7 days since it was first seen; always sent.
+        age_label: How long ago it was first seen: ``Nm``, ``Nh`` or ``Nd``; always sent.
+        is_dream: Whether Bruno filed it as a dream role; always sent.
     """
 
     score: int | None = Field(default=None, ge=0, le=100)
@@ -107,25 +114,52 @@ class OfferDTO(Offer):
     matched: tuple[str, ...] | None = None
     missed: tuple[str, ...] | None = None
     target_language: TargetLanguage | None = None
-    is_aging: bool = False
+    # Required here (no default), so the generated client types them as always present.
+    is_aging: bool
+    age_label: str = Field(min_length=2)
+    is_dream: bool
 
     @classmethod
     def of(
-        cls, offer: Offer, *, is_aging: bool = False, scored: Mapping[str, object] | None = None
+        cls,
+        offer: Offer,
+        *,
+        is_aging: bool,
+        age_label: str,
+        scored: Mapping[str, object] | None = None,
     ) -> "OfferDTO":
         """The DTO of ``offer``, with the server-computed fields given.
 
         Args:
             offer: The stored Offer.
             is_aging: Whether it is aging.
+            age_label: How long ago it was first seen (``Nm``, ``Nh`` or ``Nd``).
             scored: The scoring fields (names in :data:`SERVER_FIELDS`), when it was scored.
         """
-        return cls.model_validate({**offer.model_dump(), **(scored or {}), "is_aging": is_aging})
+        computed = {"is_aging": is_aging, "age_label": age_label}
+        return cls.model_validate({**offer.model_dump(), **(scored or {}), **computed})
 
     def to_json(self) -> dict[str, Any]:
         """Serialise for the envelope; an unset server-computed field is omitted, not null."""
         unset = {name for name in SERVER_FIELDS if getattr(self, name) is None}
         return self.model_dump(mode="json", exclude=unset)
+
+    def to_summary_json(self) -> dict[str, Any]:
+        """The list form of :meth:`to_json`: without the fields in :data:`LIST_OMITTED`."""
+        return {name: value for name, value in self.to_json().items() if name not in LIST_OMITTED}
+
+
+_SUMMARY_FIELDS: Final[dict[str, Any]] = {
+    name: (field.annotation, field)
+    for name, field in OfferDTO.model_fields.items()
+    if name not in LIST_OMITTED
+}
+OfferSummary: Final[type[BaseModel]] = create_model(
+    "OfferSummary",
+    __doc__="An Offer as ``GET /api/offers`` lists it: :class:`OfferDTO` without its text.",
+    **_SUMMARY_FIELDS,
+)
+"""The list item's schema, derived from :class:`OfferDTO` so the two cannot drift."""
 
 
 class OfferAddOutcome(BaseModel):

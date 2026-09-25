@@ -52,3 +52,11 @@ class MemoryOffers:
 
     def list(self) -> list[Offer]:
         return sorted(self.offers, key=lambda offer: -offer.display_no)
+
+    def set_dream(self, offer_id: UUID, is_dream: bool) -> tuple[Offer, bool] | None:
+        for index, offer in enumerate(self.offers):
+            if offer.id == offer_id:
+                updated = offer.model_copy(update={"is_dream": is_dream})
+                self.offers[index] = updated
+                return updated, offer.is_dream != is_dream
+        return None

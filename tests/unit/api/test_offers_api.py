@@ -249,7 +249,9 @@ def test_the_client_round_trips_through_the_app(client: TestClient) -> None:
     assert created
     assert offer_client.get(1) == offer
     assert offer_client.get(offer.id) == offer
-    assert offer_client.list() == [offer]
+    # The list leaves the text out (story 2.6); the detail carries it.
+    assert offer_client.list() == [offer.model_copy(update={"description": None})]
+    assert offer.description == TEXT
     with pytest.raises(OfferApiError) as raised:
         offer_client.get(2)
     assert raised.value.code == "offer_not_found"
@@ -311,7 +313,8 @@ def _dto(**changes: object) -> OfferDTO:
     offer = service.add(
         url="https://example.com/1", title="Architect", company="Corp", location=None, text=TEXT
     ).offer
-    return OfferDTO.model_validate({**offer.model_dump(), **changes})
+    computed = {"is_aging": False, "age_label": "1d"}
+    return OfferDTO.model_validate({**offer.model_dump(), **computed, **changes})
 
 
 def test_show_gives_the_text_as_a_length_and_hash_only() -> None:

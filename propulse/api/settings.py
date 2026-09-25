@@ -24,17 +24,16 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, JsonValue, ValidationError
 
 from propulse import observability
+from propulse.api import guard
 from propulse.api.cv import (
     APP_CLIENT_VALUE,
     APP_FORBIDDEN_MESSAGE,
-    CLIENT_HEADER,
     HTTP_ERROR,
     HTTP_FORBIDDEN,
     NO_STORE,
     STORE_FAILED,
 )
-from propulse.api.envelope import envelope
-from propulse.api.package import FETCH_SITE_HEADER, SAME_ORIGIN
+from propulse.api.envelope import ApiError, ErrorEnvelope, envelope
 from propulse.domain.components import Component
 from propulse.ports.errors import StoreError
 from propulse.ports.settings import SettingsRepository
@@ -44,7 +43,6 @@ UI_KEY: Final = "ui"
 THEME_FIELD: Final = "theme"
 CHANGED_EVENT: Final = "settings.changed"
 INVALID_INPUT: Final = "invalid_input"
-FORBIDDEN: Final = "forbidden"
 STORE_UNAVAILABLE: Final = "store_unavailable"
 MAX_BODY_BYTES: Final = 1_000
 HTTP_OK: Final = 200
@@ -71,13 +69,6 @@ class ThemeChoice(BaseModel):
     theme: Theme
 
 
-class ApiError(BaseModel):
-    """The ``error`` of an envelope: a stable code and a message naming the remedy."""
-
-    code: str
-    message: str
-
-
 class UiSettingsEnvelope(BaseModel):
     """The envelope of ``GET /api/settings/ui``."""
 
@@ -93,15 +84,6 @@ class ThemeChoiceEnvelope(BaseModel):
     ok: bool
     data: ThemeChoice | None
     error: ApiError | None
-    meta: dict[str, JsonValue]
-
-
-class ErrorEnvelope(BaseModel):
-    """The envelope of a refused or failed request."""
-
-    ok: bool
-    data: None
-    error: ApiError
     meta: dict[str, JsonValue]
 
 
@@ -193,12 +175,12 @@ def _write(store: SettingsRepository, choice: ThemeChoice) -> JSONResponse:
 
 def refused(request: Request) -> JSONResponse | None:
     """Refuse a request without the app's client header, or sent from another site."""
-    if request.headers.get(CLIENT_HEADER) != APP_CLIENT_VALUE:
-        return _respond(error=(FORBIDDEN, APP_FORBIDDEN_MESSAGE), status=HTTP_FORBIDDEN)
-    site = request.headers.get(FETCH_SITE_HEADER)
-    if site is not None and site != SAME_ORIGIN:
-        return _respond(error=(FORBIDDEN, CROSS_SITE_MESSAGE), status=HTTP_FORBIDDEN)
-    return None
+    return guard.refused(
+        request,
+        (APP_CLIENT_VALUE,),
+        header_message=APP_FORBIDDEN_MESSAGE,
+        site_message=CROSS_SITE_MESSAGE,
+    )
 
 
 def parse_choice(raw: bytes) -> ThemeChoice | None:

@@ -151,7 +151,7 @@ def test_the_run_key_follows_every_input() -> None:
 
 def _dto(display_no: int, score: int | None) -> OfferDTO:
     scored = None if score is None else {"score": score, "score_band": score_band(score)}
-    return OfferDTO.of(offer(display_no), scored=scored)
+    return OfferDTO.of(offer(display_no), is_aging=False, age_label="1d", scored=scored)
 
 
 def test_the_default_queue_drops_offers_below_the_threshold_and_ranks_the_rest() -> None:

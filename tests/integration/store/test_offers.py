@@ -7,7 +7,8 @@ from pathlib import Path
 
 import pytest
 from alembic import command
-from sqlalchemy import Engine, Select, insert, inspect
+from sqlalchemy import Engine, Select, insert, inspect, text
+from sqlalchemy.exc import IntegrityError
 
 from propulse.adapters.store import OfferRow, StoreOffers, StoreSessions, run_migrations
 from propulse.adapters.store import offers as offers_module
@@ -240,7 +241,7 @@ def test_the_0006_downgrade_drops_an_empty_table(migrated: Engine) -> None:
         command.downgrade(migration_config(connection), "0005")
 
     assert "offers" not in inspect(migrated).get_table_names()
-    assert run_migrations(migrated) == ("0005", "0012")
+    assert run_migrations(migrated) == ("0005", "0013")
 
 
 @pytest.mark.parametrize("call", ["list", "add", "get_by_display_no"])
@@ -254,3 +255,69 @@ def test_an_unusable_store_is_unavailable(make_engine: Callable[..., Engine], ca
             _add(offers)
         else:
             offers.get_by_display_no(1)
+
+
+# ------------------------------------------------------------------ the dream flag (2.6)
+
+
+def test_a_new_offer_is_not_a_dream_and_the_flag_persists(offers: StoreOffers) -> None:
+    offer = _add(offers).offer
+    assert offer.is_dream is False
+
+    set_on = offers.set_dream(offer.id, True)
+    again = offers.set_dream(offer.id, True)
+
+    assert set_on is not None and set_on[1] is True and set_on[0].is_dream is True
+    assert again is not None and again[1] is False
+    stored = offers.get(offer.id)
+    assert stored is not None and stored.is_dream is True
+    assert offers.list()[0].is_dream is True
+    off = offers.set_dream(offer.id, False)
+    assert off is not None and off[1] is True and off[0].is_dream is False
+
+
+def test_setting_the_dream_of_an_unknown_offer_writes_nothing(offers: StoreOffers) -> None:
+    assert offers.set_dream(uuid7(), True) is None
+
+
+def test_the_dream_column_holds_only_0_or_1(offers: StoreOffers, migrated: Engine) -> None:
+    offer = _add(offers).offer
+
+    with pytest.raises(IntegrityError), migrated.begin() as connection:
+        connection.execute(
+            text("UPDATE offers SET is_dream = 2 WHERE id = :id"), {"id": str(offer.id)}
+        )
+
+
+def test_the_0013_downgrade_refuses_while_an_offer_is_a_dream(
+    offers: StoreOffers, migrated: Engine
+) -> None:
+    offer = _add(offers).offer
+    offers.set_dream(offer.id, True)
+
+    with pytest.raises(RuntimeError, match="refusing to drop"), migrated.begin() as connection:
+        command.downgrade(migration_config(connection), "0012")
+
+    columns = {column["name"] for column in inspect(migrated).get_columns("offers")}
+    assert "is_dream" in columns
+
+
+def test_the_0013_downgrade_drops_the_column_when_no_offer_is_a_dream(
+    offers: StoreOffers, migrated: Engine
+) -> None:
+    _add(offers)
+
+    with migrated.begin() as connection:
+        command.downgrade(migration_config(connection), "0012")
+
+    columns = {column["name"] for column in inspect(migrated).get_columns("offers")}
+    assert "is_dream" not in columns
+    assert run_migrations(migrated) == ("0012", "0013")
+    assert offers.list()[0].is_dream is False
+
+
+def test_an_unusable_store_cannot_set_a_dream(make_engine: Callable[..., Engine]) -> None:
+    offers = StoreOffers(StoreSessions(make_engine()))  # never migrated: no offers table
+
+    with pytest.raises(StoreUnavailable):
+        offers.set_dream(uuid7(), True)

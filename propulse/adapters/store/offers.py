@@ -10,6 +10,9 @@ lock for every instance, so SQLite never has to refuse a lock upgrade between th
 violation on a deduplication key, raised by another writer, is read back as a duplicate; a
 ``display_no`` clash, unreachable while the serving process is the only writer (AD-13),
 surfaces as :class:`StoreError`.
+
+:meth:`StoreOffers.set_dream` sets Bruno's dream flag (story 2.6) in one ``BEGIN IMMEDIATE``
+unit of work and says whether it changed.
 """
 
 import threading
@@ -60,6 +63,7 @@ class OfferRow(StoreBase):
     hydration: Mapped[str] = mapped_column(Text)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     first_seen_at: Mapped[str] = mapped_column(Text)
+    is_dream: Mapped[int] = mapped_column(Integer, default=0)
 
 
 def _system_clock() -> datetime:
@@ -88,6 +92,7 @@ def to_offer(row: OfferRow) -> Offer:
             hydration=row.hydration,  # validated by the model
             description=row.description,
             first_seen_at=row.first_seen_at,
+            is_dream=bool(row.is_dream),
         )
     except (ValidationError, ValueError) as err:
         raise StoreError(_ROW_INVALID) from err
@@ -182,6 +187,7 @@ class StoreOffers:
             hydration=hydration,
             description=description,
             first_seen_at=format_timestamp(self._clock()),
+            is_dream=0,
         )
 
     def get(self, offer_id: UUID) -> Offer | None:
@@ -204,6 +210,37 @@ class StoreOffers:
             raise StoreUnavailable(_READ_FAILED) from err
         except SQLAlchemyError as err:
             raise StoreError(_READ_FAILED) from err
+
+    def set_dream(self, offer_id: UUID, is_dream: bool) -> tuple[Offer, bool] | None:
+        """Set the dream flag of the Offer with ``offer_id``.
+
+        Returns:
+            The Offer as now stored and whether the flag changed; ``None`` when no Offer has
+            ``offer_id``, and nothing was written.
+
+        Raises:
+            StoreUnavailable: The database could not be read or written.
+            StoreError: Any other failure; nothing was written.
+        """
+        try:
+            with self._sessions.unit_of_work(immediate=True) as uow:
+                row = uow.session.get(OfferRow, str(offer_id))
+                if row is None:
+                    return None
+                wanted = int(is_dream)
+                changed = row.is_dream != wanted
+                if changed:
+                    row.is_dream = wanted
+                    uow.session.flush()
+                offer = to_offer(row)
+                uow.commit()
+                return offer, changed
+        except StoreError:
+            raise
+        except OperationalError as err:
+            raise StoreUnavailable(_WRITE_FAILED) from err
+        except SQLAlchemyError as err:
+            raise StoreError(_WRITE_FAILED) from err
 
     def _read_one(self, statement: Select[tuple[OfferRow]]) -> Offer | None:
         try:
