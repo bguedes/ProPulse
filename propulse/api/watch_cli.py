@@ -2,8 +2,11 @@
 
 A client of the serving app's Watcher endpoints over ``http://127.0.0.1:8000`` (AD-13): it
 never opens the store and never reaches the mailbox itself. ``watch run`` runs the Watcher once
-now and prints its status, its counts and, when it is not ``ok``, the remedy; ``watch status``
-prints the Source state, the last run and the last successful pull. Every line goes through the
+now and prints its status, its counts, one line per digest whose format changed (its ``Date``
+header and counts) and, when it is not ``ok``, the remedy; ``watch run --since YYYY-MM-DD``
+reads the mailbox from the earlier of that day and the computed one (within
+``MAX_LOOKBACK_DAYS``, not in the future); ``watch status`` prints the Source state, the last run
+with its digests whose format changed, and the last successful pull. Every line goes through the
 observability projection: no Offer text, no URL. A refusal is named on stderr.
 
 Exit codes: 0 once printed, for an ``ok`` or ``unconfigured`` run or a status; 1 for a
@@ -12,11 +15,14 @@ degraded or ``format_changed`` run, a refusal, an unreachable app or a failing s
 
 import argparse
 from collections.abc import Callable
+from datetime import date
 from typing import Final
 
 from propulse import observability
 from propulse.api.offer_client import OfferApiError
 from propulse.api.watch_client import WatchClient
+from propulse.api.watcher import SINCE_MALFORMED, parse_since
+from propulse.domain.watcher import MAX_LOOKBACK_DAYS
 
 WATCH_COMMAND: Final = "watch"
 WATCH_RUN: Final = "run"
@@ -36,10 +42,31 @@ def add_watch_parser(commands: "argparse._SubParsersAction[argparse.ArgumentPars
         description="Clients of the running app's Watcher endpoints; they never open the store.",
     )
     actions = watch.add_subparsers(dest="watch_command", required=True)
-    actions.add_parser(WATCH_RUN, help="read the job-alert mailbox now, then print the run")
+    run = actions.add_parser(WATCH_RUN, help="read the job-alert mailbox now, then print the run")
+    run.add_argument(
+        "--since",
+        type=_day,
+        default=None,
+        metavar="YYYY-MM-DD",
+        help=(
+            "also read from this day for this run (at most "
+            f"{MAX_LOOKBACK_DAYS} days back, not in the future)"
+        ),
+    )
     actions.add_parser(
         WATCH_STATUS, help="print the Source state, the last run and the last successful pull"
     )
+
+
+def _day(value: str) -> date:
+    """``--since``: a date written ``YYYY-MM-DD``; the app checks its range."""
+    try:
+        day = parse_since(value)
+    except ValueError as err:
+        raise argparse.ArgumentTypeError(str(err)) from err
+    if day is None:  # pragma: no cover - parse_since only returns None for None
+        raise argparse.ArgumentTypeError(SINCE_MALFORMED)
+    return day
 
 
 def run_watch(args: argparse.Namespace, client_factory: WatchClientFactory) -> int:
@@ -52,7 +79,7 @@ def run_watch(args: argparse.Namespace, client_factory: WatchClientFactory) -> i
     client = client_factory()
     try:
         if args.watch_command == WATCH_RUN:
-            report = client.run()
+            report = client.run(getattr(args, "since", None))
             lines = observability.render_watcher_run(report.run, report.remedy)
             code = EXIT_OK if report.run.status in QUIET_STATUSES else EXIT_FAILED
         else:

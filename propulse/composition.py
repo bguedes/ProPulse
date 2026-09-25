@@ -17,6 +17,7 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Final
+from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI
 
@@ -381,6 +382,7 @@ def wire_watcher(
         StoreWatcherRuns(sessions),
         first_run_days=config.first_run_days,
         on_created=on_created,
+        timezone=ZoneInfo(config.timezone),
     )
 
 

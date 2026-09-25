@@ -1,8 +1,14 @@
 """The discover stage: overnight, the mailbox becomes a list of Offers (story 2.3, ADR-0003).
 
 One run reads the job-alert e-mails received since the day before the last run whose fetch
-completed (``first_run_days`` back on the first one, never more than 30 days back) through the
-:class:`MailboxPort`, parses each into cards and adds every card through
+completed (``first_run_days`` back on the first one, never more than
+:data:`~propulse.domain.watcher.MAX_LOOKBACK_DAYS` back), through the :class:`MailboxPort`. A
+manual run may name its own first day (``--since``): within
+:data:`~propulse.domain.watcher.MAX_LOOKBACK_DAYS` of today in the Watcher's time zone and not
+after it, checked against the run's own start once the run holds the lock; the run then reads
+from the earlier of that day and the computed one, so no day is left unread. The run event
+records the day read (``since``) and whether a named day moved it (``since_overridden``). It
+parses each into cards and adds every card through
 ``OfferRepository.add(raw, hydration="snippet_only", description=None)``: the same two
 deduplication keys as a manual Offer. Each new Offer is handed to ``on_created``, the Scorer's
 queue.
@@ -15,7 +21,8 @@ Every run appends one ``watcher_runs`` row and emits ``watcher.run`` with its co
   pipeline keeps running;
 - ``format_changed``: a digest yielded no card, a card could not be read, or the parser failed
   on a message; each such digest also emits ``watcher.format_changed`` at level ``error``,
-  never a silent empty result. The cards that could be read are kept;
+  never a silent empty result. The cards that could be read are kept. The run names each such
+  digest by its ``Date`` header, with its counts (``offending_digests``), and so does its event;
 - ``failed``: the store failed while the run added Offers (the row records the counts so far,
   then the error is raised), or the stage was asked to stop mid-run;
 - ``ok`` otherwise.
@@ -30,7 +37,8 @@ refused with :class:`WatcherBusy` instead of queueing.
 import threading
 import time
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, tzinfo
+from email.parser import BytesHeaderParser
 from typing import Final
 
 from propulse import observability
@@ -39,11 +47,14 @@ from propulse.domain.hashing import short_hash
 from propulse.domain.ids import uuid7
 from propulse.domain.offers import Offer
 from propulse.domain.watcher import (
+    DigestProblem,
     ParsedDigest,
     WatcherRun,
     WatcherState,
     WatcherStatus,
     WatcherTrigger,
+    check_since,
+    date_header_utc,
     since_date,
     watcher_state,
 )
@@ -53,6 +64,7 @@ from propulse.ports.errors import (
     MailboxUnavailable,
     StoreError,
     WatcherBusy,
+    WatcherSinceInvalid,
 )
 from propulse.ports.mailbox import DigestParser, MailboxPort, WatcherRunRepository
 from propulse.ports.offers import OfferRepository
@@ -96,6 +108,14 @@ class _Tally:
         self.ignored = 0
         self.beyond_cap = 0
         self.format_changed = False
+        self.offending: list[DigestProblem] = []
+        self.since: date | None = None
+        self.since_overridden = False
+
+    def offend(self, problem: DigestProblem) -> None:
+        """Note a digest whose format changed; the run is ``format_changed``."""
+        self.format_changed = True
+        self.offending.append(problem)
 
 
 class DiscoverStage:
@@ -111,6 +131,7 @@ class DiscoverStage:
         first_run_days: int,
         on_created: Callable[[Offer], None] = _ignore,
         clock: Clock = _system_clock,
+        timezone: tzinfo = UTC,
     ) -> None:
         """Wire the stage.
 
@@ -122,6 +143,8 @@ class DiscoverStage:
             first_run_days: How many days back the first run reads.
             on_created: Called with each new Offer, after it is stored.
             clock: Returns the current UTC time.
+            timezone: The Watcher's configured time zone: a named ``since`` is checked against
+                today there.
         """
         self._mailbox = mailbox
         self._parse = parse
@@ -130,6 +153,7 @@ class DiscoverStage:
         self._first_run_days = first_run_days
         self._on_created = on_created
         self._clock = clock
+        self._timezone = timezone
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._schedule: ScheduleStatus = _no_schedule
@@ -142,33 +166,48 @@ class DiscoverStage:
         """Ask a run in progress to stop after its current message; later runs stop at once."""
         self._stop.set()
 
-    def run(self, trigger: WatcherTrigger) -> WatcherRun:
+    def run(self, trigger: WatcherTrigger, since: date | None = None) -> WatcherRun:
         """Run once and record it; mailbox failures become a degraded run, never a raise.
 
         Args:
             trigger: ``schedule`` waits for a run in progress; ``manual`` does not.
+            since: A first day to read for this run only; the run reads from the earlier of
+                it and the computed one.
 
         Returns:
             The recorded run.
 
         Raises:
+            WatcherSinceInvalid: ``since`` is after today or more than
+                :data:`~propulse.domain.watcher.MAX_LOOKBACK_DAYS` before it, in the Watcher's
+                time zone; nothing was done.
             WatcherBusy: A manual run while another run is in progress; nothing was done.
             StoreError: The store could not be read or written; a ``failed`` run was recorded
                 when the store still accepted it.
         """
+        if since is not None:
+            self._check_since(since, self._clock())
         if not self._lock.acquire(blocking=trigger == "schedule"):
             raise WatcherBusy(BUSY_MESSAGE)
         try:
-            return self._run(trigger)
+            return self._run(trigger, since)
         finally:
             self._lock.release()
 
-    def _run(self, trigger: WatcherTrigger) -> WatcherRun:
+    def _check_since(self, since: date, now: datetime) -> None:
+        try:
+            check_since(since, now.astimezone(self._timezone).date())
+        except ValueError as err:
+            raise WatcherSinceInvalid(str(err)) from err
+
+    def _run(self, trigger: WatcherTrigger, since: date | None) -> WatcherRun:
         started = self._clock()
+        if since is not None:
+            self._check_since(since, started)  # again, on the run's own start, under the lock
         clock_start = time.monotonic()
         tally = _Tally()
         try:
-            status, error_kind = self._collect(started, tally)
+            status, error_kind = self._collect(started, tally, since)
         except StoreError as err:
             self._record_failure(trigger, started, tally, err, clock_start)
             raise
@@ -198,6 +237,7 @@ class DiscoverStage:
             unparsed=tally.unparsed,
             ignored=tally.ignored,
             error_kind=error_kind,
+            offending_digests=tuple(tally.offending),
         )
 
     def _record_failure(
@@ -231,16 +271,20 @@ class DiscoverStage:
             next_run=next_run,
         )
 
-    def _collect(self, started: datetime, tally: _Tally) -> tuple[WatcherStatus, str | None]:
+    def _collect(
+        self, started: datetime, tally: _Tally, since: date | None
+    ) -> tuple[WatcherStatus, str | None]:
         if self._stop.is_set():
             return "failed", STOPPED
         if not self._mailbox.is_configured():
             return "unconfigured", None
-        since = since_date(
+        computed = since_date(
             self._runs.last_fetched(), started.astimezone(UTC).date(), self._first_run_days
         )
+        tally.since = computed if since is None else min(since, computed)
+        tally.since_overridden = tally.since != computed
         try:
-            fetched = self._mailbox.fetch(since)
+            fetched = self._mailbox.fetch(tally.since)
         except MailboxAuthFailed as err:
             return "degraded_auth", type(err).__name__
         except MailboxConfigRejected as err:
@@ -264,8 +308,9 @@ class DiscoverStage:
         except Exception as err:  # one bad message must not stop the others
             tally.messages += 1
             tally.unparsed += 1
-            tally.format_changed = True
-            _emit_format_changed(short_hash(raw), UNREADABLE_DIGEST, 0, 1, type(err).__name__)
+            problem = DigestProblem(sent_at=_raw_sent_at(raw), cards=0, unparsed=1)
+            tally.offend(problem)
+            _emit_format_changed(short_hash(raw), UNREADABLE_DIGEST, problem, type(err).__name__)
             return
         if digest is None:
             return
@@ -295,12 +340,13 @@ class DiscoverStage:
                 self._hand_over(outcome.offer)
             else:
                 tally.duplicates += 1
-        problem = digest.problem
-        if problem is not None:
-            tally.format_changed = True
-            _emit_format_changed(
-                digest.digest_hash, problem, len(digest.cards), digest.unparsed, None
+        message = digest.problem
+        if message is not None:
+            problem = DigestProblem(
+                sent_at=digest.sent_at, cards=len(digest.cards), unparsed=digest.unparsed
             )
+            tally.offend(problem)
+            _emit_format_changed(digest.digest_hash, message, problem, None)
 
     def _hand_over(self, offer: Offer) -> None:
         try:
@@ -316,12 +362,21 @@ class DiscoverStage:
             )
 
 
+def _raw_sent_at(raw: bytes) -> datetime | None:
+    """The ``Date`` header of a message the parser failed on, best effort; ``None`` if unread."""
+    try:
+        header = BytesHeaderParser().parsebytes(raw).get("Date")
+        return None if header is None else date_header_utc(str(header))
+    except Exception:  # a message the parser failed on may break the header parser too
+        return None
+
+
 def _elapsed_ms(clock_start: float) -> int:
     return int((time.monotonic() - clock_start) * 1000)
 
 
 def _emit_format_changed(
-    digest_hash: str, message: str, cards: int, unparsed: int, error_type: str | None
+    digest_hash: str, message: str, problem: DigestProblem, error_type: str | None
 ) -> None:
     observability.emit(
         FORMAT_CHANGED_EVENT,
@@ -331,8 +386,9 @@ def _emit_format_changed(
         status=FORMAT_CHANGED,
         payload={
             "message": message,
-            "cards": cards,
-            "unparsed": unparsed,
+            "digest_date": problem.date_label,
+            "cards": problem.cards,
+            "unparsed": problem.unparsed,
             "error_type": error_type,
         },
     )
@@ -357,5 +413,8 @@ def _emit_run(run: WatcherRun, tally: _Tally, duration_ms: int) -> None:
             "capped": tally.beyond_cap > 0,
             "beyond_cap": tally.beyond_cap,
             "error_kind": run.error_kind,
+            "format_changed_digests": tuple(item.label for item in run.offending_digests),
+            "since": None if tally.since is None else tally.since.isoformat(),
+            "since_overridden": tally.since_overridden,
         },
     )

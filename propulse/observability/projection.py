@@ -33,8 +33,10 @@ rationale, which the API and the audit ``detail`` carry. The ``criteria`` comman
 Bruno's own stated criteria, one field per line.
 
 The ``watch`` command's output is written here too (story 2.3): a run's status, trigger and
-counts, then its remedy when it is not ``ok``; or the Source state, the last run and the last
-successful pull. No Offer text and no URL reaches it.
+counts, then one ``format_changed digest <Date header>: <counts>`` line per digest whose
+format changed, then its remedy when it is not ``ok``; or the Source state, the last run and the
+last successful pull, the last run followed by its digest lines. No Offer text, no subject
+and no URL reaches it.
 """
 
 import json
@@ -568,8 +570,13 @@ def _run_counts(run: WatcherRun) -> str:
 
 
 def render_watcher_run(run: WatcherRun, remedy: str | None) -> list[str]:
-    """``watcher run <status> (<trigger>): <counts>``, then ``remedy: ...`` when not ``ok``."""
+    """``watcher run <status> (<trigger>): <counts>``, digest lines, then the remedy.
+
+    One ``format_changed digest <Date header>: <counts>`` line follows per digest whose format
+    changed, then ``remedy: ...`` when the run is not ``ok``.
+    """
     lines = [f"watcher run {run.status} ({run.trigger}): {_run_counts(run)}"]
+    lines.extend(digest.label for digest in run.offending_digests)
     if remedy is not None:
         lines.append(f"remedy: {_display(remedy)}")
     return lines
@@ -587,6 +594,7 @@ def render_watcher_state(state: WatcherState) -> list[str]:
             f"last run: {format_timestamp(last.started_at)} {last.trigger} {last.status}: "
             f"{_run_counts(last)}"
         ),
+        *(() if last is None else (digest.label for digest in last.offending_digests)),
         f"last successful pull: {'never' if pulled is None else format_timestamp(pulled)}",
         "schedule: not running"
         if not state.schedule_running

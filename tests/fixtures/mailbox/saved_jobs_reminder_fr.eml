@@ -1,0 +1,130 @@
+Delivered-To: camille.martin@example.test
+Received: by 2002:a05:0000:0000:b0:000:0000:0000 with SMTP id fake0000000000;
+        Sun, 13 Sep 2026 17:39:13 +0000
+X-Received: by 2002:a05:0000:0000:b0:000:0000:0000 with SMTP id fake-0000000000;
+        Sun, 13 Sep 2026 17:39:13 +0000
+ARC-Seal: i=1; a=rsa-sha256; t=0000000000; cv=none;
+        d=google.com; s=arc-00000000; b=FAKEARCSEAL
+ARC-Message-Signature: i=1; a=rsa-sha256; c=relaxed/relaxed; d=google.com; s=arc-00000000;
+        h=to:subject:message-id:date:from; bh=FAKEBODYHASH=; b=FAKEARCSIGNATURE
+ARC-Authentication-Results: i=1; mx.google.com;
+       dkim=pass header.i=@linkedin.com; spf=pass; dmarc=pass header.from=linkedin.com
+Return-Path: <bounce-fake@bounce.linkedin.com>
+Received: from mail.linkedin.com (mail.linkedin.com. [192.0.2.1])
+        by mx.google.com with ESMTPS id fake.0000
+        for <camille.martin@example.test>
+        (version=TLS1_3 cipher=TLS_AES_256_GCM_SHA384 bits=256/256);
+        Sun, 13 Sep 2026 17:39:13 +0000
+Received-SPF: pass (google.com: domain of bounce-fake@bounce.linkedin.com designates 192.0.2.1 as permitted sender) client-ip=192.0.2.1;
+Authentication-Results: mx.google.com;
+       dkim=pass header.i=@linkedin.com header.s=fake header.b=FAKEDKIM;
+       spf=pass (google.com: domain of bounce-fake@bounce.linkedin.com designates 192.0.2.1 as permitted sender) smtp.mailfrom=bounce-fake@bounce.linkedin.com;
+       dmarc=pass (p=REJECT sp=REJECT dis=NONE) header.from=linkedin.com
+DKIM-Signature: v=1; a=rsa-sha256; c=relaxed/relaxed;
+	d=linkedin.com; s=fake; t=0000000000;
+	bh=FAKEBODYHASH=;
+	b=FAKEDKIMSIGNATURE
+Date: Sun, 13 Sep 2026 17:39:13 +0000
+From: LinkedIn <jobs-noreply@linkedin.com>
+Message-ID: <0000000000.0000000.0000000000000@fake.prod.linkedin.com>
+Subject: =?utf-8?q?Camille=2C_d=C3=A9posez_votre_candidature_maintenant_pour_?=
+ =?utf-8?q?=E2=80=98Architecte_Solutions_Donnees_=26_IA_chez_Lierre_Consei?=
+ =?utf-8?q?l=E2=80=99?=
+MIME-Version: 1.0
+Content-Type: multipart/alternative;
+	boundary="----=_Part_0000000_0000000000.0000000000000"
+To: Camille Martin <camille.martin@example.test>
+X-LinkedIn-Class: JOBS-TO-MBR
+X-LinkedIn-Template: email_jobs_saved_job_reminder_01
+X-LinkedIn-fbl: m2-FAKEFEEDBACKLOOPID
+X-LinkedIn-Id: fake-0000000-00
+List-Unsubscribe: <https://www.linkedin.com/mysettings-api/settingsApiEmailSubscriptionPost?midToken=REDACTED&eid=REDACTED>
+List-Unsubscribe-Post: List-Unsubscribe=One-Click
+Feedback-ID: email_jobs_saved_job_reminder_01:linkedin
+Require-Recipient-Valid-Since: camille.martin@example.test; Wed, 31 Dec 1969 23:59:59 +0000
+
+------=_Part_0000000_0000000000.0000000000000
+Content-Type: text/plain;charset=UTF-8
+Content-Transfer-Encoding: quoted-printable
+Content-ID: text-body
+
+Votre offre d=E2=80=99emploi enregistr=C3=A9e chez Lierre Conseil est toujo=
+urs disponible.
+
+     =20
+Architecte Solutions Donnees & IA
+Lierre Conseil
+Issy-les-Moulineaux, =C3=8Ele-de-France, France
+Voir l=E2=80=99offre d=E2=80=99emploi=C2=A0: https://www.linkedin.com/comm/=
+jobs/view/4000000901/?trackingId=3DFAKETRACKINGID00000000%3D%3D&refId=3DFAK=
+EREFID000000000000%3D%3D&lipi=3Durn%3Ali%3Apage%3Aemail_email_jobs_saved_jo=
+b_reminder_01%3BFAKELIPI00000000000000%3D%3D&midToken=3DREDACTED&midSig=3DR=
+EDACTED&trk=3Deml-email_jobs_saved_job_reminder_01-view_job&trkEmail=3Deml-=
+email_jobs_saved_job_reminder_01-view_job-null-FAKE&eid=3DREDACTED&otpToken=
+=3DREDACTED-OTP-TOKEN =20
+     =20
+Postuler maintenant
+
+      https://www.linkedin.com/comm/jobs/view/4000000901/apply?lipi=3Durn%3=
+Ali%3Apage%3Aemail_email_jobs_saved_job_reminder_01%3BFAKELIPI0000000000000=
+0%3D%3D&midToken=3DREDACTED&midSig=3DREDACTED&trk=3Deml-email_jobs_saved_jo=
+b_reminder_01-apply&trkEmail=3Deml-email_jobs_saved_job_reminder_01-apply-n=
+ull-FAKE&eid=3DREDACTED&otpToken=3DREDACTED-OTP-TOKEN     =20
+
+
+   =20
+
+
+Vos autres offres d=E2=80=99emploi enregistr=C3=A9es       =20
+Architecte Plateformes Donnees & IA
+Mauve Sante
+Paris, =C3=8Ele-de-France, France
+
+1=C2=A0relation
+Voir l=E2=80=99offre d=E2=80=99emploi=C2=A0: https://www.linkedin.com/comm/=
+jobs/view/4000000902/?trackingId=3DFAKETRACKINGID00000000%3D%3D&refId=3DFAK=
+EREFID000000000000%3D%3D&lipi=3Durn%3Ali%3Apage%3Aemail_email_jobs_saved_jo=
+b_reminder_01%3BFAKELIPI00000000000000%3D%3D&midToken=3DREDACTED&midSig=3DR=
+EDACTED&trk=3Deml-email_jobs_saved_job_reminder_01-view_job&trkEmail=3Deml-=
+email_jobs_saved_job_reminder_01-view_job-null-FAKE&eid=3DREDACTED&otpToken=
+=3DREDACTED-OTP-TOKEN =20
+
+Voir toutes les offres d=E2=80=99emploi enregistr=C3=A9eshttps://www.linked=
+in.com/comm/my-items/saved-jobs?lipi=3Durn%3Ali%3Apage%3Aemail_email_jobs_s=
+aved_job_reminder_01%3BFAKELIPI00000000000000%3D%3D&midToken=3DREDACTED&mid=
+Sig=3DREDACTED&trk=3Deml-email_jobs_saved_job_reminder_01-see_all&trkEmail=
+=3Deml-email_jobs_saved_job_reminder_01-see_all-null-FAKE&eid=3DREDACTED&ot=
+pToken=3DREDACTED-OTP-TOKEN =20
+     =20
+
+
+----------------------------------------
+
+Cet e-mail est destin=C3=A9 =C3=A0 Camille Martin (Exemple SA - Architecte =
+Solutions)
+D=C3=A9couvrez pourquoi nous pr=C3=A9cisons ceci=C2=A0: https://www.linkedi=
+n.com/help/linkedin/answer/4788?lipi=3Durn%3Ali%3Apage%3Aemail_email_jobs_s=
+aved_job_reminder_01%3BFAKELIPI00000000000000%3D%3D&midToken=3DREDACTED&mid=
+Sig=3DREDACTED&trk=3Deml-email_jobs_saved_job_reminder_01-footer&trkEmail=
+=3Deml-email_jobs_saved_job_reminder_01-footer-null-FAKE&eid=3DREDACTED&otp=
+Token=3DREDACTED-OTP-TOKEN Vous recevez des e-mails de notifications de Lin=
+kedIn.
+
+Se d=C3=A9sabonner=C2=A0: https://www.linkedin.com/comm/mypreferences/u/ema=
+ilunsub?lipi=3Durn%3Ali%3Apage%3Aemail_email_jobs_saved_job_reminder_01%3BF=
+AKELIPI00000000000000%3D%3D&midToken=3DREDACTED&midSig=3DREDACTED&trk=3Deml=
+-email_jobs_saved_job_reminder_01-unsubscribe&trkEmail=3Deml-email_jobs_sav=
+ed_job_reminder_01-unsubscribe-null-FAKE&eid=3DREDACTED&otpToken=3DREDACTED=
+-OTP-TOKEN
+=C2=A9 2026 LinkedIn Ireland Unlimited Company, Wilton Plaza, Wilton Place,=
+ Dublin 2.LinkedIn est le nom commercial d=C3=A9pos=C3=A9 de LinkedIn Irela=
+nd Unlimited Company.
+
+------=_Part_0000000_0000000000.0000000000000
+Content-Type: text/html;charset=UTF-8
+Content-Transfer-Encoding: quoted-printable
+Content-ID: html-body
+
+<html><body><p>HTML part removed from the fixture: the parser reads text/pl=
+ain.</p></body></html>
+------=_Part_0000000_0000000000.0000000000000--

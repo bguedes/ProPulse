@@ -289,3 +289,7 @@ class MailboxConfigRejected(MailboxError):  # noqa: N818 - named like its siblin
 
 class WatcherBusy(Exception):  # noqa: N818 - named like the other refusals
     """A Watcher run is already in progress; a manual run does not queue behind it."""
+
+
+class WatcherSinceInvalid(Exception):  # noqa: N818 - named like the other refusals
+    """A manual run named a first day in the future or beyond the look-back limit."""

@@ -5,6 +5,7 @@ calls the endpoints of :mod:`propulse.api.watcher` over ``http://127.0.0.1:8000`
 the envelope into the domain's :class:`WatcherRun` and :class:`WatcherState`.
 """
 
+from datetime import date
 from typing import Final
 
 import httpx
@@ -14,7 +15,7 @@ from propulse.api.cv import CLIENT_HEADER, CLIENT_VALUE
 from propulse.api.cv_client import BAD_RESPONSE, CONNECT_TIMEOUT_SECONDS, TIMED_OUT, UNREACHABLE
 from propulse.api.offer_client import OfferApiError
 from propulse.api.server import APP_URL
-from propulse.api.watcher import WATCHER_PATH, WATCHER_RUN_PATH
+from propulse.api.watcher import SINCE_PARAM, WATCHER_PATH, WATCHER_RUN_PATH
 from propulse.domain.watcher import WatcherRun, WatcherState
 
 RUN_READ_TIMEOUT_SECONDS: Final = 300.0
@@ -58,13 +59,14 @@ class WatchClient:
         """Release the connections."""
         self._client.close()
 
-    def run(self) -> RunReport:
-        """``POST /api/watcher/run``.
+    def run(self, since: date | None = None) -> RunReport:
+        """``POST /api/watcher/run``, with ``?since=YYYY-MM-DD`` when ``since`` is given.
 
         Raises:
             OfferApiError: The app refused, could not be reached or answered no valid run.
         """
-        data = self._call("POST", WATCHER_RUN_PATH)
+        params = None if since is None else {SINCE_PARAM: since.isoformat()}
+        data = self._call("POST", WATCHER_RUN_PATH, params=params)
         if not isinstance(data, dict):
             raise _bad_response()
         remedy = data.get(REMEDY_KEY)
@@ -93,14 +95,16 @@ class WatchClient:
         except ValidationError as err:
             raise _bad_response() from err
 
-    def _call(self, method: str, path: str) -> object:
+    def _call(self, method: str, path: str, params: dict[str, str] | None = None) -> object:
         """Send one request and return the envelope's ``data``.
 
         Raises:
             OfferApiError: The app is unreachable, answered no envelope, or answered an error.
         """
         try:
-            response = self._client.request(method, path, headers={CLIENT_HEADER: CLIENT_VALUE})
+            response = self._client.request(
+                method, path, params=params, headers={CLIENT_HEADER: CLIENT_VALUE}
+            )
         except httpx.TimeoutException as err:
             raise OfferApiError(TIMED_OUT, _TIMEOUT_MESSAGE) from err
         except httpx.HTTPError as err:

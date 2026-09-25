@@ -6,17 +6,23 @@ unauthenticated. A :class:`WatcherRun` is one run's append-only record; the Sour
 the last successful pull are derived from these records only (:func:`watcher_state`).
 :func:`since_date` is the first day a run asks the mailbox for: the day before the last run
 whose fetch completed (``ok`` or ``format_changed``), or ``first_run_days`` back on the first
-one, never more than :data:`MAX_LOOKBACK_DAYS` back.
+one, never more than :data:`MAX_LOOKBACK_DAYS` back. A manual run may name its own first day
+(:func:`check_since`): within :data:`MAX_LOOKBACK_DAYS` of today in the Watcher's time zone and
+not after it; the run then reads from the earlier of that day and the computed one.
+
+A digest whose format changed is named in its run by its ``Date`` header only
+(:class:`DigestProblem`): enough to find it in the mailbox, with no subject, title or URL.
 
 Nothing here holds a mailbox address, a password, a subject or a body; a digest is known by its
-hash only.
+hash, and by its ``Date`` header when its format changed.
 """
 
 from datetime import UTC, date, datetime, timedelta
+from email.utils import parsedate_to_datetime
 from typing import Annotated, Final, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from propulse.domain.offers import RawOffer
 
@@ -47,6 +53,12 @@ FETCH_COMPLETED: Final = frozenset({"ok", "format_changed"})
 """The statuses of a run whose mailbox read completed: they advance the next run's window."""
 MAX_LOOKBACK_DAYS: Final = 30
 FORMAT_CHANGED_ZERO: Final = "digest format changed, zero Offers parsed"
+SINCE_OUT_OF_RANGE: Final = (
+    f"since must be a day within the last {MAX_LOOKBACK_DAYS} days and not in the future "
+    "(YYYY-MM-DD)"
+)
+UNKNOWN_DATE: Final = "unknown date"
+DIGEST_DATE_FORMAT: Final = "%Y-%m-%dT%H:%M:%SZ"
 KEY_SET_COMMAND: Final = "uv run python -m companion key set imap"
 CONFIG_FILE: Final = "propulse/config/watcher.toml"
 REMEDIES: Final[dict[str, str]] = {
@@ -104,6 +116,7 @@ class ParsedDigest(BaseModel):
             ``unauthenticated`` when Gmail's own check does not vouch for LinkedIn.
         cards: The job cards read into Offers, in digest order.
         unparsed: How many anchored cards could not be read.
+        sent_at: The message's ``Date`` header in UTC; ``None`` when absent or unreadable.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -112,6 +125,7 @@ class ParsedDigest(BaseModel):
     kind: DigestKind = "digest"
     cards: tuple[RawOffer, ...]
     unparsed: Count = 0
+    sent_at: AwareDatetime | None = None
 
     @property
     def format_changed(self) -> bool:
@@ -127,6 +141,36 @@ class ParsedDigest(BaseModel):
             return FORMAT_CHANGED_ZERO
         noun = "card" if self.unparsed == 1 else "cards"
         return f"digest format changed, {self.unparsed} {noun} unparsed"
+
+
+class DigestProblem(BaseModel):
+    """A digest whose format changed, as a run names it: its ``Date`` header and its counts.
+
+    Attributes:
+        sent_at: The digest's ``Date`` header in UTC; ``None`` when it could not be read.
+        cards: How many of its cards were read.
+        unparsed: How many of its anchored cards could not be read.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    sent_at: AwareDatetime | None
+    cards: Count = 0
+    unparsed: Count = 0
+
+    @property
+    def date_label(self) -> str:
+        """``2026-09-24T13:38:27Z``, or ``unknown date``."""
+        if self.sent_at is None:
+            return UNKNOWN_DATE
+        return self.sent_at.astimezone(UTC).strftime(DIGEST_DATE_FORMAT)
+
+    @property
+    def label(self) -> str:
+        """``format_changed digest 2026-09-24T13:38:27Z: 4 cards, 2 unparsed``."""
+        return (
+            f"format_changed digest {self.date_label}: {self.cards} cards, {self.unparsed} unparsed"
+        )
 
 
 class WatcherRun(BaseModel):
@@ -145,6 +189,8 @@ class WatcherRun(BaseModel):
         unparsed: How many anchored cards, or unreadable digests, could not be read.
         ignored: How many messages were left aside: notices, unauthenticated or oversize mail.
         error_kind: The failure's type name, or ``format_changed``; ``None`` when ``ok``.
+        offending_digests: The digests whose format changed, by ``Date`` header; they are
+            reported by the run itself and its event, not stored in ``watcher_runs``.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -161,6 +207,7 @@ class WatcherRun(BaseModel):
     unparsed: Count = 0
     ignored: Count = 0
     error_kind: str | None = None
+    offending_digests: tuple[DigestProblem, ...] = ()
 
     @property
     def remedy(self) -> str | None:
@@ -236,3 +283,38 @@ def since_date(last_fetched: WatcherRun | None, today: date, first_run_days: int
     if last_fetched is None:
         return max(today - timedelta(days=first_run_days), earliest)
     return max(last_fetched.started_at.astimezone(UTC).date() - timedelta(days=1), earliest)
+
+
+def date_header_utc(value: str | None) -> datetime | None:
+    """A ``Date`` header as an aware UTC datetime (a zone-less one read as UTC).
+
+    Returns:
+        ``None`` when the header is absent, unreadable or out of range.
+    """
+    if value is None:
+        return None
+    try:
+        moment = parsedate_to_datetime(value)
+        if moment.tzinfo is None:
+            return moment.replace(tzinfo=UTC)
+        return moment.astimezone(UTC)
+    except (TypeError, ValueError, IndexError, OverflowError):
+        return None
+
+
+def check_since(since: date, today: date) -> date:
+    """A manual run's own first day, checked.
+
+    Args:
+        since: The first day asked for.
+        today: Today's date in the Watcher's configured time zone.
+
+    Returns:
+        ``since``.
+
+    Raises:
+        ValueError: ``since`` is in the future or more than :data:`MAX_LOOKBACK_DAYS` back.
+    """
+    if since > today or since < today - timedelta(days=MAX_LOOKBACK_DAYS):
+        raise ValueError(SINCE_OUT_OF_RANGE)
+    return since

@@ -1,6 +1,9 @@
 """The LinkedIn digest parser, contract-tested on every captured fixture (ADR-0003)."""
 
-from datetime import date
+import email
+import email.policy
+import unicodedata
+from datetime import UTC, date, datetime
 from email.message import EmailMessage
 
 import pytest
@@ -23,7 +26,7 @@ GMAIL_PASS = (
 ALERT = "Alertes LinkedIn Jobs <jobalerts-noreply@linkedin.com>"
 
 # fixture -> (job id, title, company, location), in digest order
-CONTRACT: dict[str, list[tuple[str, str, str, str | None]]] = {
+CONTRACT: dict[str, list[tuple[str, str, str, str]]] = {
     "alert_fr_digest_a.eml": [
         ("4000000101", "Architecte Plateforme Donnees H/F", "Nordlys Conseil", "Ville de Paris"),
         ("4000000102", "Consultant Nuage et IA F/H", "Atelier Quartz", "Paris"),
@@ -82,10 +85,6 @@ CONTRACT: dict[str, list[tuple[str, str, str, str | None]]] = {
         ),
         ("4000000210", "Architecte IA en Chef", "Boreal Informatique", "Paris"),
     ],
-    "alert_fr_variant.eml": [
-        ("4000000401", "Architecte Donnees Senior F/H", "Maree Conseil", "Lyon"),
-        ("4000000402", "Ingenieur Plateforme IA", "Sable Numerique", None),
-    ],
     "alert_en.eml": [
         (
             "4000000501",
@@ -95,13 +94,76 @@ CONTRACT: dict[str, list[tuple[str, str, str, str | None]]] = {
         ),
         ("4000000502", "GenAI Solutions Architect", "Polder Systems", "European Union (Remote)"),
     ],
+    "alert_fr_alumni.eml": [
+        ("4000000801", "Architecte Solutions Numeriques MSAT", "Genet Pharma", "Ville de Paris"),
+        (
+            "4000000802",
+            "Architecte Solutions Senior, Modeles Ouverts et IA",
+            "Houx Calcul",
+            "Aisne",
+        ),
+        ("4000000803", "Architecte Solutions Numeriques MSAT", "Genet Pharma", "Lyon"),
+        ("4000000804", "Architecte Systemes Reseaux (h/f)", "Ibis Aero", "Paris"),
+        (
+            "4000000805",
+            "Architecte Logiciel Plateformes H/F",
+            "Jonc Defense",
+            "Massy, Île-de-France, France",
+        ),
+    ],
+    "saved_jobs_reminder_fr.eml": [
+        (
+            "4000000901",
+            "Architecte Solutions Donnees & IA",
+            "Lierre Conseil",
+            "Issy-les-Moulineaux, Île-de-France, France",
+        ),
+        (
+            "4000000902",
+            "Architecte Plateformes Donnees & IA",
+            "Mauve Sante",
+            "Paris, Île-de-France, France",
+        ),
+    ],
+    "recommendation_fr_a.eml": [
+        ("4000000601", "Architecte Plateformes Donnees & IA", "Ondine Conseil", "75015"),
+        ("4000000602", "Architecte Solutions, Nuage France", "Peuplier Services", "Courbevoie"),
+        ("4000000603", "Architecte Solutions Senior", "Quenouille Partners", "Paris"),
+        (
+            "4000000604",
+            "ARCHITECTE SOLUTIONS - USINE NUMERIQUE",
+            "Roseau Energies",
+            "Ville de Paris",
+        ),
+    ],
+    "recommendation_fr_b.eml": [
+        (
+            "4000000701",
+            "Architecte Solutions Senior, Partenaires Conseil",
+            "Saule Calcul",
+            "France",
+        ),
+        ("4000000702", "Architecte Solutions Senior", "Tilleul Sauvegarde", "France"),
+        ("4000000601", "Architecte Plateformes Donnees & IA", "Ondine Conseil", "75015"),
+        (
+            "4000000703",
+            "Architecte Solutions Senior (Migrations Entrepot de Donnees)",
+            "Ulmaire Data",
+            "Paris",
+        ),
+        ("4000000704", "Architecte IA Generative", "Verveine Logiciels", "Issy-les-Moulineaux"),
+        ("4000000705", "Consultant Architecte Donnees F/H", "Wisteria Conseil", "Puteaux"),
+    ],
 }
 POSTED = {
     "alert_fr_digest_a.eml": date(2026, 9, 24),
     "alert_fr_digest_b.eml": date(2026, 9, 21),
     "similar_fr_digest.eml": date(2026, 9, 24),
-    "alert_fr_variant.eml": date(2026, 9, 22),
     "alert_en.eml": date(2026, 9, 23),
+    "alert_fr_alumni.eml": date(2026, 9, 12),
+    "saved_jobs_reminder_fr.eml": date(2026, 9, 13),
+    "recommendation_fr_a.eml": date(2026, 9, 11),
+    "recommendation_fr_b.eml": date(2026, 9, 23),
 }
 
 
@@ -110,6 +172,7 @@ def test_every_fixture_is_covered_by_a_contract() -> None:
 
     assert names == {
         *CONTRACT,
+        "alert_fr_variant.eml",
         "changed_layout.eml",
         "not_linkedin.eml",
         "notice_jobs_noreply.eml",
@@ -181,6 +244,13 @@ def test_the_bound_parser_lowercases_its_senders() -> None:
     assert parser(fixture("similar_fr_digest.eml")) is None
 
 
+def _plain(raw: bytes) -> str:
+    message = email.message_from_bytes(raw, _class=EmailMessage, policy=email.policy.default)
+    part = message.get_body(preferencelist=("plain",))
+    assert part is not None
+    return str(part.get_content())
+
+
 def _message(
     body: str | None,
     *,
@@ -237,7 +307,7 @@ def test_one_unreadable_card_is_named_in_the_singular() -> None:
 def test_cards_may_follow_each_other_without_a_separator() -> None:
     body = (
         f"Architecte A\nSociete A\nParis\n{_anchor(31, 'View job:')}\n"
-        f"Architecte B\nSociete B\n{_anchor(32, 'VIEW JOB :')}\n"
+        f"Architecte B\nSociete B\nLyon\n{_anchor(32, 'VIEW JOB :')}\n"
     )
 
     digest = parse_digest(_message(body), SENDERS)
@@ -245,7 +315,7 @@ def test_cards_may_follow_each_other_without_a_separator() -> None:
     assert digest is not None
     assert [(card.native_id, card.location) for card in digest.cards] == [
         ("31", "Paris"),
-        ("32", None),
+        ("32", "Lyon"),
     ]
 
 
@@ -347,8 +417,8 @@ def test_a_known_header_block_is_dropped(header: str) -> None:
 def test_an_overlong_field_or_job_id_makes_the_card_unreadable() -> None:
     long_title = "A" * 301
     body = (
-        f"{long_title}\nSociete\n{_anchor(51)}\n-----\n"
-        f"Titre\nSociete\n{_anchor(123456789012345678901)}\n"
+        f"{long_title}\nSociete\nParis\n{_anchor(51)}\n-----\n"
+        f"Titre\nSociete\nParis\n{_anchor(123456789012345678901)}\n"
     )
 
     digest = parse_digest(_message(body), SENDERS)
@@ -366,12 +436,13 @@ def test_a_digest_without_a_text_part_is_a_format_change() -> None:
 
 
 def test_the_posted_date_is_the_date_header_in_utc() -> None:
-    body = f"Titre\nSociete\n{_anchor(61)}\n"
+    body = f"Titre\nSociete\nParis\n{_anchor(61)}\n"
 
     digest = parse_digest(_message(body), SENDERS)  # 23:30 at -02:00 is the next UTC day
 
     assert digest is not None
     assert digest.cards[0].posted_date == date(2026, 9, 25)
+    assert digest.sent_at == datetime(2026, 9, 25, 1, 30, tzinfo=UTC)
 
 
 @pytest.mark.parametrize(
@@ -379,12 +450,13 @@ def test_the_posted_date_is_the_date_header_in_utc() -> None:
     [(None, None), ("not a date", None), ("Thu, 24 Sep 2026 10:00:00 -0000", date(2026, 9, 24))],
 )
 def test_a_missing_or_odd_date_header(header: str | None, expected: date | None) -> None:
-    body = f"Titre\nSociete\n{_anchor(71)}\n"
+    body = f"Titre\nSociete\nParis\n{_anchor(71)}\n"
 
     digest = parse_digest(_message(body, date_header=header), SENDERS)
 
     assert digest is not None
     assert digest.cards[0].posted_date == expected
+    assert (digest.sent_at is None) == (expected is None)
 
 
 @pytest.mark.parametrize(
@@ -405,3 +477,433 @@ def _without_from() -> bytes:
 
 def test_the_canonical_listing_url_has_no_query() -> None:
     assert canonical_listing_url("42") == "https://www.linkedin.com/jobs/view/42/"
+
+
+# --------------------------------------------------------------- recommendation digests (2.3a)
+
+
+@pytest.mark.parametrize(
+    ("name", "count"), [("recommendation_fr_a.eml", 4), ("recommendation_fr_b.eml", 6)]
+)
+def test_a_recommendation_digest_yields_exactly_its_anchored_cards(name: str, count: int) -> None:
+    digest = parse_digest(fixture(name), SENDERS)
+
+    assert digest is not None
+    assert (len(digest.cards), digest.format_changed) == (count, False)
+    footers = _plain(fixture(name)).count("Voir toutes les offres d\u2019emploi:")
+    assert footers == count // 2  # one per section, and none of them adds to unparsed
+    assert digest.unparsed == 0
+
+
+def test_a_card_after_a_section_start_keeps_its_own_fields() -> None:
+    section = "https://www.linkedin.com/comm/jobs/search-results/?keywords=x&otpToken=SECRET"
+    body = (
+        "\u00c9largissez votre recherche\n\n"
+        "Recommandations bas\u00e9es sur votre activit\u00e9.\n\n"
+        f"Offres d\u2019emploi Nuage\n{section}\n\n"
+        f"Architecte A\nSociete A\n75015\n{_anchor(101)}\n"
+        "---------------------------------------------------------\n  \n\n"
+        f"Voir toutes les offres d\u2019emploi: {section}{'&trk=x' * 60}\n\n  \n\n"
+        f"Offres d\u2019emploi Hybride\n{section}\n\n"
+        f"Architecte B\nSociete B\nParis\nPostulez avec un CV et un profil\n{_anchor(102)}\n"
+    )
+
+    digest = parse_digest(_message(body, sender="LinkedIn <jobs-noreply@linkedin.com>"), SENDERS)
+
+    assert digest is not None
+    assert digest.unparsed == 0
+    assert [(c.native_id, c.title, c.company, c.location) for c in digest.cards] == [
+        ("101", "Architecte A", "Societe A", "75015"),
+        ("102", "Architecte B", "Societe B", "Paris"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "noise", ["Postulez avec un CV et un profil", "Apply with resume & profile"]
+)
+def test_the_apply_with_resume_line_is_noise(noise: str) -> None:
+    body = f"Architecte A\nSociete A\nParis\n{noise}\n{_anchor(111)}\n"
+
+    digest = parse_digest(_message(body), SENDERS)
+
+    assert digest is not None
+    assert [(c.title, c.company, c.location) for c in digest.cards] == [
+        ("Architecte A", "Societe A", "Paris")
+    ]
+
+
+def test_a_line_holding_a_url_is_never_a_field() -> None:
+    body = f"Architecte A\nSociete A\nParis\nVoir aussi http://example.test/x\n{_anchor(121)}\n"
+
+    digest = parse_digest(_message(body), SENDERS)
+
+    assert digest is not None
+    assert [c.location for c in digest.cards] == ["Paris"]
+
+
+def test_a_two_line_card_is_unparsed() -> None:
+    body = (
+        f"Architecte A\nSociete A\nParis\n{_anchor(131)}\n-----\n"
+        f"Architecte B\nSociete B\n{_anchor(132)}\n"
+    )
+
+    digest = parse_digest(_message(body), SENDERS)
+
+    assert digest is not None
+    assert [card.native_id for card in digest.cards] == ["131"]
+    assert digest.unparsed == 1
+    assert digest.format_changed
+
+
+# ------------------------------------------------------ exactly three significant lines (2.3a)
+
+
+def test_the_location_less_variant_card_is_unparsed_deliberately() -> None:
+    digest = parse_digest(fixture("alert_fr_variant.eml"), SENDERS)
+
+    assert digest is not None
+    assert [(c.native_id, c.title, c.company, c.location) for c in digest.cards] == [
+        ("4000000401", "Architecte Donnees Senior F/H", "Maree Conseil", "Lyon")
+    ]
+    assert digest.unparsed == 1  # 4000000402 has no location line
+    assert digest.format_changed
+    assert digest.sent_at == datetime(2026, 9, 22, 6, 10, tzinfo=UTC)
+
+
+@pytest.mark.parametrize(
+    "heading",
+    [
+        "Offres d’emploi Nuage",
+        "Offres d'emploi similaires à Architecte",
+        "Votre alerte Emploi pour Architecte",
+        "De nouvelles offres d'emploi correspondent",
+        "Élargissez votre recherche",
+        "Recommandations basées sur votre activité.",
+        "Voir toutes les offres d’emploi",
+        "Your job alert for Architect",
+        "New jobs match your preferences.",
+        "Jobs similar to Architect at Example",
+        "Jobs for you",
+        "Recommended for you",
+    ],
+)
+def test_a_two_line_card_under_a_heading_is_unparsed_not_shifted(heading: str) -> None:
+    body = f"{heading}\n\nArchitecte A\nSociete A\n{_anchor(141)}\n"
+
+    digest = parse_digest(_message(body), SENDERS)
+
+    assert digest is not None
+    assert (digest.cards, digest.unparsed, digest.format_changed) == ((), 1, True)
+
+
+@pytest.mark.parametrize("extra", ["Temps plein", "Nouveau", "CDI · Hybride"])
+def test_an_unknown_extra_line_makes_the_card_unparsed(extra: str) -> None:
+    body = f"Architecte A\nSociete A\nParis\n{extra}\n{_anchor(151)}\n"
+
+    digest = parse_digest(_message(body), SENDERS)
+
+    assert digest is not None
+    assert (digest.cards, digest.unparsed) == ((), 1)
+
+
+@pytest.mark.parametrize(
+    "link", ["www.linkedin.com/comm/jobs/search", "linkedin.com/jobs/collections", "HTTP://x.test"]
+)
+def test_a_line_holding_a_scheme_less_link_is_never_a_field(link: str) -> None:
+    body = f"Architecte A\nSociete A\nParis\n{link}\n{_anchor(161)}\n"
+
+    digest = parse_digest(_message(body), SENDERS)
+
+    assert digest is not None
+    assert [c.location for c in digest.cards] == ["Paris"]
+
+
+def test_a_digest_without_a_text_part_keeps_its_date() -> None:
+    digest = parse_digest(_message(None), SENDERS)
+
+    assert digest is not None
+    assert digest.sent_at == datetime(2026, 9, 25, 1, 30, tzinfo=UTC)
+
+
+@pytest.mark.parametrize(
+    "header", ["Thu, 24 Sep 99999 10:00:00 +0000", "Fri, 31 Dec 9999 23:59:59 -2359"]
+)
+def test_an_out_of_range_date_header_is_no_date(header: str) -> None:
+    body = f"Titre\nSociete\nParis\n{_anchor(171)}\n"
+
+    digest = parse_digest(_message(body, date_header=header), SENDERS)
+
+    assert digest is not None
+    assert (digest.sent_at, digest.cards[0].posted_date) == (None, None)
+
+
+# ------------------------------------------ people, button and saved-job lines (2.3a, pass 2)
+
+
+@pytest.mark.parametrize(
+    "people",
+    [
+        "1 ancien collègue",
+        "3 anciens collègues",
+        "2 anciens collegues",
+        "1 former colleague",
+        "4 former colleagues",
+        "5 alumni",
+        "12 school alumni",
+        "1 ancien élève",
+        "1 ancienne élève",
+        "3 anciens élèves",
+        "2 anciennes élèves",
+        "1 relation",
+    ],
+)
+def test_a_people_line_under_the_location_is_noise(people: str) -> None:
+    body = f"Architecte A\nSociete A\nParis, Île-de-France, France\n\n{people}\n{_anchor(181)}\n"
+
+    digest = parse_digest(_message(body), SENDERS)
+
+    assert digest is not None
+    assert [(c.title, c.company, c.location) for c in digest.cards] == [
+        ("Architecte A", "Societe A", "Paris, Île-de-France, France")
+    ]
+
+
+@pytest.mark.parametrize("button", ["Postuler maintenant", "Apply now", "APPLY NOW"])
+def test_the_apply_button_line_is_noise(button: str) -> None:
+    body = (
+        f"Architecte A\nSociete A\nParis\n{_anchor(191)}\n{button}\n"
+        "https://www.linkedin.com/comm/jobs/view/191/apply?otpToken=SECRET\n"
+        f"Architecte B\nSociete B\nLyon\n{_anchor(192)}\n"
+    )
+
+    digest = parse_digest(_message(body), SENDERS)
+
+    assert digest is not None
+    assert [(c.native_id, c.title, c.location) for c in digest.cards] == [
+        ("191", "Architecte A", "Paris"),
+        ("192", "Architecte B", "Lyon"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "opening",
+    [
+        "Plus de 30 nouvelles offres d’emploi correspondent à vos préférences.",
+        "Plus de 1 000 nouvelles offres d'emploi correspondent à vos préférences.",
+        "More than 30 new jobs match your preferences.",
+        "Votre offre d’emploi enregistrée chez Orme Conseil est toujours disponible.",
+        "Votre offre d'emploi enregistrée chez Orme Conseil est toujours disponible.",
+        "Vos autres offres d’emploi enregistrées",
+        "Your saved job at Orme Conseil is still available",
+        "Your other saved jobs",
+    ],
+)
+def test_a_header_or_saved_job_line_is_never_a_field(opening: str) -> None:
+    body = f"{opening}\nArchitecte A\nSociete A\nParis\n{_anchor(201)}\n"
+
+    digest = parse_digest(_message(body), SENDERS)
+
+    assert digest is not None
+    assert [(c.title, c.company, c.location) for c in digest.cards] == [
+        ("Architecte A", "Societe A", "Paris")
+    ]
+
+
+@pytest.mark.parametrize(
+    "title",
+    ["Plus de 10 ans d'experience - Architecte", "Plus de Data Architecte", "More than code"],
+)
+def test_a_title_merely_starting_with_plus_de_is_still_a_field(title: str) -> None:
+    body = f"{title}\nSociete A\nParis\n{_anchor(211)}\n"
+
+    digest = parse_digest(_message(body), SENDERS)
+
+    assert digest is not None
+    assert [c.title for c in digest.cards] == [title]
+    assert digest.unparsed == 0
+
+
+def test_the_saved_jobs_reminder_reads_both_cards() -> None:
+    digest = parse_digest(fixture("saved_jobs_reminder_fr.eml"), SENDERS)
+
+    assert digest is not None
+    assert (digest.kind, len(digest.cards), digest.unparsed) == ("digest", 2, 0)
+    assert not any(card.title.startswith(("Votre", "Vos", "Postuler")) for card in digest.cards)
+
+
+# ---------------------------------------- badges, ages, salaries and header shapes (2.3a, pass 3)
+
+
+@pytest.mark.parametrize(
+    "noise",
+    [
+        "Promu",
+        "Promoted",
+        "Sponsorisé",
+        "SPONSORED",
+        "il y a 2 jours",
+        "il y a 1 jour",
+        "il y a 5 minutes",
+        "il y a 3 heures",
+        "il y a 2 semaines",
+        "il y a 1 mois",
+        "Publié il y a 3 heures",
+        "2 days ago",
+        "1 minute ago",
+        "4 hours ago",
+        "1 week ago",
+        "3 months ago",
+        "Posted 1 week ago",
+        "60 000 € - 80 000 €",
+        "60 000 € – 80 000 €",
+        "€60K – €80K",
+        "$120K/yr",
+        "£45,000 - £55,000 per year",
+        "EUR 70K - EUR 90K",
+        "65 000 € par an",
+        "90 USD/h",
+        "1 school alum",
+        "1 alumnus",
+        "3 school alumni",
+    ],
+)
+def test_a_known_card_badge_is_noise(noise: str) -> None:
+    body = f"Architecte A\nSociete A\nParis\n{noise}\n{_anchor(221)}\n"
+
+    digest = parse_digest(_message(body), SENDERS)
+
+    assert digest is not None
+    assert [(c.title, c.company, c.location) for c in digest.cards] == [
+        ("Architecte A", "Societe A", "Paris")
+    ]
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Architecte Solutions - jusqu'à 80 000 €",
+        "Senior Architect, $120K base plus equity",
+        "60 000 € pour un Architecte",
+    ],
+)
+def test_a_title_holding_an_amount_in_a_sentence_is_still_a_field(title: str) -> None:
+    body = f"{title}\nSociete A\nParis\n{_anchor(231)}\n"
+
+    digest = parse_digest(_message(body), SENDERS)
+
+    assert digest is not None
+    assert [c.title for c in digest.cards] == [title]
+
+
+@pytest.mark.parametrize(
+    "opening",
+    [
+        "30 new jobs match your preferences.",
+        "1 new job matches your preferences.",
+        "1 nouvelle offre d’emploi correspond à vos préférences.",
+        "12 nouvelles offres d’emploi correspondent à vos préférences.",
+    ],
+)
+def test_a_counted_header_without_plus_de_is_never_a_field(opening: str) -> None:
+    body = f"{opening}\nArchitecte A\nSociete A\nParis\n{_anchor(241)}\n"
+
+    digest = parse_digest(_message(body), SENDERS)
+
+    assert digest is not None
+    assert [c.title for c in digest.cards] == ["Architecte A"]
+
+
+@pytest.mark.parametrize(
+    "opening",
+    [
+        unicodedata.normalize("NFD", "Élargissez votre recherche"),
+        "Offres dʼemploi Nuage",
+        "Offres d‘emploi Nuage",
+        unicodedata.normalize("NFD", "Vos autres offres d’emploi enregistrées"),
+    ],
+)
+def test_an_opening_is_recognised_whatever_its_accents_or_apostrophe(opening: str) -> None:
+    body = f"{opening}\nArchitecte A\nSociete A\nParis\n{_anchor(251)}\n"
+
+    digest = parse_digest(_message(body), SENDERS)
+
+    assert digest is not None
+    assert [c.title for c in digest.cards] == ["Architecte A"]
+
+
+def test_a_company_named_like_a_domain_stays_a_field() -> None:
+    body = f"Architecte A\nJobs.com\nParis\n{_anchor(261)}\n"
+
+    digest = parse_digest(_message(body), SENDERS)
+
+    assert digest is not None
+    assert [c.company for c in digest.cards] == ["Jobs.com"]
+
+
+def test_a_scheme_less_web_address_is_dropped() -> None:
+    body = f"Architecte A\nSociete A\nParis\nwww.example.com/x\n{_anchor(262)}\n"
+
+    digest = parse_digest(_message(body), SENDERS)
+
+    assert digest is not None
+    assert [c.location for c in digest.cards] == ["Paris"]
+
+
+def test_an_unknown_sibling_line_in_the_header_block_is_dropped_with_it() -> None:
+    body = (
+        "Votre alerte Emploi pour Architecte (France)\n"
+        "Gérer vos alertes\n\n"
+        f"Architecte A\nSociete A\nParis\n{_anchor(271)}\n"
+        f"Architecte B\nSociete B\nLyon\n{_anchor(272)}\n"
+    )
+
+    digest = parse_digest(_message(body), SENDERS)
+
+    assert digest is not None
+    assert [(c.native_id, c.title) for c in digest.cards] == [
+        ("271", "Architecte A"),
+        ("272", "Architecte B"),
+    ]
+    assert digest.unparsed == 0
+
+
+def test_the_header_block_is_dropped_in_the_first_region_only() -> None:
+    body = (
+        f"Architecte A\nSociete A\nParis\n{_anchor(281)}\n"
+        "Votre alerte Emploi pour Architecte (France)\nGérer vos alertes\n\n"
+        f"Architecte B\nSociete B\nLyon\n{_anchor(282)}\n"
+    )
+
+    digest = parse_digest(_message(body), SENDERS)
+
+    assert digest is not None
+    assert [c.native_id for c in digest.cards] == ["281"]
+    assert digest.unparsed == 1  # "Gérer vos alertes" is unknown there: loud, not shifted
+
+
+def test_a_header_block_without_a_following_block_is_kept() -> None:
+    body = f"Votre alerte Emploi pour Architecte\nArchitecte A\nSociete A\nParis\n{_anchor(291)}\n"
+
+    digest = parse_digest(_message(body), SENDERS)
+
+    assert digest is not None
+    assert [c.title for c in digest.cards] == ["Architecte A"]
+
+
+def test_an_unauthenticated_message_keeps_its_date() -> None:
+    body = f"Titre\nSociete\nParis\n{_anchor(301)}\n"
+
+    digest = parse_digest(_message(body, auth=()), SENDERS)
+
+    assert digest is not None
+    assert (digest.kind, digest.sent_at) == (
+        "unauthenticated",
+        datetime(2026, 9, 25, 1, 30, tzinfo=UTC),
+    )
+
+
+def test_a_notice_keeps_its_date() -> None:
+    digest = parse_digest(_message("Rien a voir ici.\n"), SENDERS)
+
+    assert digest is not None
+    assert (digest.kind, digest.sent_at) == ("not_digest", datetime(2026, 9, 25, 1, 30, tzinfo=UTC))

@@ -3,17 +3,22 @@
 from datetime import UTC, date, datetime, timedelta, timezone
 
 import pytest
+from pydantic import ValidationError
 
 from propulse.domain.ids import uuid7
 from propulse.domain.offers import LINKEDIN_SOURCE, RawOffer
 from propulse.domain.watcher import (
     FORMAT_CHANGED_ZERO,
     KEY_SET_COMMAND,
+    MAX_LOOKBACK_DAYS,
     REMEDIES,
     STATUSES,
+    DigestProblem,
     ParsedDigest,
     WatcherRun,
     WatcherStatus,
+    check_since,
+    date_header_utc,
     since_date,
     source_state,
     watcher_state,
@@ -152,3 +157,73 @@ def test_notices_and_unauthenticated_mail_are_not_format_changes() -> None:
         digest = ParsedDigest(digest_hash="0" * 16, kind=kind, cards=())
         assert not digest.format_changed
         assert digest.problem is None
+
+
+# ------------------------------------------------ offending digests and the --since window (2.3a)
+
+
+@pytest.mark.parametrize(
+    ("problem", "label"),
+    [
+        (
+            DigestProblem(
+                sent_at=datetime(2026, 9, 24, 15, 38, 27, tzinfo=timezone(timedelta(hours=2))),
+                cards=4,
+                unparsed=2,
+            ),
+            "format_changed digest 2026-09-24T13:38:27Z: 4 cards, 2 unparsed",
+        ),
+        (
+            DigestProblem(sent_at=datetime(2026, 9, 24, 4, tzinfo=UTC), cards=0, unparsed=0),
+            "format_changed digest 2026-09-24T04:00:00Z: 0 cards, 0 unparsed",
+        ),
+        (
+            DigestProblem(sent_at=None, cards=0, unparsed=1),
+            "format_changed digest unknown date: 0 cards, 1 unparsed",
+        ),
+    ],
+)
+def test_a_digest_problem_is_named_by_its_date_and_counts(
+    problem: DigestProblem, label: str
+) -> None:
+    assert problem.label == label
+
+
+def test_a_run_names_no_digest_by_default() -> None:
+    assert _run().offending_digests == ()
+
+
+@pytest.mark.parametrize("days_back", [0, 1, MAX_LOOKBACK_DAYS])
+def test_since_within_the_look_back_is_accepted(days_back: int) -> None:
+    today = date(2026, 9, 25)
+    since = today - timedelta(days=days_back)
+
+    assert check_since(since, today) == since
+
+
+@pytest.mark.parametrize("since", [date(2026, 9, 26), date(2026, 8, 25)])
+def test_since_in_the_future_or_beyond_the_look_back_is_refused(since: date) -> None:
+    with pytest.raises(ValueError, match="within the last 30 days"):
+        check_since(since, date(2026, 9, 25))
+
+
+def test_a_digest_problem_refuses_a_naive_date() -> None:
+    with pytest.raises(ValidationError):
+        DigestProblem(sent_at=datetime(2026, 9, 24, 13, 38, 27), cards=0, unparsed=1)  # noqa: DTZ001
+
+
+@pytest.mark.parametrize(
+    ("header", "expected"),
+    [
+        (None, None),
+        ("not a date", None),
+        ("Thu, 24 Sep 2026 15:38:27 +0200", datetime(2026, 9, 24, 13, 38, 27, tzinfo=UTC)),
+        ("Thu, 24 Sep 2026 13:38:27 -0000", datetime(2026, 9, 24, 13, 38, 27, tzinfo=UTC)),
+        ("Fri, 31 Dec 9999 23:59:59 -2359", None),
+        ("Thu, 24 Sep 99999 10:00:00 +0000", None),
+    ],
+)
+def test_a_date_header_is_read_in_utc_or_not_at_all(
+    header: str | None, expected: datetime | None
+) -> None:
+    assert date_header_utc(header) == expected

@@ -1,9 +1,12 @@
 """The discover stage: statuses, counts, deduplication, hand-over and what it emits (story 2.3)."""
 
+import re
 import threading
 import time
 from collections.abc import Iterator
 from datetime import UTC, date, datetime, timedelta
+from email.message import EmailMessage
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -13,6 +16,7 @@ from propulse.domain.offers import MANUAL_SOURCE, Offer, RawOffer
 from propulse.domain.watcher import (
     FETCH_COMPLETED,
     FORMAT_CHANGED_ZERO,
+    SINCE_OUT_OF_RANGE,
     MailboxFetch,
     WatcherRun,
 )
@@ -30,6 +34,7 @@ from propulse.ports.errors import (
     MailboxUnavailable,
     StoreError,
     WatcherBusy,
+    WatcherSinceInvalid,
 )
 from tests.fixtures.cv.fakes import RecordingSink
 from tests.fixtures.offers import MemoryOffers
@@ -541,3 +546,239 @@ def test_runs_never_overlap(offers: MemoryOffers, runs: MemoryRuns) -> None:
 
     assert most == 1
     assert len(runs.runs) == 3
+
+
+# ------------------------------------------------ offending digests and the --since window (2.3a)
+
+GMAIL_PASS = (
+    "mx.google.com; dkim=pass header.i=@linkedin.com; "
+    "dmarc=pass (p=REJECT sp=REJECT dis=NONE) header.from=linkedin.com"
+)
+PARIS = ZoneInfo("Europe/Paris")
+
+
+def _paris_stage(
+    mailbox: FakeMailbox, offers: MemoryOffers, runs: MemoryRuns, clock: Clock
+) -> DiscoverStage:
+    return DiscoverStage(
+        mailbox,
+        LinkedInDigestParser(SENDERS),
+        offers,
+        runs,
+        first_run_days=14,
+        clock=clock,
+        timezone=PARIS,
+    )
+
+
+def _two_line_digest() -> bytes:
+    anchor = "Voir l’offre d’emploi : https://www.linkedin.com/comm/jobs/view/{}/?otpToken=SECRET"
+    message = EmailMessage()
+    message["Authentication-Results"] = GMAIL_PASS
+    message["From"] = "LinkedIn <jobs-noreply@linkedin.com>"
+    message["Subject"] = "Secret subject"
+    message["Date"] = "Thu, 24 Sep 2026 13:38:27 +0000"
+    message.set_content(
+        f"Architecte A\nSociete A\nParis\n{anchor.format(901)}\n-----\n"
+        f"Architecte B\nSociete B\n{anchor.format(902)}\n"
+    )
+    return message.as_bytes()
+
+
+def test_a_two_line_card_names_its_digest_by_date(
+    sink: RecordingSink, offers: MemoryOffers, runs: MemoryRuns
+) -> None:
+    messages = [fixture("alert_en.eml"), _two_line_digest(), fixture("changed_layout.eml")]
+
+    run = _stage(FakeMailbox(messages), offers, runs).run("manual")
+
+    labels = (
+        "format_changed digest 2026-09-24T13:38:27Z: 1 cards, 1 unparsed",
+        "format_changed digest 2026-09-24T04:00:00Z: 0 cards, 0 unparsed",
+    )
+    assert (run.status, run.created, run.unparsed) == ("format_changed", 3, 1)
+    assert tuple(digest.label for digest in run.offending_digests) == labels
+    assert runs.runs[-1].offending_digests == run.offending_digests
+    assert sink.by_event(RUN_EVENT)[0].payload["format_changed_digests"] == labels
+    dates = [event.payload["digest_date"] for event in sink.by_event(FORMAT_CHANGED_EVENT)]
+    assert dates == ["2026-09-24T13:38:27Z", "2026-09-24T04:00:00Z"]
+    emitted = sink.dumps()
+    for marker in ("Secret subject", "Architecte", "linkedin.com/comm", "SECRET"):
+        assert marker not in emitted
+
+
+def test_the_variant_fixture_is_format_changed_with_its_date(
+    offers: MemoryOffers, runs: MemoryRuns
+) -> None:
+    run = _stage(FakeMailbox([fixture("alert_fr_variant.eml")]), offers, runs).run("schedule")
+
+    assert (run.status, run.created, run.unparsed) == ("format_changed", 1, 1)
+    assert [digest.label for digest in run.offending_digests] == [
+        "format_changed digest 2026-09-22T06:10:00Z: 1 cards, 1 unparsed"
+    ]
+
+
+def _failing_parser(raw: bytes) -> object:
+    raise ValueError("boom")
+
+
+@pytest.mark.parametrize(
+    ("raw", "label"),
+    [
+        (
+            b"Date: Thu, 24 Sep 2026 13:38:27 +0000\r\nFrom: x\r\n\r\nbody",
+            "format_changed digest 2026-09-24T13:38:27Z: 0 cards, 1 unparsed",
+        ),
+        (b"From: x\r\n\r\nbody", "format_changed digest unknown date: 0 cards, 1 unparsed"),
+        (b"Date: not a date\r\n\r\n", "format_changed digest unknown date: 0 cards, 1 unparsed"),
+    ],
+)
+def test_a_digest_the_parser_fails_on_is_listed_with_its_date_best_effort(
+    raw: bytes, label: str, offers: MemoryOffers, runs: MemoryRuns
+) -> None:
+    stage = DiscoverStage(
+        FakeMailbox([raw]),
+        _failing_parser,  # type: ignore[arg-type]
+        offers,
+        runs,
+        first_run_days=14,
+        clock=Clock(),
+    )
+
+    run = stage.run("schedule")
+
+    assert [digest.label for digest in run.offending_digests] == [label]
+
+
+def test_a_failed_run_keeps_its_partial_digest_lines(runs: MemoryRuns) -> None:
+    class FailingOffers(MemoryOffers):
+        def add(self, *args: object, **kwargs: object) -> object:  # type: ignore[override]
+            if len(self.offers) == 1:
+                raise StoreError("the store failed to write the Offer")
+            return super().add(*args, **kwargs)  # type: ignore[arg-type]
+
+    messages = [_two_line_digest(), fixture("alert_en.eml")]
+    stage = _stage(FakeMailbox(messages), FailingOffers(), runs)
+
+    with pytest.raises(StoreError):
+        stage.run("schedule")
+    [run] = runs.runs
+    assert run.status == "failed"
+    assert [digest.label for digest in run.offending_digests] == [
+        "format_changed digest 2026-09-24T13:38:27Z: 1 cards, 1 unparsed"
+    ]
+
+
+def test_an_ok_run_names_no_digest(offers: MemoryOffers, runs: MemoryRuns) -> None:
+    messages = [fixture("recommendation_fr_a.eml"), fixture("recommendation_fr_b.eml")]
+
+    run = _stage(FakeMailbox(messages), offers, runs).run("schedule")
+
+    assert (run.status, run.cards, run.created, run.duplicates) == ("ok", 10, 9, 1)
+    assert run.offending_digests == ()
+
+
+def test_an_earlier_since_widens_the_window_for_one_run(
+    sink: RecordingSink, offers: MemoryOffers, runs: MemoryRuns
+) -> None:
+    mailbox = FakeMailbox([fixture("recommendation_fr_a.eml")])
+    stage = _stage(mailbox, offers, runs)
+
+    first = stage.run("manual")
+    again = stage.run("manual", since=date(2026, 9, 11))
+    after = stage.run("schedule")
+
+    assert mailbox.since == [date(2026, 9, 10), date(2026, 9, 11), date(2026, 9, 23)]
+    assert (first.created, again.created, again.duplicates) == (4, 0, 4)
+    assert after.status == "ok"
+    payloads = [event.payload for event in sink.by_event(RUN_EVENT)]
+    assert [(p["since"], p["since_overridden"]) for p in payloads] == [
+        ("2026-09-10", False),
+        ("2026-09-11", True),
+        ("2026-09-23", False),
+    ]
+
+
+def test_a_later_since_never_leaves_a_gap(
+    sink: RecordingSink, offers: MemoryOffers, runs: MemoryRuns
+) -> None:
+    mailbox = FakeMailbox([])
+    stage = _stage(mailbox, offers, runs)
+    stage.run("schedule")  # the computed window is now 2026-09-23
+
+    stage.run("manual", since=date(2026, 9, 24))
+
+    assert mailbox.since == [date(2026, 9, 10), date(2026, 9, 23)]
+    payload = sink.by_event(RUN_EVENT)[-1].payload
+    assert (payload["since"], payload["since_overridden"]) == ("2026-09-23", False)
+
+
+def test_an_unconfigured_run_reads_no_day(
+    sink: RecordingSink, offers: MemoryOffers, runs: MemoryRuns
+) -> None:
+    mailbox = FakeMailbox([])
+    mailbox.configured = False
+
+    _stage(mailbox, offers, runs).run("manual", since=date(2026, 9, 11))
+
+    payload = sink.by_event(RUN_EVENT)[0].payload
+    assert (payload["since"], payload["since_overridden"]) == (None, False)
+
+
+@pytest.mark.parametrize("since", [date(2026, 8, 24), date(2026, 9, 25)])
+def test_a_since_out_of_range_is_refused_before_anything_runs(
+    since: date, offers: MemoryOffers, runs: MemoryRuns
+) -> None:
+    mailbox = FakeMailbox([fixture("alert_en.eml")])
+
+    with pytest.raises(WatcherSinceInvalid, match=re.escape(SINCE_OUT_OF_RANGE)):
+        _stage(mailbox, offers, runs).run("manual", since=since)
+    assert (mailbox.since, runs.runs) == ([], [])
+
+
+@pytest.mark.parametrize("since", [date(2026, 8, 25), date(2026, 9, 24)])
+def test_since_accepts_the_bounds(since: date, offers: MemoryOffers, runs: MemoryRuns) -> None:
+    mailbox = FakeMailbox([])
+
+    _stage(mailbox, offers, runs).run("manual", since=since)
+
+    assert mailbox.since == [min(since, date(2026, 9, 10))]
+
+
+def test_since_is_checked_against_today_in_paris(offers: MemoryOffers, runs: MemoryRuns) -> None:
+    clock = Clock()
+    clock.now = datetime(2026, 9, 24, 22, 30, tzinfo=UTC)  # already 2026-09-25 in Paris
+    mailbox = FakeMailbox([])
+    stage = _paris_stage(mailbox, offers, runs, clock)
+
+    stage.run("manual", since=date(2026, 9, 25))  # today in Paris, tomorrow in UTC
+    with pytest.raises(WatcherSinceInvalid):
+        stage.run("manual", since=date(2026, 8, 25))  # 31 days before today in Paris
+    stage.run("manual", since=date(2026, 8, 26))
+
+    assert len(runs.runs) == 2
+
+
+def test_since_is_checked_again_on_the_run_s_own_start(
+    offers: MemoryOffers, runs: MemoryRuns
+) -> None:
+    readings = iter(
+        [
+            datetime(2026, 9, 24, 21, 59, tzinfo=UTC),  # 23:59 in Paris: 2026-08-25 is in range
+            datetime(2026, 9, 24, 22, 1, tzinfo=UTC),  # 00:01 the next day: it no longer is
+        ]
+    )
+    mailbox = FakeMailbox([])
+    stage = DiscoverStage(
+        mailbox,
+        LinkedInDigestParser(SENDERS),
+        offers,
+        runs,
+        first_run_days=14,
+        clock=lambda: next(readings),
+        timezone=PARIS,
+    )
+
+    with pytest.raises(WatcherSinceInvalid):
+        stage.run("manual", since=date(2026, 8, 25))
+    assert (mailbox.since, runs.runs) == ([], [])

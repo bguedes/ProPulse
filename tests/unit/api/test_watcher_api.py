@@ -2,7 +2,8 @@
 
 import argparse
 from collections.abc import Iterator
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
@@ -11,23 +12,40 @@ from fastapi.testclient import TestClient
 from propulse import observability
 from propulse.api.app import create_app
 from propulse.api.offer_client import OfferApiError
-from propulse.api.watch_cli import EXIT_FAILED, EXIT_OK, WATCH_RUN, WATCH_STATUS, run_watch
+from propulse.api.watch_cli import (
+    EXIT_FAILED,
+    EXIT_OK,
+    WATCH_RUN,
+    WATCH_STATUS,
+    add_watch_parser,
+    run_watch,
+)
 from propulse.api.watch_client import WatchClient
-from propulse.api.watcher import WATCHER_PATH, WATCHER_RUN_PATH
+from propulse.api.watcher import (
+    SINCE_MALFORMED,
+    SINCE_REPEATED,
+    WATCHER_PATH,
+    WATCHER_RUN_PATH,
+)
 from propulse.domain.ids import uuid7
 from propulse.domain.preconditions import CheckOutcome, CheckResult, GateReport, Precondition
 from propulse.domain.watcher import (
     KEY_SET_COMMAND,
+    MAX_LOOKBACK_DAYS,
     REMEDIES,
+    SINCE_OUT_OF_RANGE,
+    DigestProblem,
+    MailboxFetch,
     WatcherRun,
     WatcherState,
     WatcherStatus,
     WatcherTrigger,
     watcher_state,
 )
-from propulse.pipeline.stages.discover import BUSY_MESSAGE
-from propulse.ports.errors import StoreUnavailable, WatcherBusy
+from propulse.pipeline.stages.discover import BUSY_MESSAGE, DiscoverStage
+from propulse.ports.errors import StoreUnavailable, WatcherBusy, WatcherSinceInvalid
 from tests.fixtures.cv.fakes import RecordingSink
+from tests.fixtures.offers import MemoryOffers
 
 CLI = {"X-ProPulse-Client": "cli"}
 START = datetime(2026, 9, 24, 4, 0, tzinfo=UTC)
@@ -71,11 +89,14 @@ class FakeWatcher:
         self.error = error
         self.runs: list[WatcherRun] = []
         self.schedule: tuple[bool, datetime | None] = (False, None)
+        self.since: list[date | None] = []
+        self.offending: tuple[DigestProblem, ...] = ()
 
-    def run(self, trigger: WatcherTrigger) -> WatcherRun:
+    def run(self, trigger: WatcherTrigger, since: date | None = None) -> WatcherRun:
+        self.since.append(since)
         if self.error is not None:
             raise self.error
-        run = _run(self.status, trigger)
+        run = _run(self.status, trigger).model_copy(update={"offending_digests": self.offending})
         self.runs.append(run)
         return run
 
@@ -191,8 +212,8 @@ def _watch_client(watcher: FakeWatcher) -> WatchClient:
     return WatchClient(_client(watcher))
 
 
-def _args(action: str) -> argparse.Namespace:
-    return argparse.Namespace(watch_command=action)
+def _args(action: str, since: date | None = None) -> argparse.Namespace:
+    return argparse.Namespace(watch_command=action, since=since)
 
 
 def test_the_client_reads_a_run_and_its_remedy() -> None:
@@ -375,3 +396,166 @@ def test_the_default_client_targets_the_app() -> None:
         assert str(client._client.base_url) == "http://127.0.0.1:8000"  # noqa: SLF001
     finally:
         client.close()
+
+
+# ------------------------------------------------ offending digests and the --since window (2.3a)
+
+OFFENDING = (
+    DigestProblem(sent_at=datetime(2026, 9, 24, 13, 38, 27, tzinfo=UTC), cards=4, unparsed=2),
+    DigestProblem(sent_at=None, cards=0, unparsed=1),
+)
+LABELS = [
+    "format_changed digest 2026-09-24T13:38:27Z: 4 cards, 2 unparsed",
+    "format_changed digest unknown date: 0 cards, 1 unparsed",
+]
+
+
+def test_since_reaches_the_service() -> None:
+    watcher = FakeWatcher()
+
+    response = _client(watcher).post(f"{WATCHER_RUN_PATH}?since=2026-09-11", headers=CLI)
+
+    assert response.status_code == 200
+    assert watcher.since == [date(2026, 9, 11)]
+
+
+@pytest.mark.parametrize("value", ["11/09/2026", "20260911", "2026-02-30", "", "2026-9-11"])
+def test_a_malformed_since_is_invalid_input_and_nothing_runs(value: str) -> None:
+    watcher = FakeWatcher()
+
+    response = _client(watcher).post(WATCHER_RUN_PATH, params={"since": value}, headers=CLI)
+
+    assert response.status_code == 422
+    assert response.json()["error"] == {"code": "invalid_input", "message": SINCE_MALFORMED}
+    assert watcher.since == []
+
+
+def test_a_repeated_since_is_invalid_input_and_nothing_runs() -> None:
+    watcher = FakeWatcher()
+
+    response = _client(watcher).post(
+        f"{WATCHER_RUN_PATH}?since=2026-09-11&since=2026-09-12", headers=CLI
+    )
+
+    assert response.status_code == 422
+    assert response.json()["error"] == {"code": "invalid_input", "message": SINCE_REPEATED}
+    assert watcher.since == []
+
+
+def test_a_since_out_of_range_is_invalid_input() -> None:
+    watcher = FakeWatcher(error=WatcherSinceInvalid(SINCE_OUT_OF_RANGE))
+
+    response = _client(watcher).post(f"{WATCHER_RUN_PATH}?since=2026-01-01", headers=CLI)
+
+    assert response.status_code == 422
+    assert response.json()["error"] == {"code": "invalid_input", "message": SINCE_OUT_OF_RANGE}
+
+
+class _NoMailbox:
+    def is_configured(self) -> bool:
+        return True
+
+    def fetch(self, since: date) -> MailboxFetch:
+        raise AssertionError("an out-of-range since must never reach the mailbox")
+
+
+class _NoRuns:
+    def record(self, run: WatcherRun) -> None:
+        raise AssertionError("an out-of-range since must record no run")
+
+    def latest(self) -> WatcherRun | None:
+        return None
+
+    def last_success(self) -> WatcherRun | None:
+        return None
+
+    def last_fetched(self) -> WatcherRun | None:
+        return None
+
+
+@pytest.mark.parametrize("since", ["2026-08-24", "2026-09-25"])
+def test_a_since_out_of_range_is_refused_by_the_real_stage(since: str) -> None:
+    stage = DiscoverStage(
+        _NoMailbox(),
+        lambda raw: None,
+        MemoryOffers(),
+        _NoRuns(),
+        first_run_days=14,
+        clock=lambda: START,
+        timezone=ZoneInfo("Europe/Paris"),
+    )
+    client = TestClient(create_app(lambda: _report(True), watcher=stage, ttl=0))
+
+    response = client.post(WATCHER_RUN_PATH, params={"since": since}, headers=CLI)
+
+    assert response.status_code == 422
+    assert response.json()["error"] == {"code": "invalid_input", "message": SINCE_OUT_OF_RANGE}
+
+
+def test_a_run_answers_its_offending_digests_with_utc_dates() -> None:
+    watcher = FakeWatcher("format_changed")
+    watcher.offending = OFFENDING
+
+    data = _client(watcher).post(WATCHER_RUN_PATH, headers=CLI).json()["data"]
+
+    assert data["offending_digests"] == [
+        {"sent_at": "2026-09-24T13:38:27Z", "cards": 4, "unparsed": 2},
+        {"sent_at": None, "cards": 0, "unparsed": 1},
+    ]
+
+
+def test_watch_run_passes_since_and_names_a_refusal(capsys: pytest.CaptureFixture[str]) -> None:
+    watcher = FakeWatcher(error=WatcherSinceInvalid(SINCE_OUT_OF_RANGE))
+
+    code = run_watch(_args(WATCH_RUN, date(2026, 1, 1)), lambda: _watch_client(watcher))
+
+    assert code == EXIT_FAILED
+    assert watcher.since == [date(2026, 1, 1)]
+    assert capsys.readouterr().err == f"invalid_input: {SINCE_OUT_OF_RANGE}\n"
+
+
+def test_watch_run_lists_each_offending_digest_by_date(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    watcher = FakeWatcher("format_changed")
+    watcher.offending = OFFENDING
+
+    code = run_watch(_args(WATCH_RUN), lambda: _watch_client(watcher))
+
+    assert code == EXIT_FAILED
+    out = capsys.readouterr().out.splitlines()
+    assert out[1:3] == LABELS
+    assert out[3] == f"remedy: {REMEDIES['format_changed']}"
+
+
+def test_watch_status_lists_the_last_run_s_offending_digests(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    watcher = FakeWatcher("format_changed")
+    watcher.offending = OFFENDING
+    watcher.run("schedule")
+
+    assert run_watch(_args(WATCH_STATUS), lambda: _watch_client(watcher)) == EXIT_OK
+    out = capsys.readouterr().out.splitlines()
+    assert out[1].startswith("last run: 2026-09-24T04:00:00.000Z schedule format_changed: ")
+    assert out[2:4] == LABELS
+    assert out[4] == "last successful pull: never"
+
+
+def test_the_watch_parser_reads_since() -> None:
+    parser = argparse.ArgumentParser()
+    add_watch_parser(parser.add_subparsers(dest="command"))
+
+    assert parser.parse_args(["watch", "run", "--since", "2026-09-11"]).since == date(2026, 9, 11)
+    assert parser.parse_args(["watch", "run"]).since is None
+    with pytest.raises(SystemExit):
+        parser.parse_args(["watch", "run", "--since", "11/09/2026"])
+
+
+def test_the_since_help_names_the_look_back_limit(capsys: pytest.CaptureFixture[str]) -> None:
+    parser = argparse.ArgumentParser()
+    add_watch_parser(parser.add_subparsers(dest="command"))
+
+    with pytest.raises(SystemExit):
+        parser.parse_args(["watch", "run", "--help"])
+    assert f"{MAX_LOOKBACK_DAYS} days back" in " ".join(capsys.readouterr().out.split())

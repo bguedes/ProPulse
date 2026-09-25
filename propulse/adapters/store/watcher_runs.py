@@ -3,21 +3,22 @@
 :class:`StoreWatcherRuns` implements :class:`propulse.ports.mailbox.WatcherRunRepository` on the
 domain unit of work. Rows are append-only (migration ``0010`` triggers), one per run; the last
 run, the last ``ok`` run and the last run whose fetch completed are read by start time, then
-id.
+id. ``offending_digests`` (migration ``0011``) holds the run's digests whose format changed, as
+JSON (their ``Date`` header and counts), or ``NULL`` when there were none.
 """
 
 from datetime import datetime
 from typing import Final
 from uuid import UUID
 
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 from sqlalchemy import Integer, Select, Text, select
 from sqlalchemy.exc import OperationalError, SQLAlchemyError
 from sqlalchemy.orm import Mapped, mapped_column
 
 from propulse.adapters.store.audit_log import StoreBase
 from propulse.adapters.store.sessions import StoreSessions
-from propulse.domain.watcher import FETCH_COMPLETED, WatcherRun
+from propulse.domain.watcher import FETCH_COMPLETED, DigestProblem, WatcherRun
 from propulse.observability import format_timestamp
 from propulse.ports.errors import StoreError, StoreUnavailable
 from propulse.ports.mailbox import WatcherRunRepository
@@ -26,6 +27,7 @@ _READ_FAILED: Final = "the store failed to read the Watcher runs"
 _WRITE_FAILED: Final = "the store failed to write the Watcher run"
 _ROW_INVALID: Final = "a watcher_runs row could not be read back"
 OK_STATUS: Final = "ok"
+_DIGESTS: Final = TypeAdapter(tuple[DigestProblem, ...])
 
 
 class WatcherRunRow(StoreBase):
@@ -45,6 +47,12 @@ class WatcherRunRow(StoreBase):
     unparsed: Mapped[int] = mapped_column(Integer)
     ignored: Mapped[int] = mapped_column(Integer)
     error_kind: Mapped[str | None] = mapped_column(Text, nullable=True)
+    offending_digests: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+def _digests_json(digests: tuple[DigestProblem, ...]) -> str | None:
+    """The stored form of ``digests``: a JSON list, or ``None`` when there is none."""
+    return _DIGESTS.dump_json(digests).decode() if digests else None
 
 
 def to_run(row: WatcherRunRow) -> WatcherRun:
@@ -67,6 +75,11 @@ def to_run(row: WatcherRunRow) -> WatcherRun:
             unparsed=row.unparsed,
             ignored=row.ignored,
             error_kind=row.error_kind,
+            offending_digests=(
+                ()
+                if row.offending_digests is None
+                else _DIGESTS.validate_json(row.offending_digests)
+            ),
         )
     except (ValidationError, ValueError) as err:
         raise StoreError(_ROW_INVALID) from err
@@ -99,6 +112,7 @@ class StoreWatcherRuns:
             unparsed=run.unparsed,
             ignored=run.ignored,
             error_kind=run.error_kind,
+            offending_digests=_digests_json(run.offending_digests),
         )
         try:
             with self._sessions.unit_of_work() as uow:

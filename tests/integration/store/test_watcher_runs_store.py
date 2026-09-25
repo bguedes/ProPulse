@@ -1,5 +1,6 @@
-"""``watcher_runs`` (migration 0010) and the ``BEGIN IMMEDIATE`` Offer add (story 2.3)."""
+"""``watcher_runs`` (migrations 0010 and 0011) and the ``BEGIN IMMEDIATE`` Offer add (story 2.3)."""
 
+import json
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
@@ -20,7 +21,7 @@ from propulse.adapters.store.migrate import migration_config
 from propulse.domain.components import Component
 from propulse.domain.ids import uuid7
 from propulse.domain.offers import LINKEDIN_SOURCE, RawOffer
-from propulse.domain.watcher import WatcherRun, WatcherStatus
+from propulse.domain.watcher import DigestProblem, WatcherRun, WatcherStatus
 from propulse.observability import AuditEntry
 from propulse.ports.errors import StoreError, StoreUnavailable, WatcherRunsAppendOnlyViolation
 from tests.integration.store.support import StatementSpy
@@ -69,6 +70,7 @@ def test_the_table_has_the_run_columns(migrated: Engine) -> None:
         "unparsed",
         "ignored",
         "error_kind",
+        "offending_digests",
     }
 
 
@@ -183,7 +185,7 @@ def test_the_0010_downgrade_drops_an_empty_table(migrated: Engine) -> None:
         command.downgrade(migration_config(connection), "0009")
     assert "watcher_runs" not in inspect(migrated).get_table_names()
 
-    assert run_migrations(migrated) == ("0009", "0010")
+    assert run_migrations(migrated) == ("0009", "0011")
 
 
 def test_an_offer_add_takes_the_write_lock_up_front(
@@ -260,3 +262,97 @@ def _audit_row() -> AuditLogRow:
 def _audit_count(engine: Engine) -> int:
     with engine.connect() as connection:
         return int(connection.execute(text("SELECT count(*) FROM audit_log")).scalar_one())
+
+
+# ------------------------------------------------ offending digests, migration 0011 (2.3a)
+
+OFFENDING = (
+    DigestProblem(sent_at=datetime(2026, 9, 24, 13, 38, 27, tzinfo=UTC), cards=4, unparsed=2),
+    DigestProblem(sent_at=None, cards=0, unparsed=1),
+)
+
+
+def _offending_run() -> WatcherRun:
+    return _run("format_changed", unparsed=3).model_copy(update={"offending_digests": OFFENDING})
+
+
+def test_a_run_keeps_its_offending_digests(migrated: Engine, runs: StoreWatcherRuns) -> None:
+    run = _offending_run()
+
+    runs.record(run)
+
+    assert runs.latest() == run
+    with migrated.connect() as connection:
+        stored = connection.execute(text("SELECT offending_digests FROM watcher_runs")).scalar()
+    assert json.loads(stored) == [
+        {"sent_at": "2026-09-24T13:38:27Z", "cards": 4, "unparsed": 2},
+        {"sent_at": None, "cards": 0, "unparsed": 1},
+    ]
+
+
+def test_a_run_without_offending_digests_stores_null(
+    migrated: Engine, runs: StoreWatcherRuns
+) -> None:
+    runs.record(_run())
+
+    with migrated.connect() as connection:
+        stored = connection.execute(text("SELECT offending_digests FROM watcher_runs")).scalar()
+    assert stored is None
+    assert runs.latest().offending_digests == ()  # type: ignore[union-attr]
+
+
+def test_the_offending_digests_stay_append_only(migrated: Engine, runs: StoreWatcherRuns) -> None:
+    runs.record(_offending_run())
+
+    with pytest.raises(WatcherRunsAppendOnlyViolation), migrated.begin() as connection:
+        connection.execute(text("UPDATE watcher_runs SET offending_digests = NULL"))
+
+
+def test_unreadable_offending_digests_are_a_store_error(
+    migrated: Engine, runs: StoreWatcherRuns
+) -> None:
+    run = _run()
+    with migrated.begin() as connection:
+        connection.execute(
+            WatcherRunRow.__table__.insert().values(
+                id=str(run.id),
+                started_at="2026-09-24T04:00:00.000Z",
+                finished_at="2026-09-24T04:00:02.000Z",
+                trigger="schedule",
+                status="format_changed",
+                messages=0,
+                cards=0,
+                created=0,
+                duplicates=0,
+                unparsed=0,
+                ignored=0,
+                offending_digests='[{"sent_at": "2026-09-24T13:38:27", "cards": 0}]',
+            )
+        )
+
+    with pytest.raises(StoreError, match="could not be read back"):
+        runs.latest()
+
+
+def test_the_0011_downgrade_refuses_while_a_run_names_digests(
+    migrated: Engine, runs: StoreWatcherRuns
+) -> None:
+    runs.record(_offending_run())
+
+    with migrated.begin() as connection, pytest.raises(RuntimeError, match="offending digests"):
+        command.downgrade(migration_config(connection), "0010")
+
+
+def test_the_0011_downgrade_drops_the_column_when_every_value_is_null(
+    migrated: Engine, runs: StoreWatcherRuns
+) -> None:
+    runs.record(_run())
+
+    with migrated.begin() as connection:
+        command.downgrade(migration_config(connection), "0010")
+    columns = {column["name"] for column in inspect(migrated).get_columns("watcher_runs")}
+    assert "offending_digests" not in columns
+    with pytest.raises(WatcherRunsAppendOnlyViolation), migrated.begin() as connection:
+        connection.execute(text("DELETE FROM watcher_runs"))  # the triggers survived
+
+    assert run_migrations(migrated) == ("0010", "0011")

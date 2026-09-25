@@ -39,7 +39,7 @@ def _decoded(path: Path) -> str:
 
 
 def test_there_are_fixtures() -> None:
-    assert len(FIXTURE_PATHS) == 9
+    assert len(FIXTURE_PATHS) == 13
 
 
 @pytest.mark.parametrize("path", FIXTURE_PATHS, ids=lambda path: path.name)
@@ -90,3 +90,16 @@ def test_samples_are_never_tracked_by_git() -> None:
     except (OSError, subprocess.SubprocessError):
         pytest.skip("git is not available here")
     assert tracked.strip() == ""
+
+
+@pytest.mark.skipif(not SAMPLES.is_dir(), reason="samples/ exists only on Bruno's machine")
+def test_every_sample_digest_parses_without_an_unparsed_card() -> None:
+    """The leak check above reads companies from parsed cards: a dropped card would narrow it."""
+    unparsed: dict[str, int] = {}
+    for sample in sorted(SAMPLES.glob("*.eml")):
+        digest = parse_digest(sample.read_bytes(), SENDERS)
+        if digest is not None and digest.kind == "digest":
+            unparsed[sample.name] = digest.unparsed
+
+    assert unparsed
+    assert {name: count for name, count in unparsed.items() if count} == {}
