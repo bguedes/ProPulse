@@ -22,6 +22,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from propulse.domain.hashing import short_hash
 
 MANUAL_SOURCE: Final = "manual"
+LINKEDIN_SOURCE: Final = "linkedin"
+"""The source of an Offer read from a LinkedIn job-alert digest (story 2.3)."""
 SNIPPET_LENGTH: Final = 280
 FINGERPRINT_SEPARATOR: Final = "|"
 SERVER_FIELDS: Final = (

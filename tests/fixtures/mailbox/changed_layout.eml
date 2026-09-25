@@ -1,0 +1,74 @@
+Delivered-To: camille.martin@example.test
+Received: by 2002:a05:0000:0000:b0:000:0000:0000 with SMTP id fake0000000000;
+        Thu, 24 Sep 2026 04:00:00 +0000 (UTC)
+X-Received: by 2002:a05:0000:0000:b0:000:0000:0000 with SMTP id fake-0000000000;
+        Thu, 24 Sep 2026 04:00:00 +0000 (UTC)
+ARC-Seal: i=1; a=rsa-sha256; t=0000000000; cv=none;
+        d=google.com; s=arc-00000000; b=FAKEARCSEAL
+ARC-Message-Signature: i=1; a=rsa-sha256; c=relaxed/relaxed; d=google.com; s=arc-00000000;
+        h=to:subject:message-id:date:from; bh=FAKEBODYHASH=; b=FAKEARCSIGNATURE
+ARC-Authentication-Results: i=1; mx.google.com;
+       dkim=pass header.i=@linkedin.com; spf=pass; dmarc=pass header.from=linkedin.com
+Return-Path: <bounce-fake@bounce.linkedin.com>
+Received: from mail.linkedin.com (mail.linkedin.com. [192.0.2.1])
+        by mx.google.com with ESMTPS id fake.0000
+        for <camille.martin@example.test>
+        (version=TLS1_3 cipher=TLS_AES_256_GCM_SHA384 bits=256/256);
+        Thu, 24 Sep 2026 04:00:00 +0000 (UTC)
+Received-SPF: pass (google.com: domain of bounce-fake@bounce.linkedin.com designates 192.0.2.1 as permitted sender) client-ip=192.0.2.1;
+Authentication-Results: mx.google.com;
+       dkim=pass header.i=@linkedin.com header.s=fake header.b=FAKEDKIM;
+       spf=pass (google.com: domain of bounce-fake@bounce.linkedin.com designates 192.0.2.1 as permitted sender) smtp.mailfrom=bounce-fake@bounce.linkedin.com;
+       dmarc=pass (p=REJECT sp=REJECT dis=NONE) header.from=linkedin.com
+DKIM-Signature: v=1; a=rsa-sha256; c=relaxed/relaxed;
+	d=linkedin.com; s=fake; t=0000000000;
+	bh=FAKEBODYHASH=;
+	b=FAKEDKIMSIGNATURE
+Date: Thu, 24 Sep 2026 04:00:00 +0000 (UTC)
+From: Alertes LinkedIn Jobs <jobalerts-noreply@linkedin.com>
+Message-ID: <0000000000.0000000.0000000000000@fake.prod.linkedin.com>
+Subject: =?utf-8?q?Architecte_Nuage_F/H_chez_Galet_Conseil?=
+MIME-Version: 1.0
+Content-Type: multipart/alternative; 
+	boundary="----=_Part_1111111_1111111111.1111111111111"
+To: Camille Martin <camille.martin@example.test>
+X-LinkedIn-Class: SAVEDSEARCH
+X-LinkedIn-Template: email_job_alert_digest_01
+X-LinkedIn-fbl: m2-FAKEFEEDBACKLOOPID
+X-LinkedIn-Id: fake-0000000-00
+List-Unsubscribe: <https://www.linkedin.com/job-alert-email-unsubscribe?midToken=REDACTED&eid=REDACTED>
+List-Unsubscribe-Post: List-Unsubscribe=One-Click
+Feedback-ID: email_job_alert_digest_01:linkedin
+Require-Recipient-Valid-Since: camille.martin@example.test; Wed, 31 Dec 1969 23:59:59 +0000
+
+------=_Part_1111111_1111111111.1111111111111
+Content-Type: text/plain;charset=UTF-8
+Content-Transfer-Encoding: quoted-printable
+Content-ID: text-body
+
+Votre alerte Emploi pour Architecte Solutions (France)
+           =20
+Architecte Nuage F/H
+Galet Conseil
+Paris
+Postuler maintenant =E2=86=92 https://www.linkedin.com/comm/jobs/view/40000=
+00601/?otpToken=3DREDACTED-OTP-TOKEN
+
+---------------------------------------------------------
+ =20
+           =20
+
+----------------------------------------
+
+Cet e-mail est destin=C3=A9 =C3=A0 Camille Martin (Exemple SA - Architecte =
+Solutions)
+Vous recevez des e-mails d=E2=80=99alertes Emploi.
+
+------=_Part_1111111_1111111111.1111111111111
+Content-Type: text/html;charset=UTF-8
+Content-Transfer-Encoding: quoted-printable
+Content-ID: html-body
+
+<html><body><p>HTML part removed from the fixture: the parser reads text/pl=
+ain.</p></body></html>
+------=_Part_1111111_1111111111.1111111111111--

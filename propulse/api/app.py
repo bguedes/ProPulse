@@ -4,7 +4,8 @@ Until every precondition is green, the app serves only the gate page (``GET /``)
 report (``GET /api/gate``) and the health check (``GET /api/health``); every other route,
 the CV endpoints of :mod:`propulse.api.cv`, the Offer endpoints of :mod:`propulse.api.offers`,
 the criteria endpoints of :mod:`propulse.api.criteria` and the thin slice's endpoints and
-package page of :mod:`propulse.api.package` included, answers 503
+package page of :mod:`propulse.api.package` and the Watcher's endpoints of
+:mod:`propulse.api.watcher` included, answers 503
 (``preconditions_failed`` for ``/api/*``, the gate page elsewhere). The gate and the services
 are injected by the composition root, so this ring never imports an adapter.
 
@@ -28,6 +29,7 @@ from propulse.api.gate_page import render_gate_page
 from propulse.api.offers import OfferScoringService, OfferService, build_offers_router
 from propulse.api.package import PackageService, build_package_router
 from propulse.api.server import APP_URL
+from propulse.api.watcher import WatcherService, build_watcher_router
 from propulse.domain.preconditions import GateReport
 
 type Gate = Callable[[], GateReport]
@@ -114,6 +116,7 @@ def create_app(
     scoring: OfferScoringService | None = None,
     criteria: CriteriaService | None = None,
     package: PackageService | None = None,
+    watcher: WatcherService | None = None,
     ttl: float | None = None,
     clock: Callable[[], float] = time.monotonic,
 ) -> FastAPI:
@@ -131,6 +134,8 @@ def create_app(
             mode.
         package: The thin slice's service (story 3.1), whose routes and package page then sit
             behind the guard; none in error mode.
+        watcher: The mailbox Watcher (story 2.3), whose routes then sit behind the guard;
+            none in error mode.
         ttl: How long a report is reused, in seconds; ``GATE_TTL_SECONDS`` by default.
         clock: A monotonic clock, in seconds; for tests.
 
@@ -174,4 +179,6 @@ def create_app(
         app.include_router(build_criteria_router(criteria))
     if package is not None:
         app.include_router(build_package_router(package))
+    if watcher is not None:
+        app.include_router(build_watcher_router(watcher))
     return app

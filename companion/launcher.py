@@ -1,4 +1,4 @@
-"""``start``, ``audit``, ``gate``, ``cost`` and ``cv``: the companion's commands around Compose.
+"""``start`` and the ``exec`` passthroughs: the companion's commands around Compose.
 
 ``start`` fetches the key, mints the token, serves the protocol and runs Docker Compose. The
 optional Anthropic API key is read from the keychain too, when present, and passed as
@@ -18,7 +18,13 @@ to disk. A key that cannot be read is named on stderr and left out: the app then
 start if a role needs it, naming the ``key set`` command. Every inherited
 ``PROPULSE_LLM_KEY_*`` variable is dropped first.
 
-``audit``, ``gate``, ``cost`` and ``cv`` run their ``propulse.main`` commands inside the running
+The job-alert mailbox's address and app password (``propulse/imap-user`` and
+``propulse/imap-password``, stored with ``companion key set imap``) are passed the same way, as
+``PROPULSE_IMAP_USER`` and ``PROPULSE_IMAP_PASSWORD`` (story 2.3), both listed by name in
+``docker-compose.yml``. Without them the Watcher stays unconfigured; the start is never refused.
+
+``audit``, ``gate``, ``cost``, ``cv``, ``offer``, ``criteria`` and ``watch`` run their
+``propulse.main`` commands inside the running
 container with ``docker compose exec``, so the key never leaves the container's own
 environment: their child environment carries the host data directory, which Compose
 interpolation needs, and never the key or the token. The child inherits the companion's stdin
@@ -47,6 +53,7 @@ from companion.keys import (
     UnsafeBackendError,
     get_or_create_db_key,
     read_anthropic_api_key,
+    read_imap_credentials,
     read_llm_key,
 )
 from companion.protocol import CompanionServer
@@ -64,6 +71,8 @@ URL_VAR: Final = "PROPULSE_COMPANION_URL"
 HOST_DATA_DIR_VAR: Final = "PROPULSE_HOST_DATA_DIR"
 KEYCHAIN_STATUS_VAR: Final = "PROPULSE_KEYCHAIN_STATUS"
 ANTHROPIC_KEY_VAR: Final = "PROPULSE_ANTHROPIC_API_KEY"
+IMAP_USER_VAR: Final = "PROPULSE_IMAP_USER"
+IMAP_PASSWORD_VAR: Final = "PROPULSE_IMAP_PASSWORD"
 # The codes the app maps to a remedy; propulse.main.KEYCHAIN_STATUS_REMEDIES is kept in sync.
 STATUS_UNAVAILABLE: Final = "unavailable"
 STATUS_UNSAFE_BACKEND: Final = "unsafe_backend"
@@ -98,14 +107,19 @@ COST_COMMAND: Final = "cost"
 CV_COMMAND: Final = "cv"
 OFFER_COMMAND: Final = "offer"
 CRITERIA_COMMAND: Final = "criteria"
+WATCH_COMMAND: Final = "watch"
 OFFER_ADD: Final = "add"
 OFFER_PASTE_HINT: Final = (
     "paste the Offer text, then end input with Ctrl-Z then Enter on Windows, or Ctrl-D elsewhere"
 )
 # Must equal propulse.api.server.APP_URL; a test keeps the two in sync.
 APP_URL: Final = "http://127.0.0.1:8000"
-SECRET_VARS: Final = frozenset({DB_KEY_VAR, TOKEN_VAR, URL_VAR, ANTHROPIC_KEY_VAR})
-_KEY_VARS: Final = frozenset({DB_KEY_VAR, KEYCHAIN_STATUS_VAR, ANTHROPIC_KEY_VAR})
+SECRET_VARS: Final = frozenset(
+    {DB_KEY_VAR, TOKEN_VAR, URL_VAR, ANTHROPIC_KEY_VAR, IMAP_USER_VAR, IMAP_PASSWORD_VAR}
+)
+_KEY_VARS: Final = frozenset(
+    {DB_KEY_VAR, KEYCHAIN_STATUS_VAR, ANTHROPIC_KEY_VAR, IMAP_USER_VAR, IMAP_PASSWORD_VAR}
+)
 NOT_RUNNING: Final = "ProPulse is not running: start it with `uv run python -m companion start`"
 PROBE_TIMEOUT_SECONDS: Final = 30
 PROJECT_ROOT: Final = Path(__file__).resolve().parents[1]
@@ -265,15 +279,15 @@ def is_llm_key_var(name: str) -> bool:
 
 
 def exec_env(base: Mapping[str, str]) -> dict[str, str]:
-    """Build the ``audit`` and ``gate`` children's environment: the parent's, minus secrets.
+    """Build the ``exec`` children's environment: the parent's, minus secrets.
 
     Args:
         base: The environment to start from (normally ``os.environ``), which is not modified.
 
     Returns:
         A new mapping with ``PROPULSE_HOST_DATA_DIR`` set, which Compose interpolation needs,
-        and without the key, the token, the protocol URL or any ``PROPULSE_LLM_KEY_*``
-        variable, even when ``base`` had them.
+        and without the key, the token, the protocol URL, the mailbox credentials or any
+        ``PROPULSE_LLM_KEY_*`` variable, even when ``base`` had them.
 
     Raises:
         RuntimeError: The home directory could not be resolved.
@@ -298,7 +312,7 @@ def exec_in_app(
     """Run a ``propulse.main`` command inside the running app container.
 
     Args:
-        command: ``audit``, ``gate``, ``cost``, ``cv``, ``offer`` or ``criteria``.
+        command: ``audit``, ``gate``, ``cost``, ``cv``, ``offer``, ``criteria`` or ``watch``.
         args: The command's arguments, passed through verbatim.
         runner: Runs ``docker compose exec`` with an argv list and a child environment.
         probe: Runs ``docker compose ps`` and returns its exit code and output.
@@ -487,6 +501,27 @@ def criteria(
     return exec_in_app(CRITERIA_COMMAND, args, runner=runner, probe=probe, base_env=base_env)
 
 
+def watch(
+    args: Sequence[str],
+    *,
+    runner: ComposeRunner = run_compose,
+    probe: ComposeProbe = capture_compose,
+    base_env: Mapping[str, str] | None = None,
+) -> int:
+    """Run the mailbox Watcher now, or show its state: ``propulse.main watch`` in the container.
+
+    Args:
+        args: The arguments for ``propulse.main watch``, passed through verbatim.
+        runner: Runs ``docker compose exec`` with an argv list and a child environment.
+        probe: Runs ``docker compose ps`` and returns its exit code and output.
+        base_env: The environment the children inherit; ``os.environ`` by default.
+
+    Returns:
+        As :func:`exec_in_app`.
+    """
+    return exec_in_app(WATCH_COMMAND, args, runner=runner, probe=probe, base_env=base_env)
+
+
 def keychain_status(error: BaseException) -> str:
     """Name a keychain failure with the code the app turns into a remedy.
 
@@ -514,6 +549,7 @@ def compose_env(
     status: str | None = None,
     anthropic_api_key: str | None = None,
     llm_keys: Mapping[str, str] | None = None,
+    imap: tuple[str, str] | None = None,
 ) -> dict[str, str]:
     """Build the Compose child's environment: the parent's, plus the companion variables.
 
@@ -526,13 +562,15 @@ def compose_env(
         status: Why there is no key; given exactly when ``db_key`` is ``None``.
         anthropic_api_key: The optional cloud key from the keychain, or ``None``.
         llm_keys: The endpoint keys from the keychain, by ``PROPULSE_LLM_KEY_<ENDPOINT>``.
+        imap: The mailbox address and app password from the keychain, or ``None``.
 
     Returns:
         A new mapping for the child process only. With a key it carries ``PROPULSE_DB_KEY``
         and no keychain status; without one, ``PROPULSE_KEYCHAIN_STATUS`` and no
         ``PROPULSE_DB_KEY``, even when ``base`` had one. ``PROPULSE_ANTHROPIC_API_KEY`` is
         present exactly when ``anthropic_api_key`` is given, never inherited from ``base``;
-        likewise, the ``PROPULSE_LLM_KEY_*`` variables are exactly ``llm_keys``.
+        likewise, the ``PROPULSE_LLM_KEY_*`` variables are exactly ``llm_keys``, and
+        ``PROPULSE_IMAP_USER`` and ``PROPULSE_IMAP_PASSWORD`` are present exactly with ``imap``.
 
     Raises:
         ValueError: ``status`` is missing without a key, given with one, or not a known code.
@@ -545,6 +583,7 @@ def compose_env(
         if name not in _KEY_VARS and not is_llm_key_var(name)
     }
     cloud = {} if anthropic_api_key is None else {ANTHROPIC_KEY_VAR: anthropic_api_key}
+    mailbox = {} if imap is None else {IMAP_USER_VAR: imap[0], IMAP_PASSWORD_VAR: imap[1]}
     endpoints = dict(llm_keys or {})
     if any(not is_llm_key_var(name) for name in endpoints):
         raise ValueError(f"an endpoint key must be passed as {KEY_VARIABLE_PREFIX}<ENDPOINT>")
@@ -553,6 +592,7 @@ def compose_env(
         URL_VAR: f"http://{CONTAINER_HOST}:{port}",
         HOST_DATA_DIR_VAR: str(host_data_dir),
         **cloud,
+        **mailbox,
         **endpoints,
     }
     if db_key is not None:
@@ -608,6 +648,22 @@ def _cloud_key(backend: KeyringBackend | None) -> str | None:
             f"{error.problem}; continuing without cloud models",
             f"{error.remedy}, or remove the {SERVICE}/{ANTHROPIC_KEY_ACCOUNT} item",
         )
+        return None
+
+
+def _imap_credentials(backend: KeyringBackend | None) -> tuple[str, str] | None:
+    """Read the mailbox address and app password from a proven-safe backend; never fails.
+
+    Returns:
+        The pair, or ``None`` when there is no safe backend, no items, or they could not be
+        read; a read error is named on stderr, and the Watcher then stays unconfigured.
+    """
+    if backend is None:
+        return None
+    try:
+        return read_imap_credentials(backend)
+    except CustodyError as error:
+        console.remedy(f"{error.problem}; continuing without the mailbox", error.remedy)
         return None
 
 
@@ -693,6 +749,7 @@ def start(
         db_key, status, backend = _custody(backend_factory, may_create=not database_exists)
         anthropic_api_key = _cloud_key(backend)
         llm_keys = _llm_keys(backend, providers_path)
+        imap = _imap_credentials(backend)
         if not prepare_host_data_dir(host_data_dir):
             return EXIT_FAILURE
         token = secrets.token_urlsafe(TOKEN_BYTES)
@@ -707,6 +764,7 @@ def start(
             status=status,
             anthropic_api_key=anthropic_api_key,
             llm_keys=llm_keys,
+            imap=imap,
         )
         mode = "" if status is None else f", without a key ({status}): see {APP_URL}"
         console.say(

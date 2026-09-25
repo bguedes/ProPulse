@@ -207,6 +207,7 @@ def test_list_marks_each_endpoint_and_anthropic_set_missing_or_invalid(
         "openrouter  set",
         "my-llm      missing",
         "anthropic   invalid",  # stored, but the start would refuse it
+        "imap        missing",
     ]
     assert KEY not in err
     assert "not-an-anthropic" not in err

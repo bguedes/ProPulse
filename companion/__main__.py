@@ -1,9 +1,12 @@
-"""Command line: ``uv run python -m companion start|key|audit|gate|cost|cv|offer|criteria``.
+"""Command line: ``uv run python -m companion <command>``.
 
-Everything after ``audit``, ``gate``, ``cost``, ``cv``, ``offer`` or ``criteria`` is handed,
+The commands: ``start``, ``key``, ``audit``, ``gate``, ``cost``, ``cv``, ``offer``,
+``criteria`` and ``watch``. Everything after ``audit``, ``gate``, ``cost``, ``cv``, ``offer``,
+``criteria`` or ``watch`` is handed,
 verbatim, to the same ``propulse.main`` command inside the running container, which parses and
-validates it; the companion never interprets it. ``key set <endpoint>`` and ``key list`` are
-the companion's own: they store and list provider keys in the OS keychain, on the host.
+validates it; the companion never interprets it. ``key set <endpoint>`` (``key set imap`` for
+the job-alert mailbox) and ``key list`` are the companion's own: they store and list keys in the
+OS keychain, on the host.
 """
 
 import argparse
@@ -19,7 +22,8 @@ COST: Final = launcher.COST_COMMAND
 CV: Final = launcher.CV_COMMAND
 OFFER: Final = launcher.OFFER_COMMAND
 CRITERIA: Final = launcher.CRITERIA_COMMAND
-PASSTHROUGH: Final = (AUDIT, GATE, COST, CV, OFFER, CRITERIA)
+WATCH: Final = launcher.WATCH_COMMAND
+PASSTHROUGH: Final = (AUDIT, GATE, COST, CV, OFFER, CRITERIA, WATCH)
 KEY: Final = key_command.KEY_COMMAND
 
 
@@ -31,8 +35,8 @@ def _parser() -> argparse.ArgumentParser:
     commands.add_parser("start", help="fetch the key, start the protocol, run Docker Compose")
     commands.add_parser(
         KEY,
-        help="store a provider's API key in the OS keychain (`key set <endpoint>`), or "
-        "`key list`; see `key --help`",
+        help="store a provider's API key (`key set <endpoint>`) or the job-alert mailbox's "
+        "credentials (`key set imap`) in the OS keychain, or `key list`; see `key --help`",
         add_help=False,
     )
     commands.add_parser(
@@ -68,15 +72,21 @@ def _parser() -> argparse.ArgumentParser:
         help="show the scoring criteria, or set them from a TOML file on stdin",
         add_help=False,
     )
+    commands.add_parser(
+        WATCH,
+        help="read the job-alert mailbox now (`watch run`), or show the Watcher's state "
+        "(`watch status`)",
+        add_help=False,
+    )
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Parse the command line and run the chosen command.
 
-    The command is chosen by argparse. For ``audit``, ``gate``, ``cost``, ``cv``, ``offer`` and
-    ``criteria``, every argument after the command token is passed on verbatim, including
-    ``--help``; the container validates them.
+    The command is chosen by argparse. For ``audit``, ``gate``, ``cost``, ``cv``, ``offer``,
+    ``criteria`` and ``watch``, every argument after the command token is passed on verbatim,
+    including ``--help``; the container validates them.
 
     Args:
         argv: The arguments after the program name; ``sys.argv[1:]`` by default.
@@ -96,6 +106,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             CV: launcher.cv,
             OFFER: launcher.offer,
             CRITERIA: launcher.criteria,
+            WATCH: launcher.watch,
         }
         return handlers[parsed.command](rest)
     if parsed.command == KEY:

@@ -7,7 +7,9 @@ The gate: keychain, CV location, then local inference, a failure blocking the ch
 its report also lists the roles that leave the machine (story 2.12).
 The services: the CV import (story 1.8), manual Offers (2.10), scoring (2.4): the Scorer
 stage, the background worker that scores each stored Offer, and the criteria; and the thin
-slice (3.1): the CV adaptation stage, the ``.docx`` export and the clipboard block.
+slice (3.1): the CV adaptation stage, the ``.docx`` export and the clipboard block; and the
+mailbox Watcher (2.3): the read-only IMAP mailbox, the LinkedIn digest parser, the discover
+stage, whose new Offers join the Scorer's queue, and its schedule.
 """
 
 import os
@@ -20,9 +22,12 @@ from fastapi import FastAPI
 
 from propulse.adapters.export import FileExporter, host_path, on_host
 from propulse.adapters.llm.probe import LMSTUDIO_PROBE_PATHS, OLLAMA_PROBE_PATHS
+from propulse.adapters.mailbox.imap import ImapMailbox, tls_connect
+from propulse.adapters.mailbox.linkedin_digest import LinkedInDigestParser
 from propulse.adapters.render.docx import render_docx
 from propulse.adapters.render.extract import extract_text
 from propulse.adapters.render.inbox import Inbox, cv_candidates, resolve_cv_source
+from propulse.adapters.scheduler import WatcherScheduler
 from propulse.adapters.store import (
     StoreAdaptations,
     StoreCostLedger,
@@ -31,12 +36,15 @@ from propulse.adapters.store import (
     StoreOffers,
     StoreScores,
     StoreSessions,
+    StoreWatcherRuns,
 )
 from propulse.api import app as api_app
 from propulse.config.hosted import HasKey, hosted_routes, key_presence, missing_keys
 from propulse.config.models import ModelConfig, chain_version
 from propulse.config.settings import LMSTUDIO_BASE_URL_VAR, OLLAMA_BASE_URL_VAR, Settings
+from propulse.config.watcher import WatcherConfig
 from propulse.domain.llm import LlmRole, Provider
+from propulse.domain.offers import Offer
 from propulse.domain.preconditions import (
     CheckOutcome,
     CheckResult,
@@ -51,6 +59,7 @@ from propulse.pipeline.offer_package import OfferPackage
 from propulse.pipeline.offer_scoring import OfferScoring
 from propulse.pipeline.scoring_worker import ScoringWorker
 from propulse.pipeline.stages.adapt import AdaptStage
+from propulse.pipeline.stages.discover import DiscoverStage
 from propulse.pipeline.stages.score import ScoreStage
 from propulse.ports.llm import LLMGateway
 
@@ -60,6 +69,8 @@ KEYCHAIN_RESOLVED: Final = "PROPULSE_DB_KEY, from the propulse/db-key keychain i
 type Probe = Callable[[str, Sequence[str]], bool]
 type Gate = Callable[[], GateReport]
 type CvVersion = Callable[[], int | None]
+type Ready = Callable[[], bool]
+type Stop = Callable[[], None]
 
 
 def keychain_check(remedy: str | None) -> CheckResult:
@@ -295,6 +306,8 @@ class Services:
         worker: The background Scorer; started and stopped by the root.
         cv_version: The latest imported CV version, for the gate.
         package: The CV adaptation, its export and its clipboard block.
+        discover: The mailbox Watcher's stage; ``None`` when no Watcher settings were given.
+        watcher: The Watcher's settings, for its schedule; ``None`` likewise.
     """
 
     cv: CvInputsService
@@ -303,6 +316,8 @@ class Services:
     worker: ScoringWorker
     cv_version: CvVersion
     package: OfferPackage
+    discover: DiscoverStage | None = None
+    watcher: WatcherConfig | None = None
 
     def app(self, gate: Gate) -> FastAPI:
         """The app around ``gate``, serving every service."""
@@ -313,7 +328,60 @@ class Services:
             scoring=self.scoring,
             criteria=self.scoring,
             package=self.package,
+            watcher=self.discover,
         )
+
+    def start_watcher(self, ready: Ready) -> Stop:
+        """Start the Watcher's schedule, which runs only while ``ready``; return its stop.
+
+        Without a Watcher, nothing starts and the stop does nothing.
+        """
+        discover, config = self.discover, self.watcher
+        if discover is None or config is None:
+            return _nothing
+        scheduler = WatcherScheduler(
+            lambda: discover.run("schedule"),
+            ready,
+            times=config.schedule,
+            timezone=config.timezone,
+            cancel=discover.request_stop,
+        )
+        scheduler.start()
+        discover.attach_schedule(scheduler.status)
+        return scheduler.stop
+
+
+def _nothing() -> None:
+    return None
+
+
+def wire_watcher(
+    settings: Settings,
+    sessions: StoreSessions,
+    offers: StoreOffers,
+    config: WatcherConfig,
+    on_created: Callable[[Offer], None],
+) -> DiscoverStage:
+    """Build the discover stage on the read-only IMAP mailbox and the LinkedIn digest parser.
+
+    The address and the app password come from the settings; without them the stage records
+    ``unconfigured`` runs and connects nowhere.
+    """
+    mailbox = ImapMailbox(
+        folder=config.folder,
+        senders=config.senders,
+        user=settings.imap_user,
+        password=settings.imap_password,
+        connect=tls_connect(config.host, config.port),
+    )
+    return DiscoverStage(
+        mailbox,
+        LinkedInDigestParser(config.senders),
+        offers,
+        StoreWatcherRuns(sessions),
+        first_run_days=config.first_run_days,
+        on_created=on_created,
+    )
 
 
 def wire_services(
@@ -325,6 +393,7 @@ def wire_services(
     cv_budget_s: float,
     score_budget_s: float,
     adapt_budget_s: float,
+    watcher: WatcherConfig | None = None,
 ) -> Services:
     """Build the serving services on the open store.
 
@@ -337,9 +406,10 @@ def wire_services(
         cv_budget_s: The budget of one CV import call, in seconds.
         score_budget_s: The budget of one Scorer call, in seconds.
         adapt_budget_s: The budget of one CV adaptation call, in seconds.
+        watcher: The Watcher's settings; without them the app has no Watcher.
 
     Returns:
-        The services; the worker is not started.
+        The services; neither the worker nor the Watcher's schedule is started.
     """
     inputs = StoreInputs(sessions)
     inbox = Inbox(settings)
@@ -396,4 +466,10 @@ def wire_services(
         worker=worker,
         cv_version=inputs.current_version,
         package=package,
+        discover=(
+            None
+            if watcher is None
+            else wire_watcher(settings, sessions, offers, watcher, worker.enqueue)
+        ),
+        watcher=watcher,
     )

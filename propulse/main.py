@@ -9,7 +9,8 @@ With no arguments, ``main`` serves. Boot runs in a fixed order:
    ``config/models.toml``, and the pricing, ``config/pricing.toml``: an invalid file, or a
    hosted model without pricing, exits 5 with one remedy line naming the entry, role, key or
    model, before any store is opened; so does a role whose own row is hosted when its key did
-   not reach the container, one line per role naming the ``companion key set`` command;
+   not reach the container, one line per role naming the ``companion key set`` command; an
+   invalid ``config/watcher.toml`` exits 5 the same way;
 2. the keyed engine on ``<data_dir>/propulse.db``;
 3. schema migrations to ``head``, in-process (AD-22);
 4. the audit sink is wired to the store, and ``store.migrated`` records the revision pair;
@@ -22,11 +23,12 @@ With no arguments, ``main`` serves. Boot runs in a fixed order:
    server that did not;
 7. the LLM gateway is built on the cost ledger (story 2.2) and injected into the CV import
    service (story 1.8), the Scorer (story 2.4) and the CV adaptation (story 3.1), wired by
-   ``propulse.composition``; the background Scorer starts; the roles that leave the machine are
+   ``propulse.composition``; the background Scorer starts, then the mailbox Watcher's schedule
+   (story 2.3), which skips its runs while the gate is red; the roles that leave the machine are
    printed on stdout; then the API server runs, through the injected ``serve``, until SIGTERM or
    SIGINT;
-8. on the way out the Scorer and the gateway are stopped, the sink is unwired, then the engine
-   is disposed.
+8. on the way out the Watcher's schedule, the Scorer and the gateway are stopped, the sink is
+   unwired, then the engine is disposed.
 
 Error mode: a missing or malformed key, or one the database rejects, no longer exits. One
 stderr line names the remedy, and the app serves the gate page with keychain ``fail`` and the
@@ -63,7 +65,8 @@ the serving app's CV endpoints on ``http://127.0.0.1:8000`` (AD-13): they never 
 ``offer add --url U --title T --company C [--location L]`` (text on stdin), ``offer show
 N|UUID``, ``offer list [--all]``, ``offer score N|UUID [--force]`` and ``offer adapt N|UUID
 [--force]`` are clients of the Offer endpoints in the same way (stories 2.10, 2.4, 3.1); so are
-``criteria show`` and ``criteria set`` (TOML on stdin).
+``criteria show`` and ``criteria set`` (TOML on stdin), and ``watch run`` and ``watch status``
+(story 2.3).
 
 A server that cannot start (the port is taken) exits 4 with a remedy; an invalid model routing
 exits 5.
@@ -110,6 +113,8 @@ from propulse.api.cv_client import CvClient
 from propulse.api.offer_cli import OFFER_COMMAND, OfferClientFactory, add_offer_parser, run_offer
 from propulse.api.offer_client import OfferClient
 from propulse.api.server import ServerStartError
+from propulse.api.watch_cli import WATCH_COMMAND, WatchClientFactory, add_watch_parser, run_watch
+from propulse.api.watch_client import WatchClient
 from propulse.composition import (  # noqa: F401 - the gate names are re-exported
     KEYCHAIN_RESOLVED,
     LOCAL_SERVERS,
@@ -136,6 +141,7 @@ from propulse.config.models import (
 from propulse.config.pricing import DEFAULT_PRICING_PATH, load_pricing
 from propulse.config.providers import DEFAULT_PROVIDERS_PATH, load_endpoints
 from propulse.config.settings import DB_FILE_NAME, Settings
+from propulse.config.watcher import DEFAULT_WATCHER_PATH, load_watcher_config
 from propulse.domain.components import Component
 from propulse.domain.cost import MonthSpend, month_of
 from propulse.domain.llm import LlmRole
@@ -316,6 +322,7 @@ def _serve(
     models_path: Path = DEFAULT_MODELS_PATH,
     pricing_path: Path = DEFAULT_PRICING_PATH,
     providers_path: Path = DEFAULT_PROVIDERS_PATH,
+    watcher_path: Path = DEFAULT_WATCHER_PATH,
 ) -> int:
     """Check the model routing and pricing, open, migrate and compact the store, then serve.
 
@@ -332,17 +339,20 @@ def _serve(
         models_path: The model routing file; the shipped ``models.toml`` by default.
         pricing_path: The pricing file; the shipped ``pricing.toml`` by default.
         providers_path: The hosted endpoints file; the shipped ``providers.toml`` by default.
+        watcher_path: The Watcher's settings; the shipped ``watcher.toml`` by default.
 
     Returns:
         0 after a clean shutdown, 3 when the data directory or the store is not usable,
-        retention included, 4 when the server could not start, 5 when the model routing or
-        the pricing is not valid, or a role's own hosted row has no key.
+        retention included, 4 when the server could not start, 5 when the model routing,
+        the pricing or the Watcher's settings are not valid, or a role's own hosted row has no
+        key.
     """
     try:
         model_config = load_model_config(models_path, load_endpoints(providers_path))
         pricing = load_pricing(pricing_path)
         pricing.require_models(model_config)
-    except ModelConfigError as err:  # PricingError included; it names a key or model only
+        watcher = load_watcher_config(watcher_path)
+    except ModelConfigError as err:  # PricingError and WatcherConfigError included
         return _refuse(str(err), EXIT_MODEL_CONFIG_INVALID)
     try:
         budgets = (
@@ -391,6 +401,7 @@ def _serve(
                     cv_budget_s=budgets[0],
                     score_budget_s=budgets[1],
                     adapt_budget_s=budgets[2],
+                    watcher=watcher,
                 )
                 gate = build_gate(
                     settings,
@@ -401,9 +412,13 @@ def _serve(
                 )
                 cached = shared_gate(gate)  # the app and the Scorer share one cache
                 services.worker.start(lambda: cached().green)
+                stops = []
                 try:
+                    stops.append(services.start_watcher(lambda: cached().green))
                     return _start_app(cached, serve, services)
                 finally:
+                    for stop in stops:  # the Watcher first: it may still be adding Offers
+                        stop()
                     services.worker.stop()
             finally:
                 gateway.close()
@@ -632,6 +647,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_cv_parser(commands)
     add_offer_parser(commands)
     add_criteria_parser(commands)
+    add_watch_parser(commands)
     return parser
 
 
@@ -657,8 +673,9 @@ def main(
     providers_path: Path = DEFAULT_PROVIDERS_PATH,
     cv_client: CvClientFactory = CvClient,
     offer_client: OfferClientFactory = OfferClient,
+    watch_client: WatchClientFactory = WatchClient,
 ) -> int:
-    """Serve, or run the ``audit``, ``gate``, ``cost``, ``cv`` or ``offer`` command.
+    """Serve, or run the ``audit``, ``gate``, ``cost``, ``cv``, ``offer`` or ``watch`` command.
 
     Arguments are parsed before anything else, so a usage error opens no store.
 
@@ -673,6 +690,7 @@ def main(
         providers_path: The hosted endpoints file; the shipped ``providers.toml`` by default.
         cv_client: Builds the ``cv`` command's client of the running app.
         offer_client: Builds the ``offer`` command's client of the running app.
+        watch_client: Builds the ``watch`` command's client of the running app.
 
     Returns:
         0 after a clean shutdown, a written report, a green gate or a ``cv`` or ``offer``
@@ -693,6 +711,8 @@ def main(
         return run_offer(args, offer_client, models_path=models_path, providers_path=providers_path)
     if args.command == CRITERIA_COMMAND:  # likewise, on the same client
         return run_criteria(args, offer_client)
+    if args.command == WATCH_COMMAND:  # likewise: the running app reads the mailbox
+        return run_watch(args, watch_client)
     criteria = _criteria(parser, args) if args.command == AUDIT_COMMAND else None
     settings, malformed = _load_settings()
     if settings is None:

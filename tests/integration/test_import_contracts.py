@@ -168,9 +168,9 @@ def test_io_in_pipeline_or_ensemble_breaks_pipeline_contract(
     ["import propulse.pipeline\n", "import propulse.observability\n", "import httpx\n"],
 )
 def test_ring_leak_in_ports_breaks_ports_contract(tmp_path: Path, statement: str) -> None:
-    result = _lint(tmp_path, {"propulse/ports/mailbox.py": statement})
+    result = _lint(tmp_path, {"propulse/ports/leak.py": statement})
 
-    _assert_broken(result, PORTS, "propulse.ports.mailbox")
+    _assert_broken(result, PORTS, "propulse.ports.leak")
 
 
 @pytest.mark.parametrize(

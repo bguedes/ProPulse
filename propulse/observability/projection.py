@@ -31,6 +31,10 @@ listing, with the Score, its band and the aging flag once computed by the server
 text never reaches stdout: ``offer show`` gives its length and hash only; nor does the Scorer's
 rationale, which the API and the audit ``detail`` carry. The ``criteria`` command's output is
 Bruno's own stated criteria, one field per line.
+
+The ``watch`` command's output is written here too (story 2.3): a run's status, trigger and
+counts, then its remedy when it is not ``ok``; or the Source state, the last run and the last
+successful pull. No Offer text and no URL reaches it.
 """
 
 import json
@@ -49,7 +53,8 @@ from propulse.domain.llm import HostedRoute, provider_label
 from propulse.domain.offers import OfferDTO
 from propulse.domain.preconditions import CheckOutcome, CheckResult, GateReport
 from propulse.domain.scoring import CriteriaVersion
-from propulse.observability.envelope import AuditEntry
+from propulse.domain.watcher import WatcherRun, WatcherState
+from propulse.observability.envelope import AuditEntry, format_timestamp
 
 MISSING: Final = "-"
 COUNT_SUFFIX: Final = "entries"
@@ -552,4 +557,44 @@ def render_criteria(version: CriteriaVersion) -> list[str]:
         items = value if isinstance(value, tuple | list) else (value,)
         shown = ", ".join(_display(str(item)) for item in items) or MISSING
         lines.append(f"{name}: {shown}")
+    return lines
+
+
+def _run_counts(run: WatcherRun) -> str:
+    return (
+        f"{run.messages} messages, {run.cards} cards, {run.created} created, "
+        f"{run.duplicates} duplicates, {run.unparsed} unparsed, {run.ignored} ignored"
+    )
+
+
+def render_watcher_run(run: WatcherRun, remedy: str | None) -> list[str]:
+    """``watcher run <status> (<trigger>): <counts>``, then ``remedy: ...`` when not ``ok``."""
+    lines = [f"watcher run {run.status} ({run.trigger}): {_run_counts(run)}"]
+    if remedy is not None:
+        lines.append(f"remedy: {_display(remedy)}")
+    return lines
+
+
+def render_watcher_state(state: WatcherState) -> list[str]:
+    """The Source state, the last run, the last successful pull and the schedule, one per line."""
+    last = state.last_run
+    pulled = state.last_successful_pull
+    lines = [
+        f"source: {state.source_state}",
+        "last run: never"
+        if last is None
+        else (
+            f"last run: {format_timestamp(last.started_at)} {last.trigger} {last.status}: "
+            f"{_run_counts(last)}"
+        ),
+        f"last successful pull: {'never' if pulled is None else format_timestamp(pulled)}",
+        "schedule: not running"
+        if not state.schedule_running
+        else (
+            "schedule: running, next run "
+            f"{'unknown' if state.next_run is None else format_timestamp(state.next_run)}"
+        ),
+    ]
+    if state.remedy is not None:
+        lines.append(f"remedy: {_display(state.remedy)}")
     return lines

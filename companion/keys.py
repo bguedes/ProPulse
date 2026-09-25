@@ -9,8 +9,11 @@ no fallback of any kind.
 It also reads the optional Anthropic API key, ``propulse/anthropic-api-key``, and the key of each
 declared hosted endpoint, ``propulse/llm-key-<endpoint>`` (story 2.12). Bruno stores them himself
 with ``companion key set``: they are never created, and their absence is never an error here.
+The job-alert mailbox's address and Google app password (story 2.3) are kept the same way, as
+``propulse/imap-user`` and ``propulse/imap-password``, stored with ``companion key set imap``.
 """
 
+import contextlib
 import re
 import secrets
 from typing import Final
@@ -330,3 +333,138 @@ def llm_key_state(backend: KeyringBackend, name: str) -> str:
     if not key:
         return LLM_KEY_MISSING
     return LLM_KEY_INVALID if llm_key_problem(name, key) is not None else LLM_KEY_SET
+
+
+IMAP_KEY_NAME: Final = "imap"
+IMAP_USER_ACCOUNT: Final = "imap-user"
+IMAP_PASSWORD_ACCOUNT: Final = "imap-password"
+_IMAP_ADDRESS: Final = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
+_IMAP_ADDRESS_RULE: Final = "the mailbox address must be one e-mail address, such as you@gmail.com"
+_IMAP_PASSWORD_RULE: Final = "the app password cannot be blank"
+_IMAP_FIX: Final = "store them again with `uv run python -m companion key set imap`"
+
+
+class ImapCredentialsRejectedError(LlmKeyRejectedError):
+    """The address or app password typed for ``key set imap`` breaks a rule; no value is named."""
+
+
+def normalise_app_password(password: str) -> str:
+    """The app password without whitespace: Google shows it in groups of four letters."""
+    return "".join(password.split())
+
+
+def imap_problem(user: str, password: str) -> str | None:
+    """Why the stripped ``user`` and normalised ``password`` cannot be stored; ``None`` if they can.
+
+    The answer names the rule only, never a value.
+    """
+    if _IMAP_ADDRESS.fullmatch(user) is None:
+        return _IMAP_ADDRESS_RULE
+    if not password:
+        return _IMAP_PASSWORD_RULE
+    return None
+
+
+def store_imap_credentials(backend: KeyringBackend, user: str, password: str) -> None:
+    """Store the mailbox address and app password under ``propulse/imap-user`` and ``-password``.
+
+    Args:
+        backend: The backend ``keyring.get_keyring()`` resolved.
+        user: The Gmail address as typed; it is stripped.
+        password: The Google app password as typed; its whitespace is removed.
+
+    Raises:
+        UnsafeBackendError: The backend is not an allowlisted OS keychain; nothing was written.
+        ImapCredentialsRejectedError: A value breaks a rule; nothing was written.
+        KeychainUnavailableError: The keychain raised an error while writing.
+    """
+    ensure_safe_backend(backend)
+    address = user.strip()
+    secret = normalise_app_password(password)
+    problem = imap_problem(address, secret)
+    if problem is not None:
+        raise ImapCredentialsRejectedError(problem)
+    previous = _raw_imap_items(backend)
+    written: list[str] = []
+    for account, value in ((IMAP_USER_ACCOUNT, address), (IMAP_PASSWORD_ACCOUNT, secret)):
+        try:
+            backend.set_password(SERVICE, account, value)
+        except Exception as error:  # any backend failure, e.g. pywintypes.error from CredWrite
+            _restore(backend, written, previous)
+            raise KeychainUnavailableError(
+                f"the value could not be stored in {SERVICE}/{account} ({type(error).__name__})",
+                _KEYCHAIN_FIX,
+            ) from error
+        written.append(account)
+
+
+def _raw_imap_items(backend: KeyringBackend) -> dict[str, str | None]:
+    """The stored address and app password as they are, by account.
+
+    Raises:
+        KeychainUnavailableError: The keychain raised an error while reading an item.
+    """
+    values: dict[str, str | None] = {}
+    for account in (IMAP_USER_ACCOUNT, IMAP_PASSWORD_ACCOUNT):
+        try:
+            values[account] = backend.get_password(SERVICE, account)
+        except Exception as error:  # any backend failure; nothing was written yet
+            raise KeychainUnavailableError(
+                f"the keychain item {SERVICE}/{account} could not be read ({type(error).__name__})",
+                _KEYCHAIN_FIX,
+            ) from error
+    return values
+
+
+def _restore(backend: KeyringBackend, accounts: list[str], previous: dict[str, str | None]) -> None:
+    """Put back what ``accounts`` held before, so the pair is never half new; best effort."""
+    for account in accounts:
+        before = previous.get(account)
+        with contextlib.suppress(Exception):  # the write that failed is the one reported
+            if before is None:
+                backend.delete_password(SERVICE, account)
+            else:
+                backend.set_password(SERVICE, account, before)
+
+
+def _read_imap_items(backend: KeyringBackend) -> tuple[str, str]:
+    """The stored address and app password, normalised; empty strings when absent."""
+    values = _raw_imap_items(backend)
+    user = values[IMAP_USER_ACCOUNT] or ""
+    return user.strip(), normalise_app_password(values[IMAP_PASSWORD_ACCOUNT] or "")
+
+
+def read_imap_credentials(backend: KeyringBackend) -> tuple[str, str] | None:
+    """Read the mailbox address and app password; never fail when they are absent.
+
+    Call it only with a backend :func:`ensure_safe_backend` accepted.
+
+    Returns:
+        ``(address, app password)``; ``None`` when either item is absent or blank.
+
+    Raises:
+        KeychainUnavailableError: The keychain raised an error, or a stored value breaks a
+            rule; the message never contains a value.
+    """
+    user, password = _read_imap_items(backend)
+    if not user or not password:
+        return None
+    if imap_problem(user, password) is not None:
+        raise KeychainUnavailableError(
+            f"the keychain items {SERVICE}/{IMAP_USER_ACCOUNT} and {IMAP_PASSWORD_ACCOUNT} do not "
+            "hold a mailbox address and app password",
+            _IMAP_FIX,
+        )
+    return user, password
+
+
+def imap_state(backend: KeyringBackend) -> str:
+    """Whether the mailbox credentials are ``set``, ``missing`` or ``invalid``; no value leaves.
+
+    Raises:
+        KeychainUnavailableError: The keychain raised an error while reading an item.
+    """
+    user, password = _read_imap_items(backend)
+    if not user or not password:
+        return LLM_KEY_MISSING
+    return LLM_KEY_INVALID if imap_problem(user, password) is not None else LLM_KEY_SET

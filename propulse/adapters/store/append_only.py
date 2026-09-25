@@ -11,7 +11,9 @@ The messages carry no SQL and no row data.
 migration ``0005``, whose messages map onto
 :class:`propulse.ports.errors.CostLedgerAppendOnlyViolation`, and ``adaptations`` from
 migration ``0009``, whose messages map onto
-:class:`propulse.ports.errors.AdaptationsAppendOnlyViolation`.
+:class:`propulse.ports.errors.AdaptationsAppendOnlyViolation`, and ``watcher_runs`` from
+migration ``0010``, whose messages map onto
+:class:`propulse.ports.errors.WatcherRunsAppendOnlyViolation`.
 """
 
 from typing import Final
@@ -45,6 +47,10 @@ SCORES_REPLACE_REJECTED: Final = "offer_scores is append-only: a run is written 
 ADAPTATIONS_UPDATE_REJECTED: Final = "adaptations is append-only: updates are rejected"
 ADAPTATIONS_DELETE_REJECTED: Final = "adaptations is append-only: deletes are rejected"
 ADAPTATIONS_REPLACE_REJECTED: Final = "adaptations is append-only: a run is written once"
+
+WATCHER_RUNS_UPDATE_REJECTED: Final = "watcher_runs is append-only: updates are rejected"
+WATCHER_RUNS_DELETE_REJECTED: Final = "watcher_runs is append-only: deletes are rejected"
+WATCHER_RUNS_REPLACE_REJECTED: Final = "watcher_runs is append-only: a run is written once"
 
 TRIGGER_MESSAGES: Final = frozenset(
     {
@@ -88,6 +94,12 @@ ADAPTATIONS_TRIGGER_MESSAGES: Final = frozenset(
 )
 """The ``adaptations`` messages (migration ``0009``), mapped onto
 ``AdaptationsAppendOnlyViolation``."""
+
+WATCHER_RUNS_TRIGGER_MESSAGES: Final = frozenset(
+    {WATCHER_RUNS_UPDATE_REJECTED, WATCHER_RUNS_DELETE_REJECTED, WATCHER_RUNS_REPLACE_REJECTED}
+)
+"""The ``watcher_runs`` messages (migration ``0010``), mapped onto
+``WatcherRunsAppendOnlyViolation``."""
 
 RETENTION_CUTOFF_SQL: Final = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-90 days')"
 """The rolling 90-day cutoff, computed by SQLite itself.

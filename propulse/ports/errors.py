@@ -262,3 +262,30 @@ class AdaptationStale(AdaptationError):  # noqa: N818 - named like its siblings
             f"Offer #{display_no}'s adapted CV is out of date (a new CV version or another "
             f"target language): run `uv run python -m companion offer adapt {display_no}`"
         )
+
+
+class WatcherRunsAppendOnlyViolation(StoreError):  # noqa: N818 - named like its siblings
+    """The database refused to change or delete a ``watcher_runs`` row."""
+
+
+class MailboxError(Exception):
+    """Base error of the job-alert mailbox (story 2.3).
+
+    Messages name what failed, never the address, the password or a message's content.
+    """
+
+
+class MailboxUnavailable(MailboxError):  # noqa: N818 - name fixed by the spec
+    """The mailbox could not be reached: a connection, TLS, timeout or protocol failure."""
+
+
+class MailboxAuthFailed(MailboxError):  # noqa: N818 - name fixed by the spec
+    """The mailbox refused the login: the address or the app password is wrong or revoked."""
+
+
+class MailboxConfigRejected(MailboxError):  # noqa: N818 - named like its siblings
+    """The mailbox refused the configured folder, a search or a fetch (a NO or BAD reply)."""
+
+
+class WatcherBusy(Exception):  # noqa: N818 - named like the other refusals
+    """A Watcher run is already in progress; a manual run does not queue behind it."""

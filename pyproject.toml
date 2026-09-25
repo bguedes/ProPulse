@@ -6,6 +6,7 @@ requires-python = ">=3.13,<3.14"
 dependencies = [
     "alembic==1.20.0",
     "anthropic==1.7.0",
+    "apscheduler==3.11.3",
     "fastapi==0.141.1",
     "httpx==0.28.1",
     "httpx2==2.13.1",
@@ -16,6 +17,7 @@ dependencies = [
     "python-docx==1.2.0",
     "sqlalchemy==2.0.54",
     "sqlcipher3==0.6.2",
+    "tzdata==2026.4",
     "uvicorn==0.53.0",
 ]
 
@@ -57,8 +59,13 @@ strict = true
 plugins = ["pydantic.mypy"]
 
 [[tool.mypy.overrides]]
-# sqlcipher3 ships no type information; nothing else is exempt.
+# sqlcipher3 ships no type information.
 module = ["sqlcipher3", "sqlcipher3.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+# APScheduler 3 ships no type information either; only propulse.adapters.scheduler imports it.
+module = ["apscheduler", "apscheduler.*"]
 ignore_missing_imports = true
 
 # --------------------------------------------------------------------------- pytest

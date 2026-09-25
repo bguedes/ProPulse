@@ -3,9 +3,11 @@
 :class:`StoreOffers` implements :class:`propulse.ports.offers.OfferRepository` on the domain
 unit of work. An add first looks for a duplicate, on (``source``, ``native_id``) then on the
 fingerprint, and returns it without writing. Otherwise the next ``display_no`` is read and the
-row inserted in the same unit of work. Adds are serialised within the process (one lock for
-every instance, so SQLite never has to refuse a lock upgrade between them). A unique violation
-on a deduplication key, raised by another writer, is read back as a duplicate; a
+row inserted in the same unit of work, opened with ``BEGIN IMMEDIATE`` now that background
+writers exist (the Watcher and the Scorer, story 2.3): the write lock is taken before the
+look-up, so no other writer can slip in between. Adds are serialised within the process (one
+lock for every instance, so SQLite never has to refuse a lock upgrade between them). A unique
+violation on a deduplication key, raised by another writer, is read back as a duplicate; a
 ``display_no`` clash, unreachable while the serving process is the only writer (AD-13),
 surfaces as :class:`StoreError`.
 """
@@ -143,8 +145,8 @@ class StoreOffers:
     def _insert(
         self, raw: RawOffer, key: str, hydration: Hydration, description: str | None
     ) -> OfferAddOutcome:
-        """Look for a duplicate, else insert at ``max + 1``; one unit of work."""
-        with self._sessions.unit_of_work() as uow:
+        """Look for a duplicate, else insert at ``max + 1``; one ``BEGIN IMMEDIATE`` unit."""
+        with self._sessions.unit_of_work(immediate=True) as uow:
             session = uow.session
             found = session.scalars(_duplicate(raw, key)).first()
             if found is not None:

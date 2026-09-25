@@ -25,6 +25,7 @@ from propulse.adapters.store.append_only import (
     INPUTS_TRIGGER_MESSAGES,
     SCORING_TRIGGER_MESSAGES,
     TRIGGER_MESSAGES,
+    WATCHER_RUNS_TRIGGER_MESSAGES,
 )
 from propulse.ports.errors import (
     AdaptationsAppendOnlyViolation,
@@ -34,6 +35,7 @@ from propulse.ports.errors import (
     ScoringAppendOnlyViolation,
     StoreKeyRejected,
     StoreUnavailable,
+    WatcherRunsAppendOnlyViolation,
 )
 
 KEY_PATTERN: Final = re.compile(r"[0-9a-fA-F]{64}")
@@ -45,6 +47,10 @@ FOREIGN_KEYS_SQL: Final = "PRAGMA foreign_keys=ON"
 QUERY_ONLY_SQL: Final = "PRAGMA query_only = 1"
 WAL: Final = "wal"
 BEGIN_SQL: Final = "BEGIN"
+BEGIN_IMMEDIATE_SQL: Final = "BEGIN IMMEDIATE"
+BEGIN_MODE_OPTION: Final = "propulse_begin_mode"
+"""The connection execution option that asks :func:`_emit_begin` for another begin mode."""
+IMMEDIATE: Final = "IMMEDIATE"
 
 _KEY_MALFORMED: Final = "the database key must be 64 hexadecimal characters"
 _KEY_REJECTED: Final = "the database key was rejected, or the file is not a SQLCipher database"
@@ -163,19 +169,26 @@ def _close_quietly(connection: Any, primary: BaseException) -> None:  # noqa: AN
 
 
 def _emit_begin(connection: Connection) -> None:
-    """``begin`` listener: open a real SQLite transaction, so DDL is transactional too."""
-    connection.exec_driver_sql(BEGIN_SQL)
+    """``begin`` listener: open a real SQLite transaction, so DDL is transactional too.
+
+    A connection whose execution options set :data:`BEGIN_MODE_OPTION` to ``IMMEDIATE`` opens
+    it with ``BEGIN IMMEDIATE``, taking the write lock up front: a writer then never has to
+    upgrade a read lock that another writer's commit would invalidate.
+    """
+    immediate = connection.get_execution_options().get(BEGIN_MODE_OPTION) == IMMEDIATE
+    connection.exec_driver_sql(BEGIN_IMMEDIATE_SQL if immediate else BEGIN_SQL)
 
 
 def _raise_append_only_violation(context: ExceptionContext) -> None:
     """``handle_error`` listener: turn an append-only trigger abort into a typed store error.
 
     Only the append-only trigger messages of ``audit_log``, ``audit_archive``,
-    ``input_versions``, ``cost_ledger``, ``criteria_versions``, ``offer_scores`` and
-    ``adaptations`` are recognised; every other error passes through untouched. The raised
-    error carries the trigger's message, which holds no SQL and no row data. SQLAlchemy builds
-    its SQL-bearing wrapper before calling this listener, but does not chain it to the raised
-    error: the chain holds only the bare driver error, whose text is that same trigger message.
+    ``input_versions``, ``cost_ledger``, ``criteria_versions``, ``offer_scores``,
+    ``adaptations`` and ``watcher_runs`` are recognised; every other error passes through
+    untouched. The raised error carries the trigger's message, which holds no SQL and no row
+    data. SQLAlchemy builds its SQL-bearing wrapper before calling this listener, but does not
+    chain it to the raised error: the chain holds only the bare driver error, whose text is that
+    same trigger message.
 
     Raises:
         AuditAppendOnlyViolation: An audit table's append-only trigger aborted the statement.
@@ -184,6 +197,7 @@ def _raise_append_only_violation(context: ExceptionContext) -> None:
         ScoringAppendOnlyViolation: A ``criteria_versions`` or ``offer_scores`` trigger aborted
             the statement.
         AdaptationsAppendOnlyViolation: An ``adaptations`` trigger aborted the statement.
+        WatcherRunsAppendOnlyViolation: A ``watcher_runs`` trigger aborted the statement.
     """
     original = context.original_exception
     if isinstance(original, sqlcipher3.dbapi2.IntegrityError):
@@ -198,6 +212,8 @@ def _raise_append_only_violation(context: ExceptionContext) -> None:
             raise ScoringAppendOnlyViolation(message)
         if message in ADAPTATIONS_TRIGGER_MESSAGES:
             raise AdaptationsAppendOnlyViolation(message)
+        if message in WATCHER_RUNS_TRIGGER_MESSAGES:
+            raise WatcherRunsAppendOnlyViolation(message)
 
 
 def build_engine(

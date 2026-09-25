@@ -1,0 +1,24 @@
+# The Watcher's mailbox (story 2.3, ADR-0003): non-personal settings only.
+#
+# The Gmail address and the Google app password are never written here: store them with
+# `uv run python -m companion key set imap`; the companion passes them to the container as
+# PROPULSE_IMAP_USER and PROPULSE_IMAP_PASSWORD. Without them the Source stays `unconfigured`.
+#
+# The mailbox is read over IMAP with TLS, read-only: nothing is flagged, marked, moved, deleted
+# or sent. Boot exits 5 when this file is not valid.
+#
+#   host            the IMAP server
+#   port            993: TLS only
+#   folder          the folder the alerts arrive in: printable ASCII, e.g. [Gmail]/All Mail
+#   senders         the alert senders read; every other message is ignored
+#   schedule        the daily run times, HH:MM, in `timezone`
+#   timezone        an IANA time zone name
+#   first_run_days  how many days back the first run reads (1 to 30)
+
+host = "imap.gmail.com"
+port = 993
+folder = "INBOX"
+senders = ["jobalerts-noreply@linkedin.com", "jobs-noreply@linkedin.com"]
+schedule = ["06:00", "18:00"]
+timezone = "Europe/Paris"
+first_run_days = 14

@@ -36,8 +36,11 @@ DEFAULT_ANTHROPIC_DATA_POLICY: Final = (
 KEY_VARIABLE_PREFIX: Final = "PROPULSE_LLM_KEY_"
 NAME_PATTERN: Final = r"^[a-z][a-z0-9-]{0,31}$"
 HTTPS: Final = "https"
-RESERVED_NAMES: Final = frozenset({"anthropic", "cache", "ollama", "lmstudio", "openai_compatible"})
-"""Names an endpoint cannot take: Anthropic's keychain item, and the cost report's labels."""
+RESERVED_NAMES: Final = frozenset(
+    {"anthropic", "cache", "imap", "ollama", "lmstudio", "openai_compatible"}
+)
+"""Names an endpoint cannot take: Anthropic's and the mailbox's keychain items (``key set``),
+and the cost report's labels."""
 
 type StructuredMode = Literal["strict_schema", "json_object"]
 type ReasoningStyle = Literal["reasoning_effort", "enable_thinking", "thinking", "none"]

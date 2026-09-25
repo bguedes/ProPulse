@@ -1,0 +1,142 @@
+"""The Watcher's run records: ``watcher_runs`` (story 2.3).
+
+:class:`StoreWatcherRuns` implements :class:`propulse.ports.mailbox.WatcherRunRepository` on the
+domain unit of work. Rows are append-only (migration ``0010`` triggers), one per run; the last
+run, the last ``ok`` run and the last run whose fetch completed are read by start time, then
+id.
+"""
+
+from datetime import datetime
+from typing import Final
+from uuid import UUID
+
+from pydantic import ValidationError
+from sqlalchemy import Integer, Select, Text, select
+from sqlalchemy.exc import OperationalError, SQLAlchemyError
+from sqlalchemy.orm import Mapped, mapped_column
+
+from propulse.adapters.store.audit_log import StoreBase
+from propulse.adapters.store.sessions import StoreSessions
+from propulse.domain.watcher import FETCH_COMPLETED, WatcherRun
+from propulse.observability import format_timestamp
+from propulse.ports.errors import StoreError, StoreUnavailable
+from propulse.ports.mailbox import WatcherRunRepository
+
+_READ_FAILED: Final = "the store failed to read the Watcher runs"
+_WRITE_FAILED: Final = "the store failed to write the Watcher run"
+_ROW_INVALID: Final = "a watcher_runs row could not be read back"
+OK_STATUS: Final = "ok"
+
+
+class WatcherRunRow(StoreBase):
+    """One ``watcher_runs`` row."""
+
+    __tablename__ = "watcher_runs"
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    started_at: Mapped[str] = mapped_column(Text)
+    finished_at: Mapped[str] = mapped_column(Text)
+    trigger: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(Text)
+    messages: Mapped[int] = mapped_column(Integer)
+    cards: Mapped[int] = mapped_column(Integer)
+    created: Mapped[int] = mapped_column(Integer)
+    duplicates: Mapped[int] = mapped_column(Integer)
+    unparsed: Mapped[int] = mapped_column(Integer)
+    ignored: Mapped[int] = mapped_column(Integer)
+    error_kind: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+def to_run(row: WatcherRunRow) -> WatcherRun:
+    """Rebuild the stored run from ``row``.
+
+    Raises:
+        StoreError: The row does not hold a valid run.
+    """
+    try:
+        return WatcherRun(
+            id=UUID(row.id),
+            started_at=datetime.fromisoformat(row.started_at),
+            finished_at=datetime.fromisoformat(row.finished_at),
+            trigger=row.trigger,  # validated by the model
+            status=row.status,  # validated by the model
+            messages=row.messages,
+            cards=row.cards,
+            created=row.created,
+            duplicates=row.duplicates,
+            unparsed=row.unparsed,
+            ignored=row.ignored,
+            error_kind=row.error_kind,
+        )
+    except (ValidationError, ValueError) as err:
+        raise StoreError(_ROW_INVALID) from err
+
+
+class StoreWatcherRuns:
+    """Appends Watcher runs and reads the latest ones."""
+
+    def __init__(self, sessions: StoreSessions) -> None:
+        """Bind the repository to the store's sessions."""
+        self._sessions = sessions
+
+    def record(self, run: WatcherRun) -> None:
+        """Append ``run``.
+
+        Raises:
+            StoreUnavailable: The database could not be written.
+            StoreError: Any other failure, an id already stored included; nothing was written.
+        """
+        row = WatcherRunRow(
+            id=str(run.id),
+            started_at=format_timestamp(run.started_at),
+            finished_at=format_timestamp(run.finished_at),
+            trigger=run.trigger,
+            status=run.status,
+            messages=run.messages,
+            cards=run.cards,
+            created=run.created,
+            duplicates=run.duplicates,
+            unparsed=run.unparsed,
+            ignored=run.ignored,
+            error_kind=run.error_kind,
+        )
+        try:
+            with self._sessions.unit_of_work() as uow:
+                uow.session.add(row)
+                uow.commit()
+        except StoreError:
+            raise
+        except OperationalError as err:
+            raise StoreUnavailable(_WRITE_FAILED) from err
+        except SQLAlchemyError as err:
+            raise StoreError(_WRITE_FAILED) from err
+
+    def latest(self) -> WatcherRun | None:
+        """The last run, or ``None``."""
+        return self._latest(select(WatcherRunRow))
+
+    def last_success(self) -> WatcherRun | None:
+        """The last ``ok`` run, or ``None``."""
+        return self._latest(select(WatcherRunRow).where(WatcherRunRow.status == OK_STATUS))
+
+    def last_fetched(self) -> WatcherRun | None:
+        """The last run whose fetch completed (``ok`` or ``format_changed``), or ``None``."""
+        completed = WatcherRunRow.status.in_(sorted(FETCH_COMPLETED))
+        return self._latest(select(WatcherRunRow).where(completed))
+
+    def _latest(self, statement: Select[tuple[WatcherRunRow]]) -> WatcherRun | None:
+        newest = statement.order_by(WatcherRunRow.started_at.desc(), WatcherRunRow.id.desc())
+        try:
+            with self._sessions.unit_of_work() as uow:
+                row = uow.session.scalars(newest.limit(1)).first()
+                return None if row is None else to_run(row)
+        except StoreError:
+            raise
+        except OperationalError as err:
+            raise StoreUnavailable(_READ_FAILED) from err
+        except SQLAlchemyError as err:
+            raise StoreError(_READ_FAILED) from err
+
+
+# mypy --strict checks here that the store satisfies the port.
+_RUNS_PORT: Final[type[WatcherRunRepository]] = StoreWatcherRuns

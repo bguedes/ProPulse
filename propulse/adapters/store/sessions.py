@@ -17,6 +17,7 @@ from sqlalchemy import Engine, event, inspect
 from sqlalchemy.exc import OperationalError, SQLAlchemyError
 from sqlalchemy.orm import ORMExecuteState, Session, sessionmaker
 
+from propulse.adapters.store.engine import BEGIN_MODE_OPTION, IMMEDIATE
 from propulse.observability import report_lost_audit_rows
 from propulse.ports.errors import StoreError, StoreUnavailable
 from propulse.ports.store import AuditLog, UnitOfWork
@@ -212,15 +213,20 @@ class SqlAlchemyUnitOfWork:
     Audit rows appended while it is open are written right after it exits.
     """
 
-    def __init__(self, factory: sessionmaker[Session], audit: _AuditWriter) -> None:
+    def __init__(
+        self, factory: sessionmaker[Session], audit: _AuditWriter, *, immediate: bool = False
+    ) -> None:
         """Bind the unit of work to the domain session factory and the audit writer.
 
         Args:
             factory: The domain ``sessionmaker`` held by :class:`StoreSessions`.
             audit: The audit writer of the same :class:`StoreSessions`.
+            immediate: Open the transaction with ``BEGIN IMMEDIATE``, taking the write lock
+                on entry, for a unit that reads then writes while other writers run.
         """
         self._factory = factory
         self._audit = audit
+        self._immediate = immediate
         self._session: Session | None = None
 
     @property
@@ -245,9 +251,27 @@ class SqlAlchemyUnitOfWork:
         """
         if self._session is not None:
             raise StoreError("the unit of work is already open")
-        self._session = self._factory()
+        session = self._factory()
+        self._session = session
         self._audit.unit_opened()
+        if self._immediate:
+            self._begin_immediate(session)
         return self
+
+    def _begin_immediate(self, session: Session) -> None:
+        """Open the transaction now, with ``BEGIN IMMEDIATE``; on failure, close the unit.
+
+        Raises:
+            StoreError: The write lock could not be taken; ``StoreUnavailable`` when the
+                database was locked or could not be read.
+        """
+        try:
+            session.connection(execution_options={BEGIN_MODE_OPTION: IMMEDIATE})
+        except SQLAlchemyError as err:
+            self._session = None
+            self._release(session)
+            self._audit.unit_closed()
+            raise _translate(err, "open the unit of work") from err
 
     def __exit__(
         self,
@@ -378,9 +402,13 @@ class StoreSessions:
         event.listen(self._audit, "do_orm_execute", _reject_bulk_writes)
         self._writer = _AuditWriter(self._audit)
 
-    def unit_of_work(self) -> SqlAlchemyUnitOfWork:
-        """Return a new, unopened domain unit of work."""
-        return SqlAlchemyUnitOfWork(self._domain, self._writer)
+    def unit_of_work(self, *, immediate: bool = False) -> SqlAlchemyUnitOfWork:
+        """Return a new, unopened domain unit of work.
+
+        Args:
+            immediate: Begin its transaction with ``BEGIN IMMEDIATE`` on entry.
+        """
+        return SqlAlchemyUnitOfWork(self._domain, self._writer, immediate=immediate)
 
     def audit(self) -> AuditSession:
         """Return the append-only audit session."""

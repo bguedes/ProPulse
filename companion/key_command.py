@@ -7,6 +7,10 @@ and never an argument; it is stored under ``propulse/llm-key-<endpoint>`` (Anthr
 ``propulse/anthropic-api-key``). ``key list`` says, for each name, whether a key is
 ``set``, ``missing`` or ``invalid`` (stored, but refused at start); it never shows a value.
 No message carries a key.
+
+``key set imap`` (story 2.3) asks for the job-alert mailbox's Gmail address, echoed, then for
+its Google app password with :func:`getpass.getpass`; they are stored under
+``propulse/imap-user`` and ``propulse/imap-password``. ``key list`` shows ``imap`` too.
 """
 
 import argparse
@@ -21,10 +25,13 @@ from keyring.backend import KeyringBackend
 from companion import console
 from companion.keys import (
     ANTHROPIC_KEY_NAME,
+    IMAP_KEY_NAME,
     CustodyError,
     LlmKeyRejectedError,
     ensure_safe_backend,
+    imap_state,
     llm_key_state,
+    store_imap_credentials,
     store_llm_key,
 )
 from propulse.config.providers import (
@@ -41,9 +48,13 @@ EXIT_FAILURE: Final = 1
 EXIT_USAGE: Final = 2
 PROMPT: Final = "API key for {name} (input hidden): "
 STORED: Final = "key stored for {name}"
+IMAP_USER_PROMPT: Final = "Gmail address of the job-alert mailbox: "
+IMAP_PASSWORD_PROMPT: Final = "Google app password for it (input hidden): "
+IMAP_STORED: Final = "mailbox address and app password stored for imap"
 
 type BackendFactory = Callable[[], KeyringBackend]
 type ReadSecret = Callable[[str], str]
+type ReadLine = Callable[[str], str]
 
 _LOAD_FIX: Final = (
     "make sure Windows Credential Manager or the macOS login keychain is available, and remove "
@@ -60,19 +71,21 @@ def _parser() -> argparse.ArgumentParser:
     store = actions.add_parser(
         SET, help="store a key; it is read without echo, never as an argument"
     )
-    store.add_argument("endpoint", help="a providers.toml endpoint, or anthropic")
-    actions.add_parser(LIST, help="say, for each endpoint and anthropic, whether a key is set")
+    store.add_argument("endpoint", help="a providers.toml endpoint, anthropic, or imap")
+    actions.add_parser(
+        LIST, help="say, for each endpoint, anthropic and imap, whether a key is set"
+    )
     return parser
 
 
 def _names(providers_path: Path) -> tuple[str, ...] | None:
-    """The declared endpoints then ``anthropic``; ``None`` after naming why the file failed."""
+    """The declared endpoints, ``anthropic`` and ``imap``; ``None`` once the failure is named."""
     try:
         declared = load_endpoints(providers_path).endpoints
     except ModelConfigError as error:  # it names the entry and the fix, never a key
         console.say(f"propulse companion: {error}")
         return None
-    return tuple(dict.fromkeys((*declared, ANTHROPIC_KEY_NAME)))  # each name once
+    return tuple(dict.fromkeys((*declared, ANTHROPIC_KEY_NAME, IMAP_KEY_NAME)))  # each once
 
 
 def _safe_backend(backend_factory: BackendFactory) -> KeyringBackend | None:
@@ -90,19 +103,41 @@ def _safe_backend(backend_factory: BackendFactory) -> KeyringBackend | None:
     return backend
 
 
+def _set_imap(backend: KeyringBackend, read_secret: ReadSecret, read_line: ReadLine) -> int:
+    """Ask for the mailbox address (echoed) and app password (hidden), then store both."""
+    try:
+        user = read_line(IMAP_USER_PROMPT)
+        password = read_secret(IMAP_PASSWORD_PROMPT)
+    except (EOFError, KeyboardInterrupt):
+        console.say("propulse companion: nothing was read; nothing was stored")
+        return EXIT_FAILURE
+    try:
+        store_imap_credentials(backend, user, password)
+    except LlmKeyRejectedError as error:  # ImapCredentialsRejectedError: names the rule only
+        console.say(f"propulse companion: nothing was stored: {error}")
+        return EXIT_USAGE
+    except CustodyError as error:
+        console.remedy(error.problem, error.remedy)
+        return EXIT_FAILURE
+    console.say(IMAP_STORED)
+    return EXIT_OK
+
+
 def key_set(
     name: str,
     *,
     backend_factory: BackendFactory = keyring.get_keyring,
     read_secret: ReadSecret = getpass.getpass,
+    read_line: ReadLine = input,
     providers_path: Path = DEFAULT_PROVIDERS_PATH,
 ) -> int:
-    """Store the key for ``name``, read without echo.
+    """Store the key for ``name``, read without echo; for ``imap``, the address then the password.
 
     Args:
-        name: A declared endpoint's name, or ``anthropic``.
+        name: A declared endpoint's name, ``anthropic``, or ``imap``.
         backend_factory: Resolves the keyring backend; ``keyring.get_keyring`` by default.
         read_secret: Reads the key after a prompt, without echo; ``getpass.getpass`` by default.
+        read_line: Reads the mailbox address after a prompt, echoed; ``input`` by default.
         providers_path: The endpoints file; the shipped ``providers.toml`` by default.
 
     Returns:
@@ -120,6 +155,8 @@ def key_set(
     backend = _safe_backend(backend_factory)
     if backend is None:
         return EXIT_FAILURE
+    if name == IMAP_KEY_NAME:
+        return _set_imap(backend, read_secret, read_line)
     try:
         key = read_secret(PROMPT.format(name=name))
     except (EOFError, KeyboardInterrupt):
@@ -142,7 +179,7 @@ def key_list(
     backend_factory: BackendFactory = keyring.get_keyring,
     providers_path: Path = DEFAULT_PROVIDERS_PATH,
 ) -> int:
-    """Say, for each declared endpoint then ``anthropic``, whether its key is set, missing, invalid.
+    """Say, for each endpoint, ``anthropic`` and ``imap``, whether its key is set, missing, invalid.
 
     Returns:
         0 once listed; 1 when the endpoints file is invalid or the keychain is unsafe or
@@ -157,7 +194,7 @@ def key_list(
     width = max(len(name) for name in names)
     for name in names:
         try:
-            state = llm_key_state(backend, name)
+            state = imap_state(backend) if name == IMAP_KEY_NAME else llm_key_state(backend, name)
         except CustodyError as error:
             console.remedy(error.problem, error.remedy)
             return EXIT_FAILURE
@@ -170,14 +207,16 @@ def key(
     *,
     backend_factory: BackendFactory = keyring.get_keyring,
     read_secret: ReadSecret = getpass.getpass,
+    read_line: ReadLine = input,
     providers_path: Path = DEFAULT_PROVIDERS_PATH,
 ) -> int:
-    """Run ``key set <endpoint>`` or ``key list``.
+    """Run ``key set <endpoint>`` (``key set imap`` included) or ``key list``.
 
     Args:
         args: The arguments after ``key``.
         backend_factory: Resolves the keyring backend.
         read_secret: Reads the key without echo, for ``set``.
+        read_line: Reads the mailbox address, echoed, for ``set imap``.
         providers_path: The endpoints file.
 
     Returns:
@@ -192,6 +231,7 @@ def key(
             parsed.endpoint,
             backend_factory=backend_factory,
             read_secret=read_secret,
+            read_line=read_line,
             providers_path=providers_path,
         )
     return key_list(backend_factory=backend_factory, providers_path=providers_path)

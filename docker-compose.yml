@@ -21,6 +21,10 @@ services:
       # The optional Anthropic API key, from the propulse/anthropic-api-key keychain item; unset
       # means local models only (story 2.1).
       - PROPULSE_ANTHROPIC_API_KEY
+      # The job-alert mailbox's address and Google app password, from the propulse/imap-user and
+      # propulse/imap-password keychain items; unset leaves the Watcher unconfigured (story 2.3).
+      - PROPULSE_IMAP_USER
+      - PROPULSE_IMAP_PASSWORD
       # Each hosted endpoint's key, PROPULSE_LLM_KEY_<ENDPOINT>, is not listed here: the
       # companion adds those names (never a value) in a second compose file piped on stdin,
       # `-f -`, for the endpoints whose key is in the keychain (story 2.12).

@@ -23,6 +23,7 @@ RINGS = (
     "config",
 )
 ADAPTERS = ("mailbox", "llm", "store", "export", "render", "driver")
+ADAPTER_MODULES = ("scheduler",)  # the Watcher's schedule (story 2.3): one module, no package
 NAMESPACE_MAP = (
     *(f"propulse.{ring}" for ring in RINGS),
     *(f"propulse.adapters.{adapter}" for adapter in ADAPTERS),
@@ -117,7 +118,7 @@ def test_adapter_children_are_exactly_the_namespace_map() -> None:
     adapters = importlib.import_module("propulse.adapters")
     children = {info.name for info in pkgutil.iter_modules(adapters.__path__)}
 
-    assert children == set(ADAPTERS)
+    assert children == {*ADAPTERS, *ADAPTER_MODULES}
 
 
 def test_there_are_eleven_uniquely_named_contracts() -> None:

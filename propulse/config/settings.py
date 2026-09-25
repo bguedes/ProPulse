@@ -49,6 +49,10 @@ class Settings(BaseSettings):
             disables the cloud provider.
         score_threshold: The Score below which an Offer leaves the default list
             (``PROPULSE_SCORE_THRESHOLD``), 0 to 100; 50 by default, until Settings (Epic 5).
+        imap_user: The job-alert mailbox's address (``PROPULSE_IMAP_USER``), from the
+            ``propulse/imap-user`` keychain item; ``None`` leaves the Watcher unconfigured.
+        imap_password: Its Google app password (``PROPULSE_IMAP_PASSWORD``), from the
+            ``propulse/imap-password`` keychain item; ``None`` leaves the Watcher unconfigured.
     """
 
     model_config = SettingsConfigDict(
@@ -68,6 +72,8 @@ class Settings(BaseSettings):
     host_data_dir: str | None = None
     anthropic_api_key: SecretStr | None = None
     score_threshold: int = Field(default=DEFAULT_THRESHOLD, ge=0, le=MAX_SCORE)
+    imap_user: str | None = None
+    imap_password: SecretStr | None = None
 
     @field_validator("db_key")
     @classmethod

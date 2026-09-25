@@ -1,0 +1,191 @@
+Delivered-To: camille.martin@example.test
+Received: by 2002:a05:0000:0000:b0:000:0000:0000 with SMTP id fake0000000000;
+        Thu, 24 Sep 2026 11:38:24 +0000
+X-Received: by 2002:a05:0000:0000:b0:000:0000:0000 with SMTP id fake-0000000000;
+        Thu, 24 Sep 2026 11:38:24 +0000
+ARC-Seal: i=1; a=rsa-sha256; t=0000000000; cv=none;
+        d=google.com; s=arc-00000000; b=FAKEARCSEAL
+ARC-Message-Signature: i=1; a=rsa-sha256; c=relaxed/relaxed; d=google.com; s=arc-00000000;
+        h=to:subject:message-id:date:from; bh=FAKEBODYHASH=; b=FAKEARCSIGNATURE
+ARC-Authentication-Results: i=1; mx.google.com;
+       dkim=pass header.i=@linkedin.com; spf=pass; dmarc=pass header.from=linkedin.com
+Return-Path: <bounce-fake@bounce.linkedin.com>
+Received: from mail.linkedin.com (mail.linkedin.com. [192.0.2.1])
+        by mx.google.com with ESMTPS id fake.0000
+        for <camille.martin@example.test>
+        (version=TLS1_3 cipher=TLS_AES_256_GCM_SHA384 bits=256/256);
+        Thu, 24 Sep 2026 11:38:24 +0000
+Received-SPF: pass (google.com: domain of bounce-fake@bounce.linkedin.com designates 192.0.2.1 as permitted sender) client-ip=192.0.2.1;
+Authentication-Results: mx.google.com;
+       dkim=pass header.i=@linkedin.com header.s=fake header.b=FAKEDKIM;
+       spf=pass (google.com: domain of bounce-fake@bounce.linkedin.com designates 192.0.2.1 as permitted sender) smtp.mailfrom=bounce-fake@bounce.linkedin.com;
+       dmarc=pass (p=REJECT sp=REJECT dis=NONE) header.from=linkedin.com
+DKIM-Signature: v=1; a=rsa-sha256; c=relaxed/relaxed;
+	d=linkedin.com; s=fake; t=0000000000;
+	bh=FAKEBODYHASH=;
+	b=FAKEDKIMSIGNATURE
+Date: Thu, 24 Sep 2026 11:38:24 +0000
+From: Alertes LinkedIn Jobs <jobalerts-noreply@linkedin.com>
+Message-ID: <0000000000.0000000.0000000000000@fake.prod.linkedin.com>
+Subject: =?utf-8?q?Architecte_Plateforme_Donnees_H/F_chez_Nordlys_Conseil?=
+MIME-Version: 1.0
+Content-Type: multipart/alternative; 
+	boundary="----=_Part_0000000_0000000000.0000000000000"
+To: Camille Martin <camille.martin@example.test>
+X-LinkedIn-Class: SAVEDSEARCH
+X-LinkedIn-Template: email_job_alert_digest_01
+X-LinkedIn-fbl: m2-FAKEFEEDBACKLOOPID
+X-LinkedIn-Id: fake-0000000-00
+List-Unsubscribe: <https://www.linkedin.com/job-alert-email-unsubscribe?midToken=REDACTED&eid=REDACTED>
+List-Unsubscribe-Post: List-Unsubscribe=One-Click
+Feedback-ID: email_job_alert_digest_01:linkedin
+Require-Recipient-Valid-Since: camille.martin@example.test; Wed, 31 Dec 1969 23:59:59 +0000
+
+------=_Part_0000000_0000000000.0000000000000
+Content-Type: text/plain;charset=UTF-8
+Content-Transfer-Encoding: quoted-printable
+Content-ID: text-body
+
+Votre alerte Emploi pour Architecte Solutions (France)         =20
+De nouvelles offres d=E2=80=99emploi correspondent =C3=A0 vos pr=C3=A9f=C3=
+=A9rences.
+           =20
+Architecte Plateforme Donnees H/F
+Nordlys Conseil
+Ville de Paris
+Voir l=E2=80=99offre d=E2=80=99emploi=C2=A0: https://www.linkedin.com/comm/=
+jobs/view/4000000101/?trackingId=3DFAKETRACKINGID00000000%3D%3D&refId=3DFAK=
+EREFID000000000000%3D%3D&lipi=3Durn%3Ali%3Apage%3Aemail_email_job_alert_dig=
+est_01%3BFAKELIPI00000000000000%3D%3D&midToken=3DREDACTED&midSig=3DREDACTED=
+&trk=3Deml-email_job_alert_digest_01-primary_job_list-0-jobcard_body_text_0=
+_jobid_4000000101_ssid_0_fmid_FAKE&trkEmail=3Deml-email_job_alert_digest_01=
+-primary_job_list-0-jobcard_body_text_0_jobid_4000000101-null-FAKE&eid=3DRE=
+DACTED&otpToken=3DREDACTED-OTP-TOKEN
+
+---------------------------------------------------------
+ =20
+           =20
+Consultant Nuage et IA F/H
+Atelier Quartz
+Paris
+
+11=C2=A0relations
+Voir l=E2=80=99offre d=E2=80=99emploi=C2=A0: https://www.linkedin.com/comm/=
+jobs/view/4000000102/?trackingId=3DFAKETRACKINGID00000000%3D%3D&refId=3DFAK=
+EREFID000000000000%3D%3D&lipi=3Durn%3Ali%3Apage%3Aemail_email_job_alert_dig=
+est_01%3BFAKELIPI00000000000000%3D%3D&midToken=3DREDACTED&midSig=3DREDACTED=
+&trk=3Deml-email_job_alert_digest_01-primary_job_list-0-jobcard_body_text_1=
+_jobid_4000000102_ssid_0_fmid_FAKE&trkEmail=3Deml-email_job_alert_digest_01=
+-primary_job_list-0-jobcard_body_text_1_jobid_4000000102-null-FAKE&eid=3DRE=
+DACTED&otpToken=3DREDACTED-OTP-TOKEN
+
+---------------------------------------------------------
+ =20
+           =20
+Ingenieur IA Generative - F/H
+Brume Analytics
+Bezons
+
+1=C2=A0relation
+Voir l=E2=80=99offre d=E2=80=99emploi=C2=A0: https://www.linkedin.com/comm/=
+jobs/view/4000000103/?trackingId=3DFAKETRACKINGID00000000%3D%3D&refId=3DFAK=
+EREFID000000000000%3D%3D&lipi=3Durn%3Ali%3Apage%3Aemail_email_job_alert_dig=
+est_01%3BFAKELIPI00000000000000%3D%3D&midToken=3DREDACTED&midSig=3DREDACTED=
+&trk=3Deml-email_job_alert_digest_01-primary_job_list-0-jobcard_body_text_2=
+_jobid_4000000103_ssid_0_fmid_FAKE&trkEmail=3Deml-email_job_alert_digest_01=
+-primary_job_list-0-jobcard_body_text_2_jobid_4000000103-null-FAKE&eid=3DRE=
+DACTED&otpToken=3DREDACTED-OTP-TOKEN
+
+---------------------------------------------------------
+ =20
+           =20
+Responsable Technique IA  F/H
+Cobalt et Fils
+Paris
+Voir l=E2=80=99offre d=E2=80=99emploi=C2=A0: https://www.linkedin.com/comm/=
+jobs/view/4000000104/?trackingId=3DFAKETRACKINGID00000000%3D%3D&refId=3DFAK=
+EREFID000000000000%3D%3D&lipi=3Durn%3Ali%3Apage%3Aemail_email_job_alert_dig=
+est_01%3BFAKELIPI00000000000000%3D%3D&midToken=3DREDACTED&midSig=3DREDACTED=
+&trk=3Deml-email_job_alert_digest_01-primary_job_list-0-jobcard_body_text_3=
+_jobid_4000000104_ssid_0_fmid_FAKE&trkEmail=3Deml-email_job_alert_digest_01=
+-primary_job_list-0-jobcard_body_text_3_jobid_4000000104-null-FAKE&eid=3DRE=
+DACTED&otpToken=3DREDACTED-OTP-TOKEN
+
+---------------------------------------------------------
+ =20
+           =20
+Architecte Avant-Vente Senior
+Helix Numerique
+Paris
+
+Cette entreprise recrute activement
+Postulez avec un CV et un profil
+Voir l=E2=80=99offre d=E2=80=99emploi=C2=A0: https://www.linkedin.com/comm/=
+jobs/view/4000000105/?trackingId=3DFAKETRACKINGID00000000%3D%3D&refId=3DFAK=
+EREFID000000000000%3D%3D&lipi=3Durn%3Ali%3Apage%3Aemail_email_job_alert_dig=
+est_01%3BFAKELIPI00000000000000%3D%3D&midToken=3DREDACTED&midSig=3DREDACTED=
+&trk=3Deml-email_job_alert_digest_01-primary_job_list-0-jobcard_body_text_4=
+_jobid_4000000105_ssid_0_fmid_FAKE&trkEmail=3Deml-email_job_alert_digest_01=
+-primary_job_list-0-jobcard_body_text_4_jobid_4000000105-null-FAKE&eid=3DRE=
+DACTED&otpToken=3DREDACTED-OTP-TOKEN
+
+---------------------------------------------------------
+ =20
+           =20
+Architecte Integration F/H
+Lumen Systemes
+Montrouge
+
+Cette entreprise recrute activement
+Voir l=E2=80=99offre d=E2=80=99emploi=C2=A0: https://www.linkedin.com/comm/=
+jobs/view/4000000106/?trackingId=3DFAKETRACKINGID00000000%3D%3D&refId=3DFAK=
+EREFID000000000000%3D%3D&lipi=3Durn%3Ali%3Apage%3Aemail_email_job_alert_dig=
+est_01%3BFAKELIPI00000000000000%3D%3D&midToken=3DREDACTED&midSig=3DREDACTED=
+&trk=3Deml-email_job_alert_digest_01-primary_job_list-0-jobcard_body_text_5=
+_jobid_4000000106_ssid_0_fmid_FAKE&trkEmail=3Deml-email_job_alert_digest_01=
+-primary_job_list-0-jobcard_body_text_5_jobid_4000000106-null-FAKE&eid=3DRE=
+DACTED&otpToken=3DREDACTED-OTP-TOKEN
+
+---------------------------------------------------------
+ =20
+Voir toutes les offres d=E2=80=99emploi sur LinkedIn=C2=A0: https://www.lin=
+kedin.com/comm/jobs/search-results/?lipi=3Durn%3Ali%3Apage%3Aemail_email_jo=
+b_alert_digest_01%3BFAKELIPI&midToken=3DREDACTED&trk=3DREDACTED
+
+D=C3=A9marquez-vous et faites savoir aux recruteurs quand un poste qu=E2=80=
+=99ils ont publi=C3=A9 vous int=C3=A9resse.
+https://www.linkedin.com/comm/premium/products/?lipi=3Durn%3Ali%3Apage%3Aem=
+ail_email_job_alert_digest_01%3BFAKELIPI&midToken=3DREDACTED&trk=3DREDACTED
+ =20
+
+----------------------------------------
+
+Cet e-mail est destin=C3=A9 =C3=A0 Camille Martin (Exemple SA - Architecte =
+Solutions)
+D=C3=A9couvrez pourquoi nous pr=C3=A9cisons ceci=C2=A0: https://www.linkedi=
+n.com/help/linkedin/answer/4788?lipi=3Durn%3Ali%3Apage%3Aemail_email_job_al=
+ert_digest_01%3BFAKELIPI&midToken=3DREDACTED&trk=3DREDACTED
+Vous recevez des e-mails d=E2=80=99alertes Emploi.
+
+G=C3=A9rez vos alertes Emploi=C2=A0: https://www.linkedin.com/comm/jobs/ale=
+rts?lipi=3Durn%3Ali%3Apage%3Aemail_email_job_alert_digest_01%3BFAKELIPI&mid=
+Token=3DREDACTED&trk=3DREDACTED=20
+Se d=C3=A9sabonner=C2=A0: https://www.linkedin.com/job-alert-email-unsubscr=
+ibe?lipi=3Durn%3Ali%3Apage%3Aemail_email_job_alert_digest_01%3BFAKELIPI&mid=
+Token=3DREDACTED&trk=3DREDACTED  =C2=A0=C2=A0=C2=B7=C2=A0=C2=A0Aide=C2=A0: =
+https://www.linkedin.com/help/linkedin/answer/67?lipi=3Durn%3Ali%3Apage%3Ae=
+mail_email_job_alert_digest_01%3BFAKELIPI&midToken=3DREDACTED&trk=3DREDACTED
+
+=C2=A9 2026 LinkedIn Ireland Unlimited Company, Wilton Plaza, Wilton Place,=
+ Dublin 2.LinkedIn est le nom commercial d=C3=A9pos=C3=A9 de LinkedIn Irela=
+nd Unlimited Company.
+LinkedIn et le logo de LinkedIn sont des marques d=C3=A9pos=C3=A9es de Link=
+edIn.
+------=_Part_0000000_0000000000.0000000000000
+Content-Type: text/html;charset=UTF-8
+Content-Transfer-Encoding: quoted-printable
+Content-ID: html-body
+
+<html><body><p>HTML part removed from the fixture: the parser reads text/pl=
+ain.</p></body></html>
+------=_Part_0000000_0000000000.0000000000000--
