@@ -1,0 +1,196 @@
+/*
+ * ProPulse design tokens: the "Investigator's Notebook" direction (DESIGN.md frontmatter).
+ *
+ * This file is the only place a literal colour may appear: a test fails the build otherwise.
+ * Components use the Tailwind utilities generated from the `@theme` block below (bg-surface-base,
+ * text-text-primary, border-rule, font-mono, text-data-tag, p-4, ...) or `var(--...)`, never a
+ * ladder value and never a literal.
+ *
+ * Tailwind's default theme is dropped (`--*: initial`): only what DESIGN.md defines exists.
+ * `static` emits every token, used or not, so both modes always resolve every role.
+ * Daylight is the default; lamplight is `:root[data-theme="lamplight"]`, which remaps every
+ * semantic role onto the dark ladder. Before the script sets `data-theme`, a dark OS gets the
+ * same remapping through `prefers-color-scheme`, so the first paint is already in its mode; the
+ * two lamplight blocks must list the same variables (a test checks it). No component logic
+ * changes between modes.
+ *
+ * Contrast (WCAG 2.2 AA, checked by a test in both modes, on the base and card surfaces):
+ * every text role is at least 4.5:1, every non-text role (rules, focus, `text-muted`) at least
+ * 3:1. `vermillion`, `ink-faded`, `cost-warn`, `ink-margin` and `vermillion-dark` were adjusted
+ * in lightness only on 2026-09-25 to reach it. `text-muted` (ink-margin) is a non-text role:
+ * rules, separators and marks, never body-size text on its own.
+ */
+
+/* ------------------------------------------------------------------------------ the ladders */
+:root {
+  /* Light ladder (daylight) */
+  --ink: #1B1A17;
+  --paper: #F5F0E4;
+  --paper-aged: #EDE6D3;
+  --paper-ruled: #E4DAC1;
+  --vermillion: #BA3B19; /* was #C63F1B (4.47:1); 4.95:1 on paper, 4.52:1 on paper-aged */
+  --ink-faded: #746549; /* was #7D6D4E (4.43:1); 4.99:1 on paper, 4.56:1 on paper-aged */
+  --ink-margin: #91826A; /* was #A69985 (2.46:1); non-text: 3.29:1 on paper, 3.01:1 on paper-aged */
+  --ink-mid: #4A4640;
+  --cost-warn: #81631E; /* was #B58A2A (2.78:1); 4.94:1 on paper, 4.51:1 on paper-aged */
+
+  /* Dark ladder (lamplight): the paper metaphor inverted, work by lamplight */
+  --ink-dark: #F5F0E4;
+  --paper-dark: #1B1A17;
+  --paper-aged-dark: #26241F;
+  --paper-ruled-dark: #3A3630;
+  --vermillion-dark: #E36343; /* was #E15A38 (4.22:1 on paper-aged-dark); 5.08:1 / 4.53:1 */
+  --ink-faded-dark: #B5A98B;
+  --ink-margin-dark: #8A806E;
+  --ink-mid-dark: #D9CFB8;
+  /* DESIGN.md gives no dark cost-warn: #D4A64A is 7.75:1 on paper-dark (AA). */
+  --cost-warn-dark: #D4A64A;
+
+  color-scheme: light;
+}
+
+/* ------------------------------------------------------------------ the theme (daylight) */
+@theme static {
+  --*: initial;
+
+  /* Semantic roles: surfaces */
+  --color-surface-base: var(--paper);
+  --color-surface-card: var(--paper-aged);
+  --color-surface-ruled: var(--paper-ruled);
+
+  /* Semantic roles: text */
+  --color-text-primary: var(--ink);
+  --color-text-secondary: var(--ink-mid);
+  --color-text-annotation: var(--ink-faded);
+  --color-text-muted: var(--ink-margin); /* non-text: rules, separators, marks */
+
+  /* Semantic roles: rules (1px hairlines) */
+  --color-rule: var(--ink);
+  --color-rule-faint: var(--paper-ruled);
+
+  /* Semantic roles: the one accent, and focus */
+  --color-accent-signal: var(--vermillion);
+  --color-focus: var(--vermillion);
+
+  /* Semantic roles: states */
+  --color-state-cost-ok: var(--ink-faded);
+  --color-state-cost-warn: var(--cost-warn);
+  --color-state-cost-over: var(--vermillion);
+  --color-state-error: var(--vermillion);
+
+  /* Semantic roles: score bands (computed by the server) */
+  --color-score-high: var(--vermillion);
+  --color-score-mid: var(--ink);
+  --color-score-low: var(--ink-faded);
+
+  /* Type: three stacks, no webfont */
+  --font-serif: Georgia, Cambria, "Times New Roman", serif;
+  --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "SF Mono", Menlo, Consolas, "Courier New", monospace;
+
+  --font-weight-regular: 400;
+  --font-weight-bold: 700;
+
+  /* The six-step ramp: masthead, dossier title, body prose, body narrative, section label,
+     data tag. Section label and data tag are also uppercase: add `uppercase` with them. */
+  --text-masthead: 26px;
+  --text-masthead--font-weight: 700;
+  --text-masthead--letter-spacing: 0.02em;
+  --text-dossier-title: 32px;
+  --text-dossier-title--font-weight: 700;
+  --text-dossier-title--letter-spacing: -0.01em;
+  --text-dossier-title--line-height: 1.15;
+  --text-body-prose: 15px;
+  --text-body-prose--font-weight: 400;
+  --text-body-prose--line-height: 1.55;
+  --text-body-narrative: 14px;
+  --text-body-narrative--font-weight: 400;
+  --text-body-narrative--line-height: 1.65;
+  --text-section-label: 11px;
+  --text-section-label--font-weight: 400;
+  --text-section-label--letter-spacing: 0.2em;
+  --text-data-tag: 10px;
+  --text-data-tag--font-weight: 400;
+  --text-data-tag--letter-spacing: 0.15em;
+
+  /* Spacing: 0/4/8/12/16/24/32/48, the gutter, the rail, the reading measure */
+  --spacing-0: 0px;
+  --spacing-1: 4px;
+  --spacing-2: 8px;
+  --spacing-3: 12px;
+  --spacing-4: 16px;
+  --spacing-5: 24px;
+  --spacing-6: 32px;
+  --spacing-7: 48px;
+  --spacing-gutter: 24px;
+  --spacing-rail: 380px;
+  --spacing-measure: 72ch;
+  /* The masthead's top padding, from the locked mockup (18/32/12). */
+  --spacing-masthead-top: 18px;
+
+  /* Radius: paper does not round. 4px at most, 2px on toasts. */
+  --radius-none: 0px;
+  --radius-sm: 2px;
+  --radius-md: 4px;
+}
+
+/* ---------------------------------------------------------------------------- lamplight */
+:root[data-theme="lamplight"] {
+  --color-surface-base: var(--paper-dark);
+  --color-surface-card: var(--paper-aged-dark);
+  --color-surface-ruled: var(--paper-ruled-dark);
+
+  --color-text-primary: var(--ink-dark);
+  --color-text-secondary: var(--ink-mid-dark);
+  --color-text-annotation: var(--ink-faded-dark);
+  --color-text-muted: var(--ink-margin-dark);
+
+  --color-rule: var(--ink-dark);
+  --color-rule-faint: var(--paper-ruled-dark);
+
+  --color-accent-signal: var(--vermillion-dark);
+  --color-focus: var(--vermillion-dark);
+
+  --color-state-cost-ok: var(--ink-faded-dark);
+  --color-state-cost-warn: var(--cost-warn-dark);
+  --color-state-cost-over: var(--vermillion-dark);
+  --color-state-error: var(--vermillion-dark);
+
+  --color-score-high: var(--vermillion-dark);
+  --color-score-mid: var(--ink-dark);
+  --color-score-low: var(--ink-faded-dark);
+
+  color-scheme: dark;
+}
+
+/* ------------------------------------------- lamplight before the script runs (dark OS) */
+/* The same variables as the block above, applied while `data-theme` is not set yet. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) {
+    --color-surface-base: var(--paper-dark);
+    --color-surface-card: var(--paper-aged-dark);
+    --color-surface-ruled: var(--paper-ruled-dark);
+
+    --color-text-primary: var(--ink-dark);
+    --color-text-secondary: var(--ink-mid-dark);
+    --color-text-annotation: var(--ink-faded-dark);
+    --color-text-muted: var(--ink-margin-dark);
+
+    --color-rule: var(--ink-dark);
+    --color-rule-faint: var(--paper-ruled-dark);
+
+    --color-accent-signal: var(--vermillion-dark);
+    --color-focus: var(--vermillion-dark);
+
+    --color-state-cost-ok: var(--ink-faded-dark);
+    --color-state-cost-warn: var(--cost-warn-dark);
+    --color-state-cost-over: var(--vermillion-dark);
+    --color-state-error: var(--vermillion-dark);
+
+    --color-score-high: var(--vermillion-dark);
+    --color-score-mid: var(--ink-dark);
+    --color-score-low: var(--ink-faded-dark);
+
+    color-scheme: dark;
+  }
+}

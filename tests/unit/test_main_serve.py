@@ -90,6 +90,32 @@ def _gate_events(out: str) -> list[dict[str, object]]:
 # --------------------------------------------------------------------------- serving
 
 
+def test_all_green_serves_the_built_shell_and_stores_the_colour_mode(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    build = tmp_path / "dist"
+    (build / "assets").mkdir(parents=True)
+    (build / "index.html").write_text("<!DOCTYPE html><div id=root></div>", encoding="utf-8")
+    (build / "assets" / "index.js").write_text("export {};", encoding="utf-8")
+    monkeypatch.setattr(app_module, "FRONTEND_DIST", build)
+    _drop_cv(data_dir)
+    serve = Serve()
+
+    assert entry.main(serve, probe=Probe(answers=True)) == entry.EXIT_OK
+
+    client = serve.client()
+    page = client.get("/")
+    assert page.text == "<!DOCTYPE html><div id=root></div>"
+    assert page.headers["content-security-policy"] == app_module.SPA_CONTENT_SECURITY_POLICY
+    assert client.get("/assets/index.js").status_code == 200
+    assert client.get("/api/settings/ui").json()["data"] == {"theme": None}
+    put = client.put(
+        "/api/settings/ui", json={"theme": "lamplight"}, headers={"X-ProPulse-Client": "app"}
+    )
+    assert put.status_code == 200
+    assert client.get("/api/settings/ui").json()["data"] == {"theme": "lamplight"}
+
+
 def test_all_green_serves_the_ready_page_and_a_healthy_api(
     data_dir: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

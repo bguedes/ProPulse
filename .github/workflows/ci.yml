@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   checks:
-    name: ruff, mypy, import-linter, alembic heads, pytest
+    name: ruff, mypy, import-linter, alembic heads, frontend, pytest
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -26,6 +26,29 @@ jobs:
 
       - name: Install dependencies
         run: uv sync --locked
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: npm ci
+        working-directory: frontend
+        run: npm ci --no-audit --no-fund
+
+      - name: frontend typecheck
+        working-directory: frontend
+        run: npm run typecheck
+
+      - name: frontend tests
+        working-directory: frontend
+        run: npm test
+
+      - name: frontend build
+        working-directory: frontend
+        run: npm run build
 
       - name: ruff check
         run: uv run --locked ruff check .
@@ -47,11 +70,18 @@ jobs:
           test "$(grep -c . <<< "$heads")" -eq 1
           grep -Eq '^[^ ]+ \(head\)$' <<< "$heads"
 
-      - name: pytest
+      - name: pytest (the OpenAPI drift test included)
         run: uv run --locked pytest
+
+      - name: generated API types match the committed schema
+        shell: bash
+        run: cd frontend && npm run gen:api && git diff --exit-code src/api/schema.ts
 
       - name: docker build
         run: docker build -t propulse:ci .
+
+      - name: the image carries the built frontend
+        run: docker run --rm --entrypoint python propulse:ci -c "from propulse.api.app import FRONTEND_DIST as d; assert (d/'index.html').is_file() and (d/'assets').is_dir()"
 
       - name: container without a key serves the error page with the remedy
         shell: bash

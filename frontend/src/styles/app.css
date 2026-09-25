@@ -1,0 +1,60 @@
+/*
+ * The shell's global styles. Every value is a token (tokens.css) or a Tailwind theme utility;
+ * no literal colour, no shadow, no blur, no gradient, no animation.
+ */
+/* Classes are collected from src/ only: the tests name forbidden utilities on purpose. */
+@import "tailwindcss" source("../");
+@import "./tokens.css";
+
+@layer base {
+  body {
+    background-color: var(--color-surface-base);
+    color: var(--color-text-primary);
+    font-family: var(--font-serif);
+    font-size: var(--text-body-prose);
+    line-height: var(--text-body-prose--line-height);
+  }
+
+  /* Until the stored colour mode is read (or 300 ms pass), nothing is shown, so a stored
+     mode that differs from the OS never flashes. No transition: it simply appears. */
+  :root[data-theme-pending] body {
+    visibility: hidden;
+  }
+
+  /* Focus: a 2px vermillion outline at -2px offset, in both modes, never colour-only. */
+  :focus-visible {
+    outline: 2px solid var(--color-focus);
+    outline-offset: -2px;
+  }
+
+  /* The motion budget is already nil; honour the preference for anything a browser adds. */
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation: none !important;
+      transition: none !important;
+      scroll-behavior: auto !important;
+    }
+  }
+}
+
+/*
+ * Below 1280x800 CSS pixels, only the resize message shows: no responsive fallback. The shell
+ * and the message are both in the document; these queries alone decide which one is displayed.
+ */
+@layer components {
+  .viewport-notice {
+    display: none;
+  }
+
+  @media (width < 1280px), (height < 800px) {
+    .viewport-shell {
+      display: none;
+    }
+
+    .viewport-notice {
+      display: block;
+    }
+  }
+}

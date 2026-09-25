@@ -53,8 +53,9 @@ def test_compose_defines_a_single_service_and_no_env_file() -> None:
 
 def test_dockerfile_runs_non_root_with_runtime_deps_only() -> None:
     lines = _content(DOCKERFILE)
+    stages = [line for line in lines if line.startswith("FROM ")]
 
-    assert lines[0] == "FROM python:3.13-slim-trixie"
+    assert stages == ["FROM node:22-slim AS frontend", "FROM python:3.13-slim-trixie"]
     assert "RUN uv sync --locked --no-default-groups --no-install-project" in lines
     assert any(line.startswith("USER ") and "root" not in line for line in lines)
     assert lines[-1] == 'ENTRYPOINT ["python", "-m", "propulse.main"]'
@@ -77,7 +78,33 @@ def test_dockerignore_keeps_secrets_and_the_companion_out() -> None:
         "!pyproject.toml",
         "!uv.lock",
         "!propulse/",
+        "!frontend/",
     }
+
+
+def test_dockerignore_keeps_node_modules_and_a_local_build_out() -> None:
+    lines = _content(DOCKERIGNORE)
+
+    assert "**/node_modules" in lines
+    assert "frontend/dist" in lines
+
+
+def test_dockerfile_builds_the_frontend_and_ships_only_its_dist() -> None:
+    lines = _content(DOCKERFILE)
+    final = lines.index("FROM python:3.13-slim-trixie")
+    build, runtime = lines[:final], lines[final:]
+
+    assert "RUN npm ci --no-audit --no-fund" in build
+    assert "RUN npm run build" in build
+    assert "COPY --from=frontend /frontend/dist ./frontend/dist" in runtime
+    assert not any("node_modules" in line or line.startswith("RUN npm") for line in runtime)
+
+
+def test_git_ignores_node_modules_and_builds() -> None:
+    lines = _content(REPO_ROOT / ".gitignore")
+
+    assert "node_modules/" in lines
+    assert "dist/" in lines
 
 
 def test_compose_drops_capabilities_and_privilege_escalation() -> None:

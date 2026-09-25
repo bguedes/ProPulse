@@ -1,0 +1,82 @@
+/**
+ * Test doubles: a controllable `prefers-color-scheme` and a scripted settings API.
+ */
+import { vi } from "vitest";
+
+import type { Theme, ThemeChoice, UiSettings } from "../src/api/settings";
+import type { SettingsApi } from "../src/theme/useTheme";
+
+export interface FakeColourScheme {
+  /** Flip the OS preference and notify the listeners, as an OS change would. */
+  set: (dark: boolean) => void;
+}
+
+/** Install a `window.matchMedia` whose dark query answers `dark`. */
+export function osColourScheme(dark: boolean): FakeColourScheme {
+  let matches = dark;
+  const listeners = new Set<(event: MediaQueryListEvent) => void>();
+  const query = {
+    get matches() {
+      return matches;
+    },
+    media: "(prefers-color-scheme: dark)",
+    onchange: null,
+    addEventListener: (_: string, listener: (event: MediaQueryListEvent) => void) => {
+      listeners.add(listener);
+    },
+    removeEventListener: (_: string, listener: (event: MediaQueryListEvent) => void) => {
+      listeners.delete(listener);
+    },
+    addListener: () => undefined,
+    removeListener: () => undefined,
+    dispatchEvent: () => true,
+  };
+  vi.stubGlobal(
+    "matchMedia",
+    vi.fn(() => query),
+  );
+  return {
+    set: (next: boolean) => {
+      matches = next;
+      for (const listener of listeners) listener({ matches: next } as MediaQueryListEvent);
+    },
+  };
+}
+
+export interface Deferred<T> {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+  reject: (reason: unknown) => void;
+}
+
+export function deferred<T>(): Deferred<T> {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+export interface FakeSettings extends SettingsApi {
+  saved: Theme[];
+}
+
+/** A settings API that reads `stored` and records each save; `failSaves` rejects them. */
+export function fakeSettings(
+  stored: Theme | null,
+  { failSaves = false }: { failSaves?: boolean } = {},
+): FakeSettings {
+  const saved: Theme[] = [];
+  return {
+    saved,
+    read: () => Promise.resolve<UiSettings>({ theme: stored }),
+    save: (theme: Theme) => {
+      saved.push(theme);
+      return failSaves
+        ? Promise.reject(new Error("the encrypted store could not be read or written"))
+        : Promise.resolve<ThemeChoice>({ theme });
+    },
+  };
+}

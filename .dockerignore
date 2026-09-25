@@ -1,8 +1,12 @@
 # Allow-list: the build context carries only what the image needs. Everything else (.env,
-# data, the companion, tests, planning artifacts, virtualenvs, caches) stays out.
+# data, the companion, tests, planning artifacts, virtualenvs, caches) stays out. The frontend's
+# sources go to its build stage; its installed modules and any local build stay out.
 *
 !pyproject.toml
 !uv.lock
 !propulse/
+!frontend/
+**/node_modules
+frontend/dist
 **/__pycache__
 **/*.py[cod]

@@ -9,13 +9,15 @@ The services: the CV import (story 1.8), manual Offers (2.10), scoring (2.4): th
 stage, the background worker that scores each stored Offer, and the criteria; and the thin
 slice (3.1): the CV adaptation stage, the ``.docx`` export and the clipboard block; and the
 mailbox Watcher (2.3): the read-only IMAP mailbox, the LinkedIn digest parser, the discover
-stage, whose new Offers join the Scorer's queue, and its schedule.
+stage, whose new Offers join the Scorer's queue, and its schedule; and Bruno's settings and the
+built frontend (2.5).
 """
 
 import os
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Final
 from zoneinfo import ZoneInfo
 
@@ -37,6 +39,7 @@ from propulse.adapters.store import (
     StoreOffers,
     StoreScores,
     StoreSessions,
+    StoreSettings,
     StoreWatcherRuns,
 )
 from propulse.api import app as api_app
@@ -63,6 +66,7 @@ from propulse.pipeline.stages.adapt import AdaptStage
 from propulse.pipeline.stages.discover import DiscoverStage
 from propulse.pipeline.stages.score import ScoreStage
 from propulse.ports.llm import LLMGateway
+from propulse.ports.settings import SettingsRepository
 
 CONTAINER_PATH_LABEL: Final = " (a path inside the container)"
 KEYCHAIN_RESOLVED: Final = "PROPULSE_DB_KEY, from the propulse/db-key keychain item"
@@ -307,6 +311,8 @@ class Services:
         worker: The background Scorer; started and stopped by the root.
         cv_version: The latest imported CV version, for the gate.
         package: The CV adaptation, its export and its clipboard block.
+        settings: Bruno's settings, the colour mode among them.
+        frontend: The built frontend's directory, served at ``/`` once the gate is green.
         discover: The mailbox Watcher's stage; ``None`` when no Watcher settings were given.
         watcher: The Watcher's settings, for its schedule; ``None`` likewise.
     """
@@ -317,6 +323,8 @@ class Services:
     worker: ScoringWorker
     cv_version: CvVersion
     package: OfferPackage
+    settings: SettingsRepository
+    frontend: Path | None = field(default_factory=lambda: api_app.FRONTEND_DIST)
     discover: DiscoverStage | None = None
     watcher: WatcherConfig | None = None
 
@@ -330,6 +338,8 @@ class Services:
             criteria=self.scoring,
             package=self.package,
             watcher=self.discover,
+            settings=self.settings,
+            frontend=self.frontend,
         )
 
     def start_watcher(self, ready: Ready) -> Stop:
@@ -468,6 +478,7 @@ def wire_services(
         worker=worker,
         cv_version=inputs.current_version,
         package=package,
+        settings=StoreSettings(sessions),
         discover=(
             None
             if watcher is None

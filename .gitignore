@@ -26,6 +26,9 @@ dist/
 .coverage
 htmlcov/
 
+# Node (frontend/): installed modules and the build are never committed
+node_modules/
+
 # Tooling / OS
 .idea/
 .vscode/

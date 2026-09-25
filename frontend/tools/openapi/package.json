@@ -1,0 +1,10 @@
+{
+  "name": "propulse-openapi-types",
+  "private": true,
+  "version": "0.0.0",
+  "description": "Generates src/api/schema.ts from openapi.json. Kept apart from the app: openapi-typescript runs on the TypeScript 5 compiler API, which TypeScript 7 no longer ships.",
+  "devDependencies": {
+    "openapi-typescript": "7.13.0",
+    "typescript": "5.9.3"
+  }
+}
