@@ -371,12 +371,18 @@ export interface components {
         /**
          * ApiError
          * @description The ``error`` of an envelope: a stable code and a message naming the remedy.
+         *
+         *     ``detail`` lists the offending strings when the error has some to show, as
+         *     ``cv_not_faithful`` does (the strings the CV import could not trace to the CV); it is
+         *     absent otherwise.
          */
         ApiError: {
             /** Code */
             code: string;
             /** Message */
             message: string;
+            /** Detail */
+            detail?: string[] | null;
         };
         /**
          * CheckOutcome
@@ -745,6 +751,7 @@ export interface components {
          *         matched: The criteria and skills the Offer matches, once scored.
          *         missed: Those it misses, once scored.
          *         target_language: ``en`` or ``fr``, once scored.
+         *         paused: Why the Scorer set it aside and when it will retry; only while unscored.
          *         is_aging: More than 7 days since it was first seen; always sent.
          *         age_label: How long ago it was first seen: ``Nm``, ``Nh`` or ``Nd``; always sent.
          *         is_dream: Whether Bruno filed it as a dream role; always sent.
@@ -792,6 +799,7 @@ export interface components {
             /** Missed */
             missed?: string[] | null;
             target_language?: components["schemas"]["TargetLanguage"] | null;
+            paused?: components["schemas"]["Paused"] | null;
             /** Is Aging */
             is_aging: boolean;
             /** Age Label */
@@ -871,10 +879,32 @@ export interface components {
             /** Missed */
             missed?: string[] | null;
             target_language?: components["schemas"]["TargetLanguage"] | null;
+            paused?: components["schemas"]["Paused"] | null;
             /** Is Aging */
             is_aging: boolean;
             /** Age Label */
             age_label: string;
+        };
+        /** @enum {string} */
+        PauseReason: "cost_cap" | "max_failures" | "precondition";
+        /**
+         * Paused
+         * @description Why the Scorer set an unscored Offer aside, and when it will try it again.
+         *
+         *     The first sweep of the next UTC month releases every park, whatever its reason; a restart,
+         *     a criteria change or a CV confirm releases it earlier.
+         *
+         *     Attributes:
+         *         reason: ``cost_cap``, ``max_failures`` or ``precondition``.
+         *         retry_on: The first day of the UTC month after the park, for every reason.
+         */
+        Paused: {
+            reason: components["schemas"]["PauseReason"];
+            /**
+             * Retry On
+             * Format: date
+             */
+            retry_on: string;
         };
         /**
          * Precondition
@@ -1075,7 +1105,7 @@ export interface components {
             next_run?: string | null;
         };
         /** @enum {string} */
-        WatcherStatus: "ok" | "unconfigured" | "degraded_unreachable" | "degraded_auth" | "degraded_config" | "format_changed" | "failed";
+        WatcherStatus: "ok" | "unconfigured" | "degraded_unreachable" | "degraded_auth" | "degraded_config" | "format_changed" | "failed" | "interrupted";
         /** @enum {string} */
         WatcherTrigger: "schedule" | "manual";
         /**

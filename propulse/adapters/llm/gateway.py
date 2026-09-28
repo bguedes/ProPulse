@@ -12,7 +12,8 @@ into the caller's schema with ``model_validate_json``; model prose is never pars
   cost cap, or a non-transient failure such as a model that is not pulled. A local
   misconfiguration never sends the conversation to a hosted model.
 - An unexpected exception from a provider is raised as :class:`LlmUnavailable`, naming only
-  its type; an :class:`InvalidConversation` (a caller bug) is raised as-is.
+  its type; an :class:`InvalidConversation` (a caller bug) is raised as-is. The conversation's
+  shape is checked once, before any row is tried, whatever the provider.
 
 Rows run on Ollama, LM Studio, Anthropic, or an OpenAI-compatible endpoint declared in
 ``providers.toml``: one client per provider, plus one per declared endpoint.
@@ -39,6 +40,7 @@ every request the call sent (0 when all were local), and ``{role, attempts, fall
 an OpenAI-compatible row its ``endpoint``. Never a prompt, an output or a key.
 """
 
+import contextlib
 import json
 import math
 import re
@@ -49,7 +51,7 @@ from typing import Final, NoReturn, Protocol, runtime_checkable
 from pydantic import BaseModel, ValidationError
 
 from propulse import observability
-from propulse.adapters.llm.conversation import InvalidConversation
+from propulse.adapters.llm.conversation import InvalidConversation, check_conversation
 from propulse.adapters.llm.metering import CostMeter, Now, Reservation
 from propulse.config.models import ModelConfig, ModelConfigError, ModelRow
 from propulse.config.pricing import Pricing
@@ -238,17 +240,24 @@ class Gateway:
         Raises:
             PricingError: A hosted row's model has no rates.
             ModelConfigError: An ``openai_compatible`` row's endpoint has no client.
+            ValueError: A row's provider has no client in ``providers``.
         """
         pricing.require_models(config)
         self._endpoints = dict(endpoints or {})
+        self._providers = dict(providers)
         for row in config.rows.values():
-            if row.provider is Provider.OPENAI_COMPATIBLE and row.endpoint not in self._endpoints:
-                raise ModelConfigError(
-                    f"models.toml: [roles.{row.name}] names the endpoint {row.endpoint!r}, "
-                    "which has no client: declare it in providers.toml"
+            if row.provider is Provider.OPENAI_COMPATIBLE:
+                if row.endpoint not in self._endpoints:
+                    raise ModelConfigError(
+                        f"models.toml: [roles.{row.name}] names the endpoint {row.endpoint!r}, "
+                        "which has no client: declare it in providers.toml"
+                    )
+            elif row.provider not in self._providers:
+                raise ValueError(
+                    f"models.toml: [roles.{row.name}] runs on {row.provider.value}, "
+                    "which has no client in the gateway"
                 )
         self._config = config
-        self._providers = dict(providers)
         self._meter = (
             CostMeter(pricing, ledger) if now is None else CostMeter(pricing, ledger, now=now)
         )
@@ -330,34 +339,34 @@ class Gateway:
         if run_key is not None and RUN_KEY.fullmatch(run_key) is None:
             raise ValueError("run_key must be 16 lowercase hexadecimal characters")
         call = _Call(role, input_hash(messages, schema), self._clock(), run_key, timeout_s)
+        self._check_conversation(call, messages)
         deadline = call.started + timeout_s
         error: LlmError | None = None
         for hop, row in enumerate(self._config.chain(role)):
             provider = self._client(row)
-            if hop > 0:
-                if not provider.enabled:
-                    if error is not None:
-                        error.add_note(
-                            DISABLED_NOTE.format(
-                                row=row.name,
-                                provider=row.provider.value,
-                                reason=_disabled_reason(row, self._config),
-                            )
+            if hop > 0 and not provider.enabled:
+                if error is not None:
+                    error.add_note(
+                        DISABLED_NOTE.format(
+                            row=row.name,
+                            provider=row.provider.value,
+                            reason=_disabled_reason(row, self._config),
                         )
-                    continue
-                call.fallback_used = True
+                    )
+                continue
             for _ in range(1 + row.max_retries):
                 remaining = deadline - self._clock()
                 if remaining <= 0:
                     self._fail(call, _budget_spent(call))
                 call.attempts += 1
                 call.row = row
+                call.fallback_used = call.fallback_used or hop > 0  # set with the row it names
                 try:
                     result = self._attempt(call, provider, row, messages, schema, deadline)
                 except LlmError as err:
                     if hop == 0 and call.first_error is None:
                         call.first_error, call.first_row = err, row
-                    if not _may_continue(err):
+                    if isinstance(err, LlmBudgetSpent) or not _may_continue(err):
                         self._fail(call, err)
                     error = err
                     continue
@@ -378,8 +387,15 @@ class Gateway:
         schema: type[T],
         deadline: float,
     ) -> T:
-        """One attempt on ``row``: a hosted one is counted and reserved before it is sent."""
-        timeout_s = min(deadline - self._clock(), row.timeout_s)
+        """One attempt on ``row``: a hosted one is counted and reserved before it is sent.
+
+        Raises:
+            LlmBudgetSpent: The budget ran out since the caller's check; nothing was sent.
+        """
+        remaining = deadline - self._clock()
+        if remaining <= 0:  # the clock moved on since the loop's check
+            raise _budget_spent(call)
+        timeout_s = min(remaining, row.timeout_s)
         if row.provider.is_local:  # never counted, never blocked
             return self._send(call, provider, row, messages, schema, timeout_s)
         counted = self._count(call, provider, row, messages, schema, timeout_s)
@@ -483,7 +499,7 @@ class Gateway:
             raise
         except Exception as err:  # never rendered: only its type name leaves this frame
             if not reported and provider.requests_sent > sent_before:
-                on_usage(None)
+                self._record_unmetered(on_usage)
             self._emit_failed(call, STATUS_UNAVAILABLE, type(err).__name__)
             raise _Reported(
                 f"{row.provider.value} model {row.model} failed unexpectedly ({type(err).__name__})"
@@ -494,6 +510,28 @@ class Gateway:
             raise LlmSchemaViolation(
                 f"{row.provider.value} model {row.model} did not match {schema.__name__}"
             ) from None
+
+    @staticmethod
+    def _record_unmetered(on_usage: Callable[[TokenUsage | None], None]) -> None:
+        """Record a sent request that reported no usage, while its failure is being reported.
+
+        The meter never raises; should it, the provider's original failure still wins, so the
+        call keeps its single ``gateway.failed`` entry.
+        """
+        with contextlib.suppress(Exception):  # the failure being reported must not be replaced
+            on_usage(None)
+
+    def _check_conversation(self, call: _Call, messages: Sequence[ChatMessage]) -> None:
+        """Refuse a badly shaped conversation once, before any row is tried.
+
+        Raises:
+            InvalidConversation: The turns are out of order (a caller bug); nothing was sent.
+        """
+        try:
+            check_conversation(messages)
+        except InvalidConversation as err:
+            self._emit_failed(call, STATUS_INVALID_REQUEST, type(err).__name__)
+            raise
 
     def _fail(self, call: _Call, error: LlmError) -> NoReturn:
         """Emit ``gateway.failed`` for ``error`` (unless already reported), then raise it.

@@ -12,6 +12,7 @@ from sqlalchemy import Engine
 from propulse import main as entry
 from propulse import observability
 from propulse.adapters.llm.gateway import Gateway
+from propulse.adapters.llm.probe import ProbeResult
 from propulse.api import app as app_module
 from propulse.api.server import ServerStartError
 from propulse.config.pricing import load_pricing
@@ -110,7 +111,8 @@ def test_a_red_gate_in_normal_mode_serves_the_shell_and_the_first_run(
     data = client.get("/api/gate").json()["data"]
     assert data["green"] is False
     assert data["first_run"] == {"cv_version": None, "welcomed": False}
-    assert client.get("/api/offers").status_code == 503
+    assert client.get("/api/offers").status_code == 200  # only the model routes are refused
+    assert client.get("/api/health").status_code == 503
 
 
 def test_all_green_records_the_welcome_in_the_ui_document(
@@ -246,8 +248,29 @@ def test_inference_down_fails_with_the_url_tried_and_guards_the_api(data_dir: Pa
     assert check["resolved"] == INFERENCE
     assert check["remedy"] == INFERENCE_REMEDY
     assert checks[2]["outcome"] == "blocked"
-    assert client.get("/api/offers").status_code == 503
+    assert client.get("/api/offers").status_code == 200  # the dashboard stays browsable
+    score = client.post("/api/offers/0190a0cf41d97c3e/score", headers={"X-ProPulse-Client": "app"})
+    assert (score.status_code, score.json()["error"]["code"]) == (503, "preconditions_failed")
     assert client.get("/api/health").status_code == 503
+
+
+def test_every_dashboard_read_answers_while_the_model_is_down(data_dir: Path) -> None:
+    drop_cv(data_dir)
+    serve = CaptureServe()
+    entry.main(serve, probe=Probe(answers=False))
+    client = serve.client()
+    app = {"X-ProPulse-Client": "app"}
+
+    assert client.get("/api/gate").json()["data"]["green"] is False
+    for path in ("/api/offers", "/api/watcher", "/api/cost", "/api/settings/ui"):
+        assert client.get(path).status_code == 200, path
+    assert client.put("/api/settings/ui/welcomed", headers=app).status_code == 200
+    detail = client.get("/api/offers/1")
+    assert (detail.status_code, detail.json()["error"]["code"]) == (404, "offer_not_found")
+    dream = client.put("/api/offers/1/dream", json={"is_dream": True}, headers=app)
+    assert (dream.status_code, dream.json()["error"]["code"]) == (404, "offer_not_found")
+    adapt = client.post("/api/offers/0190a0cf41d97c3e/adapt", headers=app)
+    assert (adapt.status_code, adapt.json()["error"]["code"]) == (503, "preconditions_failed")
 
 
 def test_dropping_the_cv_in_after_boot_turns_the_page_green_on_reload(
@@ -699,7 +722,7 @@ def test_a_raising_check_fails_with_only_the_exception_type(
 ) -> None:
     drop_cv(data_dir)
 
-    def exploding(url: str, paths: Sequence[str]) -> bool:
+    def exploding(url: str, paths: Sequence[str], models: Sequence[str] = ()) -> ProbeResult:
         raise RuntimeError(f"secret detail {data_dir}")
 
     serve = CaptureServe()

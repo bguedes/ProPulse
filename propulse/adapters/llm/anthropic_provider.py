@@ -16,6 +16,10 @@ to ``on_usage`` before the reply is checked, so a refusal or a truncation is met
 request that may have reached the API but brought back no usage (a timeout or a dropped
 connection after connecting, a 5xx) reports ``None``, so the gateway records its projection;
 one that never connected, a 429 or another 4xx is not billed and reports nothing.
+
+The default HTTP client ignores the environment (``trust_env=False``): no proxy variable or
+``.netrc`` can carry a request anywhere but the API host. The SDK's own default client mounts
+the environment's proxies whatever ``trust_env`` says, so it is never used.
 """
 
 from collections.abc import Callable, Sequence
@@ -43,6 +47,19 @@ TRUNCATED: Final = "max_tokens"
 TEXT_BLOCK: Final = "text"
 
 
+def default_http_client() -> httpx2.Client:
+    """The SDK's timeout, limits and redirects, without trusting the environment.
+
+    Closed with the provider, since the SDK client closes its HTTP client.
+    """
+    return httpx2.Client(
+        trust_env=False,  # no proxy or .netrc from the environment: only the API host
+        timeout=anthropic.DEFAULT_TIMEOUT,
+        limits=anthropic.DEFAULT_CONNECTION_LIMITS,
+        follow_redirects=True,
+    )
+
+
 class AnthropicProvider:
     """Calls the Anthropic Messages API, or refuses every call when there is no key."""
 
@@ -57,14 +74,17 @@ class AnthropicProvider:
 
         Args:
             api_key: The Anthropic API key, or ``None``.
-            http_client: The HTTP client; the SDK's default by default, a fake transport in
-                tests.
+            http_client: The HTTP client; :func:`default_http_client` by default (built only
+                with a key), a fake transport in tests.
             base_url: The API origin; the SDK's default by default.
         """
         key = (api_key or "").strip()
         self._client = (
             anthropic.Anthropic(
-                api_key=key, max_retries=0, http_client=http_client, base_url=base_url
+                api_key=key,
+                max_retries=0,
+                http_client=http_client or default_http_client(),
+                base_url=base_url,
             )
             if key
             else None
@@ -247,9 +267,15 @@ def _api_error(where: str, err: anthropic.AnthropicError) -> LlmUnavailable:
 
 
 def _may_be_billed(err: anthropic.AnthropicError) -> bool:
-    """Whether a failed request may still have been processed: sent, then no reply or a 5xx."""
+    """Whether a failed request may still have been processed: sent, then no reply or a 5xx.
+
+    A connection that was never opened (connect error or timeout) or never taken from the
+    pool (pool timeout) sent nothing.
+    """
     if isinstance(err, anthropic.APIConnectionError):
-        return not isinstance(err.__cause__, httpx2.ConnectError | httpx2.ConnectTimeout)
+        return not isinstance(
+            err.__cause__, httpx2.ConnectError | httpx2.ConnectTimeout | httpx2.PoolTimeout
+        )
     return isinstance(err, anthropic.APIStatusError) and err.status_code >= HTTP_SERVER_ERROR
 
 

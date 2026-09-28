@@ -28,7 +28,12 @@ from propulse.ports.errors import (
     LlmSchemaViolation,
     LlmUnavailable,
 )
-from tests.unit.adapters.llm.support import InMemoryLedger, ignore_usage, local_row
+from tests.unit.adapters.llm.support import (
+    InMemoryLedger,
+    ScriptedProvider,
+    ignore_usage,
+    local_row,
+)
 
 KEY = "sk-test-SECRET-never-logged"
 KEY_VARIABLE = "PROPULSE_LLM_KEY_ACME"
@@ -240,15 +245,18 @@ def test_lm_studio_sends_the_effort_as_reasoning_effort(effort: str) -> None:
     assert "reasoning_effort" not in _body(seen[1])
 
 
-def test_the_input_is_estimated_as_the_body_bytes_over_three() -> None:
+def test_the_input_is_estimated_as_the_sent_body_bytes_over_three() -> None:
     provider, seen = _provider(lambda _: _reply(VALID))
     row = hosted_row()
 
     counted = provider.count_tokens(row, MESSAGES, Verdict, 5)
-
-    serialized = json.dumps(provider.body(row, MESSAGES, Verdict), ensure_ascii=False)
-    assert counted == math.ceil(len(serialized.encode("utf-8")) / 3)
     assert seen == []  # counting sends nothing
+    provider.complete(row, MESSAGES, Verdict, 5, on_usage=ignore_usage)
+
+    [sent] = seen
+    assert counted == math.ceil(len(sent.content) / 3)  # the bytes httpx actually sent
+    serialized = json.dumps(provider.body(row, MESSAGES, Verdict), ensure_ascii=False)
+    assert len(sent.content) < len(serialized.encode("utf-8"))  # compact, not the default
 
 
 # --------------------------------------------------------------------------- the reply
@@ -455,7 +463,7 @@ def _gateway(
     books = ledger if ledger is not None else InMemoryLedger()
     gateway = Gateway(
         config,
-        providers or {},
+        providers or {Provider.LMSTUDIO: ScriptedProvider()},
         endpoints={"acme": provider},
         pricing=_pricing(cap),
         ledger=books,
@@ -566,6 +574,31 @@ def test_a_reply_without_usage_records_the_projection_as_an_estimate() -> None:
     assert entry.input_tokens == counted
 
 
+@pytest.mark.parametrize(
+    "body", [b"<html>a gateway page</html>", b'{"choices": "none"}'], ids=["html", "wrong-shape"]
+)
+def test_a_200_that_is_not_a_chat_completion_is_recorded_at_its_projection(body: bytes) -> None:
+    gateway, provider, _, ledger = _gateway(lambda _: httpx.Response(200, content=body))
+
+    with pytest.raises(LlmUnavailable, match="not a chat completion"):
+        gateway.complete(LlmRole.SCORER, MESSAGES, Verdict, timeout_s=30)
+
+    [entry] = ledger.entries  # answered 200: it may be billed
+    counted = provider.count_tokens(hosted_row(), MESSAGES, Verdict, 5)
+    assert entry.estimated
+    assert entry.cost_micro_eur == project_cost(RATES, Decimal(1), counted, 500)
+
+
+def test_a_200_that_is_not_a_chat_completion_reports_no_usage() -> None:
+    provider, _ = _provider(lambda _: httpx.Response(200, text="<html>x</html>"))
+    seen: list[TokenUsage | None] = []
+
+    with pytest.raises(LlmUnavailable):
+        provider.complete(hosted_row(), MESSAGES, Verdict, 5, on_usage=seen.append)
+
+    assert seen == [None]
+
+
 def test_throttling_is_retried_per_row_then_fails_transient() -> None:
     gateway, _, seen, _ = _gateway(_replies(httpx.Response(429), httpx.Response(503)))
 
@@ -587,6 +620,29 @@ def test_an_auth_failure_is_not_retried_and_never_reaches_the_fallback() -> None
     assert not caught.value.transient
     assert len(seen) == 1
     assert "401" in str(caught.value) and KEY not in str(caught.value)
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_a_refused_key_names_its_variable_and_the_command_never_the_key(status: int) -> None:
+    provider, _ = _provider(lambda _: httpx.Response(status))
+
+    with pytest.raises(LlmUnavailable) as caught:
+        provider.complete(hosted_row(), MESSAGES, Verdict, 5, on_usage=ignore_usage)
+
+    message = str(caught.value)
+    assert f"answered HTTP {status}" in message
+    assert KEY_VARIABLE in message
+    assert "`uv run python -m companion key set acme`" in message
+    assert KEY not in message
+
+
+def test_another_refusal_names_no_key_remedy() -> None:
+    provider, _ = _provider(lambda _: httpx.Response(400))
+
+    with pytest.raises(LlmUnavailable) as caught:
+        provider.complete(hosted_row(), MESSAGES, Verdict, 5, on_usage=ignore_usage)
+
+    assert str(caught.value).endswith("answered HTTP 400")
 
 
 def test_the_gateway_names_the_hosted_hosts_it_can_reach() -> None:

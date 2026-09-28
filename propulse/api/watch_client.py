@@ -24,7 +24,10 @@ REMEDY_KEY: Final = "remedy"
 _UNREACHABLE_MESSAGE: Final = (
     f"ProPulse did not answer on {APP_URL}: start it with `uv run python -m companion start`"
 )
-_TIMEOUT_MESSAGE: Final = "ProPulse did not answer in time: check the app's output, then retry"
+_TIMEOUT_MESSAGE: Final = (
+    "ProPulse did not answer in time: the run may still be going in the app; check "
+    "`uv run python -m companion watch status` rather than running it again"
+)
 _BAD_RESPONSE_MESSAGE: Final = "ProPulse answered with something that is not a valid envelope"
 
 

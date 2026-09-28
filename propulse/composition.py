@@ -25,7 +25,7 @@ from zoneinfo import ZoneInfo
 from fastapi import FastAPI
 
 from propulse.adapters.export import FileExporter, host_path, on_host
-from propulse.adapters.llm.probe import LMSTUDIO_PROBE_PATHS, OLLAMA_PROBE_PATHS
+from propulse.adapters.llm.probe import LMSTUDIO_PROBE_PATHS, OLLAMA_PROBE_PATHS, ProbeResult
 from propulse.adapters.mailbox.imap import ImapMailbox, tls_connect
 from propulse.adapters.mailbox.linkedin_digest import LinkedInDigestParser
 from propulse.adapters.render.docx import render_docx
@@ -75,7 +75,8 @@ from propulse.ports.settings import SettingsRepository
 CONTAINER_PATH_LABEL: Final = " (a path inside the container)"
 KEYCHAIN_RESOLVED: Final = "PROPULSE_DB_KEY, from the propulse/db-key keychain item"
 
-type Probe = Callable[[str, Sequence[str]], bool]
+type Probe = Callable[[str, Sequence[str], Sequence[str]], ProbeResult]
+"""Probes one local server on its listing paths for the models it must list."""
 type Gate = Callable[[], GateReport]
 type CvVersion = Callable[[], int | None]
 type Ready = Callable[[], bool]
@@ -132,11 +133,15 @@ class LocalServer:
         url: Reads its base URL from the settings.
         paths: The listing paths that prove it answers.
         advice: What to do when it does not answer, for the remedy.
+        missing: What to do when models are not in its listing; ``{models}`` names them.
+        unreadable: What to do when its listing cannot be read.
     """
 
     url: Callable[[Settings], str]
     paths: tuple[str, ...]
     advice: str
+    missing: str
+    unreadable: str
 
 
 LOCAL_SERVERS: Final[Mapping[Provider, LocalServer]] = {
@@ -144,12 +149,20 @@ LOCAL_SERVERS: Final[Mapping[Provider, LocalServer]] = {
         lambda settings: settings.ollama_base_url,
         OLLAMA_PROBE_PATHS,
         f"start Ollama on the host, or set {OLLAMA_BASE_URL_VAR}",
+        "Ollama does not list {models}: pull each with `ollama pull <model>`, or edit "
+        "models.toml to a model `ollama list` shows",
+        f"Ollama's model listing could not be read: check that {OLLAMA_BASE_URL_VAR} points "
+        "at Ollama",
     ),
     Provider.LMSTUDIO: LocalServer(
         lambda settings: settings.lmstudio_base_url,
         LMSTUDIO_PROBE_PATHS,
         f"start LM Studio's local server on the host, or set {LMSTUDIO_BASE_URL_VAR}, or set "
         'provider = "ollama" in models.toml to use Ollama instead',
+        "LM Studio does not list {models}: download each in LM Studio, or edit models.toml to "
+        "an identifier LM Studio lists",
+        f"LM Studio's model listing could not be read: check that {LMSTUDIO_BASE_URL_VAR} "
+        "points at LM Studio's local server",
     ),
 }
 NO_LOCAL_PROVIDER: Final = "no local model in models.toml"
@@ -177,20 +190,41 @@ def _local_urls(settings: Settings, local: Sequence[Provider]) -> str:
     return URL_SEPARATOR.join(urls) or NO_LOCAL_PROVIDER
 
 
-def _local_inference(settings: Settings, probe: Probe, local: Sequence[Provider]) -> CheckResult:
-    """Pass when every local server ``models.toml`` routes to answers its probe.
+def _local_models(routing: ModelConfig, provider: Provider) -> tuple[str, ...]:
+    """Every model the rows on ``provider`` name, once each, in ``models.toml`` order."""
+    return tuple(dict.fromkeys(r.model for r in routing.rows.values() if r.provider is provider))
 
-    Every routed server is probed, in order; ``resolved`` lists every URL tried and the remedy
-    names each server that did not answer.
+
+def _server_failure(server: LocalServer, url: str, result: ProbeResult) -> str | None:
+    """The remedy for one server's probe, or ``None`` when it is ready."""
+    if not result.answered:
+        return f"{server.advice}; ProPulse tried {url}"
+    if result.unreadable:
+        return f"{server.unreadable}; ProPulse tried {url}"
+    if result.missing:
+        missing = server.missing.format(models=URL_SEPARATOR.join(result.missing))
+        return f"{missing}; ProPulse tried {url}"
+    return None
+
+
+def _local_inference(
+    settings: Settings, probe: Probe, local: Mapping[Provider, Sequence[str]]
+) -> CheckResult:
+    """Pass when every local server ``models.toml`` routes to answers and lists its models.
+
+    Every routed server is probed, in order, for every model its rows name (presence only);
+    ``resolved`` lists every URL tried and the remedy names each server that did not answer,
+    whose listing could not be read, or that does not list a model.
     """
     tried: list[str] = []
     failures: list[str] = []
-    for provider in local:
+    for provider, models in local.items():
         server = LOCAL_SERVERS[provider]
         url = server.url(settings)
         tried.append(url)
-        if not probe(url, server.paths):
-            failures.append(f"{server.advice}; ProPulse tried {url}")
+        failure = _server_failure(server, url, probe(url, server.paths, models))
+        if failure is not None:
+            failures.append(failure)
     resolved = URL_SEPARATOR.join(tried) or NO_LOCAL_PROVIDER
     if failures:
         return CheckResult(
@@ -247,7 +281,7 @@ def build_gate(
     Args:
         settings: The settings.
         keychain: The keychain result.
-        probe: Probes one local inference server on the given listing paths.
+        probe: Probes one local inference server on the given listing paths for its models.
         routing: The validated model routing: which local servers to probe, and which roles
             leave the machine.
         cv_version: The latest imported CV version, or ``None``; none without a store.
@@ -257,7 +291,7 @@ def build_gate(
         A callable that evaluates the three checks in order, afresh on every call; each
         report carries the roles that leave the machine, settled here once.
     """
-    local = routing.local_providers()
+    local = {provider: _local_models(routing, provider) for provider in routing.local_providers()}
     hosted = hosted_routes(routing, hosted_keys(settings, routing, environ))
     checks = {
         Precondition.KEYCHAIN: lambda: keychain,
@@ -267,7 +301,7 @@ def build_gate(
         Precondition.LOCAL_INFERENCE: _guarded(
             Precondition.LOCAL_INFERENCE,
             lambda: _local_inference(settings, probe, local),
-            resolved=_local_urls(settings, local),
+            resolved=_local_urls(settings, tuple(local)),
         ),
     }
     return lambda: evaluate(checks, hosted)
@@ -407,6 +441,8 @@ class Services:
     def start_watcher(self, ready: Ready) -> Stop:
         """Start the Watcher's schedule, which runs only while ``ready``; return its stop.
 
+        When the last completed fetch is missing or older than 12 hours, one run is also
+        queued at once, through the same readiness, in the scheduler's thread (review H21).
         Without a Watcher, nothing starts and the stop does nothing.
         """
         discover, config = self.discover, self.watcher
@@ -419,7 +455,7 @@ class Services:
             timezone=config.timezone,
             cancel=discover.request_stop,
         )
-        scheduler.start()
+        scheduler.start(catch_up=discover.needs_catch_up())  # the catch-up runs in its thread
         discover.attach_schedule(scheduler.status)
         return scheduler.stop
 
@@ -519,6 +555,7 @@ def wire_services(
         stage.run,
         threshold=settings.score_threshold,
         on_criteria=worker.enqueue_stale,
+        parked=worker.parked,
     )
     adapter = AdaptStage(
         gateway,

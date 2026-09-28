@@ -2,7 +2,8 @@
 
 A client of the serving app's criteria endpoints over ``http://127.0.0.1:8000`` (AD-13): it
 never opens the store. ``set`` parses the TOML here and sends its fields as JSON; the app
-validates them and stores a new version (see ``criteria.example.toml``). Criteria are only what
+validates them and stores a new version (see ``criteria.example.toml``), or says the current
+version is unchanged when they equal it. Criteria are only what
 Bruno states: nothing is read from the CV or the network. A refusal is named on stderr: exit 2
 for invalid input, 1 for anything else.
 """
@@ -103,8 +104,9 @@ def run_criteria(
     client = client_factory()
     try:
         if args.criteria_command == CRITERIA_SET:
-            version = client.set_criteria(fields)
-            lines = [f"criteria version {version.version} stored"]
+            stored = client.set_criteria(fields)
+            outcome = "stored" if stored.created else "unchanged"
+            lines = [f"criteria version {stored.current.version} {outcome}"]
         else:
             lines = observability.render_criteria(client.criteria())
     except OfferApiError as err:

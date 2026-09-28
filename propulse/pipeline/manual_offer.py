@@ -70,7 +70,7 @@ def canonical_url(url: str) -> str:
     if "@" in authority:
         raise _invalid_url("must not contain credentials")
     host = authority
-    if not host:
+    if not _host_name(host):
         raise _invalid_url("must name a host")
     path, _, query = tail.partition("?")
     kept = [
@@ -81,6 +81,13 @@ def canonical_url(url: str) -> str:
     path = path.removesuffix("/")
     suffix = f"?{'&'.join(kept)}" if kept else ""
     return f"{scheme}{_SCHEME_SEPARATOR}{host.lower()}{path}{suffix}"
+
+
+def _host_name(authority: str) -> str:
+    """The host of ``authority`` without its port; an IPv6 literal is kept whole."""
+    if authority.startswith("["):
+        return authority
+    return authority.split(":", 1)[0]
 
 
 def _required(field: str, value: str) -> str:
@@ -99,7 +106,9 @@ def _optional(field: str, value: str | None) -> str | None:
 
 
 def _check_text(text: str) -> None:
-    if not text.strip() or len(text) > MAX_TEXT_LENGTH:
+    if not text.strip():
+        raise OfferInputInvalid("text", "must not be blank")
+    if len(text) > MAX_TEXT_LENGTH:
         raise OfferInputInvalid("text", f"must be 1 to {MAX_TEXT_LENGTH} characters")
 
 

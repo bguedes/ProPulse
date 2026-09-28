@@ -63,3 +63,24 @@ def test_the_command_line_passes_criteria_through(
 
     assert cli.main(args) == 7
     assert seen == [args[1:]]
+
+
+@pytest.mark.parametrize(
+    ("args", "tty", "hinted"),
+    [(["set"], True, True), (["set"], False, False), (["show"], True, False)],
+)
+def test_criteria_set_on_a_terminal_says_how_to_give_the_file(
+    capsys: pytest.CaptureFixture[str], args: list[str], tty: bool, hinted: bool
+) -> None:
+    recorder = Recorder()
+
+    launcher.criteria(
+        args, runner=recorder.run, probe=recorder.probe, base_env=BASE_ENV, is_tty=lambda: tty
+    )
+
+    err = capsys.readouterr().err
+    assert (launcher.CRITERIA_PASTE_HINT in err) is hinted
+    assert len(recorder.runs) == 1
+    if hinted:
+        assert err.splitlines() == [launcher.CRITERIA_PASTE_HINT]
+        assert "< criteria.toml" in err and "Ctrl-D" in err

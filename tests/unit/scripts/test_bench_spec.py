@@ -12,7 +12,7 @@ import pytest
 from pydantic import BaseModel
 
 from propulse.adapters.llm import Gateway
-from propulse.config.models import ModelConfig, ModelRow, load_model_config
+from propulse.config.models import ModelConfig, ModelConfigError, ModelRow, load_model_config
 from propulse.config.pricing import Pricing
 from propulse.config.providers import Endpoint
 from propulse.domain.cost import ModelRates, TokenUsage
@@ -91,6 +91,53 @@ def test_an_undeclared_prefix_is_refused_naming_it() -> None:
         bench.parse_spec("nowhere:gpt-x", _declared())
 
     assert "nowhere" in str(caught.value) and "providers.toml" in str(caught.value)
+
+
+@pytest.mark.parametrize("spec", ["acme:", "acme:@low", "@none", "", "acme: @low"])
+def test_a_spec_without_a_model_is_refused(spec: str) -> None:
+    with pytest.raises(SystemExit, match="name a model"):
+        bench.parse_spec(spec, _declared())
+
+
+def test_an_invalid_shipped_routing_is_refused_naming_the_spec(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def broken() -> ModelConfig:
+        raise ModelConfigError("models.toml: could not be read")
+
+    monkeypatch.setattr(bench, "load_model_config", broken)
+    spec = bench.parse_spec("m/x", {})
+
+    with pytest.raises(SystemExit) as caught:
+        bench._gateway(spec, bench._Ledger())
+
+    assert str(caught.value) == "m/x: models.toml: could not be read"
+
+
+def test_the_data_policy_is_named_before_a_hosted_run(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    said: list[str] = []
+    order: list[str] = []
+    spec = bench.parse_spec("acme:gpt-x", _declared())
+    monkeypatch.setattr(bench, "_say", lambda message: said.append(message))
+    monkeypatch.setattr(bench, "_gateway", lambda spec, ledger: _Closing())
+
+    def tasks(*args: object) -> list[object]:
+        order.append(f"tasks after {len(said)} line(s)")
+        return []
+
+    monkeypatch.setattr(bench, "_run_tasks", tasks)
+
+    bench.bench_model(spec, ["scoring"], tmp_path / "cv.docx", tmp_path, skip_load=True)
+
+    assert said == ["  [acme:gpt-x] sends your CV to api.acme.test: test only"]
+    assert order == ["tasks after 1 line(s)"]
+
+
+class _Closing:
+    def close(self) -> None:
+        return None
 
 
 # --------------------------------------------------------------------------- _routing

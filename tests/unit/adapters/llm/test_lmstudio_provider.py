@@ -539,6 +539,18 @@ def test_a_truncated_reply_is_retried_as_a_schema_violation(sink: RecordingSink)
     assert len(seen) == 2
 
 
+def test_a_prose_reply_is_retried_as_a_schema_violation(sink: RecordingSink) -> None:
+    prose = _reply(f"Sure! Here is the score: {VALID}", "stop")
+    gateway, cloud, seen = _gateway(_replies(prose, _reply(VALID)))
+
+    assert gateway.complete(LlmRole.SCORER, MESSAGES, Verdict, timeout_s=30) == Verdict(score=91)
+    assert len(seen) == 2
+    assert cloud.requests_sent == 0
+    [audit] = sink.entries
+    assert audit.event == COMPLETED_EVENT
+    assert audit.payload["attempts"] == 2
+
+
 def test_a_model_that_is_not_loaded_never_reaches_the_cloud(sink: RecordingSink) -> None:
     not_loaded = httpx.Response(
         404,

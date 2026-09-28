@@ -1,5 +1,6 @@
 """``settings`` (migration 0012): one JSON document per key, replaced on write (story 2.5)."""
 
+import json
 from collections.abc import Callable
 from datetime import UTC, datetime
 
@@ -28,6 +29,15 @@ def settings(migrated: Engine) -> StoreSettings:
     return StoreSettings(StoreSessions(migrated), clock=lambda: NOW)
 
 
+def _store(engine: Engine, key: str, value: object) -> None:
+    """Put ``value`` under ``key`` directly: the repository only merges objects in."""
+    with engine.begin() as connection:
+        connection.execute(
+            text("INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES (:k, :v, 'x')"),
+            {"k": key, "v": json.dumps(value)},
+        )
+
+
 def _rows(engine: Engine) -> list[tuple[str, str, str]]:
     with engine.connect() as connection:
         rows = connection.execute(text("SELECT key, value, updated_at FROM settings ORDER BY key"))
@@ -48,19 +58,17 @@ def test_an_unknown_key_reads_as_none(settings: StoreSettings) -> None:
 
 
 def test_a_document_round_trips_as_json(settings: StoreSettings, migrated: Engine) -> None:
-    settings.write("ui", {"theme": "lamplight"})
+    settings.update("ui", {"theme": "lamplight"})
 
     assert settings.read("ui") == {"theme": "lamplight"}
     assert _rows(migrated) == [("ui", '{"theme":"lamplight"}', "2026-09-25T08:30:00.000Z")]
 
 
-def test_a_write_replaces_the_document_of_its_key(
-    settings: StoreSettings, migrated: Engine
-) -> None:
-    settings.write("ui", {"theme": "lamplight"})
-    settings.write("other", [1, 2])
+def test_an_update_touches_only_its_key(settings: StoreSettings, migrated: Engine) -> None:
+    settings.update("ui", {"theme": "lamplight"})
+    _store(migrated, "other", [1, 2])
 
-    settings.write("ui", {"theme": "daylight"})
+    settings.update("ui", {"theme": "daylight"})
 
     assert settings.read("ui") == {"theme": "daylight"}
     assert settings.read("other") == [1, 2]
@@ -68,7 +76,7 @@ def test_a_write_replaces_the_document_of_its_key(
 
 
 def test_an_update_merges_into_the_stored_object(settings: StoreSettings, migrated: Engine) -> None:
-    settings.write("ui", {"theme": "daylight", "later": [1]})
+    _store(migrated, "ui", {"theme": "daylight", "later": [1]})
 
     previous, stored = settings.update("ui", {"theme": "lamplight"})
 
@@ -85,9 +93,9 @@ def test_an_update_of_a_missing_key_stores_the_patch(settings: StoreSettings) ->
 
 @pytest.mark.parametrize("stored", [[1], "daylight", 3, None])
 def test_an_update_replaces_a_document_that_is_not_an_object(
-    settings: StoreSettings, stored: object
+    settings: StoreSettings, migrated: Engine, stored: object
 ) -> None:
-    settings.write("ui", stored)  # type: ignore[arg-type]
+    _store(migrated, "ui", stored)
 
     previous, merged = settings.update("ui", {"theme": "lamplight"})
 
@@ -115,15 +123,13 @@ def _begins(spy: StatementSpy) -> list[str]:
     return [s for c in spy.connections for s in c if s.startswith("BEGIN")]
 
 
-@pytest.mark.parametrize("call", ["read", "write", "update"])
+@pytest.mark.parametrize("call", ["read", "update"])
 def test_an_unusable_store_is_unavailable(make_engine: Callable[..., Engine], call: str) -> None:
     unmigrated = StoreSettings(StoreSessions(make_engine()))  # never migrated: no settings table
 
     with pytest.raises(StoreUnavailable):
         if call == "read":
             unmigrated.read("ui")
-        elif call == "write":
-            unmigrated.write("ui", {"theme": "daylight"})
         else:
             unmigrated.update("ui", {"theme": "daylight"})
 
@@ -136,7 +142,7 @@ def test_the_value_must_be_json(migrated: Engine) -> None:
 
 
 def test_a_row_that_is_not_json_is_a_store_error(settings: StoreSettings, migrated: Engine) -> None:
-    settings.write("ui", {"theme": "daylight"})
+    settings.update("ui", {"theme": "daylight"})
     with migrated.begin() as connection:
         connection.execute(text("PRAGMA ignore_check_constraints = ON"))
         connection.execute(text("UPDATE settings SET value = 'not json' WHERE key = 'ui'"))
@@ -149,7 +155,7 @@ def test_a_row_that_is_not_json_is_a_store_error(settings: StoreSettings, migrat
 def test_the_0012_downgrade_refuses_while_a_setting_is_stored(
     migrated: Engine, settings: StoreSettings
 ) -> None:
-    settings.write("ui", {"theme": "daylight"})
+    settings.update("ui", {"theme": "daylight"})
 
     with migrated.begin() as connection, pytest.raises(RuntimeError, match="settings holds rows"):
         command.downgrade(migration_config(connection), "0011")
@@ -160,4 +166,4 @@ def test_the_0012_downgrade_drops_the_empty_table(migrated: Engine) -> None:
         command.downgrade(migration_config(connection), "0011")
 
     assert "settings" not in inspect(migrated).get_table_names()
-    assert run_migrations(migrated) == ("0011", "0013")
+    assert run_migrations(migrated) == ("0011", "0014")

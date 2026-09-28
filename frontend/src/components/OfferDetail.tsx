@@ -80,7 +80,7 @@ export function OfferDetail({
           data-part="facts"
           className="mt-3 flex flex-wrap items-baseline gap-5 font-mono text-masthead-meta text-text-secondary"
         >
-          <span>{relevance(offer.score)}</span>
+          <span>{relevance(offer.score, offer.paused)}</span>
           <span>{sourceLabel(offer.source)}</span>
           <span>{HYDRATION_LABELS[offer.hydration]}</span>
           <button

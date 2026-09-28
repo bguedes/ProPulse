@@ -2,7 +2,10 @@
 
 One job fires at each configured ``HH:MM`` in the configured time zone (06:00 and 18:00
 Europe/Paris as shipped), through an ``OrTrigger`` of cron triggers, so runs never overlap
-(``max_instances=1``) and missed firings collapse into one (``coalesce=True``). A tick while
+(``max_instances=1``). A firing missed while the scheduler could not run (a sleeping machine,
+a busy pool) runs late, however late (no misfire limit), and several missed firings collapse
+into one run (``coalesce=True``). Started with ``catch_up``, one extra run is queued at once,
+through the same tick, in the scheduler's own thread: boot is not held up. A tick while
 its readiness is false (the keychain check, retro A4) runs nothing and emits
 ``watcher.run_skipped``; anything a run raises is emitted as ``watcher.run_failed`` by type
 name and never reaches the scheduler. The
@@ -24,7 +27,7 @@ from propulse import observability
 from propulse.domain.components import Component
 
 JOB_ID: Final = "watcher"
-MISFIRE_GRACE_S: Final = 60 * 60
+CATCH_UP_JOB_ID: Final = "watcher_catch_up"
 SKIPPED_EVENT: Final = "watcher.run_skipped"
 FAILED_EVENT: Final = "watcher.run_failed"
 
@@ -98,8 +101,13 @@ class WatcherScheduler:
         self._clock = clock
         self._scheduler: Any = None
 
-    def start(self) -> None:
-        """Start the scheduler thread with the one job."""
+    def start(self, *, catch_up: bool = False) -> None:
+        """Start the scheduler thread with the scheduled job.
+
+        Args:
+            catch_up: Also queue one run now, through :meth:`tick` (so only while ready); it
+                runs in the scheduler's thread, never in the caller's.
+        """
         scheduler = self._factory()
         scheduler.configure(timezone=self._timezone)
         scheduler.add_job(
@@ -109,9 +117,17 @@ class WatcherScheduler:
             name=JOB_ID,
             max_instances=1,
             coalesce=True,
-            misfire_grace_time=MISFIRE_GRACE_S,
+            misfire_grace_time=None,  # a missed firing runs late, never dropped
             replace_existing=True,
         )
+        if catch_up:  # no trigger: APScheduler runs it once, as soon as the scheduler starts
+            scheduler.add_job(
+                self.tick,
+                id=CATCH_UP_JOB_ID,
+                name=CATCH_UP_JOB_ID,
+                misfire_grace_time=None,
+                replace_existing=True,
+            )
         scheduler.start()
         self._scheduler = scheduler
 

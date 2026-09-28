@@ -182,7 +182,7 @@ def test_an_unknown_offer_is_404(client: TestClient, ref: str) -> None:
     assert response.json()["error"]["code"] == "offer_not_found"
 
 
-@pytest.mark.parametrize("ref", ["not-an-id", "１", str(2**63), "9" * 40])
+@pytest.mark.parametrize("ref", ["not-an-id", "１", str(2**63), "9" * 40, "9" * 4301])
 def test_a_malformed_ref_is_422_naming_the_ref(client: TestClient, ref: str) -> None:
     response = client.get(f"/api/offers/{ref}")
 
@@ -199,6 +199,8 @@ def test_parse_ref() -> None:
     assert parse_ref("") is None
     assert parse_ref(str(2**63 - 1)) == 2**63 - 1
     assert parse_ref(str(2**63)) is None
+    assert parse_ref("0" * 5000 + "7") == 7
+    assert parse_ref("9" * 100_000) is None  # past Python's int() digit limit, no ValueError
 
 
 def test_the_offer_routes_sit_behind_the_gate() -> None:
@@ -331,6 +333,18 @@ def test_show_adds_the_score_once_scored_and_names_a_missing_text() -> None:
 
     assert "text: none" in lines
     assert lines[-1] == "score: 91 (high)"
+
+
+def test_a_scored_aging_offer_names_its_language_and_its_age() -> None:
+    dto = _dto(score=91, score_band="high", target_language="fr", is_aging=True)
+
+    assert observability.render_offers([dto])[0] == (
+        "#1 Architect | Corp | - | 91 high | target language: fr | aging"
+    )
+    assert observability.render_scored(dto, cache_hit=False) == (
+        "Offer #1 scored 91 (high), target language: fr, aging: yes"
+    )
+    assert observability.render_scored(dto, cache_hit=True).endswith("aging: yes (stored result)")
 
 
 def test_the_listing_and_the_add_lines() -> None:

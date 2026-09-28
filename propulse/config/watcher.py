@@ -24,6 +24,8 @@ MAX_FIRST_RUN_DAYS: Final = MAX_LOOKBACK_DAYS
 HOST_PATTERN: Final = r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$"
 SENDER_PATTERN: Final = re.compile(r"[a-z0-9._+-]+@[a-z0-9-]+(\.[a-z0-9-]+)+")
 TIME_PATTERN: Final = re.compile(r"([01]\d|2[0-3]):[0-5]\d")
+SENDER_DOMAIN: Final = "linkedin.com"
+"""The only domain whose alerts can authenticate: the parser requires ``dmarc=pass`` for it."""
 FOLDER_PATTERN: Final = r"^[ -~]{1,100}$"
 """Printable ASCII only: the folder is sent as a quoted IMAP string."""
 
@@ -39,7 +41,8 @@ class WatcherConfig(BaseModel):
         host: The IMAP server's host name.
         port: 993; the connection is always TLS.
         folder: The folder read, ``INBOX`` by default.
-        senders: The alert senders, lowercase; every other message is ignored.
+        senders: The alert senders, lowercase, each at ``linkedin.com`` (the only domain whose
+            mail can authenticate); every other message is ignored.
         schedule: The daily run times, ``HH:MM``, in ``timezone``.
         timezone: The IANA time zone of ``schedule``.
         first_run_days: How many days back the first run reads.
@@ -68,6 +71,11 @@ class WatcherConfig(BaseModel):
         for sender in value:
             if SENDER_PATTERN.fullmatch(sender) is None:
                 raise ValueError("each sender must be a lowercase e-mail address")
+            if sender.rpartition("@")[2] != SENDER_DOMAIN:
+                raise ValueError(
+                    f"{sender} is not at {SENDER_DOMAIN}: only LinkedIn's alerts can "
+                    "authenticate, so its mail would always be left aside; remove it"
+                )
         if len(set(value)) != len(value):
             raise ValueError("each sender must be listed once")
         return value

@@ -4,8 +4,10 @@ A gateway is built with every endpoint the shipped ``providers.toml`` shows as a
 declared, and with an Anthropic key. The set of hosts its hosted providers can reach must equal
 ``{"api.anthropic.com"}`` plus the declared ``base_url`` hosts, every one over HTTPS, and every
 request a hosted provider sends, recorded through a mock transport, must be a ``POST`` to one of
-them. A proxy set in the environment is ignored: the requests still reach only the declared
-hosts. No network is used.
+them. A proxy set in the environment is ignored: every endpoint client is built with
+``trust_env=False``, and so is the default Anthropic client (the test injects a mock one for its
+requests, so the default is pinned by its own test). The local clients (LM Studio, Ollama, the
+probe) never trust the environment either. No network is used.
 """
 
 import json
@@ -20,6 +22,10 @@ import pytest
 from pydantic import BaseModel
 
 from propulse.adapters.llm import build_gateway
+from propulse.adapters.llm.anthropic_provider import AnthropicProvider
+from propulse.adapters.llm.lmstudio_provider import LmStudioProvider
+from propulse.adapters.llm.ollama_provider import OllamaProvider
+from propulse.adapters.llm.probe import probe_inference
 from propulse.config.models import ModelConfig, load_model_config
 from propulse.config.pricing import load_pricing
 from propulse.config.providers import DEFAULT_PROVIDERS_PATH, EndpointConfig, load_endpoints
@@ -151,6 +157,69 @@ def test_the_hosted_hosts_are_anthropic_plus_the_declared_endpoints_over_https_a
     assert trusts == [False] * len(declared.endpoints)  # no env proxy or .netrc, ever
     assert {r.url.host for r in cloud_seen} == {ANTHROPIC_HOST}
     gateway.close()
+
+
+def test_the_default_anthropic_client_never_trusts_the_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("PROPULSE_ANTHROPIC_API_KEY", "sk-ant-egress")
+    for variable in ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY"):
+        monkeypatch.setenv(variable, PROXY)
+
+    gateway = build_gateway(Settings(), ledger=InMemoryLedger(), environ={})
+
+    cloud = gateway.provider(Provider.ANTHROPIC)
+    assert isinstance(cloud, AnthropicProvider)
+    http_client = cloud._client._client  # type: ignore[union-attr]
+    assert isinstance(http_client, httpx2.Client)
+    assert http_client.trust_env is False
+    assert not any(mount is not None for mount in http_client._mounts.values())  # no proxy
+    gateway.close()
+    assert http_client.is_closed
+
+
+def test_the_local_clients_never_trust_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    for variable in ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY"):
+        monkeypatch.setenv(variable, PROXY)
+    trusts: list[bool] = []
+
+    class RecordingClient(httpx.Client):
+        def __init__(self, **kwargs: Any) -> None:  # noqa: ANN401 - httpx.Client's own kwargs
+            trusts.append(kwargs.get("trust_env", True))
+            super().__init__(**kwargs)
+
+    monkeypatch.setattr(httpx, "Client", RecordingClient)
+
+    def local(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/chat":
+            return httpx.Response(
+                200,
+                json={
+                    "model": "qwen3:14b",
+                    "created_at": "2026-09-28T00:00:00Z",
+                    "message": {"role": "assistant", "content": VALID},
+                    "done": True,
+                    "done_reason": "stop",
+                },
+            )
+        if request.url.path == "/v1/models":
+            return httpx.Response(200, json={"data": [{"id": "m"}]})
+        return _chat(request)
+
+    transport = httpx.MockTransport(local)
+    row = load_model_config().rows["SCORER"]
+    LmStudioProvider("http://lmstudio.test:1234", transport=transport).complete(
+        row, MESSAGES, Verdict, 5, on_usage=ignore_usage
+    )
+    ollama_row = row.model_copy(update={"provider": Provider.OLLAMA, "model": "qwen3:14b"})
+    OllamaProvider("http://ollama.test:11434", transport=transport).complete(
+        ollama_row, MESSAGES, Verdict, 5, on_usage=ignore_usage
+    )
+    assert probe_inference(
+        "http://lmstudio.test:1234", ("/v1/models",), transport=transport
+    ).answered
+
+    assert trusts == [False, False, False]
 
 
 def test_with_nothing_declared_the_only_hosted_host_is_anthropic() -> None:

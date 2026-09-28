@@ -43,6 +43,10 @@ class StoredMessage:
     flags: set[str] = field(default_factory=set)
     size: int | None = None
     """The size the server reports; the raw length when ``None``."""
+    size_reported: bool = True
+    """``False``: the size answer leaves this message out, as a partial answer would."""
+    bodiless: bool = False
+    """``True``: its body fetch answers without a literal."""
 
 
 @dataclass
@@ -139,6 +143,9 @@ class FakeImapServer:
             self.violations.append(f"UID FETCH {items}")  # BODY[] would mark it read
             return f"{tag} BAD only BODY.PEEK[] is allowed\r\n".encode()
         message = next(item for item in self.messages if item.uid == int(uid))
+        if message.bodiless:
+            line = f"* {message.uid} FETCH (UID {message.uid} FLAGS ())\r\n"
+            return line.encode() + f"{tag} OK FETCH completed\r\n".encode()
         head = f"* {message.uid} FETCH (UID {message.uid} BODY[] {{{len(message.raw)}}}\r\n"
         return head.encode() + message.raw + b")\r\n" + f"{tag} OK FETCH completed\r\n".encode()
 
@@ -147,7 +154,7 @@ class FakeImapServer:
         lines = [
             f"* {m.uid} FETCH (UID {m.uid} RFC822.SIZE {len(m.raw) if m.size is None else m.size})"
             for m in self.messages
-            if m.uid in wanted
+            if m.uid in wanted and m.size_reported
         ]
         return "".join(f"{line}\r\n" for line in lines).encode() + (
             f"{tag} OK FETCH completed\r\n".encode()

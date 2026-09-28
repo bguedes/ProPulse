@@ -149,6 +149,9 @@
   /* The OfferRow: 14px vertical padding (DESIGN.md Layout) and the 40px serial tab. */
   --spacing-row-y: 14px;
   --spacing-tab: 40px;
+  /* The cost-cap modal's width, and the error banner's left rule (DESIGN.md Components). */
+  --spacing-modal: 480px;
+  --spacing-banner-rule: 3px;
 
   /* Radius: paper does not round. 4px at most, 2px on toasts. */
   --radius-none: 0px;

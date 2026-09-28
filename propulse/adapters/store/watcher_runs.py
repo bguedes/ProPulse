@@ -3,8 +3,10 @@
 :class:`StoreWatcherRuns` implements :class:`propulse.ports.mailbox.WatcherRunRepository` on the
 domain unit of work. Rows are append-only (migration ``0010`` triggers), one per run; the last
 run, the last ``ok`` run and the last run whose fetch completed are read by start time, then
-id. ``offending_digests`` (migration ``0011``) holds the run's digests whose format changed, as
-JSON (their ``Date`` header and counts), or ``NULL`` when there were none.
+id; :meth:`StoreWatcherRuns.snapshot` reads the last run, the last ``ok`` one and the last one
+not ``interrupted`` in one unit of work. ``offending_digests`` (migration ``0011``) holds the
+run's digests whose format changed, as JSON (their ``Date`` header and counts), or ``NULL`` when
+there were none. Migration ``0014`` adds the ``interrupted`` status.
 """
 
 from datetime import datetime
@@ -14,11 +16,17 @@ from uuid import UUID
 from pydantic import TypeAdapter, ValidationError
 from sqlalchemy import Integer, Select, Text, select
 from sqlalchemy.exc import OperationalError, SQLAlchemyError
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from propulse.adapters.store.audit_log import StoreBase
 from propulse.adapters.store.sessions import StoreSessions
-from propulse.domain.watcher import FETCH_COMPLETED, DigestProblem, WatcherRun
+from propulse.domain.watcher import (
+    FETCH_COMPLETED,
+    INTERRUPTED,
+    DigestProblem,
+    RunSnapshot,
+    WatcherRun,
+)
 from propulse.observability import format_timestamp
 from propulse.ports.errors import StoreError, StoreUnavailable
 from propulse.ports.mailbox import WatcherRunRepository
@@ -138,18 +146,49 @@ class StoreWatcherRuns:
         completed = WatcherRunRow.status.in_(sorted(FETCH_COMPLETED))
         return self._latest(select(WatcherRunRow).where(completed))
 
-    def _latest(self, statement: Select[tuple[WatcherRunRow]]) -> WatcherRun | None:
-        newest = statement.order_by(WatcherRunRow.started_at.desc(), WatcherRunRow.id.desc())
+    def snapshot(self) -> RunSnapshot:
+        """The last run, the last ``ok`` run and the last run not ``interrupted``, together.
+
+        Raises:
+            StoreUnavailable: The database could not be read.
+            StoreError: Any other failure.
+        """
         try:
             with self._sessions.unit_of_work() as uow:
-                row = uow.session.scalars(newest.limit(1)).first()
-                return None if row is None else to_run(row)
+                session = uow.session
+                return RunSnapshot(
+                    latest=_newest(session, select(WatcherRunRow)),
+                    last_success=_newest(
+                        session, select(WatcherRunRow).where(WatcherRunRow.status == OK_STATUS)
+                    ),
+                    last_settled=_newest(
+                        session, select(WatcherRunRow).where(WatcherRunRow.status != INTERRUPTED)
+                    ),
+                )
         except StoreError:
             raise
         except OperationalError as err:
             raise StoreUnavailable(_READ_FAILED) from err
         except SQLAlchemyError as err:
             raise StoreError(_READ_FAILED) from err
+
+    def _latest(self, statement: Select[tuple[WatcherRunRow]]) -> WatcherRun | None:
+        try:
+            with self._sessions.unit_of_work() as uow:
+                return _newest(uow.session, statement)
+        except StoreError:
+            raise
+        except OperationalError as err:
+            raise StoreUnavailable(_READ_FAILED) from err
+        except SQLAlchemyError as err:
+            raise StoreError(_READ_FAILED) from err
+
+
+def _newest(session: Session, statement: Select[tuple[WatcherRunRow]]) -> WatcherRun | None:
+    """The newest run ``statement`` selects, by start time then id; ``None`` when none."""
+    newest = statement.order_by(WatcherRunRow.started_at.desc(), WatcherRunRow.id.desc())
+    row = session.scalars(newest.limit(1)).first()
+    return None if row is None else to_run(row)
 
 
 # mypy --strict checks here that the store satisfies the port.

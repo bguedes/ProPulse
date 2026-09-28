@@ -3,18 +3,24 @@
 Every server-computed field (the Score, its band, ``is_aging``, the target language) is
 computed here, from the store and the domain rules; a client derives none of them (AD-17).
 Criteria are validated here and stored as a new version; storing them queues every Offer that
-is unscored or stale.
+is unscored or stale. Criteria identical to the current version are not stored again and queue
+nothing.
+
+An unscored Offer the worker has parked carries ``paused`` (why, and when it is tried again),
+read through the injected ``parked`` lookup; a scored Offer never does.
 """
 
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
-from typing import Final
+from types import MappingProxyType
+from typing import Final, NamedTuple
+from uuid import UUID
 
 from pydantic import ValidationError
 
 from propulse import observability
 from propulse.domain.components import Component
-from propulse.domain.offers import Offer, OfferDTO
+from propulse.domain.offers import Offer, OfferDTO, Paused
 from propulse.domain.scoring import (
     Criteria,
     CriteriaVersion,
@@ -30,9 +36,26 @@ from propulse.ports.scoring import CriteriaRepository, ScoreRepository
 
 CRITERIA_SET_EVENT: Final = "criteria.set"
 WHOLE: Final = "criteria"
+STATUS_CREATED: Final = "created"
+STATUS_UNCHANGED: Final = "unchanged"
+
+
+class CriteriaStored(NamedTuple):
+    """What ``set_criteria`` did.
+
+    Attributes:
+        current: The current version after the call.
+        created: ``False`` when the criteria equalled the current version: nothing was stored
+            and nothing queued.
+    """
+
+    current: CriteriaVersion
+    created: bool
+
 
 type Scorer = Callable[..., StageResult[OfferScore]]
 type Clock = Callable[[], datetime]
+type Parked = Callable[[], Mapping[UUID, Paused]]
 
 
 def _system_clock() -> datetime:
@@ -41,6 +64,10 @@ def _system_clock() -> datetime:
 
 def _nothing() -> None:
     return None
+
+
+def _none_parked() -> Mapping[UUID, Paused]:
+    return MappingProxyType({})
 
 
 def parse_criteria(raw: object) -> Criteria:
@@ -77,6 +104,7 @@ class OfferScoring:
         threshold: int,
         clock: Clock = _system_clock,
         on_criteria: Callable[[], None] = _nothing,
+        parked: Parked = _none_parked,
     ) -> None:
         """Wire the service.
 
@@ -89,6 +117,8 @@ class OfferScoring:
             clock: The current UTC time, for ``is_aging``.
             on_criteria: Called once new criteria are stored; the worker queues the unscored
                 or stale Offers.
+            parked: The Offers the worker has parked, with why and when; read-only. Without a
+                worker, nothing is parked.
         """
         self._offers = offers
         self._scores = scores
@@ -97,6 +127,7 @@ class OfferScoring:
         self._threshold = threshold
         self._clock = clock
         self._on_criteria = on_criteria
+        self._parked = parked
 
     def describe(self, offer: Offer) -> OfferDTO:
         """``offer`` with its current Score and ``is_aging``.
@@ -105,13 +136,15 @@ class OfferScoring:
             StoreError: The Scores could not be read.
         """
         current = self._scores.current([offer.id]).get(offer.id)
-        return describe(offer, now=self._clock(), score=current)
+        paused = self._parked().get(offer.id)
+        return describe(offer, now=self._clock(), score=current, paused=paused)
 
     def queue(self, *, include_all: bool = False) -> tuple[list[OfferDTO], int]:
-        """The default queue: unscored Offers and those at or above the threshold, by Score.
+        """The default queue: unscored Offers, those at or above the threshold, and every dream.
 
         An Offer whose Score requires a language outside the current criteria's working
-        languages is left out whatever its Score.
+        languages is left out whatever its Score. A dream Offer is kept whatever its Score or
+        language, ranked where its Score puts it.
 
         Args:
             include_all: Every Offer, those left out included.
@@ -125,8 +158,12 @@ class OfferScoring:
         offers = self._offers.list()
         current = self._scores.current(offer.id for offer in offers)
         now = self._clock()
+        parked = self._parked()
         pairs = [
-            (describe(offer, now=now, score=current.get(offer.id)), current.get(offer.id))
+            (
+                describe(offer, now=now, score=current.get(offer.id), paused=parked.get(offer.id)),
+                current.get(offer.id),
+            )
             for offer in offers
         ]
         if include_all:
@@ -161,20 +198,31 @@ class OfferScoring:
             raise CriteriaMissing
         return found
 
-    def set_criteria(self, raw: object) -> CriteriaVersion:
+    def set_criteria(self, raw: object) -> CriteriaStored:
         """Validate ``raw`` and store it as a new version, then queue the unscored or stale Offers.
+
+        Criteria equal to the current version are a no-op: no version, nothing queued.
 
         Raises:
             CriteriaInvalid: ``raw`` is not valid; nothing was stored.
-            StoreError: The version could not be written.
+            StoreError: The current version could not be read, or the new one written.
         """
-        version = self._criteria.add(parse_criteria(raw))
+        criteria = parse_criteria(raw)
+        current = self._criteria.current()
+        if current is not None and current.criteria == criteria:
+            self._emit_set(current, STATUS_UNCHANGED)
+            return CriteriaStored(current, created=False)
+        version = self._criteria.add(criteria)
+        self._emit_set(version, STATUS_CREATED)
+        self._on_criteria()
+        return CriteriaStored(version, created=True)
+
+    @staticmethod
+    def _emit_set(version: CriteriaVersion, status: str) -> None:
         observability.emit(
             CRITERIA_SET_EVENT,
             component=Component.API,
             actor="bruno",
-            status="created",
+            status=status,
             payload={"version": version.version},
         )
-        self._on_criteria()
-        return version

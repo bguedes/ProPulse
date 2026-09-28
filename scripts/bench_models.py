@@ -52,12 +52,13 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Annotated, Final, get_args
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 ROOT: Final = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from propulse.adapters.llm import (  # noqa: E402
+    AnthropicProvider,
     Gateway,
     LmStudioProvider,
     OpenAICompatibleProvider,
@@ -269,8 +270,8 @@ def parse_spec(spec: str, endpoints: Mapping[str, Endpoint]) -> Spec:
     """Read ``[<endpoint>:]<model>[@effort]``; a declared endpoint prefix makes it hosted.
 
     Raises:
-        SystemExit: The effort is not one of none, low, medium or high, or the ``<prefix>:``
-            names no endpoint declared in ``providers.toml``.
+        SystemExit: The effort is not one of none, low, medium or high, the ``<prefix>:``
+            names no endpoint declared in ``providers.toml``, or no model is named.
     """
     model, effort = split_spec(spec)
     if effort is not None and effort not in get_args(Effort.__value__):
@@ -283,9 +284,12 @@ def parse_spec(spec: str, endpoints: Mapping[str, Endpoint]) -> Spec:
             f"{spec}: {prefix!r} is not an endpoint declared in providers.toml "
             f"(declared: {declared}); declare it, or drop the prefix for an LM Studio model"
         )
+    named = rest if endpoint is not None else model
+    if not named.strip():
+        raise SystemExit(f"{spec}: name a model, as [<endpoint>:]<model>[@effort]")
     return Spec(
         label=spec,
-        model=rest if endpoint is not None else model,
+        model=named,
         effort=effort,  # type: ignore[arg-type]  # checked against Effort above
         endpoint=endpoint,
     )
@@ -300,6 +304,21 @@ def _routing(spec: Spec, shipped: ModelConfig) -> ModelConfig:
     Raises:
         SystemExit: A row cannot be used, for example an effort the style cannot express.
     """
+    try:
+        rows = _rows(spec, shipped)
+    except ValidationError as err:  # names the field, never a value
+        first = err.errors(include_input=False, include_url=False)[0]
+        field = ".".join(str(part) for part in first.get("loc", ())) or "row"
+        raise SystemExit(f"{spec.label}: {field} {first['msg']}") from None
+    for row in rows.values():
+        problem = row_problem(row, shipped.endpoints)
+        if problem is not None:
+            raise SystemExit(f"{spec.label}: [roles.{row.name}] {problem}")
+    return ModelConfig(rows=MappingProxyType(rows), endpoints=shipped.endpoints)
+
+
+def _rows(spec: Spec, shipped: ModelConfig) -> dict[str, ModelRow]:
+    """The rows of :func:`_routing`, not yet checked against the endpoints."""
     budget = {"timeout_s": CALL_TIMEOUT_S, "max_retries": 1}
     if spec.endpoint is None:
         rows = {
@@ -322,11 +341,7 @@ def _routing(spec: Spec, shipped: ModelConfig) -> ModelConfig:
             )
             for role in LlmRole
         }
-    for row in rows.values():
-        problem = row_problem(row, shipped.endpoints)
-        if problem is not None:
-            raise SystemExit(f"{spec.label}: [roles.{row.name}] {problem}")
-    return ModelConfig(rows=MappingProxyType(rows), endpoints=shipped.endpoints)
+    return rows
 
 
 class _Counted:
@@ -409,13 +424,20 @@ def _gateway(spec: Spec, ledger: "_Ledger") -> BenchGateway:
     """The gateway for ``spec``: LM Studio, or its endpoint with the key from the environment.
 
     Raises:
-        SystemExit: A hosted spec's key is missing, or its model has no pricing row.
+        SystemExit: A hosted spec's key is missing, its model has no pricing row, or the
+            shipped routing or pricing is not valid; each names the spec.
     """
-    shipped = load_model_config()
+    try:
+        shipped = load_model_config()
+    except ModelConfigError as err:
+        raise SystemExit(f"{spec.label}: {err}") from None
     routing = _routing(spec, shipped)
     if spec.endpoint is None:
         provider = _Counted(LmStudioProvider(LMSTUDIO_URL))
-        providers: dict[Provider, ProviderClient] = {Provider.LMSTUDIO: provider}
+        providers: dict[Provider, ProviderClient] = {
+            Provider.LMSTUDIO: provider,
+            Provider.ANTHROPIC: AnthropicProvider(None),  # no key: the cloud fallback is skipped
+        }
         endpoints: dict[str, ProviderClient] = {}
     else:
         variable = spec.endpoint.key_variable
@@ -431,6 +453,11 @@ def _gateway(spec: Spec, ledger: "_Ledger") -> BenchGateway:
     except ModelConfigError as err:  # PricingError included: it names the model
         raise SystemExit(f"{spec.label}: {err}") from None
     return BenchGateway(gateway, provider)
+
+
+def data_policy_line(label: str, endpoint: Endpoint) -> str:
+    """What the endpoint does with the CV it is about to receive, before the first request."""
+    return f"  [{label}] sends your CV to {endpoint.host}: {endpoint.data_policy}"
 
 
 def _data_dir() -> Path:
@@ -749,13 +776,15 @@ def bench_model(
 ) -> ModelReport:
     """Run the requested tasks on ``spec``.
 
-    A local model is loaded alone and watched by the heat monitor; a hosted one is neither.
+    A local model is loaded alone and watched by the heat monitor; a hosted one is neither,
+    and its endpoint's ``data_policy`` is printed before its first request.
     """
     out.mkdir(parents=True, exist_ok=True)
     ledger = _Ledger()
     gateway = _gateway(spec, ledger)
     try:
-        if spec.hosted:
+        if spec.endpoint is not None:
+            _say(data_policy_line(spec.label, spec.endpoint))
             results = _run_tasks(spec, tasks, gateway, ledger, source, out, None)
             return ModelReport(spec.label, results, HeatStats(), aborted_hot=False)
         with _loaded(spec.model, skip_load=skip_load), HeatMonitor() as monitor:

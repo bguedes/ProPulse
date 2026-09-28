@@ -99,6 +99,8 @@ def test_the_canonical_url(url: str, expected: str) -> None:
         "https://example.com/\njob",
         "https://user:secret@example.com/job",
         "https://User@Example.COM:8443/a",
+        "http://:8080/job",
+        "https://:443",
         "",
     ],
 )
@@ -214,6 +216,13 @@ def test_bad_input_names_the_field_and_stores_nothing(
     assert raised.value.field == field
     assert repository.offers == []
     assert sink.entries == []
+
+
+def test_blank_text_says_it_must_not_be_blank(service: ManualOfferService) -> None:
+    with pytest.raises(OfferInputInvalid, match="must not be blank") as raised:
+        _add(service, text=" \n\t ")
+
+    assert str(raised.value) == "text: must not be blank"
 
 
 def test_the_limits_themselves_are_accepted(service: ManualOfferService) -> None:

@@ -43,7 +43,7 @@ describe("retry at the point of failure", () => {
     app.failList = true;
     const user = userEvent.setup();
     renderApp(app);
-    const rail = screen.getByRole("complementary", { name: "Offers" });
+    const rail = screen.getByRole("complementary", { name: "Offer rail" });
     const alert = await within(rail).findByRole("alert");
     expect(alert).toHaveTextContent("Offers not loaded: the encrypted store failed.");
 

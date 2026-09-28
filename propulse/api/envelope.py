@@ -12,10 +12,16 @@ from pydantic import BaseModel, JsonValue
 
 
 class ApiError(BaseModel):
-    """The ``error`` of an envelope: a stable code and a message naming the remedy."""
+    """The ``error`` of an envelope: a stable code and a message naming the remedy.
+
+    ``detail`` lists the offending strings when the error has some to show, as
+    ``cv_not_faithful`` does (the strings the CV import could not trace to the CV); it is
+    absent otherwise.
+    """
 
     code: str
     message: str
+    detail: list[str] | None = None
 
 
 class Envelope[T](BaseModel):

@@ -19,8 +19,9 @@ With no arguments, ``main`` serves. Boot runs in a fixed order:
 6. the first-run gate: keychain, local inference, then the CV location, a failure blocking the
    checks after it; ``app.gate_evaluated`` records the three outcomes. Local inference probes
    every local server ``models.toml`` routes to (Ollama at ``OLLAMA_BASE_URL``, then LM Studio
-   at ``LMSTUDIO_BASE_URL``) and passes only when each one answers; the remedy names every
-   server that did not;
+   at ``LMSTUDIO_BASE_URL``) and passes only when each one answers and lists every model its
+   rows name; the remedy names every server that did not answer, and every model missing
+   from a listing;
 7. the LLM gateway is built on the cost ledger (story 2.2) and injected into the CV import
    service (story 1.8), the Scorer (story 2.4) and the CV adaptation (story 3.1), wired by
    ``propulse.composition``; the background Scorer starts, then the mailbox Watcher's schedule
@@ -55,9 +56,8 @@ directory, the DOCX winning when both exist; voice samples are the ``.txt``, ``.
 ``cost [--month YYYY-MM]`` prints the month's model spend (the current UTC month by default),
 the cap from ``pricing.toml`` and the percentage, then one line per role and provider
 (``anthropic``, ``ollama``, ``lmstudio``, an endpoint's name, or ``cache`` for stage-cache
-hits), then a ``by provider`` section, one
-line per provider or endpoint, summing to the month's spend. Like ``audit``, it
-reads through a ``query_only`` engine and emits nothing.
+hits), then a ``by provider`` section, one line per provider or endpoint, summing to the
+month's spend. Like ``audit``, it reads through a ``query_only`` engine and emits nothing.
 
 ``cv import [--yes]``, ``cv claims`` and ``cv require|unrequire FINGERPRINT`` are clients of
 the serving app's CV endpoints on ``http://127.0.0.1:8000`` (AD-13): they never open the store.
@@ -551,11 +551,18 @@ def _gate_status(
 
 
 def _read_only[T](
-    settings: Settings, read: Callable[[StoreSessions], T], *, malformed: bool = False
+    settings: Settings,
+    read: Callable[[StoreSessions], T],
+    *,
+    malformed: bool = False,
+    name_schema: bool = False,
 ) -> tuple[T, None] | tuple[None, int]:
     """Run ``read`` on a read-only engine, disposed afterwards; nothing is migrated or emitted.
 
     A missing database file is refused before any connection, so the reader never creates one.
+    With ``name_schema``, a store that fails the read because its schema is not at this app's
+    head is refused with the schema's remedy (start ProPulse to migrate it, or update ProPulse)
+    instead of the data-directory one.
 
     Returns:
         What ``read`` returned, or the exit code after one stderr remedy line: 1 when the key
@@ -573,9 +580,19 @@ def _read_only[T](
     except StoreKeyRejected:
         return None, _refuse(KEY_REJECTED_REMEDY, EXIT_KEY_REJECTED)
     except StoreError:  # StoreUnavailable included
-        return None, _refuse(DATA_DIR_REMEDY, EXIT_STORE_UNUSABLE)
+        remedy = _store_remedy(lambda: schema_state(engine)) if name_schema else DATA_DIR_REMEDY
+        return None, _refuse(remedy, EXIT_STORE_UNUSABLE)
     finally:
         engine.dispose()
+
+
+def _store_remedy(read_state: Callable[[], str]) -> str:
+    """The remedy for a store that failed a read: its schema's, or the data directory's."""
+    try:
+        state = read_state()
+    except StoreError:
+        return DATA_DIR_REMEDY
+    return _SCHEMA_REMEDIES.get(state) or DATA_DIR_REMEDY
 
 
 def _query(
@@ -636,7 +653,7 @@ def _cost(
             roles=roles,
         )
 
-    spend, refused = _read_only(settings, read, malformed=malformed)
+    spend, refused = _read_only(settings, read, malformed=malformed, name_schema=True)
     if spend is None:
         return EXIT_STORE_UNUSABLE if refused is None else refused
     return run_cost(spend)
@@ -686,30 +703,33 @@ def main(
     offer_client: OfferClientFactory = OfferClient,
     watch_client: WatchClientFactory = WatchClient,
 ) -> int:
-    """Serve, or run the ``audit``, ``gate``, ``cost``, ``cv``, ``offer`` or ``watch`` command.
+    """Serve, or run one command of the command line.
 
-    Arguments are parsed before anything else, so a usage error opens no store.
+    The commands are ``audit``, ``gate``, ``cost``, ``cv``, ``offer``, ``criteria`` and
+    ``watch``. Arguments are parsed before anything else, so a usage error opens no store.
 
     Args:
         serve: Runs the API server until shutdown; uvicorn on ``0.0.0.0:8000`` by default.
         argv: The arguments after the program name; none, which serves, by default.
-        probe: Probes one local inference server on the given listing paths; the ``httpx``
-            probe by default.
+        probe: Probes one local inference server on the given listing paths for the models
+            its rows name; the ``httpx`` probe by default.
         models_path: The model routing file; the shipped ``models.toml`` by default. The
             ``cv import`` read timeout is derived from its ``CV_IMPORTER`` row too.
         pricing_path: The pricing file; the shipped ``pricing.toml`` by default.
         providers_path: The hosted endpoints file; the shipped ``providers.toml`` by default.
         cv_client: Builds the ``cv`` command's client of the running app.
-        offer_client: Builds the ``offer`` command's client of the running app.
+        offer_client: Builds the client of the running app for the ``offer`` and ``criteria``
+            commands.
         watch_client: Builds the ``watch`` command's client of the running app.
 
     Returns:
-        0 after a clean shutdown, a written report, a green gate or a ``cv`` or ``offer``
-        action done; 1 when the settings are not valid, the ``audit`` key is missing, a report
-        could not be written, the gate is not green or a ``cv`` or ``offer`` action failed; 2
-        when the ``audit`` key does not open the database or an ``offer`` input is invalid; 3
-        when the data directory or the store is not usable; 4 when the server could not start;
-        5 when the endpoints, the model routing or the pricing is not valid.
+        0 after a clean shutdown, a written report, a green gate or a ``cv``, ``offer`` or
+        ``criteria`` action done; 1 when the settings are not valid, the ``audit`` key is
+        missing, a report could not be written, the gate is not green or a ``cv``, ``offer``
+        or ``criteria`` action failed; 2 when the ``audit`` key does not open the database or
+        an ``offer`` or ``criteria`` input is invalid; 3 when the data directory or the store
+        is not usable; 4 when the server could not start; 5 when the endpoints, the model
+        routing or the pricing is not valid.
 
     Raises:
         SystemExit: The arguments are invalid (code 2), or ``--help`` was asked (code 0).

@@ -33,7 +33,11 @@ READ_TIMEOUT_SECONDS: Final = 900.0
 IMPORT_MARGIN_SECONDS: Final = 60.0
 """What the server may need beyond its gateway calls: extraction, checks, the response."""
 MAX_IMPORT_READ_TIMEOUT_SECONDS: Final = 6 * 60 * 60.0
-"""The longest the CLI waits for an import, whatever the row says; well under socket limits."""
+"""The longest the CLI waits for an import, whatever the row says; well under socket limits.
+
+A ``CV_IMPORTER`` chain whose budget exceeds it makes the CLI stop waiting before the server
+does: the import keeps running, and the timeout message says so.
+"""
 CONNECT_TIMEOUT_SECONDS: Final = 30.0
 UNREACHABLE: Final = "app_unreachable"
 TIMED_OUT: Final = "app_timeout"
@@ -55,8 +59,9 @@ def import_read_timeout(call_budget_s: float) -> float:
         call_budget_s: The budget of one gateway call, from :func:`cv_import_budget`.
 
     Returns:
-        ``2 × call_budget_s + 60``, in seconds, so the client never gives up before the server;
-        at most :data:`MAX_IMPORT_READ_TIMEOUT_SECONDS`.
+        ``2 × call_budget_s + 60``, in seconds, so the client does not give up before the
+        server, capped at :data:`MAX_IMPORT_READ_TIMEOUT_SECONDS`: past that ceiling the
+        client stops waiting while the server's import may still be running.
 
     Raises:
         ImportBudgetError: The timeout is not a positive finite number.

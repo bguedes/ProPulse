@@ -115,7 +115,7 @@ export interface MorningState {
   dreamError: string | null;
   running: boolean;
   watcherError: string | null;
-  /** The polite status line of a manual run; empty before any. */
+  /** The polite status line of a manual run: running or finished; empty before any, or on a failure (the banner says it). */
   watcherStatus: string;
   lastRun: LastRun;
   select: (ref: number) => void;
@@ -170,7 +170,6 @@ export function useMorningList(api: MorningApi = SERVER_MORNING): MorningState {
   }, []);
 
   /**
-   * Read the queue; resolves  /**
    * Read the queue; resolves with it, or `null` when it could not be read or a newer read
    * started meanwhile. A `background` failure keeps the last list and shows no banner.
    */
@@ -397,16 +396,15 @@ export function useMorningList(api: MorningApi = SERVER_MORNING): MorningState {
                 : watcherRemedy(run.remedy);
           if (live.current) {
             setWatcherError(problem);
-            setWatcherStatus(problem ?? WATCHER_FINISHED);
+            setWatcherStatus(problem === null ? WATCHER_FINISHED : ""); // the banner says it
           }
           const [loaded] = await Promise.all([loadList(), loadWatcher()]);
           refreshPick(loaded);
         },
         (err: unknown) => {
           if (!live.current) return;
-          const problem = watcherNotRun(reasonOf(err));
-          setWatcherError(problem);
-          setWatcherStatus(problem);
+          setWatcherError(watcherNotRun(reasonOf(err)));
+          setWatcherStatus(""); // only the banner carries a failure (2.9)
         },
       )
       .finally(() => {

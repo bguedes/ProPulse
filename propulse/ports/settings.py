@@ -1,7 +1,7 @@
 """The settings port: Bruno's preferences, one JSON document per key (story 2.5, AD-23).
 
-A key such as ``ui`` names one document; writing it replaces the previous one. The store
-validates nothing beyond JSON: each reader validates the document of its own key.
+A key such as ``ui`` names one document; an update merges into it in one transaction. The
+store validates nothing beyond JSON: each reader validates the document of its own key.
 """
 
 from collections.abc import Mapping
@@ -18,14 +18,6 @@ class SettingsRepository(Protocol):
 
         Raises:
             StoreError: The store could not be read, or the row is not JSON.
-        """
-        ...
-
-    def write(self, key: str, value: JsonValue) -> None:
-        """Store ``value`` under ``key``, replacing any previous document.
-
-        Raises:
-            StoreError: It could not be written; nothing was.
         """
         ...
 

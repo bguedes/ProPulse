@@ -23,8 +23,8 @@
 #   fallback     optional: another row tried, with its own max_retries, after this row is
 #                exhausted by schema violations or transient failures. Any other failure (a
 #                model not pulled, a refusal) is never rerouted. A hosted fallback
-#                (anthropic or openai_compatible) is skipped when its key is missing. A row that is not an LlmRole must be some
-#                row's fallback.
+#                (anthropic or openai_compatible) is skipped when its key is missing. A row
+#                that is not an LlmRole must be some row's fallback.
 #   temperature  local rows, required: pinned so the same inputs give the same output;
 #                openai_compatible rows, optional: sent only when set
 #   seed         the same rule as temperature

@@ -53,7 +53,8 @@ def build_gateway(
         ollama_transport: The Ollama HTTP transport; the network by default, a fake in tests.
         lmstudio_transport: The LM Studio HTTP transport; the network by default, a fake in
             tests.
-        anthropic_http_client: The Anthropic HTTP client; the SDK's by default, a fake in tests.
+        anthropic_http_client: The Anthropic HTTP client; one that ignores proxy variables by
+            default, a fake in tests.
         endpoint_transport: The endpoints' HTTP transport; the network by default, a fake in
             tests.
         environ: Where the endpoint keys are read; the process environment by default.

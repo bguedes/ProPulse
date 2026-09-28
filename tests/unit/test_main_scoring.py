@@ -9,6 +9,7 @@ import json
 import shutil
 import threading
 import time
+import zipfile
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -154,16 +155,18 @@ def test_criteria_then_offers_are_scored_in_the_background(
         rescored = _printed(capsys)
 
         assert listed == [
-            "#1 Architecte Solutions IA | Example | - | 88 high",
+            "#1 Architecte Solutions IA | Example | - | 88 high | target language: fr",
             "1 offer",
             "1 hidden (below the threshold or in a language you do not work in): offer list --all",
         ]
         assert everything == [
-            "#1 Architecte Solutions IA | Example | - | 88 high",
-            "#2 Senior Solution Architect GenAI | Example | - | 60 low",
+            "#1 Architecte Solutions IA | Example | - | 88 high | target language: fr",
+            "#2 Senior Solution Architect GenAI | Example | - | 60 low | target language: en",
             "2 offers",
         ]
-        assert rescored == ["Offer #2 scored 60 (low) (stored result)"]
+        assert rescored == [
+            "Offer #2 scored 60 (low), target language: en, aging: no (stored result)"
+        ]
 
     _serve(monkeypatch, gateway, body)
 
@@ -232,6 +235,30 @@ def test_without_criteria_scoring_is_refused_and_named(
     _serve(monkeypatch, Gateway(), body)
 
 
+def test_an_offer_the_worker_parks_is_listed_as_paused(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    listed: list[dict[str, Any]] = []
+
+    def body(app: FastAPI) -> None:
+        _import_cv(app)  # no criteria: the worker parks the Offer on its precondition
+        _add(app, monkeypatch, "Architecte Solutions IA", FRENCH, 1)
+        client = TestClient(app)
+        deadline = time.monotonic() + WAIT_S
+        while time.monotonic() < deadline:
+            listed[:] = client.get("/api/offers?all=true").json()["data"]
+            if listed and "paused" in listed[0]:
+                return
+            time.sleep(0.02)
+
+    _serve(monkeypatch, Gateway(), body)
+
+    [offer] = listed
+    assert offer["paused"]["reason"] == "precondition"
+    assert offer["paused"]["retry_on"].endswith("-01")
+    assert "score" not in offer
+
+
 def test_an_invalid_threshold_is_refused_at_boot(
     data_dir: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -253,6 +280,33 @@ def test_new_criteria_rescore_every_offer(data_dir: Path, monkeypatch: pytest.Mo
         gateway.score = 75
         lead = EXAMPLE.read_text(encoding="utf-8").replace('"senior"', '"lead"')
         assert _cli(app, ["criteria", "set"], monkeypatch, lead.encode()) == 0
+        deadline = time.monotonic() + WAIT_S
+        while _scored(app, 1)[0]["score"] != 75 and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert _scored(app, 1)[0]["score"] == 75
+
+    _serve(monkeypatch, gateway, body)
+
+    assert gateway.scored == ["Data Platform Engineer", "Data Platform Engineer"]
+
+
+def test_a_confirmed_cv_reimport_rescores_every_offer(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gateway = Gateway()
+
+    def body(app: FastAPI) -> None:
+        _import_cv(app)
+        _add(app, monkeypatch, "Data Platform Engineer", ENGLISH, 1)
+        assert _cli(app, ["criteria", "set"], monkeypatch, EXAMPLE.read_bytes()) == 0
+        assert _scored(app, 1)[0]["score"] == 88
+
+        gateway.score = 75
+        cv = data_dir / "inbox" / "cv.docx"
+        shutil.copy(DOCX_FIXTURE, cv)  # the confirmed import deleted the first one
+        with zipfile.ZipFile(cv, "a") as document:
+            document.comment = b"second version"  # other bytes: another digest, same text
+        _import_cv(app)  # confirmed: on_confirmed re-queues every stale Offer
         deadline = time.monotonic() + WAIT_S
         while _scored(app, 1)[0]["score"] != 75 and time.monotonic() < deadline:
             time.sleep(0.02)

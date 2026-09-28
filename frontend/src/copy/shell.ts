@@ -5,7 +5,8 @@ import type { Theme } from "../api/settings";
 
 export const BRAND = "ProPulse";
 export const SUBLINE = "case files · vol. iv · fw 2026";
-export const RAIL_LABEL = "Offers";
+/** The rail landmark; its listbox is `LISTBOX_LABEL`, so the two names never collide. */
+export const RAIL_LABEL = "Offer rail";
 export const RESIZE_MESSAGE =
   "ProPulse requires a viewport of at least 1280×800. Please resize your window.";
 

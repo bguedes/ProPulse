@@ -13,10 +13,12 @@ answers 503
 are injected by the composition root, so this ring never imports an adapter.
 
 In normal mode (story 2.8), ``GET /`` and ``/assets`` serve the built frontend whether the gate
-is green or red, so the shell renders the first-run panels from ``GET /api/gate``; while red,
-the CV import, confirm and discard routes and exactly ``/api/settings/ui`` (the stored colour
-mode) are let through as well, and every other ``/api/*`` route answers 503
-``preconditions_failed``.
+is green or red, so the shell renders the first-run panels from ``GET /api/gate``. While red,
+only the routes that call a model are refused, with 503 ``preconditions_failed``: exactly
+``POST /api/offers/{ref}/score`` and ``POST /api/offers/{ref}/adapt``. Every other route answers
+as usual, so a dashboard already onboarded stays browsable while the local model is down; the
+CV import stays open too (a down model fails the import itself). ``/api/health`` keeps
+answering 503 while red.
 
 Once the gate is green, ``GET /`` serves the built frontend (story 2.5), ``index.html`` from the
 directory the root names, with a strict Content-Security-Policy, ``no-store`` and ``nosniff``;
@@ -67,8 +69,10 @@ PAGE_PATH: Final = "/"
 GATE_PATH: Final = "/api/gate"
 HEALTH_PATH: Final = "/api/health"
 UNGUARDED: Final = frozenset({PAGE_PATH, GATE_PATH, HEALTH_PATH})
-CV_IMPORT_PATH: Final = "/api/cv/import"
-SETTINGS_UI_PATH: Final = "/api/settings/ui"
+OFFERS_PREFIX: Final = "/api/offers/"
+MODEL_ACTIONS: Final = frozenset({"score", "adapt"})
+"""The Offer actions that call a model: refused in normal mode while the gate is red."""
+MODEL_METHOD: Final = "POST"
 GATE_TTL_SECONDS: Final = 2.0
 ALLOWED_HOSTS: Final = ("127.0.0.1", "localhost")
 """The ``Host`` values the app answers, any port: Compose publishes it on 127.0.0.1 only, so any
@@ -102,17 +106,16 @@ def report_data(report: GateReport) -> dict[str, Any]:
     return gate_data(report).model_dump(mode="json")
 
 
-def onboarding_path(path: str) -> bool:
-    """Whether ``path`` is one the first-run panels need while the gate is red (normal mode).
+def model_route(method: str, path: str) -> bool:
+    """Whether ``method`` and ``path`` name a route that calls a model (normal mode, red gate).
 
-    The assets of the shell, the CV import, confirm and discard routes, and exactly
-    ``/api/settings/ui``, so the shell's one read of the stored colour mode is not lost.
+    Exactly ``POST /api/offers/{ref}/score`` and ``POST /api/offers/{ref}/adapt``; ``path`` is
+    already normalised.
     """
-    return (
-        path.startswith(ASSETS_PATH + "/")
-        or path in (SETTINGS_UI_PATH, CV_IMPORT_PATH)
-        or path.startswith(CV_IMPORT_PATH + "/")
-    )
+    if method.upper() != MODEL_METHOD or not path.startswith(OFFERS_PREFIX):
+        return False
+    ref, _, action = path.removeprefix(OFFERS_PREFIX).partition("/")
+    return bool(ref) and action in MODEL_ACTIONS
 
 
 def normalise(path: str) -> str:
@@ -211,8 +214,9 @@ def create_app(
         first_run: Where the gate report's ``first_run`` is read (story 2.8); read only in
             normal mode, and ``null`` without it.
         mode: ``normal`` once the store opened: the shell is served while the gate is red,
-            with the first-run routes let through; ``error`` (the default, and the only mode
-            without a store) keeps the server-rendered gate page until the gate is green.
+            and every route but the model-calling ones is let through; ``error`` (the default,
+            and the only mode without a store) keeps the server-rendered gate page until the
+            gate is green.
         frontend: The built frontend's directory (``index.html`` and ``assets``), served at
             ``/`` once the gate is green, or always in normal mode; none, or a directory
             without a build, serves the gate page there instead.
@@ -233,7 +237,7 @@ def create_app(
         if path in UNGUARDED:
             return await call_next(request)
         report = await run_in_threadpool(cached.report)
-        if report.green or (normal and onboarding_path(path)):
+        if report.green or (normal and not model_route(request.method, path)):
             response = await call_next(request)
             if path.startswith(ASSETS_PATH + "/"):
                 response.headers.update(

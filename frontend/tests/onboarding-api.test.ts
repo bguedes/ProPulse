@@ -143,6 +143,36 @@ describe("the CV import requests", () => {
     expect(signals[0]?.aborted).toBe(true);
   });
 
+  it("carries an unfaithful import's offending strings on the error", async () => {
+    const fetcher = answering(422, {
+      ok: false,
+      data: null,
+      error: {
+        code: "cv_not_faithful",
+        message: "the import named what the CV does not say",
+        detail: ["Kubernetes", "Acme Corp"],
+      },
+      meta: {},
+    });
+
+    const refused = await startImport(fetcher).catch((err: unknown) => err);
+
+    expect(refused).toBeInstanceOf(ApiRequestError);
+    expect((refused as ApiRequestError).code).toBe("cv_not_faithful");
+    expect((refused as ApiRequestError).detail).toEqual(["Kubernetes", "Acme Corp"]);
+  });
+
+  it("gives an error without detail, or with a malformed one, no detail", async () => {
+    for (const detail of [undefined, null, "Kubernetes", [1, "x"]]) {
+      const error = { code: "document_unreadable", message: "unreadable", detail };
+      const refused = await startImport(
+        answering(422, { ok: false, data: null, error, meta: {} }),
+      ).catch((err: unknown) => err);
+
+      expect((refused as ApiRequestError).detail).toEqual([]);
+    }
+  });
+
   it("makes a draft without its summary unreadable", async () => {
     await expect(startImport(ok({ draft_id: "x" }))).rejects.toMatchObject({ code: "unreadable" });
   });

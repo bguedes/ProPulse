@@ -185,7 +185,7 @@ def test_the_0010_downgrade_drops_an_empty_table(migrated: Engine) -> None:
         command.downgrade(migration_config(connection), "0009")
     assert "watcher_runs" not in inspect(migrated).get_table_names()
 
-    assert run_migrations(migrated) == ("0009", "0013")
+    assert run_migrations(migrated) == ("0009", "0014")
 
 
 def test_an_offer_add_takes_the_write_lock_up_front(
@@ -355,4 +355,75 @@ def test_the_0011_downgrade_drops_the_column_when_every_value_is_null(
     with pytest.raises(WatcherRunsAppendOnlyViolation), migrated.begin() as connection:
         connection.execute(text("DELETE FROM watcher_runs"))  # the triggers survived
 
-    assert run_migrations(migrated) == ("0010", "0013")
+    assert run_migrations(migrated) == ("0010", "0014")
+
+
+# ------------------------------------------------------------ interrupted runs (0014, review H6)
+
+
+def test_an_interrupted_run_round_trips(runs: StoreWatcherRuns) -> None:
+    run = _run("interrupted")
+
+    runs.record(run)
+
+    assert runs.latest() == run
+
+
+def test_the_snapshot_reads_the_last_settled_run_past_an_interrupted_one(
+    runs: StoreWatcherRuns,
+) -> None:
+    assert runs.snapshot() == (None, None, None)
+    degraded = _run("degraded_auth")
+    interrupted = _run("interrupted", hours=1)
+    runs.record(degraded)
+    runs.record(interrupted)
+
+    snapshot = runs.snapshot()
+
+    assert (snapshot.latest, snapshot.last_success, snapshot.last_settled) == (
+        interrupted,
+        None,
+        degraded,
+    )
+
+
+def test_the_0014_rebuild_keeps_the_rows_the_index_and_the_triggers(
+    migrated: Engine, runs: StoreWatcherRuns
+) -> None:
+    run = _offending_run()
+    runs.record(run)
+
+    indexes = {index["name"] for index in inspect(migrated).get_indexes("watcher_runs")}
+    assert "ix_watcher_runs_started_at" in indexes
+    assert runs.latest() == run
+    with pytest.raises(WatcherRunsAppendOnlyViolation), migrated.begin() as connection:
+        connection.execute(text("DELETE FROM watcher_runs"))
+    with pytest.raises(StoreError):
+        runs.record(run)  # the same id again: the insert trigger survived
+
+
+def test_the_0014_downgrade_refuses_while_a_run_is_interrupted(
+    migrated: Engine, runs: StoreWatcherRuns
+) -> None:
+    runs.record(_run("interrupted"))
+
+    with migrated.begin() as connection, pytest.raises(RuntimeError, match="interrupted"):
+        command.downgrade(migration_config(connection), "0013")
+
+
+def test_the_0014_downgrade_restores_the_previous_statuses(
+    migrated: Engine, runs: StoreWatcherRuns
+) -> None:
+    run = _run("failed")
+    runs.record(run)
+
+    with migrated.begin() as connection:
+        command.downgrade(migration_config(connection), "0013")
+    assert runs.latest() == run
+    with pytest.raises(StoreError) as refused:
+        runs.record(_run("interrupted", hours=1))
+    assert "CHECK constraint" in str(refused.value.__cause__)
+    with pytest.raises(WatcherRunsAppendOnlyViolation), migrated.begin() as connection:
+        connection.execute(text("DELETE FROM watcher_runs"))
+
+    assert run_migrations(migrated) == ("0013", "0014")

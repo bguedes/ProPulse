@@ -15,7 +15,7 @@ from pydantic import BaseModel
 from propulse import observability
 from propulse.adapters.llm.anthropic_provider import AnthropicProvider
 from propulse.adapters.llm.gateway import COMPLETED_EVENT, FAILED_EVENT, Gateway, ProviderClient
-from propulse.adapters.llm.metering import LEDGER_FAILED_EVENT
+from propulse.adapters.llm.metering import LEDGER_FAILED_EVENT, CostMeter, Reservation
 from propulse.config.models import ModelConfig, ModelRow, load_model_config
 from propulse.config.pricing import PricingError, load_pricing
 from propulse.domain.cost import (
@@ -467,6 +467,57 @@ def test_an_unexpected_failure_after_sending_is_recorded_as_estimated(
     assert audit.cost_micro_eur == PROJECTION
 
 
+def _meter_bug(*args: object, **kwargs: object) -> int:
+    raise RuntimeError("meter bug")
+
+
+def test_a_failing_estimate_never_hides_the_providers_failure(
+    sink: RecordingSink, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cloud = ScriptedProvider(RuntimeError("socket gone"), count=COUNT)
+    gateway = _gateway(InMemoryLedger(), cloud=cloud)
+    monkeypatch.setattr(gateway.meter, "record_estimate", _meter_bug)
+
+    with pytest.raises(LlmUnavailable, match="RuntimeError") as caught:
+        gateway.complete(LlmRole.SCORER, MESSAGES, Verdict, timeout_s=30)
+
+    assert "meter bug" not in str(caught.value)
+    [audit] = sink.entries
+    assert (audit.event, audit.status) == (FAILED_EVENT, "unavailable")
+    assert dict(audit.payload or {})["error_type"] == "RuntimeError"
+    assert gateway.meter.reserved == 0
+
+
+def _emitter_bug(*args: object, **kwargs: object) -> None:
+    raise ValueError("emitter bug")
+
+
+def test_the_meter_records_whatever_the_emitter_does(monkeypatch: pytest.MonkeyPatch) -> None:
+    ledger = InMemoryLedger()
+    ledger.broken_writes = True
+    meter = CostMeter(PRICING, ledger, now=lambda: NOW)
+    usage = TokenUsage(input_tokens=7000, output_tokens=4000)
+    monkeypatch.setattr(observability, "emit", _emitter_bug)
+
+    cost = meter.record(LlmRole.SCORER, CLOUD_ROW, RUN_KEY, usage)
+
+    assert cost == actual_cost(RATES, PRICING.eur_per_usd, usage)
+    assert [entry.cost_micro_eur for entry in meter.unrecorded] == [cost]
+
+
+def test_the_meter_records_whatever_its_clock_does() -> None:
+    ledger = InMemoryLedger()
+    meter = CostMeter(PRICING, ledger, now=_broken_clock)
+    reservation = Reservation(PROJECTION)
+
+    cost = meter.record_estimate(LlmRole.SCORER, CLOUD_ROW, RUN_KEY, reservation, COUNT)
+
+    assert cost == PROJECTION
+    [entry] = ledger.entries
+    assert entry.occurred_at.tzinfo is not None
+    assert not reservation.held
+
+
 class RecordThenBlock(ScriptedProvider):
     """Reports its usage, then holds the first request open until released."""
 
@@ -626,7 +677,8 @@ def test_the_cap_refusal_names_the_file_and_the_restart_command() -> None:
     refusal = CostCapExceeded(month_to_date=9_800_000, projection=410_000, cap=10_000_000)
 
     assert str(refusal) == (
-        "the monthly cost cap would be exceeded: €9.80 spent this month plus €0.41 projected "
-        "is over the €10.00 cap: edit monthly_cap_eur in propulse/config/pricing.toml, then "
+        "the monthly cost cap would be exceeded: €9.80 committed this month (spent, unrecorded "
+        "and reserved) plus €0.41 projected is over the €10.00 cap: edit monthly_cap_eur in "
+        "propulse/config/pricing.toml, then "
         "restart with `uv run python -m companion start` (which rebuilds the image)"
     )

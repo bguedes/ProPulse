@@ -20,11 +20,15 @@ refused call would only be refused again) until the first sweep of the next mont
 A ``failed`` Offer, or one whose scoring raised, is re-queued by the next sweep up to
 :data:`MAX_FAILURES` failures, then parked likewise; a failure to write the Score (the store,
 not the model) is not counted. An Offer skipped for a missing precondition (no criteria, no CV)
-is parked too. A success clears the count. ``enqueue_stale`` (start, a criteria or CV change)
+is parked too. The first sweep of a new UTC month releases every park, whatever its reason.
+A success clears the count. ``enqueue_stale`` (start, a criteria or CV change)
 clears the park and every count, since the inputs changed: the limit holds per process and per
 input version within a UTC month, so a systematically failing Offer on a hosted role spends at
 most :data:`MAX_FAILURES` calls between two such events. Each parking emits
-``offer.score_parked`` with its reason.
+``offer.score_parked`` with its reason and the UTC month of the park, read from the wall clock
+at that moment. :meth:`ScoringWorker.parked` answers, from any thread, which Offers are parked
+this month, why, and when each will be tried again; one parked in an earlier month is left out
+(the next sweep releases it, so it reads as queued).
 A sweep that queues anything emits ``offer.score_requeued`` with the count and the reason.
 
 Nothing the worker meets is raised to the adder: a missing precondition is emitted as
@@ -35,15 +39,16 @@ The stage emits its own outcomes.
 import queue
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
+from types import MappingProxyType
 from typing import Final
 from uuid import UUID
 
 from propulse import observability
 from propulse.domain.components import Component
 from propulse.domain.cost import month_of
-from propulse.domain.offers import Offer
+from propulse.domain.offers import MAX_SCORE_FAILURES, Offer, Paused, PauseReason
 from propulse.domain.scoring import OfferScore
 from propulse.pipeline.results import StageResult, StageStatus
 from propulse.pipeline.stages.score import STORE_FAILED
@@ -60,7 +65,7 @@ STOP_TIMEOUT_S: Final = 5.0
 GATE_POLL_S: Final = 15.0
 QUEUE_POLL_S: Final = 0.5
 STALE_SWEEP_S: Final = 3600.0
-MAX_FAILURES: Final = 3
+MAX_FAILURES: Final = MAX_SCORE_FAILURES
 
 type Scorer = Callable[[Offer], StageResult[OfferScore]]
 type Ready = Callable[[], bool]
@@ -118,7 +123,7 @@ class ScoringWorker:
         self._sweep_s = sweep_s
         self._clock = clock
         self._now = now
-        self._parked: frozenset[UUID] = frozenset()
+        self._parked: Mapping[UUID, tuple[PauseReason, str]] = MappingProxyType({})
         self._failures: dict[UUID, int] = {}
         self._last_sweep = clock()
         self._month = month_of(now())
@@ -165,7 +170,7 @@ class ScoringWorker:
         The inputs changed (start, criteria, CV), so the park and the failure counts are cleared.
         """
         with self._lock:
-            self._parked = frozenset()
+            self._parked = MappingProxyType({})
             self._failures = {}
         try:
             waiting = self._scores.stale_or_unscored()
@@ -182,7 +187,7 @@ class ScoringWorker:
         the sweep's bookkeeping are not guarded against a concurrent caller.
 
         A sweep is due when ``sweep_s`` has passed since the last one, or when the UTC month
-        changed; a new month also releases the Offers parked by a cost-cap refusal. A failure
+        changed; a new month also releases every parked Offer, whatever its reason. A failure
         is emitted, never raised.
 
         Returns:
@@ -193,10 +198,10 @@ class ScoringWorker:
         if not rollover and self._clock() - self._last_sweep < self._sweep_s:
             return 0
         self._last_sweep = self._clock()
-        self._month = month
         with self._lock:
+            self._month = month
             if rollover:
-                self._parked = frozenset()
+                self._parked = MappingProxyType({})
                 self._failures = {}
             parked = self._parked
         try:
@@ -232,6 +237,25 @@ class ScoringWorker:
     def pending(self) -> int:
         """How many Offers wait: those queued, and one held while not ready."""
         return self._queue.qsize() + (1 if self._held else 0)
+
+    def parked(self) -> Mapping[UUID, Paused]:
+        """The Offers parked this UTC month, each with why and when it is tried again; thread-safe.
+
+        An Offer parked in an earlier month is left out: the next sweep releases it.
+
+        Returns:
+            An immutable snapshot; empty when nothing is parked.
+        """
+        current = month_of(self._now())
+        with self._lock:
+            parked = self._parked
+        return MappingProxyType(
+            {
+                offer_id: Paused.of(reason, month)
+                for offer_id, (reason, month) in parked.items()
+                if month >= current
+            }
+        )
 
     def _put(self, offer_id: UUID) -> bool:
         with self._lock:
@@ -302,17 +326,18 @@ class ScoringWorker:
                 if count >= MAX_FAILURES:
                     self._park(offer_id, "max_failures")
 
-    def _park(self, offer_id: UUID, reason: str) -> None:
+    def _park(self, offer_id: UUID, reason: PauseReason) -> None:
         """Skip ``offer_id`` in sweeps until the month changes or ``enqueue_stale`` runs."""
+        month = month_of(self._now())
         with self._lock:
-            self._parked = self._parked | {offer_id}
+            self._parked = MappingProxyType({**self._parked, offer_id: (reason, month)})
         observability.emit(
             PARKED_EVENT,
             component=Component.SCORER,
             level="warning",
             offer_id=offer_id,
             status="parked",
-            payload={"reason": reason, "month": self._month},
+            payload={"reason": reason, "month": month},
         )
 
     @staticmethod

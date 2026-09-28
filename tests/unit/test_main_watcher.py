@@ -8,7 +8,7 @@ inside ``serve``, while the audit sink is wired.
 import json
 import shutil
 from collections.abc import Callable
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -23,7 +23,9 @@ from propulse.adapters.store import AuditLogRow, OfferRow, StoreSessions, build_
 from propulse.api.offer_client import OfferClient
 from propulse.api.watch_client import WatchClient
 from propulse.config.settings import DB_FILE_NAME
+from propulse.domain.offers import Offer
 from propulse.pipeline.scoring_worker import ScoringWorker
+from propulse.pipeline.stages.discover import DiscoverStage
 from tests.fixtures.boot import VALID_KEY, AppBody, BodyServe, Probe, green_gate_env
 from tests.fixtures.cv.fakes import DOCX_FIXTURE, FakeGateway
 from tests.unit.adapters.mailbox.fake_imap import (
@@ -37,6 +39,7 @@ from tests.unit.adapters.mailbox.fake_imap import (
 ALERTS = "jobalerts-noreply@linkedin.com"
 SIMILAR = "jobs-noreply@linkedin.com"
 TOKEN_MARKERS = ("otpToken", "midToken", "trackingId", "REDACTED", "/comm/")
+NEXT_RUN = datetime(2026, 9, 29, 4, 0, tzinfo=UTC)
 
 
 class Schedules:
@@ -45,20 +48,22 @@ class Schedules:
     def __init__(self) -> None:
         self.built: list[dict[str, Any]] = []
         self.events: list[str] = []
+        self.catch_ups: list[bool] = []
 
     def factory(self, job: Callable[[], object], ready: Callable[[], bool], **options: Any) -> Any:  # noqa: ANN401
         self.built.append({"job": job, "ready": ready, **options})
         recorder = self
 
         class Scheduler:
-            def start(self) -> None:
+            def start(self, *, catch_up: bool = False) -> None:
                 recorder.events.append("start")
+                recorder.catch_ups.append(catch_up)
 
             def stop(self) -> None:
                 recorder.events.append("stop")
 
-            def status(self) -> tuple[bool, None]:
-                return True, None
+            def status(self) -> tuple[bool, datetime]:
+                return True, NEXT_RUN
 
         return Scheduler()
 
@@ -321,3 +326,69 @@ def test_a_schedule_that_cannot_start_still_stops_the_worker(
     with pytest.raises(RuntimeError, match="no scheduler thread"):
         entry.main(BodyServe(), probe=Probe())
     assert schedules.events == ["worker stop"]
+
+
+def test_watcher_created_offers_reach_the_scoring_queue(
+    data_dir: Path, credentials: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    queued: list[Offer] = []
+    monkeypatch.setattr(ScoringWorker, "enqueue", lambda self, offer: queued.append(offer))
+
+    def body(app: FastAPI) -> None:
+        assert _watch(app, "run") == 0
+        offers, _ = OfferClient(TestClient(app)).queue(include_all=True)
+        assert {offer.id for offer in queued} == {offer.id for offer in offers}
+
+    _serving(body)
+    assert len(queued) == 16
+
+
+def test_the_schedule_cancels_through_the_stage_and_status_prints_the_schedule(
+    data_dir: Path, credentials: None, schedules: Schedules, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def body(app: FastAPI) -> None:
+        [built] = schedules.built
+        cancel = built["cancel"]
+        assert isinstance(cancel.__self__, DiscoverStage)
+        assert cancel.__func__ is DiscoverStage.request_stop
+        cancel()  # what stopping the schedule asks of the stage
+        built["job"]()
+        capsys.readouterr()
+
+        assert _watch(app, "status") == 0
+        out, _ = _cli_lines(capsys)
+        assert " schedule interrupted: " in out[1]  # the stage the job runs is the one cancelled
+        assert out[0] == "source: never_run"  # an interrupted run is not degraded
+        assert any(
+            line.startswith("schedule: running, next run 2026-09-29T04:00:00") for line in out
+        )
+
+    _serving(body)
+
+
+def test_boot_asks_for_a_catch_up_run_when_nothing_was_fetched_yet(
+    data_dir: Path, credentials: None, schedules: Schedules
+) -> None:
+    _serving(lambda app: None)
+
+    assert schedules.catch_ups == [True]
+
+
+def test_boot_asks_for_no_catch_up_without_mailbox_credentials(
+    data_dir: Path, schedules: Schedules
+) -> None:
+    _serving(lambda app: None)
+
+    assert schedules.catch_ups == [False]
+
+
+def test_boot_asks_for_no_catch_up_after_a_recent_fetch(
+    data_dir: Path, credentials: None, schedules: Schedules
+) -> None:
+    def fetch(app: FastAPI) -> None:
+        assert _watch(app, "run") == 0
+
+    _serving(fetch)
+    _serving(lambda app: None)
+
+    assert schedules.catch_ups == [True, False]

@@ -338,12 +338,28 @@ def test_criteria_are_stored_as_versions_and_queue_the_unscored(sink: RecordingS
     first = service.set_criteria(CRITERIA.model_dump(mode="json"))
     second = service.set_criteria({"working_languages": ["en"], "seniority": "lead"})
 
-    assert (first.version, second.version) == (1, 2)
-    assert service.current_criteria() == second
+    assert (first.current.version, second.current.version) == (1, 2)
+    assert first.created and second.created
+    assert service.current_criteria() == second.current
     assert calls == ["queued", "queued"]
     assert [entry.payload for entry in sink.by_event(CRITERIA_SET_EVENT)] == [
         {"version": 1},
         {"version": 2},
+    ]
+
+
+def test_unchanged_criteria_store_nothing_and_queue_nothing(sink: RecordingSink) -> None:
+    _, criteria, calls, service = _service()
+    first = service.set_criteria(CRITERIA.model_dump(mode="json"))
+
+    again = service.set_criteria(CRITERIA.model_dump(mode="json"))
+
+    assert again == (first.current, False)
+    assert len(criteria.versions) == 1
+    assert calls == ["queued"]
+    assert [entry.status for entry in sink.by_event(CRITERIA_SET_EVENT)] == [
+        "created",
+        "unchanged",
     ]
 
 

@@ -6,7 +6,9 @@ import { App } from "../src/App";
 import type { ConfirmResult, DraftStarted } from "../src/api/cv";
 import type { CheckOutcome, CheckResult, GateData, HostedLine } from "../src/api/gate";
 import { ApiRequestError } from "../src/api/http";
+import { morningApi } from "../src/offers/useMorningList";
 import { GATE_REFRESH_MS, type OnboardingApi } from "../src/onboarding/useOnboarding";
+import { fakeApp, offer } from "./morning-support";
 import { deferred, fakeSettings, osColourScheme, quietMorning } from "./support";
 
 const MODEL_REMEDY =
@@ -271,8 +273,30 @@ describe("the first-run panels", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
-  it("drops the first-run framing once the welcome was shown", async () => {
-    renderApp(fakeOnboarding([gate({ model: "fail", version: 2, welcomed: true })]));
+  it.each([
+    ["red", { model: "fail" as CheckOutcome }],
+    ["green without a CV version", {}],
+  ])("shows the panels without framing when welcomed but no CV version (%s)", async (_, options) => {
+    renderApp(fakeOnboarding([gate({ ...options, version: null, welcomed: true })]));
+    await panelsShown();
+
+    expect(screen.queryByText("First run")).toBeNull();
+    expect(screen.queryByText("Three checks before the first morning list.")).toBeNull();
+    expect(screen.getByRole("main", { name: "Checks" })).toBeInTheDocument();
+    expect(screen.queryByRole("complementary", { name: "Offer rail" })).toBeNull();
+  });
+
+  it("offers Import when welcomed but no CV version is imported", async () => {
+    renderApp(fakeOnboarding([gate({ version: null, welcomed: true })]));
+    await panelsShown();
+
+    const cv = panel("CV location");
+    expect(cv).toHaveAttribute("data-state", "import");
+    expect(within(cv).getByRole("button", { name: "Import" })).toBeEnabled();
+  });
+
+  it("drops the first-run framing when the store gave no first-run data", async () => {
+    renderApp(fakeOnboarding([gate({ model: "fail", firstRun: false })]));
     await panelsShown();
 
     expect(screen.queryByText("First run")).toBeNull();
@@ -399,7 +423,7 @@ describe("the CV import", () => {
     });
 
     expect(await screen.findByText("ProPulse is set up. The Watcher runs at 6am and 6pm.")).toBeInTheDocument();
-    expect(screen.getByRole("complementary", { name: "Offers" })).toBeInTheDocument();
+    expect(screen.getByRole("complementary", { name: "Offer rail" })).toBeInTheDocument();
     await waitFor(() => expect(api.calls).toContain("welcomed"));
   });
 
@@ -433,6 +457,45 @@ describe("the CV import", () => {
     expect(retry).toBeEnabled();
     expect(alert).toContainElement(retry); // the banner's retry, the only Import
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("lists what an unfaithful import could not trace to the CV", async () => {
+    const api = fakeOnboarding([gate({ version: null })], {
+      startImport: () =>
+        Promise.reject(
+          new ApiRequestError("cv_not_faithful", "the import named what the CV does not say", [
+            "Kubernetes",
+            "Acme Corp",
+          ]),
+        ),
+    });
+    renderApp(api);
+    await panelsShown();
+    const cv = panel("CV location");
+
+    await userEvent.click(within(cv).getByRole("button", { name: "Import" }));
+
+    await within(cv).findByRole("alert");
+    const listed = within(cv).getByRole("region", { name: "Not found in your CV" });
+    expect(within(listed).getAllByRole("listitem").map((item) => item.textContent)).toEqual([
+      "Kubernetes",
+      "Acme Corp",
+    ]);
+  });
+
+  it("lists nothing under a failure that names no string", async () => {
+    const api = fakeOnboarding([gate({ version: null })], {
+      startImport: () =>
+        Promise.reject(new ApiRequestError("document_unreadable", "the CV could not be read")),
+    });
+    renderApp(api);
+    await panelsShown();
+    const cv = panel("CV location");
+
+    await userEvent.click(within(cv).getByRole("button", { name: "Import" }));
+
+    await within(cv).findByRole("alert");
+    expect(within(cv).queryByRole("region", { name: "Not found in your CV" })).toBeNull();
   });
 
   it("retries the import from the error banner", async () => {
@@ -534,7 +597,7 @@ describe("the CV import", () => {
 
 describe("the welcome line", () => {
   it("shows once when the gate turns green after the panels, and records it", async () => {
-    const api = fakeOnboarding([gate({ model: "fail", version: 1 }), gate({ version: 1 })]);
+    const api = fakeOnboarding([gate({ model: "fail" }), gate({ version: 1 })]);
     renderApp(api);
     await panelsShown();
 
@@ -551,7 +614,7 @@ describe("the welcome line", () => {
   });
 
   it("still shows when recording it fails", async () => {
-    const api = fakeOnboarding([gate({ model: "fail", version: 1 }), gate({ version: 1 })], {
+    const api = fakeOnboarding([gate({ model: "fail" }), gate({ version: 1 })], {
       saveWelcomed: () => Promise.reject(new Error("the store failed")),
     });
     renderApp(api);
@@ -563,36 +626,59 @@ describe("the welcome line", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
-  it("is not shown after a later red gate once welcomed", async () => {
+  it("is not shown on a relaunch red once welcomed, nor once it turns green", async () => {
     const api = fakeOnboarding([
       gate({ model: "fail", version: 1, welcomed: true }),
       gate({ version: 1, welcomed: true }),
     ]);
     renderApp(api);
-    await panelsShown();
+    const alert = await screen.findByRole("alert");
 
-    await userEvent.click(within(panel("Local model")).getByRole("button", { name: "Check again" }));
+    await userEvent.click(within(alert).getByRole("button", { name: "Check again" }));
 
-    await screen.findByRole("complementary", { name: "Offers" });
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
     expect(screen.queryByText(/ProPulse is set up/)).toBeNull();
     expect(api.calls).toEqual([]);
   });
 
-  it("renders no panel and records nothing on a launch already green, even unwelcomed", async () => {
+  it("renders no panel nor line on a launch already green, and records the welcome once", async () => {
     const api = fakeOnboarding([gate({ version: 1, welcomed: false })]);
     renderApp(api);
 
-    await screen.findByRole("complementary", { name: "Offers" });
+    await screen.findByRole("complementary", { name: "Offer rail" });
     expect(screen.queryByRole("region", { name: "Keychain" })).toBeNull();
+    await waitFor(() => expect(api.calls).toEqual(["welcomed"]));
+    await act(async () => {
+      window.dispatchEvent(new FocusEvent("focus"));
+    });
+    await waitFor(() => expect(api.reads).toBe(2));
     expect(screen.queryByText(/ProPulse is set up/)).toBeNull();
-    expect(api.calls).toEqual([]);
+    expect(api.calls).toEqual(["welcomed"]);
+  });
+
+  it("keeps the dashboard silent when recording the welcome fails on a green launch", async () => {
+    const failed = deferred<void>();
+    const api = fakeOnboarding([gate({ version: 1, welcomed: false })], {
+      saveWelcomed: () => {
+        failed.reject(new Error("the store failed"));
+        return failed.promise;
+      },
+    });
+    renderApp(api);
+
+    await screen.findByRole("complementary", { name: "Offer rail" });
+    await act(async () => {
+      await failed.promise.catch(() => undefined);
+    });
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByText(/ProPulse is set up/)).toBeNull();
   });
 
   it("opens the dashboard on relaunch without welcome or panels", async () => {
     const api = fakeOnboarding([gate({ version: 3, welcomed: true })]);
     renderApp(api);
 
-    await screen.findByRole("complementary", { name: "Offers" });
+    await screen.findByRole("complementary", { name: "Offer rail" });
     expect(screen.queryByText("First run")).toBeNull();
     expect(screen.queryByText(/ProPulse is set up/)).toBeNull();
   });
@@ -600,22 +686,189 @@ describe("the welcome line", () => {
   it("treats a green gate without first-run data as complete", async () => {
     renderApp(fakeOnboarding([gate({ firstRun: false })]));
 
-    await screen.findByRole("complementary", { name: "Offers" });
+    await screen.findByRole("complementary", { name: "Offer rail" });
     expect(screen.queryByText("First run")).toBeNull();
+  });
+});
+
+describe("a check that turns red after onboarding", () => {
+  const BANNER = `Local model check not passed. Scoring and adapting wait for it. Remedy: ${MODEL_REMEDY}`;
+
+  it("keeps the dashboard on a red relaunch and names the check and its remedy", async () => {
+    renderApp(fakeOnboarding([gate({ model: "fail", version: 1, welcomed: true })]));
+
+    await screen.findByRole("complementary", { name: "Offer rail" });
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(BANNER);
+    expect(within(alert).getByRole("button", { name: "Check again" })).toBeInTheDocument();
+    expect(screen.getByRole("main")).toContainElement(alert);
+    expect(screen.queryByRole("region", { name: "Keychain" })).toBeNull();
+    expect(screen.queryByText("First run")).toBeNull();
+  });
+
+  it("names the CV check when the CV moved, with its host path", async () => {
+    renderApp(fakeOnboarding([gate({ cv: "fail", version: 1, welcomed: true })]));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("CV location check not passed.");
+    expect(alert).toHaveTextContent(CV_REMEDY);
+  });
+
+  it("names the check alone when the server gives no remedy", async () => {
+    const red = gate({ model: "fail", version: 1, welcomed: true });
+    const { remedy: _, ...model } = red.checks[1] as CheckResult;
+    renderApp(fakeOnboarding([{ ...red, checks: [red.checks[0] as CheckResult, model, red.checks[2] as CheckResult] }]));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Local model check not passed. Scoring and adapting wait for it.");
+    expect(alert).not.toHaveTextContent("Remedy");
+  });
+
+  it("keeps the dashboard mounted, its selection and detail kept, when a check turns red", async () => {
+    const app = fakeApp([offer(41), offer(40)]);
+    const api = fakeOnboarding([
+      gate({ version: 1, welcomed: true }),
+      gate({ model: "fail", version: 1, welcomed: true }),
+    ]);
+    osColourScheme(false);
+    render(<App onboarding={api} settings={fakeSettings(null)} morning={morningApi(app.fetcher)} />);
+    const list = await screen.findByRole("listbox", { name: "Offers" });
+    await waitFor(() => expect(within(list).getAllByRole("option")).toHaveLength(2));
+    const rail = screen.getByRole("complementary", { name: "Offer rail" });
+    await userEvent.click(within(list).getAllByRole("option")[1] as HTMLElement);
+    expect(await screen.findByRole("heading", { level: 2, name: "Role 40" })).toBeInTheDocument();
+
+    await act(async () => {
+      window.dispatchEvent(new FocusEvent("focus"));
+    });
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(BANNER);
+    expect(screen.getByRole("complementary", { name: "Offer rail" })).toBe(rail);
+    expect(within(list).getAllByRole("option")[1]).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("heading", { level: 2, name: "Role 40" })).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Keychain" })).toBeNull();
+  });
+
+  it("stays on the dashboard when a check turns red after onboarding completed in this session", async () => {
+    const api = fakeOnboarding([
+      gate({ model: "fail" }),
+      gate({ version: 1 }),
+      gate({ model: "fail", firstRun: false }), // no first-run data: only the session says done
+    ]);
+    renderApp(api);
+    await panelsShown();
+    await userEvent.click(within(panel("Local model")).getByRole("button", { name: "Check again" }));
+    await screen.findByRole("complementary", { name: "Offer rail" });
+
+    await act(async () => {
+      window.dispatchEvent(new FocusEvent("focus"));
+    });
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(BANNER);
+    expect(screen.queryByRole("region", { name: "Keychain" })).toBeNull();
+    expect(screen.queryByText("First run")).toBeNull();
+  });
+
+  it("re-reads every 5 s while red and drops the banner once the check recovers", async () => {
+    vi.useFakeTimers();
+    const api = fakeOnboarding([
+      gate({ model: "fail", version: 1, welcomed: true }),
+      gate({ version: 1, welcomed: true }),
+    ]);
+    renderApp(api);
+    await settle();
+    expect(screen.getByRole("alert")).toHaveTextContent(BANNER);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(GATE_REFRESH_MS);
+    });
+
+    expect(api.reads).toBe(2);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByRole("complementary", { name: "Offer rail" })).toBeInTheDocument();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(GATE_REFRESH_MS * 3);
+    });
+    expect(api.reads).toBe(2); // green: no more polling
+  });
+
+  it("keeps the dashboard and says the checks could not be read, with Check again", async () => {
+    const api = fakeOnboarding([
+      gate({ version: 1, welcomed: true }),
+      new ApiRequestError("unreachable", "the app did not answer"),
+      gate({ version: 1, welcomed: true }),
+    ]);
+    renderApp(api);
+    const rail = await screen.findByRole("complementary", { name: "Offer rail" });
+
+    await act(async () => {
+      window.dispatchEvent(new FocusEvent("focus"));
+    });
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("ProPulse did not answer: its checks could not be read.");
+    expect(screen.getByRole("complementary", { name: "Offer rail" })).toBe(rail);
+    await userEvent.click(within(alert).getByRole("button", { name: "Check again" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    expect(api.reads).toBe(3);
+  });
+
+  it("polls after a failed read and names the check that turned red", async () => {
+    vi.useFakeTimers();
+    const api = fakeOnboarding([
+      gate({ version: 1, welcomed: true }),
+      new ApiRequestError("unreachable", "the app did not answer"),
+      gate({ model: "fail", version: 1, welcomed: true }),
+    ]);
+    renderApp(api);
+    await settle();
+    await act(async () => {
+      window.dispatchEvent(new FocusEvent("focus"));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(screen.getByRole("alert")).toHaveTextContent("its checks could not be read");
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(GATE_REFRESH_MS);
+    });
+
+    expect(api.reads).toBe(3);
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent(BANNER);
+    expect(screen.getByRole("complementary", { name: "Offer rail" })).toBeInTheDocument();
+  });
+
+  it("keeps the dashboard on a red relaunch of a CV imported before the welcome was recorded", async () => {
+    renderApp(fakeOnboarding([gate({ model: "fail", version: 1, welcomed: false })]));
+
+    await screen.findByRole("complementary", { name: "Offer rail" });
+    expect(await screen.findByRole("alert")).toHaveTextContent(BANNER);
+    expect(screen.queryByRole("region", { name: "Keychain" })).toBeNull();
+    expect(screen.queryByText("First run")).toBeNull();
+  });
+
+  it("treats a blank remedy as none", async () => {
+    const red = gate({ model: "fail", version: 1, welcomed: true });
+    const blank = { ...(red.checks[1] as CheckResult), remedy: "   " };
+    renderApp(fakeOnboarding([{ ...red, checks: [red.checks[0] as CheckResult, blank, red.checks[2] as CheckResult] }]));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Local model check not passed. Scoring and adapting wait for it.");
+    expect(alert).not.toHaveTextContent("Remedy");
   });
 });
 
 describe("the colour mode", () => {
   it("keeps a stored lamplight read during a red start once onboarding completes", async () => {
     osColourScheme(false);
-    const api = fakeOnboarding([gate({ model: "fail", version: 1 }), gate({ version: 1 })]);
+    const api = fakeOnboarding([gate({ model: "fail" }), gate({ version: 1 })]);
     render(<App onboarding={api} settings={fakeSettings("lamplight")} morning={quietMorning()} />);
     await panelsShown();
     await waitFor(() => expect(document.documentElement.dataset["theme"]).toBe("lamplight"));
 
     await userEvent.click(within(panel("Local model")).getByRole("button", { name: "Check again" }));
 
-    await screen.findByRole("complementary", { name: "Offers" });
+    await screen.findByRole("complementary", { name: "Offer rail" });
     expect(document.documentElement.dataset["theme"]).toBe("lamplight");
     expect(screen.getByRole("button", { name: /switch to/ })).toHaveTextContent("LAMPLIGHT");
   });

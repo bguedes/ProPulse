@@ -131,7 +131,8 @@ def read_content(
     Args:
         where: Names the provider and model in errors.
         response: A 200 response.
-        on_usage: Receives the reply's token counts; ``None`` when it reported none.
+        on_usage: Receives the reply's token counts; ``None`` when it reported none, or when
+            the body is not a chat completion (a 200 may still be billed).
         unusable: Builds the error for a body that is not a chat completion.
 
     Returns:
@@ -145,6 +146,7 @@ def read_content(
     try:
         completion = _Completion.model_validate_json(response.content)
     except ValidationError:  # its text could echo the body: never chained or rendered
+        on_usage(None)  # answered 200, so it may be billed: the projection stands in
         raise unusable("the reply is not a chat completion") from None
     usage = completion.usage
     on_usage(

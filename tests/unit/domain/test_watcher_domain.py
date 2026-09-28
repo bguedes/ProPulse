@@ -141,6 +141,22 @@ def test_the_new_failures_are_degraded(status: WatcherStatus, state: str) -> Non
     assert _run(status).remedy is not None
 
 
+@pytest.mark.parametrize("before", ["ok", "degraded_auth", None])
+def test_an_interrupted_run_is_never_degraded_and_keeps_the_state_before_it(
+    before: WatcherStatus | None,
+) -> None:
+    settled = None if before is None else _run(before)
+    interrupted = _run("interrupted", START + timedelta(hours=12))
+
+    state = watcher_state(interrupted, None, last_settled=settled)
+
+    expected = {"ok": "ok", "degraded_auth": "degraded", None: "never_run"}[before]
+    assert state.source_state == expected
+    assert state.last_run == interrupted
+    assert state.remedy is not None and "next run reads the same days" in state.remedy
+    assert source_state("interrupted") != "degraded"
+
+
 def test_the_config_remedy_names_the_settings_file() -> None:
     assert "propulse/config/watcher.toml" in (_run("degraded_config").remedy or "")
 

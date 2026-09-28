@@ -12,7 +12,9 @@ locations = ["Paris region"]
 work_arrangements = ["hybrid", "remote"]
 # Where a remote role may be based.
 remote_regions = ["Europe"]
-# ISO 639-1 codes of the languages you work in. An Offer requiring another one is capped at 69.
+# ISO 639-1 codes of the languages you work in. An Offer requiring another one is capped at 69;
+# the language the Offer is written in counts as required. Such a capped Offer is also hidden
+# from the default list, whatever its Score (`offer list --all` shows it).
 working_languages = ["en", "fr"]
 seniority = "senior"
 sectors_preferred = ["financial services", "insurance", "consulting", "software"]

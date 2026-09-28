@@ -137,6 +137,32 @@ def test_an_oversize_message_is_skipped_and_counted() -> None:
     assert _pairs(server, "UID FETCH")[1:] == ["2 (BODY.PEEK[])"]
 
 
+def test_a_message_missing_from_the_size_answer_is_skipped_as_oversize() -> None:
+    server = FakeImapServer()
+    unknown = server.add(fixture("alert_en.eml"), sender=ALERTS, received=SINCE)
+    unknown.size_reported = False
+    server.add(fixture("alert_fr_variant.eml"), sender=ALERTS, received=SINCE)
+
+    fetched = _mailbox(server).fetch(SINCE)
+
+    assert fetched.messages == (server.messages[1].raw,)
+    assert fetched.oversize == 1
+    assert _pairs(server, "UID FETCH")[1:] == ["2 (BODY.PEEK[])"]  # never fetched whole
+
+
+def test_a_fetch_answer_without_a_body_is_counted() -> None:
+    server = FakeImapServer()
+    empty = server.add(fixture("alert_en.eml"), sender=ALERTS, received=SINCE)
+    empty.bodiless = True
+    server.add(fixture("alert_fr_variant.eml"), sender=ALERTS, received=SINCE)
+
+    fetched = _mailbox(server).fetch(SINCE)
+
+    assert fetched.messages == (server.messages[1].raw,)
+    assert (fetched.bodiless, fetched.oversize) == (1, 0)
+    assert server.violations == []
+
+
 def test_at_most_the_newest_messages_are_read() -> None:
     server = FakeImapServer()
     for _ in range(MAX_MESSAGES + 3):

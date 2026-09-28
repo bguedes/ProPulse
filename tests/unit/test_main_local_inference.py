@@ -8,7 +8,8 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from propulse import main as entry
-from propulse.adapters.llm.probe import LMSTUDIO_PROBE_PATHS, OLLAMA_PROBE_PATHS
+from propulse.adapters.llm.probe import LMSTUDIO_PROBE_PATHS, OLLAMA_PROBE_PATHS, ProbeResult
+from propulse.config.models import load_model_config
 from propulse.domain.llm import LlmRole, Provider
 from tests.fixtures.boot import base_env
 
@@ -47,15 +48,34 @@ class Serve:
 
 
 class Probe:
-    """Answers per URL; records every URL and the paths it was asked to try."""
+    """Answers per URL; records every URL and the paths it was asked to try.
 
-    def __init__(self, down: frozenset[str] = frozenset()) -> None:
+    ``absent`` lists the models an answering server does not list; ``unreadable`` the URLs
+    whose listing cannot be read.
+    """
+
+    def __init__(
+        self,
+        down: frozenset[str] = frozenset(),
+        *,
+        absent: frozenset[str] = frozenset(),
+        unreadable: frozenset[str] = frozenset(),
+    ) -> None:
         self.down = down
+        self.absent = absent
+        self.unreadable = unreadable
         self.calls: list[tuple[str, tuple[str, ...]]] = []
+        self.models: list[tuple[str, ...]] = []
 
-    def __call__(self, url: str, paths: Sequence[str]) -> bool:
+    def __call__(self, url: str, paths: Sequence[str], models: Sequence[str] = ()) -> ProbeResult:
         self.calls.append((url, tuple(paths)))
-        return url not in self.down
+        self.models.append(tuple(models))
+        if url in self.down:
+            return ProbeResult(answered=False)
+        if url in self.unreadable:
+            return ProbeResult(answered=True, unreadable=True)
+        missing = tuple(model for model in models if model in self.absent)
+        return ProbeResult(answered=True, missing=missing)
 
 
 @pytest.fixture
@@ -203,7 +223,7 @@ def test_a_raising_probe_resolves_to_every_local_url(
 ) -> None:
     routing = _routing(tmp_path_factory.mktemp("routing"), {"JUDGE": "ollama"})
 
-    def exploding(url: str, paths: Sequence[str]) -> bool:
+    def exploding(url: str, paths: Sequence[str], models: Sequence[str] = ()) -> ProbeResult:
         raise RuntimeError("boom")
 
     serve = Serve()
@@ -251,6 +271,72 @@ def test_the_gate_command_probes_the_routed_servers(
     assert lines[1] == (
         f"local_inference: fail - {OLLAMA}, {LMSTUDIO}; remedy: {OLLAMA_ADVICE}; "
         f"ProPulse tried {OLLAMA}"
+    )
+
+
+def test_the_gate_asks_each_server_for_every_model_its_rows_name(data_dir: Path) -> None:
+    serve, probe = Serve(), Probe()
+
+    entry.main(serve, probe=probe)
+
+    shipped = load_model_config()
+    expected = tuple(
+        dict.fromkeys(r.model for r in shipped.rows.values() if r.provider is Provider.LMSTUDIO)
+    )
+    assert probe.models == [expected]
+
+
+def _two_lmstudio_models(directory: Path) -> Path:
+    """The Ollama JUDGE routing, with SCORER on a second LM Studio model."""
+    routing = _routing(directory, {"JUDGE": "ollama"})
+    text = routing.read_text(encoding="utf-8")
+    scorer = text.index("[roles.SCORER]")
+    at = text.index(_MODELS["lmstudio"], scorer)
+    routing.write_text(
+        text[:at] + "other/model" + text[at + len(_MODELS["lmstudio"]) :], encoding="utf-8"
+    )
+    return routing
+
+
+def test_every_model_missing_from_a_listing_is_named(
+    data_dir: Path, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    routing = _two_lmstudio_models(tmp_path_factory.mktemp("routing"))
+    serve = Serve()
+    probe = Probe(absent=frozenset({"other/model", _MODELS["lmstudio"], _MODELS["ollama"]}))
+
+    entry.main(serve, probe=probe, models_path=routing)
+
+    check = serve.inference()
+    assert check["outcome"] == "fail"
+    assert check["resolved"] == f"{OLLAMA}, {LMSTUDIO}"
+    assert check["remedy"] == (
+        f"Ollama does not list {_MODELS['ollama']}: pull each with `ollama pull <model>`, or "
+        f"edit models.toml to a model `ollama list` shows; ProPulse tried {OLLAMA}; also "
+        f"LM Studio does not list other/model, {_MODELS['lmstudio']}: download each in LM "
+        "Studio, or edit models.toml to an identifier LM Studio lists; ProPulse tried "
+        f"{LMSTUDIO}"
+    )
+
+
+def test_a_listed_model_passes_while_a_missing_one_fails(data_dir: Path) -> None:
+    serve = Serve()
+
+    entry.main(serve, probe=Probe(absent=frozenset({"not/routed"})))
+
+    assert serve.inference()["outcome"] == "pass"
+
+
+def test_an_unreadable_listing_fails_naming_the_variable(data_dir: Path) -> None:
+    serve = Serve()
+
+    entry.main(serve, probe=Probe(unreadable=frozenset({LMSTUDIO})))
+
+    check = serve.inference()
+    assert check["outcome"] == "fail"
+    assert check["remedy"] == (
+        "LM Studio's model listing could not be read: check that LMSTUDIO_BASE_URL points at "
+        f"LM Studio's local server; ProPulse tried {LMSTUDIO}"
     )
 
 

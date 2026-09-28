@@ -3,8 +3,9 @@
 - ``GET /api/criteria`` reads the current version: ``data`` is ``{version, created_at,
   criteria}``; 409 ``criteria_missing`` before the first, naming the command that stores them;
 - ``PUT /api/criteria`` validates a JSON object of criteria fields and stores it as a new
-  version: 201 with that version. An unknown, missing or invalid field is 422
-  ``invalid_input`` naming it, and nothing is stored.
+  version: 201 with that version. Criteria equal to the current version store nothing: 200
+  with the current version and ``meta.unchanged`` true. An unknown, missing or invalid field is
+  422 ``invalid_input`` naming it, and nothing is stored.
 
 ``PUT`` requires the header ``X-ProPulse-Client: cli``. Criteria are only ever what Bruno
 states: nothing here reads the CV or the network. The work is done by a
@@ -34,9 +35,11 @@ from propulse.api.common import (
     ok,
 )
 from propulse.domain.scoring import CriteriaVersion
+from propulse.pipeline.offer_scoring import CriteriaStored
 from propulse.ports.errors import CriteriaInvalid, CriteriaMissing, StoreError
 
 CRITERIA_PATH: Final = "/api/criteria"
+UNCHANGED_META: Final = "unchanged"
 MAX_BODY_BYTES: Final = 200_000
 FAILED_MESSAGE: Final = "the criteria could not be handled: check the app's output"
 
@@ -48,8 +51,8 @@ class CriteriaService(Protocol):
         """The current version, or :class:`CriteriaMissing`."""
         ...
 
-    def set_criteria(self, raw: object) -> CriteriaVersion:
-        """Validate and store a new version."""
+    def set_criteria(self, raw: object) -> CriteriaStored:
+        """Validate and store a new version, unless it equals the current one."""
         ...
 
 
@@ -80,9 +83,12 @@ def _read(service: CriteriaService) -> JSONResponse:
 
 def _write(service: CriteriaService, raw: object) -> JSONResponse:
     try:
-        return ok(version_json(service.set_criteria(raw)), status=HTTP_CREATED)
+        stored = service.set_criteria(raw)
     except Exception as err:  # every failure becomes an envelope; none leaks a message
         return error_response(err)
+    if stored.created:
+        return ok(version_json(stored.current), status=HTTP_CREATED)
+    return ok(version_json(stored.current), meta={UNCHANGED_META: True})
 
 
 def build_criteria_router(service: CriteriaService) -> APIRouter:

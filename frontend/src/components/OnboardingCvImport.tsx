@@ -5,6 +5,7 @@ import {
   IMPORT,
   imported,
   IMPORTING,
+  NOT_FAITHFUL_TITLE,
   SUMMARY_TITLE,
   summaryLines,
 } from "../copy/onboarding";
@@ -21,7 +22,9 @@ interface OnboardingCvImportProps {
  * summary follows, with `Confirm` (store the version) and `Discard` (drop the draft). A failure
  * is an error banner, here, and the panel stays actionable. A failed import (or a draft the
  * server lost) puts `Import` in the banner as its retry, in place of the plain button; a failed
- * confirm or discard keeps the draft's own buttons beside the banner, which retry it.
+ * confirm or discard keeps the draft's own buttons beside the banner, which retry it. When the
+ * import was refused as unfaithful, the strings it could not trace to the CV are listed under the
+ * banner, so Bruno knows what to fix.
  */
 export function OnboardingCvImport({ cv }: OnboardingCvImportProps) {
   const { state, error } = cv;
@@ -70,6 +73,18 @@ export function OnboardingCvImport({ cv }: OnboardingCvImportProps) {
             <InlineErrorBanner message={error} onRetry={cv.start} retryLabel={IMPORT} />
           ) : (
             <InlineErrorBanner message={error} />
+          )}
+          {cv.detail.length === 0 ? null : (
+            <section aria-label={NOT_FAITHFUL_TITLE} className="mt-2">
+              <h4 className="font-mono text-section-label text-text-annotation uppercase">
+                {NOT_FAITHFUL_TITLE}
+              </h4>
+              <ul className="mt-1 font-mono text-masthead-meta text-text-primary">
+                {cv.detail.map((item) => (
+                  <li key={item}>{item}</li>
+                ))}
+              </ul>
+            </section>
           )}
         </div>
       )}

@@ -10,7 +10,7 @@ from collections.abc import Callable
 from datetime import date
 from typing import Protocol
 
-from propulse.domain.watcher import MailboxFetch, ParsedDigest, WatcherRun
+from propulse.domain.watcher import MailboxFetch, ParsedDigest, RunSnapshot, WatcherRun
 
 type DigestParser = Callable[[bytes], ParsedDigest | None]
 
@@ -51,16 +51,8 @@ class WatcherRunRepository(Protocol):
         """
         ...
 
-    def latest(self) -> WatcherRun | None:
-        """The last run, or ``None``.
-
-        Raises:
-            StoreError: The store could not be read.
-        """
-        ...
-
-    def last_success(self) -> WatcherRun | None:
-        """The last ``ok`` run, or ``None``.
+    def snapshot(self) -> RunSnapshot:
+        """The last run, the last ``ok`` run and the last settled run, read in one unit of work.
 
         Raises:
             StoreError: The store could not be read.

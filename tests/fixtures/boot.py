@@ -13,6 +13,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from propulse.adapters.llm.probe import ProbeResult
 from propulse.api import app as app_module
 
 VALID_KEY: Final = "0123456789abcdef" * 4
@@ -24,17 +25,22 @@ type ClientBody = Callable[[TestClient], None]
 
 
 class Probe:
-    """Stands in for the inference probe: records the URLs and paths it was asked about."""
+    """Stands in for the inference probe: records the URLs, paths and models it was asked about.
+
+    An answering server lists every model it is asked for.
+    """
 
     def __init__(self, answers: bool = True) -> None:
         self.answers = answers
         self.urls: list[str] = []
         self.paths: list[tuple[str, ...]] = []
+        self.models: list[tuple[str, ...]] = []
 
-    def __call__(self, url: str, paths: Sequence[str]) -> bool:
+    def __call__(self, url: str, paths: Sequence[str], models: Sequence[str] = ()) -> ProbeResult:
         self.urls.append(url)
         self.paths.append(tuple(paths))
-        return self.answers
+        self.models.append(tuple(models))
+        return ProbeResult(answered=self.answers)
 
 
 class BodyServe:

@@ -3,6 +3,7 @@
 import copy
 import json
 from collections.abc import Iterator, Mapping
+from typing import Any
 
 from pydantic import BaseModel
 
@@ -100,6 +101,18 @@ def test_a_map_keeps_its_value_schema() -> None:
     [tags, _] = schema["properties"]["tags"]["anyOf"]  # type: ignore[index]
 
     assert tags["additionalProperties"] == {"type": "integer"}
+
+
+class Loose(BaseModel):
+    extra: dict[str, Any]
+
+
+def test_an_open_map_is_left_open() -> None:
+    schema = strict_schema(Loose.model_json_schema())
+    extra = schema["properties"]["extra"]  # type: ignore[index]
+
+    assert extra["additionalProperties"] is True
+    assert "required" not in extra
 
 
 def test_the_input_is_left_unchanged() -> None:

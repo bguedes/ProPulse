@@ -2,7 +2,7 @@
  * The morning list's copy, verbatim. Direct, senior register: no celebration, no "we", no
  * exclamation, no progress theatre.
  */
-import type { Hydration } from "../api/offers";
+import type { Hydration, Paused, PauseReason } from "../api/offers";
 
 export const RAIL_TITLE = "Watched offers";
 export const LISTBOX_LABEL = "Offers";
@@ -19,6 +19,10 @@ export function fileNumber(displayNo: number): string {
 
 export const SCORE_CAPTION = "rel.";
 export const UNSCORED_MARK = "—";
+/** The score cell of an Offer the Scorer set aside: a double bar, a text glyph, not an emoji. */
+export const PAUSED_MARK = "‖";
+/** The caption under the paused mark, in place of `rel.`, so the mark never reads as `—`. */
+export const PAUSED_CAPTION = "paused";
 export const DREAM_TAG = "dream file";
 export const AGING_TAG = "aging";
 
@@ -34,9 +38,50 @@ export const HYDRATION_LABELS = {
   pasted: "full text, pasted",
 } as const satisfies Record<Hydration, string>;
 
-/** The spoken score of a row: `Score 94 out of 100`, or `not scored yet`. */
-export function spokenScore(score: number | null | undefined): string {
-  return score === null || score === undefined ? "not scored yet" : `Score ${score} out of 100`;
+/** Why the Scorer set an Offer aside, from the server's reason. */
+export const PAUSE_REASONS = {
+  cost_cap: (day: string) => `cost cap reached, retried on ${day}, or raise the cap and restart`,
+  max_failures: (day: string) => `scoring failed 3 times, retried on ${day}`,
+  precondition: (day: string) => `waiting for criteria or CV, retried when they change or on ${day}`,
+} as const satisfies Record<PauseReason, (day: string) => string>;
+
+const MONTHS = [
+  "January",
+  "February",
+  "March",
+  "April",
+  "May",
+  "June",
+  "July",
+  "August",
+  "September",
+  "October",
+  "November",
+  "December",
+] as const;
+
+/**
+ * `2026-10-01` → `1 October`, or `1 January 2027` when its year is not `today`'s UTC year; read
+ * as a calendar date, no time zone involved.
+ */
+export function calendarDay(isoDate: string, today: Date = new Date()): string {
+  const [year = "", month = "1", day = "1"] = isoDate.split("-");
+  const name = `${Number(day)} ${MONTHS[Number(month) - 1] ?? month}`;
+  return Number(year) === today.getUTCFullYear() ? name : `${name} ${Number(year)}`;
+}
+
+/** Why an Offer is paused and when it is tried again: `scoring failed 3 times, retried on 1 October`. */
+export function pauseReason(paused: Paused, today: Date = new Date()): string {
+  return PAUSE_REASONS[paused.reason](calendarDay(paused.retry_on, today));
+}
+
+/**
+ * The spoken score of a row: `Score 94 out of 100`, `not scored yet`, or, for an Offer the
+ * Scorer set aside, `paused, <why>, <when>`.
+ */
+export function spokenScore(score: number | null | undefined, paused?: Paused | null): string {
+  if (score !== null && score !== undefined) return `Score ${score} out of 100`;
+  return paused ? `paused, ${pauseReason(paused)}` : "not scored yet";
 }
 
 /**
@@ -49,6 +94,7 @@ export function rowName(parts: {
   title: string;
   ageLabel: string;
   score: number | null | undefined;
+  paused?: Paused | null;
   isDream: boolean;
   isAging: boolean;
 }): string {
@@ -60,7 +106,7 @@ export function rowName(parts: {
     parts.company,
     parts.title,
     `seen ${parts.ageLabel}`,
-    spokenScore(parts.score),
+    spokenScore(parts.score, parts.paused),
     ...tags,
   ].join(", ");
 }
@@ -70,8 +116,9 @@ export function fileLine(displayNo: number): string {
   return `File ${fileNumber(displayNo)}`;
 }
 
-export function relevance(score: number | null | undefined): string {
-  return score === null || score === undefined ? "Relevance not scored yet" : `Relevance ${score} / 100`;
+export function relevance(score: number | null | undefined, paused?: Paused | null): string {
+  if (score !== null && score !== undefined) return `Relevance ${score} / 100`;
+  return paused ? `Relevance paused: ${pauseReason(paused)}` : "Relevance not scored yet";
 }
 
 /** The dream button: a white or black small star, text glyphs, never an emoji. */

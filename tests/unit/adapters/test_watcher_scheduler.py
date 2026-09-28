@@ -11,6 +11,7 @@ import pytest
 
 from propulse import observability
 from propulse.adapters.scheduler import (
+    CATCH_UP_JOB_ID,
     FAILED_EVENT,
     JOB_ID,
     SKIPPED_EVENT,
@@ -75,7 +76,7 @@ class FakeScheduler:
     def configure(self, **options: Any) -> None:  # noqa: ANN401
         self.config.update(options)
 
-    def add_job(self, func: Any, trigger: Any, **options: Any) -> None:  # noqa: ANN401
+    def add_job(self, func: Any, trigger: Any = None, **options: Any) -> None:  # noqa: ANN401
         self.jobs.append((func, trigger, options))
 
     def start(self) -> None:
@@ -103,7 +104,8 @@ def test_start_adds_one_job_that_never_overlaps_and_stop_shuts_it_down() -> None
     assert func == scheduler.tick
     assert options["id"] == JOB_ID
     assert options["max_instances"] == 1
-    assert options["coalesce"] is True
+    assert options["coalesce"] is True  # several missed firings run once
+    assert options["misfire_grace_time"] is None  # a missed firing runs late, never dropped
     scheduler.stop()
     assert fake.shutdown_wait is True  # a run in progress is waited for
     scheduler.stop()  # a second stop does nothing
@@ -219,3 +221,64 @@ def test_a_real_shutdown_waits_for_a_running_job() -> None:
     scheduler.stop()
 
     assert finished.is_set()
+
+
+def test_a_catch_up_start_queues_one_run_through_the_tick_now() -> None:
+    fake = FakeScheduler()
+    scheduler = WatcherScheduler(
+        lambda: None,
+        lambda: True,
+        times=TIMES,
+        timezone="Europe/Paris",
+        scheduler_factory=lambda: fake,
+    )
+
+    scheduler.start(catch_up=True)
+
+    [(_, cron, scheduled), (func, trigger, catch_up)] = fake.jobs
+    assert scheduled["id"] == JOB_ID and cron is not None
+    assert (func, trigger) == (scheduler.tick, None)  # no trigger: once, as soon as it starts
+    assert catch_up["id"] == CATCH_UP_JOB_ID
+    assert catch_up["misfire_grace_time"] is None
+
+
+def test_a_plain_start_queues_no_catch_up() -> None:
+    fake = FakeScheduler()
+
+    WatcherScheduler(
+        lambda: None, lambda: True, times=TIMES, timezone="UTC", scheduler_factory=lambda: fake
+    ).start()
+
+    assert [options["id"] for _, _, options in fake.jobs] == [JOB_ID]
+
+
+def test_the_real_scheduler_runs_the_catch_up_in_its_thread_and_only_while_ready(
+    sink: RecordingSink,
+) -> None:
+    ran = threading.Event()
+    caller = threading.get_ident()
+    threads: list[int] = []
+
+    def job() -> None:
+        threads.append(threading.get_ident())
+        ran.set()
+
+    scheduler = WatcherScheduler(job, lambda: True, times=TIMES, timezone="UTC")
+    scheduler.start(catch_up=True)
+    try:
+        assert ran.wait(5)
+    finally:
+        scheduler.stop()
+    assert threads and threads[0] != caller
+
+    red_runs: list[str] = []
+    red = WatcherScheduler(
+        lambda: red_runs.append("run"), lambda: False, times=TIMES, timezone="UTC"
+    )
+    red.start(catch_up=True)
+    deadline = time.monotonic() + 5
+    while not sink.by_event(SKIPPED_EVENT) and time.monotonic() < deadline:
+        time.sleep(0.01)
+    red.stop()
+    assert sink.by_event(SKIPPED_EVENT)  # the A4 readiness gates the catch-up too
+    assert red_runs == []

@@ -81,7 +81,7 @@ class StoreCriteria:
             StoreError: Any other failure; nothing was written.
         """
         try:
-            with self._sessions.unit_of_work() as uow:
+            with self._sessions.unit_of_work(immediate=True) as uow:  # the write lock first
                 session = uow.session
                 latest = session.scalar(_latest())
                 row = CriteriaVersionRow(

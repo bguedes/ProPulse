@@ -24,14 +24,17 @@ Every run appends one ``watcher_runs`` row and emits ``watcher.run`` with its co
   never a silent empty result. The cards that could be read are kept. The run names each such
   digest by its ``Date`` header, with its counts (``offending_digests``), and so does its event;
 - ``failed``: the store failed while the run added Offers (the row records the counts so far,
-  then the error is raised), or the stage was asked to stop mid-run;
+  then the error is raised);
+- ``interrupted``: the stage was asked to stop (the app is stopping) before or during the run;
+  it does not make the Source degraded, and the next run reads the same days again;
 - ``ok`` otherwise.
 
 A notice from an allowed sender (no job link at all), a message Gmail does not vouch for
-(``watcher.unauthenticated``, a warning) and an oversize message are left aside and counted as
-``ignored``. Only counts, hashes and type names are emitted: no Offer text, no URL, no subject,
-no body. Runs never overlap: a scheduled run waits for the one in progress; a manual run is
-refused with :class:`WatcherBusy` instead of queueing.
+(``watcher.unauthenticated``, a warning), an oversize message (or one of unknown size) and one
+whose fetch brought back no body are left aside and counted as ``ignored``. Only counts, hashes
+and type names are emitted: no Offer text, no URL, no subject, no body. Runs never overlap: a
+scheduled run waits for the one in progress; a manual run is refused with :class:`WatcherBusy`
+instead of queueing.
 """
 
 import threading
@@ -47,6 +50,8 @@ from propulse.domain.hashing import short_hash
 from propulse.domain.ids import uuid7
 from propulse.domain.offers import Offer
 from propulse.domain.watcher import (
+    INTERRUPTED,
+    QUIET_STATUSES,
     DigestProblem,
     ParsedDigest,
     WatcherRun,
@@ -55,6 +60,7 @@ from propulse.domain.watcher import (
     WatcherTrigger,
     check_since,
     date_header_utc,
+    needs_catch_up,
     since_date,
     watcher_state,
 )
@@ -78,7 +84,6 @@ SNIPPET_ONLY: Final = "snippet_only"
 STOPPED: Final = "Stopped"
 UNREADABLE_DIGEST: Final = "digest format changed, the parser failed on it"
 BUSY_MESSAGE: Final = "a run is in progress; retry in a minute"
-QUIET_STATUSES: Final = frozenset({"ok", "unconfigured"})
 
 type Clock = Callable[[], datetime]
 type ScheduleStatus = Callable[[], tuple[bool, datetime | None]]
@@ -161,6 +166,20 @@ class DiscoverStage:
     def attach_schedule(self, status: ScheduleStatus) -> None:
         """Report ``status`` (running, next firing) in :meth:`state`."""
         self._schedule = status
+
+    def needs_catch_up(self) -> bool:
+        """Whether the last completed fetch is missing or older than 12 hours (boot catch-up).
+
+        Without mailbox credentials the answer is ``False``: a run could only record
+        ``unconfigured`` again. A store that cannot be read answers ``False`` too: a run would
+        fail on it as well, and the scheduled runs report that.
+        """
+        if not self._mailbox.is_configured():
+            return False
+        try:
+            return needs_catch_up(self._runs.last_fetched(), self._clock())
+        except StoreError:
+            return False
 
     def request_stop(self) -> None:
         """Ask a run in progress to stop after its current message; later runs stop at once."""
@@ -264,18 +283,20 @@ class DiscoverStage:
             StoreError: The store could not be read.
         """
         running, next_run = self._schedule()
+        runs = self._runs.snapshot()  # one read: the three runs agree
         return watcher_state(
-            self._runs.latest(),
-            self._runs.last_success(),
+            runs.latest,
+            runs.last_success,
             schedule_running=running,
             next_run=next_run,
+            last_settled=runs.last_settled,
         )
 
     def _collect(
         self, started: datetime, tally: _Tally, since: date | None
     ) -> tuple[WatcherStatus, str | None]:
         if self._stop.is_set():
-            return "failed", STOPPED
+            return INTERRUPTED, STOPPED
         if not self._mailbox.is_configured():
             return "unconfigured", None
         computed = since_date(
@@ -291,11 +312,11 @@ class DiscoverStage:
             return "degraded_config", type(err).__name__
         except MailboxUnavailable as err:
             return "degraded_unreachable", type(err).__name__
-        tally.ignored += fetched.oversize
+        tally.ignored += fetched.oversize + fetched.bodiless
         tally.beyond_cap = fetched.beyond_cap
         for raw in fetched.messages:
             if self._stop.is_set():
-                return "failed", STOPPED
+                return INTERRUPTED, STOPPED
             self._read(raw, tally)
         if tally.format_changed:
             return FORMAT_CHANGED, FORMAT_CHANGED

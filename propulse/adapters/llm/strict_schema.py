@@ -35,8 +35,14 @@ def schema_name(schema: type[BaseModel]) -> str:
 
 
 def _is_map_object(node: Schema) -> bool:
-    """A ``dict[str, X]`` field: its keys are data, so it keeps its value schema."""
-    return "properties" not in node and isinstance(node.get("additionalProperties"), Mapping)
+    """A ``dict[str, X]`` field: its keys are data, so it keeps its value schema.
+
+    ``dict[str, Any]`` is emitted as ``additionalProperties: true``: an open map, left as-is.
+    """
+    if "properties" in node:
+        return False
+    extra = node.get("additionalProperties")
+    return extra is True or isinstance(extra, Mapping)
 
 
 def _accepts_null(node: object) -> bool:

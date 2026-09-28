@@ -2,8 +2,9 @@
 
 The scheduled Watcher needs the keychain alone. The Scorer needs the full gate when its own
 ``SCORER`` row runs on a local server, and only the keychain and the CV when it runs hosted.
-The app itself, the manual Watcher run included, still follows the full gate, and every reader
-shares one cache. The rules themselves are in ``test_background_readiness``.
+The app refuses only its model routes while the gate is red (the manual Watcher run is let
+through), and every reader shares one cache. The rules themselves are in
+``test_background_readiness``.
 """
 
 from collections.abc import Callable
@@ -102,7 +103,8 @@ def test_the_watcher_runs_while_the_local_server_is_down_and_the_cv_missing(
     assert entry.main(serve, probe=Probe(answers=False)) == entry.EXIT_OK
 
     assert readiness.seen == {"scorer": False, "watcher": True}
-    assert manual == [503]  # the app, the manual run included, still follows the full gate
+    # A red gate refuses only the model routes: the manual run is let through (J2).
+    assert manual == [200]
 
 
 def test_a_local_scorer_waits_for_the_local_server(data_dir: Path, readiness: Readiness) -> None:

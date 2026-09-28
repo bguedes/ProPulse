@@ -11,7 +11,7 @@ from propulse.config.pricing import load_pricing
 from propulse.config.settings import DB_FILE_NAME
 from propulse.domain.cost import CostEntry, MonthSpend, RoleSpend, format_eur, month_of
 from propulse.observability import render_cost_report, write_cost_report
-from tests.fixtures.boot import VALID_KEY, base_env
+from tests.fixtures.boot import VALID_KEY, Probe, base_env
 
 CAP = load_pricing().cap_micro_eur
 
@@ -220,6 +220,20 @@ def test_a_missing_store_exits_3_without_creating_one(
     assert not (data_dir / DB_FILE_NAME).exists()
 
 
+def test_an_unmigrated_store_says_it_needs_its_migrations(
+    data_dir: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    engine = build_engine(data_dir / DB_FILE_NAME, VALID_KEY)
+    try:
+        engine.connect().close()  # an empty keyed file: no schema yet
+    finally:
+        engine.dispose()
+
+    assert entry.main(argv=["cost"]) == entry.EXIT_STORE_UNUSABLE
+
+    assert capsys.readouterr().err == f"{entry.NOT_MIGRATED_REMEDY}\n"
+
+
 def test_a_missing_key_exits_1(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -303,7 +317,7 @@ def test_an_unpriced_cloud_model_exits_5_naming_it_before_any_store(
     served: list[object] = []
     routing = _unpriced_routing(tmp_path_factory.mktemp("routing"))
 
-    code = entry.main(served.append, probe=lambda url, paths: True, models_path=routing)
+    code = entry.main(served.append, probe=Probe(), models_path=routing)
 
     assert code == entry.EXIT_MODEL_CONFIG_INVALID
     err = capsys.readouterr().err
@@ -325,7 +339,7 @@ def test_boot_wires_the_store_ledger_into_the_gateway(
 
     monkeypatch.setattr(entry, "build_gateway", tracking_build)
 
-    assert entry.main(lambda app: None, probe=lambda url, paths: True) == entry.EXIT_OK
+    assert entry.main(lambda app: None, probe=Probe()) == entry.EXIT_OK
 
     [wiring] = wired
     assert isinstance(wiring["ledger"], StoreCostLedger)

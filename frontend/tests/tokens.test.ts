@@ -59,6 +59,7 @@ const RULES: readonly Rule[] = [
   },
   { name: "radius above 4px", find: radiusAbove4px },
   { name: "radius utility above 4px", find: matches(/\brounded(?:-[a-z]{1,2})?-(?:lg|xl|[2-4]xl|full)\b/gi) },
+  { name: "literal arbitrary length", find: matches(/-\[(?:length:)?[\d.]+(?:px|rem|em)\]/gi) },
 ];
 
 function sourceFiles(dir: string): string[] {
@@ -122,6 +123,8 @@ describe("token discipline", () => {
     ["a large radius utility", `className="${"rounded"}-lg"`],
     ["a full radius utility", `className="${"rounded"}-full"`],
     ["an arbitrary radius utility", `className="${"rounded"}-[8px]"`],
+    ["a literal arbitrary width", `className="max-w-${"["}480px]"`],
+    ["a literal arbitrary border", `className="border-l-${"["}3px]"`],
   ])("catches %s", (_, source) => {
     expect(violations(source)).not.toEqual([]);
   });

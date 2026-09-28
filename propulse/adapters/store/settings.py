@@ -1,8 +1,8 @@
 """Bruno's settings: ``settings`` (story 2.5, migration ``0012``).
 
 :class:`StoreSettings` implements :class:`propulse.ports.settings.SettingsRepository` on the
-domain unit of work. One row per key, its value a JSON document; a write replaces the row of
-its key and stamps ``updated_at``. An update reads, merges and writes in one ``BEGIN IMMEDIATE``
+domain unit of work. One row per key, its value a JSON document stamped with ``updated_at``.
+The only write is an update: it reads, merges and writes in one ``BEGIN IMMEDIATE``
 transaction, so two concurrent updates never lose one another.
 """
 
@@ -80,25 +80,6 @@ class StoreSettings:
         except SQLAlchemyError as err:
             raise StoreError(_READ_FAILED) from err
         return None if value is None else _parse(value)
-
-    def write(self, key: str, value: JsonValue) -> None:
-        """Store ``value`` under ``key``, replacing the previous document.
-
-        Raises:
-            StoreUnavailable: The database could not be written.
-            StoreError: Any other failure; nothing was written.
-        """
-        row = self._row(key, value)
-        try:
-            with self._sessions.unit_of_work() as uow:
-                uow.session.merge(row)
-                uow.commit()
-        except StoreError:
-            raise
-        except OperationalError as err:
-            raise StoreUnavailable(_WRITE_FAILED) from err
-        except SQLAlchemyError as err:
-            raise StoreError(_WRITE_FAILED) from err
 
     def update(
         self, key: str, patch: Mapping[str, JsonValue]

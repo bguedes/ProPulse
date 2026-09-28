@@ -35,6 +35,7 @@ from propulse.domain.watcher import (
     SINCE_OUT_OF_RANGE,
     DigestProblem,
     MailboxFetch,
+    RunSnapshot,
     WatcherRun,
     WatcherState,
     WatcherStatus,
@@ -393,6 +394,18 @@ def test_an_unreachable_app_is_named(error: Exception, code: str) -> None:
     assert raised.value.code == code
 
 
+def test_a_timed_out_run_says_it_may_still_be_going_and_to_check_the_status() -> None:
+    def slow(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("slow")
+
+    with pytest.raises(OfferApiError) as raised:
+        _transport_client(httpx.MockTransport(slow)).run()
+
+    assert "may still be going" in raised.value.message
+    assert "watch status" in raised.value.message
+    assert "retry" not in raised.value.message
+
+
 def test_the_default_client_targets_the_app() -> None:
     client = WatchClient()
     try:
@@ -466,11 +479,8 @@ class _NoRuns:
     def record(self, run: WatcherRun) -> None:
         raise AssertionError("an out-of-range since must record no run")
 
-    def latest(self) -> WatcherRun | None:
-        return None
-
-    def last_success(self) -> WatcherRun | None:
-        return None
+    def snapshot(self) -> RunSnapshot:
+        return RunSnapshot(None, None, None)
 
     def last_fetched(self) -> WatcherRun | None:
         return None

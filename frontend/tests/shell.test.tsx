@@ -32,9 +32,10 @@ describe("the shell", () => {
   it("puts the Offers rail beside the main landmark, split by a rule", () => {
     renderShell();
 
-    const rail = screen.getByRole("complementary", { name: "Offers" });
+    const rail = screen.getByRole("complementary", { name: "Offer rail" });
     const main = screen.getByRole("main");
     expect(within(rail).getByRole("listbox", { name: "Offers" })).toBeInTheDocument();
+    expect(screen.queryAllByRole("complementary", { name: "Offers" })).toHaveLength(0); // distinct names
     expect(rail.parentElement).toBe(main.parentElement);
     expect(rail.parentElement?.className).toContain("grid-cols-[var(--spacing-rail)_1fr]");
     expect(rail.className).toContain("border-r");

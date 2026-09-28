@@ -5,6 +5,8 @@ import {
   AGING_TAG,
   DREAM_TAG,
   fileNumber,
+  PAUSED_CAPTION,
+  PAUSED_MARK,
   rowName,
   SCORE_CAPTION,
   SEP,
@@ -47,6 +49,8 @@ export const OfferRow = forwardRef<HTMLDivElement, OfferRowProps>(function Offer
 ) {
   const score = offer.score ?? null;
   const band = offer.score_band ?? null;
+  // A scored Offer is never shown as paused, whatever the payload says.
+  const paused = score === null ? (offer.paused ?? null) : null;
   const parts = metaParts(offer);
   return (
     <div
@@ -60,6 +64,7 @@ export const OfferRow = forwardRef<HTMLDivElement, OfferRowProps>(function Offer
         title: offer.title,
         ageLabel: offer.age_label,
         score,
+        paused,
         isDream: offer.is_dream,
         isAging: offer.is_aging,
       })}
@@ -95,13 +100,14 @@ export const OfferRow = forwardRef<HTMLDivElement, OfferRowProps>(function Offer
       <div
         data-part="score"
         data-band={band ?? undefined}
+        data-paused={paused === null ? undefined : paused.reason}
         className={`text-right font-serif text-score-numeric ${
           band === null ? "text-text-annotation" : BAND_CLASSES[band]
         }`}
       >
-        {score === null ? UNSCORED_MARK : score}
+        {score !== null ? score : paused !== null ? PAUSED_MARK : UNSCORED_MARK}
         <span className="mt-1 block font-mono text-score-caption text-text-annotation">
-          {SCORE_CAPTION}
+          {paused === null ? SCORE_CAPTION : PAUSED_CAPTION}
         </span>
       </div>
     </div>

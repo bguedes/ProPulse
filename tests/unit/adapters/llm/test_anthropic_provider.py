@@ -382,8 +382,9 @@ def test_a_refused_or_truncated_reply_is_still_metered(stop_reason: str) -> None
         (httpx2.RemoteProtocolError("dropped"), True),
         (httpx2.ConnectError("refused"), False),
         (httpx2.ConnectTimeout("connect"), False),
+        (httpx2.PoolTimeout("pool"), False),
     ],
-    ids=["read-timeout", "dropped", "connect-refused", "connect-timeout"],
+    ids=["read-timeout", "dropped", "connect-refused", "connect-timeout", "pool-timeout"],
 )
 def test_a_request_lost_after_connecting_reports_no_usage_as_none(
     failure: Exception, billed: bool

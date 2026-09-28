@@ -24,14 +24,19 @@ export const REQUEST_TIMEOUT_MS = 30_000;
 /** The error code of a hosted model call refused by the monthly cost cap. */
 export const COST_CAP_EXCEEDED = "cost_cap_exceeded";
 
-/** A request the app refused or could not serve; `message` names the remedy. */
+/**
+ * A request the app refused or could not serve; `message` names the remedy, and `detail` lists
+ * the offending strings when the app gave some (`cv_not_faithful`), else it is empty.
+ */
 export class ApiRequestError extends Error {
   readonly code: string;
+  readonly detail: readonly string[];
 
-  constructor(code: string, message: string) {
+  constructor(code: string, message: string, detail: readonly string[] = []) {
     super(message);
     this.name = "ApiRequestError";
     this.code = code;
+    this.detail = detail;
   }
 }
 
@@ -66,10 +71,17 @@ export function unreadable(): ApiRequestError {
   return new ApiRequestError("unreadable", UNREADABLE);
 }
 
+function asDetail(value: unknown): string[] | null {
+  if (!Array.isArray(value)) return null;
+  const strings = value.filter((item): item is string => typeof item === "string");
+  return strings.length === value.length ? strings : null;
+}
+
 function asError(value: unknown): ApiError | null {
   if (!isRecord(value)) return null;
   const { code, message } = value;
-  return typeof code === "string" && typeof message === "string" ? { code, message } : null;
+  if (typeof code !== "string" || typeof message !== "string") return null;
+  return { code, message, detail: asDetail(value["detail"]) };
 }
 
 /** `GET` headers; a state-changing request adds the client header and a JSON body. */
@@ -147,7 +159,7 @@ export async function requestData(
   if (!response.ok || body["ok"] !== true) {
     const error = asError(body["error"]);
     if (error === null) throw unreadable();
-    const refused = new ApiRequestError(error.code, error.message);
+    const refused = new ApiRequestError(error.code, error.message, error.detail ?? []);
     announceRefusal(refused);
     throw refused;
   }

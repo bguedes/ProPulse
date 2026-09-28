@@ -24,6 +24,8 @@ export type OfferSummary = Schemas["OfferSummary"];
 export type OfferDetail = Schemas["OfferDTO"];
 export type ScoreBand = Schemas["ScoreBand"];
 export type Hydration = Schemas["Hydration"];
+export type Paused = Schemas["Paused"];
+export type PauseReason = Schemas["PauseReason"];
 type DreamBody =
   paths["/api/offers/{ref}/dream"]["put"]["requestBody"]["content"]["application/json"];
 
@@ -38,6 +40,13 @@ const HYDRATION_SET = {
   driven: true,
   pasted: true,
 } as const satisfies Record<Hydration, true>;
+const PAUSE_REASON_SET = {
+  cost_cap: true,
+  max_failures: true,
+  precondition: true,
+} as const satisfies Record<PauseReason, true>;
+/** A calendar date as the server sends it: `YYYY-MM-DD`. */
+const ISO_DATE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
 /**
  * The sources the server writes (`propulse/domain/offers.py`: `linkedin`, `manual`). The schema
  * types `source` as a string; the screen only knows how to show these two.
@@ -68,6 +77,15 @@ function isStringList(value: unknown): boolean {
   return Array.isArray(value) && value.every((item) => typeof item === "string");
 }
 
+function isPaused(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    member(PAUSE_REASON_SET, value["reason"]) &&
+    typeof value["retry_on"] === "string" &&
+    ISO_DATE.test(value["retry_on"])
+  );
+}
+
 function isOffer(value: unknown): value is OfferSummary {
   if (!isRecord(value)) return false;
   const score = value["score"];
@@ -88,7 +106,8 @@ function isOffer(value: unknown): value is OfferSummary {
     absent(score) === absent(value["score_band"]) &&
     optional(value["rationale"], (present) => typeof present === "string") &&
     optional(value["matched"], isStringList) &&
-    optional(value["missed"], isStringList)
+    optional(value["missed"], isStringList) &&
+    optional(value["paused"], isPaused)
   );
 }
 

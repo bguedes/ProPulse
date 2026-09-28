@@ -198,6 +198,49 @@ def test_a_blocked_language_leaves_the_default_queue_whatever_the_score() -> Non
     assert default_queue([blocked], 50, None) == [blocked[0]]  # no criteria: nothing blocked
 
 
+def _dream(dto: OfferDTO, is_dream: bool = True) -> OfferDTO:
+    return dto.model_copy(update={"is_dream": is_dream})
+
+
+def test_a_dream_below_the_threshold_stays_listed_where_its_score_ranks_it() -> None:
+    dream = _dream(_dto(1, 40))
+    others = [_dto(2, 90), _dto(3, 30), _dto(4, None)]
+
+    queued = default_queue([(dto, None) for dto in [dream, *others]], 50, ("en", "fr"))
+
+    assert [dto.display_no for dto in queued] == [2, 1, 4]
+
+
+def test_a_dream_in_a_blocked_language_stays_listed_with_its_capped_score() -> None:
+    dto, stored = _stored(LANGUAGE_CAP, ("en", "de"))
+    dream = _dream(dto)
+
+    queued = default_queue([(dream, stored)], 70, ("en", "fr"))
+
+    assert queued == [dream]
+    assert queued[0].score == LANGUAGE_CAP
+
+
+def test_an_offer_below_the_threshold_that_is_not_a_dream_is_left_out() -> None:
+    assert default_queue([(_dream(_dto(1, 40), False), None)], 50, ("en", "fr")) == []
+
+
+def test_an_unflagged_dream_falls_back_to_the_normal_rules() -> None:
+    dream = _dream(_dto(1, 40))
+    blocked, stored = _stored(95, ("en", "de"))
+
+    assert default_queue([(_dream(dream, False), None), (blocked, stored)], 50, ("en",)) == []
+
+
+def test_an_unscored_dream_is_listed_as_before() -> None:
+    dream, plain = _dream(_dto(1, None)), _dto(2, None)
+
+    queued = default_queue([(dream, None), (plain, None)], 50, ("en", "fr"))
+
+    assert queued == [plain, dream]
+    assert default_queue([(_dream(dream, False), None)], 50, ("en", "fr")) == [_dream(dream, False)]
+
+
 def test_the_offer_language_counts_as_required() -> None:
     verdict = apply_rules(
         output(score=80, required_languages=[], offer_language="de", rationale="Fit."), CRITERIA

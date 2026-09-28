@@ -62,7 +62,7 @@ describe("the inline error banner", () => {
     expect(banner).toHaveTextContent("Offers not loaded: the store failed.");
     expect(banner).toHaveClass(
       "bg-surface-card",
-      "border-l-[3px]",
+      "border-l-[length:var(--spacing-banner-rule)]",
       "border-l-state-error",
       "font-serif",
       "text-body-prose",

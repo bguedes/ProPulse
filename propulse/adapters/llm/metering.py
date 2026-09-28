@@ -24,6 +24,7 @@ or a new month, clears it. :meth:`CostMeter.blocked` answers it. The mark lives 
 resets at restart, which is also when a raised cap takes effect.
 """
 
+import contextlib
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -49,6 +50,25 @@ type Now = Callable[[], datetime]
 
 def _utc_now() -> datetime:
     return datetime.now(UTC)
+
+
+def _report_unwritten(entry: CostEntry, err: Exception) -> None:
+    """Emit ``gateway.ledger_failed`` for ``entry``; a failing emitter is not raised.
+
+    The entry is already kept in memory, so its spend still counts against the cap: a broken
+    emitter must not turn a recorded spend into an exception in the caller.
+    """
+    with contextlib.suppress(Exception):  # nowhere left to report it; the spend stays counted
+        observability.emit(
+            LEDGER_FAILED_EVENT,
+            component=Component.GATEWAY,
+            level="error",
+            run_key=entry.run_key,
+            cost_micro_eur=entry.cost_micro_eur,
+            provider=entry.provider,
+            model=entry.model,
+            payload={"role": entry.role, **observability.describe_error(err)},
+        )
 
 
 class Reservation:
@@ -218,7 +238,7 @@ class CostMeter:
         *,
         estimated: bool = False,
     ) -> CostEntry:
-        now = self._now()
+        now = self._stamp()
         return CostEntry(
             occurred_at=now,
             month=month_of(now),
@@ -232,6 +252,19 @@ class CostMeter:
             cost_micro_eur=cost,
             estimated=estimated,
         )
+
+    def _stamp(self) -> datetime:
+        """The entry's time: the meter's clock, or the system UTC clock when it fails.
+
+        The request was already sent, so its spend is recorded whatever the injected clock
+        does; a failing clock still refuses every later reservation (the cap fails closed).
+        """
+        try:
+            now = self._now()
+            month_of(now)  # an unusable value is replaced too
+        except Exception:  # never raised: the spend must still reach the ledger
+            return _utc_now()
+        return now
 
     def _append(self, entry: CostEntry, reservation: Reservation | None) -> None:
         """Write ``entry`` (or keep it) and release ``reservation``, under the lock."""
@@ -253,16 +286,7 @@ class CostMeter:
             self._ledger.record(entry)
         except Exception as err:  # any failure keeps the spend counted in memory
             self._unrecorded.append(entry)
-            observability.emit(
-                LEDGER_FAILED_EVENT,
-                component=Component.GATEWAY,
-                level="error",
-                run_key=entry.run_key,
-                cost_micro_eur=entry.cost_micro_eur,
-                provider=entry.provider,
-                model=entry.model,
-                payload={"role": entry.role, **observability.describe_error(err)},
-            )
+            _report_unwritten(entry, err)
 
     def _release(self, reservation: Reservation) -> None:
         """Release ``reservation`` once; the lock is held."""

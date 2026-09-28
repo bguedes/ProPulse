@@ -70,6 +70,11 @@ NOT_SENT: Final = (
     httpx.UnsupportedProtocol,
 )
 """Transport errors raised before the request left: nothing can have been billed."""
+AUTH_REFUSED: Final = frozenset({401, 403})
+KEY_REMEDY: Final = (
+    "the key in {variable} was refused: set it again with "
+    "`uv run python -m companion key set {name}`, then restart ProPulse"
+)
 
 
 class OpenAICompatibleProvider:
@@ -152,13 +157,21 @@ class OpenAICompatibleProvider:
         schema: type[BaseModel],
         timeout_s: float,
     ) -> int:
-        """Estimate the input tokens: the serialized body's UTF-8 bytes / 3, rounded up.
+        """Estimate the input tokens: the sent body's UTF-8 bytes / 3, rounded up.
+
+        The body is serialised exactly as ``httpx`` sends ``json=``: compact separators, no
+        ASCII escaping, no NaN.
 
         Raises:
             LlmUnavailable: No key (not transient); nothing is sent.
         """
         self._require_key(row)
-        serialized = json.dumps(self.body(row, messages, schema), ensure_ascii=False)
+        serialized = json.dumps(
+            self.body(row, messages, schema),
+            ensure_ascii=False,
+            separators=(",", ":"),
+            allow_nan=False,
+        )
         return math.ceil(len(serialized.encode("utf-8")) / BYTES_PER_TOKEN)
 
     def complete(
@@ -216,11 +229,21 @@ class OpenAICompatibleProvider:
             status = response.status_code
             if status >= HTTP_SERVER_ERROR:
                 on_usage(None)  # it may have been processed and billed
-            raise LlmUnavailable(f"{where} answered HTTP {status}", transient=is_transient(status))
+            raise LlmUnavailable(
+                self._status_message(where, status), transient=is_transient(status)
+            )
         content = read_content(
             where, response, on_usage, lambda reason: self._unusable(where, reason)
         )
         return without_defaulted_nulls(content, schema)
+
+    def _status_message(self, where: str, status: int) -> str:
+        """``answered HTTP N``; a 401 or 403 adds where the key is set, never the key."""
+        message = f"{where} answered HTTP {status}"
+        if status not in AUTH_REFUSED:
+            return message
+        remedy = KEY_REMEDY.format(variable=self._endpoint.key_variable, name=self._endpoint.name)
+        return f"{message}: {remedy}"
 
     def _unusable(self, where: str, reason: str) -> LlmUnavailable:
         return LlmUnavailable(

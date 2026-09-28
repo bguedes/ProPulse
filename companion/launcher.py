@@ -112,6 +112,11 @@ OFFER_ADD: Final = "add"
 OFFER_PASTE_HINT: Final = (
     "paste the Offer text, then end input with Ctrl-Z then Enter on Windows, or Ctrl-D elsewhere"
 )
+CRITERIA_SET: Final = "set"
+CRITERIA_PASTE_HINT: Final = (
+    "pipe the criteria file in (`companion criteria set < criteria.toml`), or paste it, then end "
+    "input with Ctrl-Z then Enter on Windows, or Ctrl-D elsewhere"
+)
 # Must equal propulse.api.server.APP_URL; a test keeps the two in sync.
 APP_URL: Final = "http://127.0.0.1:8000"
 SECRET_VARS: Final = frozenset(
@@ -484,20 +489,26 @@ def criteria(
     runner: ComposeRunner = run_compose,
     probe: ComposeProbe = capture_compose,
     base_env: Mapping[str, str] | None = None,
+    is_tty: Callable[[], bool] = _stdin_is_tty,
 ) -> int:
     """Show or set the scoring criteria: ``propulse.main criteria`` in the running container.
 
     The child inherits this process's stdin, so ``criteria set`` reads the TOML file piped in.
+    When ``criteria set`` runs on an interactive terminal instead, a hint on stderr says how to
+    give the file, as ``offer add`` does.
 
     Args:
         args: The arguments for ``propulse.main criteria``, passed through verbatim.
         runner: Runs ``docker compose exec`` with an argv list and a child environment.
         probe: Runs ``docker compose ps`` and returns its exit code and output.
         base_env: The environment the children inherit; ``os.environ`` by default.
+        is_tty: Whether this process's stdin is a terminal; ``sys.stdin.isatty`` by default.
 
     Returns:
         As :func:`exec_in_app`.
     """
+    if list(args[:1]) == [CRITERIA_SET] and is_tty():
+        console.say(CRITERIA_PASTE_HINT)
     return exec_in_app(CRITERIA_COMMAND, args, runner=runner, probe=probe, base_env=base_env)
 
 

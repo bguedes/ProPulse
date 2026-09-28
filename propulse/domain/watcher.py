@@ -3,7 +3,9 @@
 A :class:`MailboxFetch` is what one read of the mailbox returned; a :class:`ParsedDigest` is
 one e-mail read into :class:`RawOffer` cards, or recognised as not a digest, or refused as
 unauthenticated. A :class:`WatcherRun` is one run's append-only record; the Source state and
-the last successful pull are derived from these records only (:func:`watcher_state`).
+the last successful pull are derived from these records only (:func:`watcher_state`). A run cut
+short by the app stopping is ``interrupted``: it settles nothing, so the Source state stays what
+the run before it made it, and the next run replaces it.
 :func:`since_date` is the first day a run asks the mailbox for: the day before the last run
 whose fetch completed (``ok`` or ``format_changed``), or ``first_run_days`` back on the first
 one, never more than :data:`MAX_LOOKBACK_DAYS` back. A manual run may name its own first day
@@ -19,7 +21,7 @@ hash, and by its ``Date`` header when its format changed.
 
 from datetime import UTC, date, datetime, timedelta
 from email.utils import parsedate_to_datetime
-from typing import Annotated, Final, Literal
+from typing import Annotated, Final, Literal, NamedTuple
 from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
@@ -35,6 +37,7 @@ type WatcherStatus = Literal[
     "degraded_config",
     "format_changed",
     "failed",
+    "interrupted",
 ]
 type SourceState = Literal["never_run", "ok", "unconfigured", "degraded", "format_changed"]
 type DigestKind = Literal["digest", "not_digest", "unauthenticated"]
@@ -48,10 +51,16 @@ STATUSES: Final = (
     "degraded_config",
     "format_changed",
     "failed",
+    "interrupted",
 )
+INTERRUPTED: Final = "interrupted"
+QUIET_STATUSES: Final = frozenset({"ok", "unconfigured"})
+"""The statuses of a run that needs no attention: emitted at ``info``, and ``watch run`` exits 0."""
 FETCH_COMPLETED: Final = frozenset({"ok", "format_changed"})
 """The statuses of a run whose mailbox read completed: they advance the next run's window."""
 MAX_LOOKBACK_DAYS: Final = 30
+CATCH_UP_AFTER: Final = timedelta(hours=12)
+"""At boot, one run starts when the last completed fetch finished longer ago than this."""
 FORMAT_CHANGED_ZERO: Final = "digest format changed, zero Offers parsed"
 SINCE_OUT_OF_RANGE: Final = (
     f"since must be a day within the last {MAX_LOOKBACK_DAYS} days and not in the future "
@@ -82,9 +91,10 @@ REMEDIES: Final[dict[str, str]] = {
         "it could read were kept"
     ),
     "failed": (
-        "the run stopped inside ProPulse (the store, or a shutdown): check the app's output; "
-        "the next run tries again"
+        "the run stopped inside ProPulse (the store failed): check the app's output; the next "
+        "run tries again"
     ),
+    "interrupted": ("ProPulse stopped during this run: the next run reads the same days again"),
 }
 """What to do about each status that is not ``ok``; no status's remedy names a secret."""
 
@@ -96,14 +106,18 @@ class MailboxFetch(BaseModel):
 
     Attributes:
         messages: The raw messages read, oldest first.
-        oversize: How many matching messages were skipped for their size.
-        beyond_cap: How many older matching messages were left for a later run by the cap.
+        oversize: How many matching messages were skipped for their size, or because the
+            server did not report it.
+        bodiless: How many fetched messages came back without a body.
+        beyond_cap: How many older matching messages the cap skipped; a later run does not
+            read them.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     messages: tuple[bytes, ...] = ()
     oversize: Count = 0
+    bodiless: Count = 0
     beyond_cap: Count = 0
 
 
@@ -187,10 +201,12 @@ class WatcherRun(BaseModel):
         created: How many of them were new Offers.
         duplicates: How many were already stored.
         unparsed: How many anchored cards, or unreadable digests, could not be read.
-        ignored: How many messages were left aside: notices, unauthenticated or oversize mail.
+        ignored: How many messages were left aside: notices, unauthenticated or oversize mail,
+            or mail whose fetch brought back no body.
         error_kind: The failure's type name, or ``format_changed``; ``None`` when ``ok``.
-        offending_digests: The digests whose format changed, by ``Date`` header; they are
-            reported by the run itself and its event, not stored in ``watcher_runs``.
+        offending_digests: The digests whose format changed, by ``Date`` header and counts;
+            stored in ``watcher_runs.offending_digests`` (migration 0011) and reported by the
+            run's event.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -238,9 +254,26 @@ class WatcherState(BaseModel):
     next_run: datetime | None = None
 
 
+class RunSnapshot(NamedTuple):
+    """The runs the Source state is derived from, read together.
+
+    Attributes:
+        latest: The last run, or ``None``.
+        last_success: The last ``ok`` run, or ``None``.
+        last_settled: The last run that was not ``interrupted``, or ``None``.
+    """
+
+    latest: WatcherRun | None
+    last_success: WatcherRun | None
+    last_settled: WatcherRun | None
+
+
 def source_state(status: WatcherStatus | None) -> SourceState:
-    """The Source state a last run's status gives; ``never_run`` without a run."""
-    if status is None:
+    """The Source state a last run's status gives; ``never_run`` without a run.
+
+    An ``interrupted`` run settles nothing: :func:`watcher_state` reads the run before it.
+    """
+    if status is None or status == INTERRUPTED:
         return "never_run"
     if status.startswith("degraded") or status == "failed":
         return "degraded"
@@ -255,10 +288,16 @@ def watcher_state(
     *,
     schedule_running: bool = False,
     next_run: datetime | None = None,
+    last_settled: WatcherRun | None = None,
 ) -> WatcherState:
-    """Derive the Source state from the last run and the last ``ok`` run."""
+    """Derive the Source state from the last run and the last ``ok`` run.
+
+    When the last run is ``interrupted``, the state is the one ``last_settled`` (the last run
+    that was not) gives; the last run and its remedy are still reported.
+    """
+    basis = last_settled if latest is not None and latest.status == INTERRUPTED else latest
     return WatcherState(
-        source_state=source_state(None if latest is None else latest.status),
+        source_state=source_state(None if basis is None else basis.status),
         last_run=latest,
         last_successful_pull=None if last_success is None else last_success.finished_at,
         remedy=None if latest is None else latest.remedy,
@@ -283,6 +322,20 @@ def since_date(last_fetched: WatcherRun | None, today: date, first_run_days: int
     if last_fetched is None:
         return max(today - timedelta(days=first_run_days), earliest)
     return max(last_fetched.started_at.astimezone(UTC).date() - timedelta(days=1), earliest)
+
+
+def needs_catch_up(last_fetched: WatcherRun | None, now: datetime) -> bool:
+    """Whether boot should start one run now.
+
+    Args:
+        last_fetched: The last run whose fetch completed (``ok`` or ``format_changed``), the
+            same rule as :func:`since_date`.
+        now: The current aware time.
+
+    Returns:
+        ``True`` when there is no such run, or it finished more than :data:`CATCH_UP_AFTER` ago.
+    """
+    return last_fetched is None or now - last_fetched.finished_at > CATCH_UP_AFTER
 
 
 def date_header_utc(value: str | None) -> datetime | None:

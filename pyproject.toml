@@ -74,10 +74,15 @@ pythonpath = ["."]
 testpaths = ["tests"]
 addopts = [
     "--strict-markers",
+    "-m",
+    "not samples",
     "--cov=propulse",
     "--cov=companion",
     "--cov-report=term-missing",
     "--cov-fail-under=90",
+]
+markers = [
+    "samples: reads Bruno's git-excluded samples/ digests; run on demand with `uv run pytest -m samples --no-cov`",
 ]
 
 [tool.coverage.run]

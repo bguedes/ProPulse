@@ -43,7 +43,8 @@ import json
 import os
 import re
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from datetime import UTC, date, datetime
 from typing import Final, TextIO
 
 from propulse.domain.claims import ClaimStatus
@@ -52,7 +53,7 @@ from propulse.domain.cv import CvSummary
 from propulse.domain.hashing import short_hash
 from propulse.domain.inputs import ConfirmResult, DraftStarted
 from propulse.domain.llm import HostedRoute, provider_label
-from propulse.domain.offers import OfferDTO
+from propulse.domain.offers import MAX_SCORE_FAILURES, OfferDTO, Paused, PauseReason
 from propulse.domain.preconditions import CheckOutcome, CheckResult, GateReport
 from propulse.domain.scoring import CriteriaVersion
 from propulse.domain.watcher import WatcherRun, WatcherState
@@ -80,6 +81,26 @@ FALLBACK_SUFFIX: Final = " (fallback)"
 OFFER_REPORT_FAILED: Final = "observability: the Offer report could not be written to stdout"
 HIDDEN_LINE: Final = (
     "{count} hidden (below the threshold or in a language you do not work in): offer list --all"
+)
+PAUSE_REASONS: Final[Mapping[PauseReason, str]] = {
+    "cost_cap": "cost cap reached, retried on {day}, or raise the cap and restart",
+    "max_failures": f"scoring failed {MAX_SCORE_FAILURES} times, retried on {{day}}",
+    "precondition": "waiting for criteria or CV, retried when they change or on {day}",
+}
+"""Why an Offer is paused and when it is tried again, by reason; ``{day}`` is the retry date."""
+MONTH_NAMES: Final = (
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
 )
 _SEPARATORS: Final = (",", ":")
 _BARE_TOKEN: Final = re.compile(r"[\x21-\x7e]+")
@@ -476,11 +497,12 @@ def render_offer_added(offer: OfferDTO, *, created: bool) -> str:
     return f"Offer #{offer.display_no} created" if created else f"already Offer #{offer.display_no}"
 
 
-def render_offer(offer: OfferDTO) -> list[str]:
+def render_offer(offer: OfferDTO, *, today: date | None = None) -> list[str]:
     """Render one Offer's fields; its text is shown only as a length and a hash.
 
     Args:
         offer: The Offer.
+        today: The UTC date, for a pause's retry date; the system clock's by default.
 
     Returns:
         The lines, without newlines.
@@ -501,27 +523,54 @@ def render_offer(offer: OfferDTO) -> list[str]:
     if offer.score is not None:
         lines.append(f"target language: {offer.target_language or MISSING}")
         lines.append(f"score: {offer.score} ({offer.score_band or MISSING})")
+    elif offer.paused is not None:
+        lines.append(f"paused: {describe_pause(offer.paused, today=today)}")
     return lines
 
 
-def _offer_line(offer: OfferDTO) -> str:
+def _day(day: date, today: date) -> str:
+    """``1 October``, or ``1 January 2027`` in another year than ``today``; locale-independent."""
+    name = f"{day.day} {MONTH_NAMES[day.month - 1]}"
+    return name if day.year == today.year else f"{name} {day.year}"
+
+
+def describe_pause(paused: Paused, *, today: date | None = None) -> str:
+    """Why an Offer is paused and when it is tried again.
+
+    For example ``scoring failed 3 times, retried on 1 October``.
+
+    Args:
+        paused: The pause.
+        today: The UTC date; the system clock's by default.
+    """
+    now = datetime.now(UTC).date() if today is None else today
+    return PAUSE_REASONS[paused.reason].format(day=_day(paused.retry_on, now))
+
+
+def _offer_line(offer: OfferDTO, today: date | None) -> str:
     line = (
         f"#{offer.display_no} {_display(offer.title)} | {_display(offer.company)} | "
         f"{MISSING if offer.location is None else _display(offer.location)}"
     )
     if offer.score is not None:
         line += f" | {offer.score} {offer.score_band or MISSING}"
+        line += f" | target language: {offer.target_language or MISSING}"
+    elif offer.paused is not None:
+        line += f" | paused: {describe_pause(offer.paused, today=today)}"
     return f"{line} | aging" if offer.is_aging else line
 
 
-def render_offers(offers: Sequence[OfferDTO], *, hidden: int = 0) -> list[str]:
+def render_offers(
+    offers: Sequence[OfferDTO], *, hidden: int = 0, today: date | None = None
+) -> list[str]:
     """Render one line per Offer, ``#N title | company | location``, then the count.
 
-    A scored Offer adds ``| <score> <band>``, an aging one ``| aging``. The count reads
+    A scored Offer adds ``| <score> <band> | target language: <code>``, an unscored one the
+    Scorer parked ``| paused: <reason>, <when>``, an aging one ``| aging``. The count reads
     ``1 offer`` or ``N offers``; when the default list left Offers out, a last line says how
-    many and how to see them.
+    many and how to see them. ``today`` (UTC) dates a pause; the system clock's by default.
     """
-    lines = [_offer_line(offer) for offer in offers]
+    lines = [_offer_line(offer, today) for offer in offers]
     noun = "offer" if len(offers) == 1 else "offers"
     tail = [HIDDEN_LINE.format(count=hidden)] if hidden > 0 else []
     return [*lines, f"{len(offers)} {noun}", *tail]
@@ -539,11 +588,18 @@ def write_offer_lines(lines: Sequence[str], *, stream: TextIO | None = None) -> 
 
 
 def render_scored(offer: OfferDTO, *, cache_hit: bool) -> str:
-    """``Offer #N scored 92 (high)``, or ``... (stored result)`` for a cache hit."""
+    """``Offer #N scored 92 (high), target language: en, aging: no``.
+
+    A cache hit ends with `` (stored result)``.
+    """
     suffix = " (stored result)" if cache_hit else ""
     band = offer.score_band or MISSING
     score = MISSING if offer.score is None else str(offer.score)
-    return f"Offer #{offer.display_no} scored {score} ({band}){suffix}"
+    return (
+        f"Offer #{offer.display_no} scored {score} ({band}), "
+        f"target language: {offer.target_language or MISSING}, "
+        f"aging: {'yes' if offer.is_aging else 'no'}{suffix}"
+    )
 
 
 def render_adapted(display_no: int, status: str, url: str, *, cache_hit: bool) -> list[str]:

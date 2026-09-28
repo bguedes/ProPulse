@@ -23,7 +23,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
 from propulse.domain.hashing import short_hash
-from propulse.domain.offers import Offer, OfferDTO, ScoreBand, TargetLanguage
+from propulse.domain.offers import Offer, OfferDTO, Paused, ScoreBand, TargetLanguage
 from propulse.domain.run_keys import config_version as config_version
 from propulse.domain.run_keys import forced_run_key as forced_run_key
 from propulse.domain.run_keys import stage_run_key
@@ -413,12 +413,22 @@ def run_key(offer_id: UUID, input_hash: str, config: str) -> str:
     return stage_run_key(STAGE, offer_id, input_hash, config)
 
 
-def describe(offer: Offer, *, now: datetime, score: OfferScore | None = None) -> OfferDTO:
-    """The DTO of ``offer``, with its current Score when it has one."""
-    scored = (
-        None
-        if score is None
-        else {
+def describe(
+    offer: Offer,
+    *,
+    now: datetime,
+    score: OfferScore | None = None,
+    paused: Paused | None = None,
+) -> OfferDTO:
+    """The DTO of ``offer``, with its current Score when it has one.
+
+    ``paused`` is carried only while the Offer is unscored: a scored Offer is never paused.
+    """
+    scored: dict[str, object] | None
+    if score is None:
+        scored = None if paused is None else {"paused": paused}
+    else:
+        scored = {
             "score": score.score,
             "score_band": score.band,
             "rationale": score.rationale,
@@ -426,7 +436,6 @@ def describe(offer: Offer, *, now: datetime, score: OfferScore | None = None) ->
             "missed": score.missed,
             "target_language": score.target_language,
         }
-    )
     return OfferDTO.of(
         offer,
         is_aging=is_aging(offer.first_seen_at, now),
@@ -447,10 +456,11 @@ def default_queue(
     threshold: int,
     working_languages: Collection[str] | None,
 ) -> list[OfferDTO]:
-    """The default list: unscored Offers and those at or above ``threshold``.
+    """The default list: unscored Offers, those at or above ``threshold``, and every dream.
 
     An Offer whose Score requires a language outside the current ``working_languages`` is left
-    out whatever its Score. Sorted by Score, highest first, unscored last; ties keep the newest
+    out whatever its Score. A dream Offer is kept whatever its Score or language, and ranked
+    where its Score puts it. Sorted by Score, highest first, unscored last; ties keep the newest
     number first.
 
     Args:
@@ -461,8 +471,11 @@ def default_queue(
     kept = [
         dto
         for dto, score in offers
-        if (dto.score is None or dto.score >= threshold)
-        and not is_blocked(score, working_languages)
+        if dto.is_dream
+        or (
+            (dto.score is None or dto.score >= threshold)
+            and not is_blocked(score, working_languages)
+        )
     ]
     return rank(kept)
 

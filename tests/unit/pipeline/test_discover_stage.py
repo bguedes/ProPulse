@@ -18,6 +18,7 @@ from propulse.domain.watcher import (
     FORMAT_CHANGED_ZERO,
     SINCE_OUT_OF_RANGE,
     MailboxFetch,
+    RunSnapshot,
     WatcherRun,
 )
 from propulse.pipeline.stages.discover import (
@@ -89,6 +90,10 @@ class MemoryRuns:
 
     def last_success(self) -> WatcherRun | None:
         return next((run for run in reversed(self.runs) if run.status == "ok"), None)
+
+    def snapshot(self) -> RunSnapshot:
+        settled = next((run for run in reversed(self.runs) if run.status != "interrupted"), None)
+        return RunSnapshot(self.latest(), self.last_success(), settled)
 
     def last_fetched(self) -> WatcherRun | None:
         return next((run for run in reversed(self.runs) if run.status in FETCH_COMPLETED), None)
@@ -478,8 +483,27 @@ def test_a_stop_request_ends_the_run_after_the_current_message(
 
     run = stage.run("schedule")
 
-    assert (run.status, run.error_kind, run.created) == ("failed", "Stopped", 2)
-    assert stage.run("schedule").status == "failed"  # later runs stop at once
+    assert (run.status, run.error_kind, run.created) == ("interrupted", "Stopped", 2)
+    assert stage.run("schedule").status == "interrupted"  # later runs stop at once
+
+
+def test_an_interrupted_run_keeps_the_source_state_of_the_run_before_it(
+    offers: MemoryOffers, runs: MemoryRuns
+) -> None:
+    clock = Clock()
+    stage = _stage(FakeMailbox([]), offers, runs, clock=clock)
+    ok = stage.run("schedule")
+    stage.request_stop()
+    clock.now = NOW + timedelta(hours=12)
+
+    interrupted = stage.run("schedule")
+
+    state = stage.state()
+    assert interrupted.status == "interrupted"
+    assert (state.source_state, state.last_run) == ("ok", interrupted)
+    assert state.last_successful_pull == ok.finished_at
+    assert state.remedy is not None and "next run" in state.remedy
+    assert runs.last_fetched() == ok  # the next run reads the same days again
 
 
 def test_the_state_shows_the_attached_schedule(offers: MemoryOffers, runs: MemoryRuns) -> None:
@@ -782,3 +806,38 @@ def test_since_is_checked_again_on_the_run_s_own_start(
     with pytest.raises(WatcherSinceInvalid):
         stage.run("manual", since=date(2026, 8, 25))
     assert (mailbox.since, runs.runs) == ([], [])
+
+
+def test_boot_catches_up_when_the_last_completed_fetch_is_missing_or_older_than_12_hours(
+    offers: MemoryOffers, runs: MemoryRuns
+) -> None:
+    clock = Clock()
+    mailbox = FakeMailbox([])
+    stage = _stage(mailbox, offers, runs, clock=clock)
+    assert stage.needs_catch_up()  # never fetched
+
+    stage.run("schedule")
+    clock.now = NOW + timedelta(hours=11)
+    assert not stage.needs_catch_up()
+
+    mailbox.error = MailboxUnavailable("down")
+    stage.run("schedule")  # degraded: not a completed fetch
+    clock.now = NOW + timedelta(hours=12, minutes=1)
+    assert stage.needs_catch_up()
+
+
+def test_an_unconfigured_mailbox_asks_for_no_catch_up(
+    offers: MemoryOffers, runs: MemoryRuns
+) -> None:
+    mailbox = FakeMailbox([])
+    mailbox.configured = False
+
+    assert not _stage(mailbox, offers, runs).needs_catch_up()
+
+
+def test_a_store_that_cannot_be_read_asks_for_no_catch_up(offers: MemoryOffers) -> None:
+    class DeadRuns(MemoryRuns):
+        def last_fetched(self) -> WatcherRun | None:
+            raise StoreError("down")
+
+    assert not _stage(FakeMailbox([]), offers, DeadRuns()).needs_catch_up()

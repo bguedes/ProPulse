@@ -3,7 +3,8 @@
 A :class:`RawOffer` is what a source yields; the store turns it into an :class:`Offer` by giving
 it an id, a monotonic ``display_no`` and a fingerprint. :class:`OfferDTO` is what the API
 answers: the Offer plus the server-computed fields; the scoring fields are omitted until the
-Scorer sets them, ``is_aging``, ``age_label`` and ``is_dream`` are always present.
+Scorer sets them, ``is_aging``, ``age_label`` and ``is_dream`` are always present. ``paused``
+(a :class:`Paused`) is sent only for an unscored Offer the Scorer has set aside.
 :func:`propulse.domain.scoring.describe` builds it. :data:`OfferSummary` is the list form of the
 DTO: the same fields without ``description`` (story 2.6), which only the detail carries.
 
@@ -18,8 +19,9 @@ from datetime import date
 from typing import Any, Final, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, create_model
+from pydantic import BaseModel, ConfigDict, Field, create_model, model_validator
 
+from propulse.domain.cost import next_month_start
 from propulse.domain.hashing import short_hash
 
 MANUAL_SOURCE: Final = "manual"
@@ -34,6 +36,7 @@ SERVER_FIELDS: Final = (
     "matched",
     "missed",
     "target_language",
+    "paused",
 )
 """The fields the API omits, rather than sending ``null``, until a stage sets them."""
 LIST_OMITTED: Final = frozenset({"description"})
@@ -43,6 +46,11 @@ _WHITESPACE: Final = re.compile(r"\s+")
 type Hydration = Literal["snippet_only", "driven", "pasted"]
 type ScoreBand = Literal["high", "mid", "low"]
 type TargetLanguage = Literal["en", "fr"]
+type PauseReason = Literal["cost_cap", "max_failures", "precondition"]
+"""Why the Scorer parked an Offer: the monthly cost cap refused its call, it failed
+``MAX_FAILURES`` times this month, or the criteria or the CV are missing."""
+MAX_SCORE_FAILURES: Final = 3
+"""How many scoring failures in a UTC month park an Offer."""
 
 
 class RawOffer(BaseModel):
@@ -93,6 +101,34 @@ class Offer(RawOffer):
     is_dream: bool = False
 
 
+class Paused(BaseModel):
+    """Why the Scorer set an unscored Offer aside, and when it will try it again.
+
+    The first sweep of the next UTC month releases every park, whatever its reason; a restart,
+    a criteria change or a CV confirm releases it earlier.
+
+    Attributes:
+        reason: ``cost_cap``, ``max_failures`` or ``precondition``.
+        retry_on: The first day of the UTC month after the park, for every reason.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    reason: PauseReason
+    retry_on: date
+
+    @model_validator(mode="after")
+    def _first_of_a_month(self) -> "Paused":
+        if self.retry_on.day != 1:
+            raise ValueError("a parked Offer is retried on the first day of a month")
+        return self
+
+    @classmethod
+    def of(cls, reason: PauseReason, month: str) -> "Paused":
+        """The pause of an Offer parked for ``reason`` during the UTC ``month`` (``YYYY-MM``)."""
+        return cls(reason=reason, retry_on=next_month_start(month))
+
+
 class OfferDTO(Offer):
     """An Offer as the API answers it, with the server-computed fields.
 
@@ -103,6 +139,7 @@ class OfferDTO(Offer):
         matched: The criteria and skills the Offer matches, once scored.
         missed: Those it misses, once scored.
         target_language: ``en`` or ``fr``, once scored.
+        paused: Why the Scorer set it aside and when it will retry; only while unscored.
         is_aging: More than 7 days since it was first seen; always sent.
         age_label: How long ago it was first seen: ``Nm``, ``Nh`` or ``Nd``; always sent.
         is_dream: Whether Bruno filed it as a dream role; always sent.
@@ -114,6 +151,7 @@ class OfferDTO(Offer):
     matched: tuple[str, ...] | None = None
     missed: tuple[str, ...] | None = None
     target_language: TargetLanguage | None = None
+    paused: Paused | None = None
     # Required here (no default), so the generated client types them as always present.
     is_aging: bool
     age_label: str = Field(min_length=2)

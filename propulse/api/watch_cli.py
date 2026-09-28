@@ -10,7 +10,8 @@ with its digests whose format changed, and the last successful pull. Every line 
 observability projection: no Offer text, no URL. A refusal is named on stderr.
 
 Exit codes: 0 once printed, for an ``ok`` or ``unconfigured`` run or a status; 1 for a
-degraded or ``format_changed`` run, a refusal, an unreachable app or a failing stdout.
+degraded, ``format_changed``, ``failed`` or ``interrupted`` run, a refusal, an unreachable app or a
+failing stdout.
 """
 
 import argparse
@@ -22,14 +23,13 @@ from propulse import observability
 from propulse.api.offer_client import OfferApiError
 from propulse.api.watch_client import WatchClient
 from propulse.api.watcher import SINCE_MALFORMED, parse_since
-from propulse.domain.watcher import MAX_LOOKBACK_DAYS
+from propulse.domain.watcher import MAX_LOOKBACK_DAYS, QUIET_STATUSES
 
 WATCH_COMMAND: Final = "watch"
 WATCH_RUN: Final = "run"
 WATCH_STATUS: Final = "status"
 EXIT_OK: Final = 0
 EXIT_FAILED: Final = 1
-QUIET_STATUSES: Final = frozenset({"ok", "unconfigured"})
 
 type WatchClientFactory = Callable[[], WatchClient]
 

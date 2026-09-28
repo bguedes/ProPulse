@@ -77,6 +77,9 @@ export function summaryLines(summary: CvSummary): string[] {
   ];
 }
 
+/** Heads the strings an import could not trace to the CV, under its error banner. */
+export const NOT_FAITHFUL_TITLE = "Not found in your CV";
+
 export function imported(version: number): string {
   return `CV version ${version} imported`;
 }
@@ -95,6 +98,23 @@ export function confirmFailed(reason: string): string {
 export function discardFailed(reason: string): string {
   return `The draft was not discarded: ${reason}`;
 }
+
+/**
+ * A check turned red after onboarding: the dashboard stays, and its banner names the check and
+ * its remedy. Scoring and adapting wait for the gate; everything else answers.
+ * @errorBanner
+ */
+export function checkNotPassed(precondition: Precondition, remedy: string | null): string {
+  const head = `${PANEL_TITLES[precondition]} check not passed. Scoring and adapting wait for it.`;
+  const named = remedy?.trim() ?? "";
+  return named === "" ? head : `${head} ${REMEDY_LABEL}: ${named}`;
+}
+
+/**
+ * After onboarding, the gate could not be read: the dashboard stays and says so.
+ * @errorBanner
+ */
+export const CHECKS_UNREAD = "ProPulse did not answer: its checks could not be read.";
 
 export const WELCOME = "ProPulse is set up. The Watcher runs at 6am and 6pm.";
 export const DISMISS = "Dismiss";

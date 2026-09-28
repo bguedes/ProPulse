@@ -206,6 +206,16 @@ def test_criteria_routes(rig: Rig) -> None:
     assert read.json()["data"]["criteria"]["working_languages"] == ["en", "fr"]
 
 
+def test_unchanged_criteria_answer_200_with_the_current_version(rig: Rig) -> None:
+    rig.client.put("/api/criteria", json=CRITERIA.model_dump(mode="json"))
+
+    again = rig.client.put("/api/criteria", json=CRITERIA.model_dump(mode="json"))
+
+    assert again.status_code == 200
+    assert again.json()["data"]["version"] == 1
+    assert again.json()["meta"] == {"unchanged": True}
+
+
 @pytest.mark.parametrize(
     ("content", "field"),
     [
@@ -289,14 +299,14 @@ def test_offer_list_and_score_through_the_cli(rig: Rig, capsys: pytest.CaptureFi
     assert run_offer(_args(add_offer_parser, ["offer", "show", "1"]), lambda: _client(rig)) == 0
     shown = capsys.readouterr().out.splitlines()
 
-    assert scored == ["Offer #1 scored 30 (low)"]
+    assert scored == ["Offer #1 scored 30 (low), target language: en, aging: no"]
     assert queued == [
         "#2 Architect 2 | Corp | -",
         "1 offer",
         "1 hidden (below the threshold or in a language you do not work in): offer list --all",
     ]
     assert everything == [
-        "#1 Architect 1 | Corp | - | 30 low",
+        "#1 Architect 1 | Corp | - | 30 low | target language: en",
         "#2 Architect 2 | Corp | -",
         "2 offers",
     ]
@@ -351,6 +361,8 @@ def test_criteria_set_then_show_through_the_cli(
 
     assert run_criteria(set_args, lambda: _client(rig), read=lambda limit: TOML) == 0
     assert _printed(capsys) == ["criteria version 1 stored"]
+    assert run_criteria(set_args, lambda: _client(rig), read=lambda limit: TOML) == 0
+    assert _printed(capsys) == ["criteria version 1 unchanged"]
     assert run_criteria(show_args, lambda: _client(rig)) == 0
     shown = _printed(capsys)
 
@@ -448,6 +460,50 @@ def test_a_german_offer_leaves_the_default_list_whatever_its_score(rig: Rig) -> 
     assert listing["meta"] == {"hidden": 1}
     assert [item["display_no"] for item in everything["data"]] == [2, 1]
     assert everything["meta"] == {"hidden": 0}
+
+
+def _scored_with_a_low_dream(rig: Rig) -> None:
+    """#1 scores 40 and is a dream, #2 is German, #3 scores 30, #4 scores 90."""
+    rig.criteria.add(CRITERIA)
+    for number in (1, 2, 3, 4):
+        rig.add(number)
+    rig.scorer.by_no = {1: 40, 2: 60, 3: 30, 4: 90}
+    rig.scorer.languages = {2: ("de",)}
+    for number in (1, 2, 3, 4):
+        rig.client.post(f"/api/offers/{number}/score")
+    assert rig.client.put("/api/offers/1/dream", json={"is_dream": True}).status_code == 200
+
+
+def test_a_dream_stays_in_the_default_list_and_out_of_the_hidden_count(rig: Rig) -> None:
+    _scored_with_a_low_dream(rig)
+
+    listing = rig.client.get("/api/offers").json()
+    everything = rig.client.get("/api/offers?all=true").json()
+    assert rig.client.put("/api/offers/1/dream", json={"is_dream": False}).status_code == 200
+    undreamed = rig.client.get("/api/offers").json()
+
+    assert [(item["display_no"], item["score"]) for item in listing["data"]] == [(4, 90), (1, 40)]
+    assert listing["meta"] == {"hidden": 2}
+    assert [item["display_no"] for item in everything["data"]] == [4, 2, 1, 3]
+    assert everything["meta"] == {"hidden": 0}
+    assert [item["display_no"] for item in undreamed["data"]] == [4]
+    assert undreamed["meta"] == {"hidden": 3}
+
+
+def test_offer_list_counts_only_the_offers_left_out(
+    rig: Rig, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _scored_with_a_low_dream(rig)
+    capsys.readouterr()
+
+    assert run_offer(_args(add_offer_parser, ["offer", "list"]), lambda: _client(rig)) == 0
+    queued = capsys.readouterr().out.splitlines()
+
+    assert [line.split(" ", 1)[0] for line in queued[:2]] == ["#4", "#1"]
+    assert queued[2:] == [
+        "2 offers",
+        "2 hidden (below the threshold or in a language you do not work in): offer list --all",
+    ]
 
 
 def test_offer_score_waits_twice_the_scorer_budget_plus_a_margin() -> None:

@@ -8,8 +8,10 @@ caller forces a new run.
 
 Preconditions raise before any call: :class:`CriteriaMissing` without criteria,
 :class:`NoCvImported` without a CV. Everything after them returns a :class:`StageResult`:
-``degraded`` when the cost cap refused the call, ``failed`` when the model or the store did.
-Each outcome is emitted; the rationale goes to the audit ``detail`` only, never to stdout.
+``degraded`` when the cost cap refused the call, ``failed`` when the model or the store did, or
+anything else went wrong unexpectedly. Each outcome is emitted; the rationale goes to the audit
+``detail`` only, never to stdout. A cache hit the ledger cannot record still returns the stored
+Score; the missed record is emitted as ``offer.cache_hit_unrecorded``.
 """
 
 import json
@@ -56,6 +58,8 @@ FAILED_EVENT: Final = "offer.score_failed"
 STATUS_CACHE_HIT: Final = "cache_hit"
 NO_CV: Final = "no CV is imported yet: run `uv run python -m companion cv import`"
 STORE_FAILED: Final = "the Score could not be read or written: check the app's output"
+UNEXPECTED_FAILED: Final = "the Offer could not be scored: check the app's output"
+CACHE_HIT_UNRECORDED_EVENT: Final = "offer.cache_hit_unrecorded"
 _MS_PER_S: Final = 1000
 
 type Score = StageResult[OfferScore]
@@ -158,7 +162,7 @@ class ScoreStage:
         try:
             cached = self._scores.latest_cached(key)
             if cached is not None and not force:
-                self._ledger.record_cache_hit(ROLE.value, key, cached.run_key)
+                self._record_cache_hit(offer, key, cached.run_key)
                 self._emit_scored(cached, key, digest, started, cache_hit=True)
                 return StageResult(
                     status="ok",
@@ -198,6 +202,8 @@ class ScoreStage:
             return self._failed(offer, key, digest, started, "failed", str(err), err)
         except StoreError as err:
             return self._failed(offer, key, digest, started, "failed", STORE_FAILED, err)
+        except Exception as err:  # never crosses the StageResult boundary; type name only
+            return self._failed(offer, key, digest, started, "failed", UNEXPECTED_FAILED, err)
         self._emit_scored(stored, stored.run_key, digest, started, cache_hit=False)
         return StageResult(
             status="ok",
@@ -205,6 +211,23 @@ class ScoreStage:
             duration_ms=self._elapsed_ms(started),
             artifact=stored,
         )
+
+    def _record_cache_hit(self, offer: Offer, key: str, original: str) -> None:
+        """Record the zero-cost cache hit; a ledger failure is emitted, never raised.
+
+        The stored Score is valid whatever the ledger does, so it is still returned.
+        """
+        try:
+            self._ledger.record_cache_hit(ROLE.value, key, original)
+        except Exception as err:  # the hit costs nothing: losing its record loses no spend
+            observability.emit(
+                CACHE_HIT_UNRECORDED_EVENT,
+                component=Component.SCORER,
+                level="warning",
+                offer_id=offer.id,
+                run_key=key,
+                payload=observability.describe_error(err),
+            )
 
     def _messages(
         self, offer: Offer, criteria: CriteriaVersion, cv: InputVersion

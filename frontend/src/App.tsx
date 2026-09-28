@@ -9,11 +9,13 @@ import { OfferRail, type RailHandle } from "./components/OfferRail";
 import { OnboardingSurface } from "./components/OnboardingSurface";
 import { ResizeNotice } from "./components/ResizeNotice";
 import { WelcomeLine } from "./components/WelcomeLine";
+import { CHECK_AGAIN, CHECKS_UNREAD, checkNotPassed } from "./copy/onboarding";
 import { type CostApi, SERVER_COST, useCostMeter } from "./cost/useCostMeter";
 import { registerChord } from "./keyboard/chords";
 import { type MorningApi, SERVER_MORNING, useMorningList } from "./offers/useMorningList";
 import {
   type OnboardingApi,
+  type OnboardingState,
   SERVER_ONBOARDING,
   useOnboarding,
 } from "./onboarding/useOnboarding";
@@ -33,6 +35,8 @@ interface DashboardProps {
   cost: CostApi;
   /** The one-time welcome line, at the top of the main pane. */
   welcome: ReactNode;
+  /** The banners of the checks that turned red after onboarding, first in the main pane. */
+  gateBanners: ReactNode[];
 }
 
 /**
@@ -41,10 +45,11 @@ interface DashboardProps {
  * state when the queue is empty. The cost meter closes the masthead; the cost cap modal opens
  * over the page, without an overlay, when a request is refused by the cap. A failed Watcher run
  * and an unsaved colour mode are error banners at the top of the main pane, each retrying its
- * action. `g d` focuses the rail's listbox. Mounted only once onboarding is complete, so none of
- * its reads meets a red gate.
+ * action; a check that turned red after onboarding comes first, with its remedy and Check again.
+ * `g d` focuses the rail's listbox. Mounted once onboarding is complete and never unmounted by a
+ * gate read: while a check is red its reads still answer, and only scoring and adapting wait.
  */
-function Dashboard({ theme, morning, cost, welcome }: DashboardProps) {
+function Dashboard({ theme, morning, cost, welcome, gateBanners }: DashboardProps) {
   const list = useMorningList(morning);
   const meter = useCostMeter(cost);
   const wasRunning = useRef(false);
@@ -81,8 +86,9 @@ function Dashboard({ theme, morning, cost, welcome }: DashboardProps) {
             onReload={list.reload}
           />
           <main className="min-w-0">
-            {list.watcherError === null && theme.error === null ? null : (
+            {gateBanners.length === 0 && list.watcherError === null && theme.error === null ? null : (
               <div className="flex flex-col gap-3 px-6 pt-5">
+                {gateBanners}
                 {list.watcherError === null ? null : (
                   <InlineErrorBanner message={list.watcherError} onRetry={list.runNow} />
                 )}
@@ -112,9 +118,38 @@ function Dashboard({ theme, morning, cost, welcome }: DashboardProps) {
 }
 
 /**
+ * One banner per check that turned red after onboarding (its name, its remedy, Check again), and
+ * one when the gate could not be read at all.
+ */
+function gateBannersOf(first: OnboardingState): ReactNode[] {
+  const unread =
+    first.gateError === null
+      ? []
+      : [
+          <InlineErrorBanner
+            key="unread"
+            message={CHECKS_UNREAD}
+            onRetry={first.checkAgain}
+            retryLabel={CHECK_AGAIN}
+          />,
+        ];
+  return unread.concat(
+    first.redChecks.map((check) => (
+      <InlineErrorBanner
+        key={check.precondition}
+        message={checkNotPassed(check.precondition, check.remedy ?? null)}
+        onRetry={first.checkAgain}
+        retryLabel={CHECK_AGAIN}
+      />
+    )),
+  );
+}
+
+/**
  * The Notebook shell. Until onboarding is complete (the gate green and a CV imported), it shows
  * the first-run panels (story 2.8); then the dashboard, with the one-time welcome line when
- * the panels were shown in this session.
+ * the panels were shown in this session. Once complete, a red check keeps the dashboard with a
+ * banner naming it.
  */
 export function App({
   settings = SERVER_SETTINGS,
@@ -130,7 +165,13 @@ export function App({
       {/* viewport-shell carries no display utility: its media query alone must decide. */}
       <div className="viewport-shell">
         {first.phase === "ready" ? (
-          <Dashboard theme={theme} morning={morning} cost={cost} welcome={welcome} />
+          <Dashboard
+            theme={theme}
+            morning={morning}
+            cost={cost}
+            welcome={welcome}
+            gateBanners={gateBannersOf(first)}
+          />
         ) : first.phase === "onboarding" ? (
           <OnboardingSurface onboarding={first} />
         ) : (

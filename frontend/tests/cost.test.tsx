@@ -186,6 +186,39 @@ describe("the refresh", () => {
     expect(cost.reads).toBe(2);
   });
 
+  it("applies only the latest read's answer: an earlier one settling later is ignored", async () => {
+    const late = deferred<CostReading>();
+    let reads = 0;
+    const cost: CostApi = {
+      read: () => {
+        reads += 1;
+        if (reads === 1) return Promise.resolve(reading(1_000_000));
+        if (reads === 2) return late.promise;
+        return Promise.resolve(reading(4_000_000));
+      },
+    };
+    vi.useFakeTimers();
+    renderApp(cost);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    await act(async () => {
+      window.dispatchEvent(new FocusEvent("focus")); // read 2: held
+      window.dispatchEvent(new FocusEvent("focus")); // read 3: answers at once
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(chip()).toHaveTextContent("€4.00 / €10.00");
+
+    await act(async () => {
+      late.resolve(reading(9_000_000));
+      await late.promise;
+    });
+
+    expect(reads).toBe(3);
+    expect(chip()).toHaveTextContent("€4.00 / €10.00");
+  });
+
   it("keeps the last value when a later read fails", async () => {
     const cost = fakeCost(reading(3_000_000), new Error("down"));
     await mounted(cost);
@@ -261,7 +294,7 @@ describe("the cost cap modal", () => {
     );
     expect(within(dialog).getAllByRole("button").map((b) => b.textContent)).toEqual(["Dismiss"]);
     expect(dialog).toHaveClass("border-2", "border-accent-signal", "bg-surface-base", "p-6");
-    expect(dialog).toHaveClass("max-w-[480px]", "text-body-prose");
+    expect(dialog).toHaveClass("max-w-[var(--spacing-modal)]", "text-body-prose");
   });
 
   it("has no overlay or dimming behind it", async () => {

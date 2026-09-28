@@ -108,7 +108,10 @@ class OllamaProvider:
         client: ollama.Client | None = None
         try:
             client = ollama.Client(
-                host=self._base_url, timeout=timeout_s, transport=self._transport
+                host=self._base_url,
+                timeout=timeout_s,
+                transport=self._transport,
+                trust_env=False,  # no proxy or .netrc from the environment: only the host
             )
             self.requests_sent += 1
             response = client.chat(

@@ -15,7 +15,7 @@ boundary would move spend by a few hours at most.
 """
 
 import re
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import ROUND_CEILING, ROUND_HALF_UP, Decimal
 from enum import StrEnum
 from typing import Annotated, Final
@@ -147,6 +147,18 @@ def month_of(moment: datetime) -> str:
     if moment.tzinfo is None or moment.utcoffset() is None:
         raise ValueError("the moment must be timezone-aware")
     return moment.astimezone(UTC).strftime("%Y-%m")
+
+
+def next_month_start(month: str) -> date:
+    """The first day of the UTC month after ``month`` (``YYYY-MM``).
+
+    Raises:
+        ValueError: ``month`` is not ``YYYY-MM``.
+    """
+    if MONTH_PATTERN.fullmatch(month) is None:
+        raise ValueError("the month must be YYYY-MM")
+    year, number = (int(part) for part in month.split("-"))
+    return date(year + 1, 1, 1) if number == 12 else date(year, number + 1, 1)
 
 
 def percent_of(spent_micro_eur: int, cap_micro_eur: int) -> int:

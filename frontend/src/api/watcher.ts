@@ -25,6 +25,7 @@ const STATUS_SET = {
   degraded_config: true,
   format_changed: true,
   failed: true,
+  interrupted: true,
 } as const satisfies Record<Schemas["WatcherStatus"], true>;
 const SOURCE_STATE_SET = {
   never_run: true,

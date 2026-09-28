@@ -10,7 +10,8 @@
 #   host            the IMAP server
 #   port            993: TLS only
 #   folder          the folder the alerts arrive in: printable ASCII, e.g. [Gmail]/All Mail
-#   senders         the alert senders read; every other message is ignored
+#   senders         the alert senders read, each @linkedin.com (only LinkedIn's mail can
+#                   authenticate); every other message is ignored
 #   schedule        the daily run times, HH:MM, in `timezone`
 #   timezone        an IANA time zone name
 #   first_run_days  how many days back the first run reads (1 to 30)

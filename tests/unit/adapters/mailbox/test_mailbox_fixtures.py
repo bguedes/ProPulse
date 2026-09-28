@@ -2,7 +2,9 @@
 
 They are derived from Bruno's real digests in ``samples/``, which is git-excluded and never
 committed. No fixture may name him, carry a sign-in token that looks real, or name a company
-found in ``samples/``; that last check runs wherever ``samples/`` exists (Bruno's machine).
+found in ``samples/``. The checks that read ``samples/`` are marked ``samples``: the default run
+excludes them, so it never reads that folder; run them on demand, where ``samples/`` exists
+(Bruno's machine), with ``uv run pytest -m samples --no-cov``.
 """
 
 import email
@@ -62,6 +64,7 @@ def _sample_companies() -> set[str]:
     return companies
 
 
+@pytest.mark.samples
 @pytest.mark.skipif(not SAMPLES.is_dir(), reason="samples/ exists only on Bruno's machine")
 @pytest.mark.parametrize("path", FIXTURE_PATHS, ids=lambda path: path.name)
 def test_no_fixture_names_a_company_from_the_samples(path: Path) -> None:
@@ -92,6 +95,7 @@ def test_samples_are_never_tracked_by_git() -> None:
     assert tracked.strip() == ""
 
 
+@pytest.mark.samples
 @pytest.mark.skipif(not SAMPLES.is_dir(), reason="samples/ exists only on Bruno's machine")
 def test_every_sample_digest_parses_without_an_unparsed_card() -> None:
     """The leak check above reads companies from parsed cards: a dropped card would narrow it."""

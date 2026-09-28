@@ -1,8 +1,10 @@
 """First run in the app's own voice (story 2.8): the serving modes, the typed gate report,
 and the CV import routes the first-run panel calls with the app's header."""
 
+import re
 from collections.abc import Iterator, Mapping
 from pathlib import Path
+from typing import Final
 from uuid import UUID
 
 import pytest
@@ -10,7 +12,7 @@ from fastapi.testclient import TestClient
 from pydantic import JsonValue
 
 from propulse import observability
-from propulse.api.app import create_app
+from propulse.api.app import create_app, model_route
 from propulse.api.gate import FirstRunSource, ServeMode
 from propulse.domain.claims import ClaimStatus
 from propulse.domain.cv import CvSummary, ExperienceLine
@@ -24,6 +26,7 @@ from propulse.domain.preconditions import (
     evaluate,
 )
 from propulse.ports.errors import StoreUnavailable
+from scripts.export_openapi import build_schema
 from tests.fixtures.cv.fakes import RecordingSink
 
 INDEX = '<!DOCTYPE html><html><body><div id="root"></div></body></html>'
@@ -177,19 +180,89 @@ def test_normal_mode_serves_the_shell_and_its_bundles_while_red(dist: Path) -> N
     assert bundle.headers["cache-control"] == "public, max-age=31536000, immutable"
 
 
-def test_normal_mode_keeps_every_other_api_route_503_while_red(dist: Path) -> None:
+def test_normal_mode_lets_every_route_but_the_model_ones_through_while_red(dist: Path) -> None:
     client = _app(MODEL_DOWN, ServeMode.NORMAL, frontend=dist, cv=Cv())
 
-    for method, path in (
-        ("GET", "/api/cv/claims"),
-        ("GET", "/api/offers"),
-        ("PUT", "/api/settings/ui/welcomed"),
-        ("GET", "/api/cv/importer"),
+    # 404: no router is mounted for the path here, so the guard let it reach routing.
+    for method, path, status in (
+        ("GET", "/api/cv/claims", 200),
+        ("PUT", "/api/settings/ui/welcomed", 200),
+        ("GET", "/api/cv/importer", 404),
+        ("GET", "/api/offers", 404),
+        ("GET", "/api/offers/abc/score", 404),
+        ("POST", "/api/offers/abc/score/extra", 404),
+        ("GET", "/offers/abc/package", 404),
     ):
         response = client.request(method, path, headers=APP)
-        assert response.status_code == 503, path
-        assert response.json()["error"]["code"] == "preconditions_failed"
+        assert response.status_code == status, (method, path)
     assert client.get("/api/health").status_code == 503
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["/api/offers/abc/score", "/api/offers/abc/adapt", "/api/offers/abc/adapt/"],
+)
+def test_normal_mode_refuses_the_model_routes_while_red(path: str) -> None:
+    client = _app(MODEL_DOWN, ServeMode.NORMAL)
+
+    response = client.post(path, headers=APP)
+
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "preconditions_failed"
+
+
+MODEL_ROUTES: Final = frozenset(
+    {("POST", "/api/offers/{ref}/score"), ("POST", "/api/offers/{ref}/adapt")}
+)
+"""The routes that call a model, refused in normal mode while the gate is red."""
+OPEN_MODEL_ROUTES: Final = frozenset({("POST", "/api/cv/import")})
+"""A route that calls a model and stays open while red: the first-run panel needs it."""
+NO_MODEL_ROUTES: Final = frozenset(
+    {
+        ("GET", "/"),
+        ("GET", "/api/gate"),
+        ("GET", "/api/health"),
+        ("POST", "/api/cv/import/{draft_id}/confirm"),
+        ("DELETE", "/api/cv/import/{draft_id}"),
+        ("GET", "/api/cv/claims"),
+        ("PUT", "/api/cv/claims/{fingerprint}/required"),
+        ("POST", "/api/offers"),  # stores the Offer; scoring is queued behind the worker's gate
+        ("GET", "/api/offers"),
+        ("GET", "/api/offers/{ref}"),
+        ("PUT", "/api/offers/{ref}/dream"),
+        ("GET", "/api/criteria"),
+        ("PUT", "/api/criteria"),
+        ("POST", "/api/offers/{ref}/package"),  # exports the stored adaptation
+        ("GET", "/offers/{ref}/package"),
+        ("POST", "/api/watcher/run"),
+        ("GET", "/api/watcher"),
+        ("GET", "/api/settings/ui"),
+        ("PUT", "/api/settings/ui"),
+        ("PUT", "/api/settings/ui/welcomed"),
+        ("GET", "/api/cost"),
+    }
+)
+"""The routes that call no model, let through in normal mode while the gate is red."""
+
+
+def test_every_route_is_classified_as_calling_a_model_or_not() -> None:
+    # A new route fails here until it is placed: refused while red, or calling no model.
+    routes = {
+        (method.upper(), path)
+        for path, operations in build_schema()["paths"].items()
+        for method in operations
+    }
+
+    assert routes == MODEL_ROUTES | OPEN_MODEL_ROUTES | NO_MODEL_ROUTES
+    for method, template in routes:
+        path = re.sub(r"\{[^}]+\}", "abc", template)
+        assert model_route(method, path) is ((method, template) in MODEL_ROUTES), template
+
+
+def test_normal_mode_lets_the_model_routes_through_once_green() -> None:
+    response = _app(GREEN, ServeMode.NORMAL).post("/api/offers/abc/score", headers=APP)
+
+    assert response.status_code == 404  # no Offer router here: reached routing, not the guard
 
 
 def test_normal_mode_answers_the_stored_colour_mode_while_red() -> None:

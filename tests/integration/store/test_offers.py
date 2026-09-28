@@ -241,7 +241,7 @@ def test_the_0006_downgrade_drops_an_empty_table(migrated: Engine) -> None:
         command.downgrade(migration_config(connection), "0005")
 
     assert "offers" not in inspect(migrated).get_table_names()
-    assert run_migrations(migrated) == ("0005", "0013")
+    assert run_migrations(migrated) == ("0005", "0014")
 
 
 @pytest.mark.parametrize("call", ["list", "add", "get_by_display_no"])
@@ -312,7 +312,7 @@ def test_the_0013_downgrade_drops_the_column_when_no_offer_is_a_dream(
 
     columns = {column["name"] for column in inspect(migrated).get_columns("offers")}
     assert "is_dream" not in columns
-    assert run_migrations(migrated) == ("0012", "0013")
+    assert run_migrations(migrated) == ("0012", "0014")
     assert offers.list()[0].is_dream is False
 
 

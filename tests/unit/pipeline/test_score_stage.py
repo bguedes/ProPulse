@@ -10,6 +10,7 @@ from propulse.domain.components import Component
 from propulse.domain.llm import LlmRole
 from propulse.domain.scoring import ScorerOutput
 from propulse.pipeline.stages.score import (
+    CACHE_HIT_UNRECORDED_EVENT,
     FAILED_EVENT,
     SCORED_EVENT,
     ScoreStage,
@@ -118,9 +119,14 @@ def test_the_model_sees_the_offer_criteria_and_profile_but_not_the_cv_location(
     assert content["offer"]["description"] == "We build RAG platforms."
 
 
-def test_the_german_bench_offer_is_capped_whatever_the_model_says(sink: RecordingSink) -> None:
+@pytest.mark.parametrize("model_score", [100, 88, 70])
+def test_the_german_bench_offer_is_capped_whatever_the_model_says(
+    sink: RecordingSink, model_score: int
+) -> None:
     german = next(item for item in BENCH_OFFERS if item.key == "german_required")
-    rig = Rig(output(score=88, required_languages=["de"], offer_language="de", rationale="Fit."))
+    rig = Rig(
+        output(score=model_score, required_languages=["de"], offer_language="de", rationale="Fit.")
+    )
 
     result = rig.stage.run(offer(title="Senior Solution Architect GenAI", description=german.text))
 
@@ -266,3 +272,38 @@ def test_a_store_failure_fails_without_leaking(sink: RecordingSink) -> None:
 
     assert result.status == "failed"
     assert result.reason is not None and "secret" not in result.reason
+
+
+def test_an_unexpected_failure_fails_and_leaves_the_offer_unscored(sink: RecordingSink) -> None:
+    rig = Rig(RuntimeError("SECRET-DETAIL"))
+
+    result = rig.stage.run(offer())
+
+    assert result.status == "failed"
+    assert result.reason is not None and "SECRET-DETAIL" not in result.reason
+    assert rig.scores.rows == []
+    [entry] = sink.by_event(FAILED_EVENT)
+    assert (entry.status, entry.level) == ("failed", "error")
+    assert entry.payload == {"error_type": "RuntimeError"}
+
+
+def test_a_ledger_failure_on_a_cache_hit_still_returns_the_stored_score(
+    sink: RecordingSink,
+) -> None:
+    rig = Rig(output(score=77))
+    item = offer()
+    first = rig.stage.run(item)
+
+    def broken(role: str, run_key: str, original_run_key: str) -> None:
+        raise StoreError("ledger down")
+
+    rig.ledger.record_cache_hit = broken  # type: ignore[method-assign]
+
+    again = rig.stage.run(item)
+
+    assert again.status == "ok" and again.cache_hit
+    assert again.artifact == first.artifact
+    assert len(rig.gateway.calls) == 1
+    [unrecorded] = sink.by_event(CACHE_HIT_UNRECORDED_EVENT)
+    assert unrecorded.payload == {"error_type": "StoreError"}
+    assert [entry.status for entry in sink.by_event(SCORED_EVENT)] == ["ok", "cache_hit"]

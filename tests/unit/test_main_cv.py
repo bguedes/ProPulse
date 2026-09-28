@@ -17,7 +17,13 @@ from fastapi.testclient import TestClient
 
 from propulse import main as entry
 from propulse.api.cv_cli import NOT_SAVED
-from propulse.api.cv_client import READ_TIMEOUT_SECONDS, CvClient
+from propulse.api.cv_client import (
+    MAX_IMPORT_READ_TIMEOUT_SECONDS,
+    READ_TIMEOUT_SECONDS,
+    CvClient,
+    import_read_timeout,
+)
+from propulse.api.envelope import ErrorEnvelope
 from propulse.domain.cv import CvDocument, ExperienceEntry
 from propulse.domain.llm import LlmRole
 from propulse.ports.errors import LlmBudgetSpent, LlmUnavailable
@@ -180,6 +186,8 @@ def test_a_fabrication_is_refused_and_nothing_is_stored(
         error = refused.json()["error"]
         assert error["code"] == "cv_not_faithful"
         assert error["detail"] == [INVENTED]
+        typed = ErrorEnvelope.model_validate(refused.json())  # the schema carries it too
+        assert typed.error.detail == [INVENTED]
         assert client.get("/api/cv/claims").json()["error"]["code"] == "no_cv_imported"
 
     _run(scenario)
@@ -310,13 +318,17 @@ def test_claim_errors_use_their_codes(data_dir: Path, gateway: FakeGateway) -> N
     _run(scenario)
 
 
-def test_only_the_import_routes_pass_a_red_gate(data_dir: Path, gateway: FakeGateway) -> None:
+def test_a_red_gate_in_normal_mode_refuses_only_the_model_routes(
+    data_dir: Path, gateway: FakeGateway
+) -> None:
     def scenario(client: TestClient) -> None:  # no CV file, no version: the gate is red
         assert client.get("/api/gate").json()["data"]["green"] is False
         imported = client.post("/api/cv/import")  # reached: the first-run panel imports
         assert imported.json()["error"]["code"] != "preconditions_failed"
         claims = client.get("/api/cv/claims")
-        assert (claims.status_code, claims.json()["error"]["code"]) == (
+        assert claims.json()["error"]["code"] == "no_cv_imported"  # reached, not guarded
+        adapt = client.post("/api/offers/0190a0cf41d97c3e/adapt")
+        assert (adapt.status_code, adapt.json()["error"]["code"]) == (
             503,
             "preconditions_failed",
         )
@@ -630,6 +642,17 @@ def test_the_cli_import_timeout_follows_the_row(tmp_path: Path) -> None:
     entry.main(argv=["cv", "import", "--yes"], models_path=routing, cv_client=recorder.client)
 
     assert recorder.requests[0].extensions["timeout"]["read"] == 2 * 45 + 60
+
+
+def test_the_cli_import_timeout_stops_at_the_six_hour_ceiling(tmp_path: Path) -> None:
+    recorder = _Recorder()
+    routing = _routing(tmp_path, timeout_s=10_000, max_retries=2)  # 2 × 30 000 s + 60 > 6 h
+
+    entry.main(argv=["cv", "import", "--yes"], models_path=routing, cv_client=recorder.client)
+
+    read = recorder.requests[0].extensions["timeout"]["read"]
+    assert read == MAX_IMPORT_READ_TIMEOUT_SECONDS == 6 * 60 * 60.0
+    assert import_read_timeout(MAX_IMPORT_READ_TIMEOUT_SECONDS) == MAX_IMPORT_READ_TIMEOUT_SECONDS
 
 
 def test_other_cv_calls_keep_their_timeout_and_need_no_routing(tmp_path: Path) -> None:

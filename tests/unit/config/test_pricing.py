@@ -94,6 +94,7 @@ def test_the_cap_defaults_to_ten_euros(tmp_path: Path) -> None:
         (VALID.replace("monthly_cap_eur = 25.5", "monthly_cap_eur = -1"), ("monthly_cap_eur",)),
         (VALID.replace("monthly_cap_eur = 25.5", "monthly_cap_eur = true"), ("monthly_cap_eur",)),
         (VALID + "surprise = 1\n", ("surprise",)),
+        ("surprise = 1\n" + VALID, ("surprise",)),  # top level, before any table
         (VALID.replace("input_per_mtok = 5\n", ""), ("input_per_mtok", "required")),
         (VALID.replace("cache_write_per_mtok = 6.25\n", ""), ("cache_write_per_mtok",)),
         (VALID.replace("cache_read_per_mtok = 0.5\n", ""), ("cache_read_per_mtok",)),

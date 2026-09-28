@@ -19,7 +19,7 @@ export function InlineErrorBanner({ message, onRetry, retryLabel = RETRY }: Inli
     <div
       role="alert"
       data-part="error-banner"
-      className="flex items-baseline justify-between gap-4 border-l-[3px] border-l-state-error bg-surface-card px-4 py-3 font-serif text-body-prose text-text-primary"
+      className="flex items-baseline justify-between gap-4 border-l-[length:var(--spacing-banner-rule)] border-l-state-error bg-surface-card px-4 py-3 font-serif text-body-prose text-text-primary"
     >
       <p className="min-w-0 break-words">{message}</p>
       {onRetry === undefined ? null : <GhostButton label={retryLabel} onClick={onRetry} />}

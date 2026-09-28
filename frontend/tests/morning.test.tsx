@@ -47,7 +47,7 @@ describe("the rail", () => {
       "offer-29",
       "offer-42",
     ]);
-    const rail = screen.getByRole("complementary", { name: "Offers" });
+    const rail = screen.getByRole("complementary", { name: "Offer rail" });
     expect(within(rail).getByText("Watched offers")).toBeInTheDocument();
     expect(within(rail).getByText("5 · sorted by score")).toBeInTheDocument();
     expect(rows[4]).toHaveTextContent("—");
@@ -334,7 +334,7 @@ describe("the Watcher", () => {
     const alert = await within(screen.getByRole("main")).findByRole("alert");
     expect(alert).toHaveTextContent(busy);
     expect(within(masthead).queryByRole("alert")).toBeNull();
-    expect(within(masthead).getByRole("status")).toHaveTextContent(busy);
+    expect(within(masthead).getByRole("status")).toHaveTextContent(""); // only the banner says it
     expect(within(await listbox()).getAllByRole("option")).toHaveLength(5);
   });
 });
@@ -496,6 +496,8 @@ describe("review fixes", () => {
     expect(await within(screen.getByRole("main")).findByRole("alert")).toHaveTextContent(
       "Watcher: the mailbox refused the login.",
     );
+    const status = within(screen.getByRole("banner")).getByRole("status");
+    expect(status).toHaveTextContent(/^$/); // the failed run is in the banner only (2.9)
     await waitFor(() =>
       expect(app.log.filter((line) => line === "GET /api/offers").length).toBe(before + 1),
     );
@@ -536,7 +538,7 @@ describe("review fixes", () => {
     app.failList = true;
     renderApp(app);
 
-    const rail = screen.getByRole("complementary", { name: "Offers" });
+    const rail = screen.getByRole("complementary", { name: "Offer rail" });
     expect(await within(rail).findByRole("alert")).toHaveTextContent(
       "Offers not loaded: the encrypted store failed.",
     );

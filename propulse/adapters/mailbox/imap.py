@@ -9,8 +9,10 @@ one ``UID FETCH <uids> (RFC822.SIZE)``, then ``UID FETCH <uid> (BODY.PEEK[])`` p
 ``COPY``, ``MOVE``, ``EXPUNGE``, ``DELETE`` or ``APPEND``, and nothing goes over SMTP: a
 message's read state and flags are never changed.
 
-At most :data:`MAX_MESSAGES` messages are read per run, the newest; older ones are left for a
-later run. A message over :data:`MAX_MESSAGE_BYTES` is skipped. Both are counted.
+At most :data:`MAX_MESSAGES` messages are read per run, the newest; older ones are skipped for
+good, not read by a later run, since the next run's window starts from this run. A message over
+:data:`MAX_MESSAGE_BYTES`, or whose size the server did not report, is skipped; so is a
+message whose fetch brought back no body. All three are counted.
 
 A connection, TLS, timeout or protocol failure raises :class:`MailboxUnavailable`; a refused
 login (or an address or password IMAP cannot carry) raises :class:`MailboxAuthFailed`; a NO or
@@ -96,6 +98,11 @@ def _sizes(data: Sequence[object]) -> dict[str, int]:
     return sizes
 
 
+def _fits(size: int | None) -> bool:
+    """A reported size within :data:`MAX_MESSAGE_BYTES`; an unknown size counts as oversize."""
+    return size is not None and size <= MAX_MESSAGE_BYTES
+
+
 class ImapMailbox:
     """Reads the alert e-mails of one IMAP folder, read-only."""
 
@@ -165,16 +172,20 @@ class ImapMailbox:
         if status != OK:
             raise MailboxConfigRejected(_FETCH_FAILED)
         sizes = _sizes(data)
-        small = [uid for uid in kept if sizes.get(uid, 0) <= MAX_MESSAGE_BYTES]
+        small = [uid for uid in kept if _fits(sizes.get(uid))]
         messages: list[bytes] = []
+        bodiless = 0
         for uid in small:
             status, data = client.uid("FETCH", uid, FETCH_ITEMS)
             if status != OK:
                 raise MailboxConfigRejected(_FETCH_FAILED)
-            messages.extend(_messages(data))
+            bodies = _messages(data)
+            bodiless += 0 if bodies else 1
+            messages.extend(bodies)
         return MailboxFetch(
             messages=tuple(messages),
             oversize=len(kept) - len(small),
+            bodiless=bodiless,
             beyond_cap=len(uids) - len(kept),
         )
 

@@ -17,7 +17,7 @@ import httpx
 from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError
 
 from propulse.api.common import CLIENT_HEADER, CLIENT_VALUE
-from propulse.api.criteria import CRITERIA_PATH
+from propulse.api.criteria import CRITERIA_PATH, UNCHANGED_META
 from propulse.api.cv_client import BAD_RESPONSE, CONNECT_TIMEOUT_SECONDS, TIMED_OUT, UNREACHABLE
 from propulse.api.offers import OFFER_PATH, OFFERS_PATH, SCORE_PATH
 from propulse.api.package import ADAPT_PATH
@@ -25,6 +25,7 @@ from propulse.api.server import APP_URL
 from propulse.config.models import ImportBudgetError
 from propulse.domain.offers import OfferDTO
 from propulse.domain.scoring import CriteriaVersion
+from propulse.pipeline.offer_scoring import CriteriaStored
 
 READ_TIMEOUT_SECONDS: Final = 60.0
 SCORE_MARGIN_SECONDS: Final = 60.0
@@ -196,10 +197,12 @@ class OfferClient:
         data = self._call("GET", CRITERIA_PATH)
         return self._parse(lambda: CriteriaVersion.model_validate(data))
 
-    def set_criteria(self, criteria: dict[str, Any]) -> CriteriaVersion:
-        """``PUT /api/criteria``."""
-        data = self._call("PUT", CRITERIA_PATH, body=criteria)
-        return self._parse(lambda: CriteriaVersion.model_validate(data))
+    def set_criteria(self, criteria: dict[str, Any]) -> CriteriaStored:
+        """``PUT /api/criteria``; ``created`` is ``False`` when the criteria were unchanged."""
+        data, meta = self._envelope("PUT", CRITERIA_PATH, body=criteria)
+        version = self._parse(lambda: CriteriaVersion.model_validate(data))
+        unchanged = isinstance(meta, dict) and meta.get(UNCHANGED_META) is True
+        return CriteriaStored(version, created=not unchanged)
 
     def _call(
         self,

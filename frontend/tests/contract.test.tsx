@@ -109,7 +109,7 @@ describe("the viewport", () => {
     await userEvent.click(await within(list).findByRole("option"));
     await screen.findByRole("heading", { level: 2, name: "Role 41" });
 
-    const rail = screen.getByRole("complementary", { name: "Offers" });
+    const rail = screen.getByRole("complementary", { name: "Offer rail" });
     const columns = rail.parentElement?.className ?? "";
     expect(columns).toContain("grid-cols-[var(--spacing-rail)_1fr]");
     expect(columns).not.toMatch(/\b(?:sm|md|lg|xl|2xl):/);

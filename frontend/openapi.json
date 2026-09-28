@@ -1066,6 +1066,20 @@
           "message": {
             "type": "string",
             "title": "Message"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
           }
         },
         "type": "object",
@@ -1074,7 +1088,7 @@
           "message"
         ],
         "title": "ApiError",
-        "description": "The ``error`` of an envelope: a stable code and a message naming the remedy."
+        "description": "The ``error`` of an envelope: a stable code and a message naming the remedy.\n\n``detail`` lists the offending strings when the error has some to show, as\n``cv_not_faithful`` does (the strings the CV import could not trace to the CV); it is\nabsent otherwise."
       },
       "CheckOutcome": {
         "type": "string",
@@ -1969,6 +1983,16 @@
               }
             ]
           },
+          "paused": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Paused"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "is_aging": {
             "type": "boolean",
             "title": "Is Aging"
@@ -1998,7 +2022,7 @@
           "age_label"
         ],
         "title": "OfferDTO",
-        "description": "An Offer as the API answers it, with the server-computed fields.\n\nAttributes:\n    score: The Score in ``[0, 100]``, once scored.\n    score_band: ``high``, ``mid`` or ``low``, once scored.\n    rationale: Why, naming matches and misses, once scored.\n    matched: The criteria and skills the Offer matches, once scored.\n    missed: Those it misses, once scored.\n    target_language: ``en`` or ``fr``, once scored.\n    is_aging: More than 7 days since it was first seen; always sent.\n    age_label: How long ago it was first seen: ``Nm``, ``Nh`` or ``Nd``; always sent.\n    is_dream: Whether Bruno filed it as a dream role; always sent."
+        "description": "An Offer as the API answers it, with the server-computed fields.\n\nAttributes:\n    score: The Score in ``[0, 100]``, once scored.\n    score_band: ``high``, ``mid`` or ``low``, once scored.\n    rationale: Why, naming matches and misses, once scored.\n    matched: The criteria and skills the Offer matches, once scored.\n    missed: Those it misses, once scored.\n    target_language: ``en`` or ``fr``, once scored.\n    paused: Why the Scorer set it aside and when it will retry; only while unscored.\n    is_aging: More than 7 days since it was first seen; always sent.\n    age_label: How long ago it was first seen: ``Nm``, ``Nh`` or ``Nd``; always sent.\n    is_dream: Whether Bruno filed it as a dream role; always sent."
       },
       "OfferEnvelope": {
         "properties": {
@@ -2243,6 +2267,16 @@
               }
             ]
           },
+          "paused": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Paused"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "is_aging": {
             "type": "boolean",
             "title": "Is Aging"
@@ -2272,6 +2306,34 @@
         ],
         "title": "OfferSummary",
         "description": "An Offer as ``GET /api/offers`` lists it: :class:`OfferDTO` without its text."
+      },
+      "PauseReason": {
+        "type": "string",
+        "enum": [
+          "cost_cap",
+          "max_failures",
+          "precondition"
+        ]
+      },
+      "Paused": {
+        "properties": {
+          "reason": {
+            "$ref": "#/components/schemas/PauseReason"
+          },
+          "retry_on": {
+            "type": "string",
+            "format": "date",
+            "title": "Retry On"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "reason",
+          "retry_on"
+        ],
+        "title": "Paused",
+        "description": "Why the Scorer set an unscored Offer aside, and when it will try it again.\n\nThe first sweep of the next UTC month releases every park, whatever its reason; a restart,\na criteria change or a CV confirm releases it earlier.\n\nAttributes:\n    reason: ``cost_cap``, ``max_failures`` or ``precondition``.\n    retry_on: The first day of the UTC month after the park, for every reason."
       },
       "Precondition": {
         "type": "string",
@@ -2768,7 +2830,8 @@
           "degraded_auth",
           "degraded_config",
           "format_changed",
-          "failed"
+          "failed",
+          "interrupted"
         ]
       },
       "WatcherTrigger": {

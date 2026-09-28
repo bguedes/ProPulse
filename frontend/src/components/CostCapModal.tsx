@@ -74,7 +74,7 @@ export function CostCapModal({ reading, onDismiss }: CostCapModalProps) {
       aria-describedby={bodyId}
       tabIndex={-1}
       onKeyDown={trap}
-      className="fixed top-7 left-1/2 z-10 w-full max-w-[480px] -translate-x-1/2 border-2 border-accent-signal bg-surface-base p-6 font-serif text-body-prose text-text-primary"
+      className="fixed top-7 left-1/2 z-10 w-full max-w-[var(--spacing-modal)] -translate-x-1/2 border-2 border-accent-signal bg-surface-base p-6 font-serif text-body-prose text-text-primary"
     >
       <h2 id={titleId} className="font-serif text-card-title text-text-primary">
         {CAP_TITLE}

@@ -94,10 +94,24 @@ describe("validation", () => {
     ["an unknown source", { source: "indeed" }],
     ["a non-numeric score", { score: "90" }],
     ["a non-string age", { age_label: 2 }],
+    ["an unknown pause reason", { paused: { reason: "tired", retry_on: "2026-10-01" } }],
+    ["a pause that is not an object", { paused: "cost_cap" }],
+    ["a pause with a retry that is not a date", { paused: { reason: "cost_cap", retry_on: "soon" } }],
+    ["a pause without its retry date", { paused: { reason: "precondition" } }],
+    ["a pause with a null retry date", { paused: { reason: "cost_cap", retry_on: null } }],
   ])("refuses a row with %s", async (_, change) => {
     await expect(listOffers(answer([{ ...row, ...change }]))).rejects.toMatchObject({
       code: "unreadable",
     });
+  });
+
+  it("reads a paused row with its retry date", async () => {
+    const { description: __, ...unscored } = offer(2);
+    const paused = [
+      { ...unscored, paused: { reason: "cost_cap", retry_on: "2026-10-01" } },
+      { ...unscored, display_no: 3, paused: { reason: "precondition", retry_on: "2026-10-01" } },
+    ];
+    await expect(listOffers(answer(paused))).resolves.toHaveLength(2);
   });
 
   it("refuses a detail without its description", async () => {

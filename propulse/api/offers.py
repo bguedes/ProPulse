@@ -5,8 +5,9 @@
 - ``GET /api/offers/{ref}`` reads one Offer by its UUID or its number, its full text included;
 - ``GET /api/offers`` is the default queue: unscored Offers and those scored at or above the
   threshold, by Score, highest first, unscored last, leaving out any Offer that requires a
-  language outside the working languages; ``meta.hidden`` counts those left out. ``?all=true``
-  lists every Offer. The list items are :data:`OfferSummary`: an Offer without ``description``;
+  language outside the working languages, but keeping every dream Offer whatever its Score or
+  language; ``meta.hidden`` counts those left out. ``?all=true`` lists every Offer. The list
+  items are :data:`OfferSummary`: an Offer without ``description``;
 - ``PUT /api/offers/{ref}/dream`` takes ``{"is_dream": bool}`` and answers the Offer (story
   2.6). It requires ``X-ProPulse-Client: app`` or ``cli`` and refuses a ``Sec-Fetch-Site`` other
   than ``same-origin`` (see :mod:`propulse.api.guard`); a change is recorded as
@@ -86,6 +87,7 @@ MAX_BODY_BYTES: Final = 1_000_000
 """Far above the largest valid body: 100 000 characters of text, at most 4 bytes each, fit."""
 BAD_REF: Final = "an Offer is named by its number or its UUID"
 MAX_DISPLAY_NO: Final = 2**63 - 1
+MAX_DISPLAY_NO_DIGITS: Final = len(str(MAX_DISPLAY_NO))
 """The largest number SQLite can hold; a larger one names no Offer."""
 _NOT_JSON: Final = "must be a JSON object"
 BAD_FLAG: Final = "must be true or false"
@@ -246,7 +248,10 @@ def parse_flag(value: str | None) -> bool | None:
 def parse_ref(value: str) -> UUID | int | None:
     """An Offer's number (digits, at most 2**63-1) or UUID; ``None`` when ``value`` is neither."""
     if value.isascii() and value.isdigit():
-        number = int(value)
+        digits = value.lstrip("0") or "0"
+        if len(digits) > MAX_DISPLAY_NO_DIGITS:  # bounded before int(): no digit-limit error
+            return None
+        number = int(digits)
         return number if number <= MAX_DISPLAY_NO else None
     try:
         return UUID(value)

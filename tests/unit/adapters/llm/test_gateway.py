@@ -1,7 +1,7 @@
 """The gateway: routing, validation, retries, fallback, typed errors, one audit entry a call."""
 
 import json
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 
 import httpx
 import httpx2
@@ -54,7 +54,7 @@ def sink() -> Iterator[RecordingSink]:
 def _gateway(
     local: ProviderClient,
     cloud: ProviderClient | None = None,
-    clock: Clock | None = None,
+    clock: Callable[[], float] | None = None,
     ledger: InMemoryLedger | None = None,
 ) -> Gateway:
     providers: dict[Provider, ProviderClient] = {
@@ -499,3 +499,107 @@ def test_a_transient_failure_with_budget_left_keeps_its_own_error(sink: Recordin
 
     assert caught.value is down[-1]
     assert not isinstance(caught.value, LlmBudgetSpent)
+
+
+class Ticking:
+    """A clock that answers ``moments`` in turn, then stays at the last one."""
+
+    def __init__(self, *moments: float) -> None:
+        self.moments = list(moments)
+
+    def __call__(self) -> float:
+        return self.moments.pop(0) if len(self.moments) > 1 else self.moments[0]
+
+
+def test_a_budget_spent_between_the_check_and_the_attempt_sends_nothing(
+    sink: RecordingSink,
+) -> None:
+    local = ScriptedProvider(VALID)
+    gateway = Gateway(
+        load_model_config(),
+        {Provider.LMSTUDIO: local, Provider.ANTHROPIC: ScriptedProvider()},
+        pricing=load_pricing(),
+        ledger=InMemoryLedger(),
+        clock=Ticking(0.0, 5.0, 10.0),  # started, the loop's check, the attempt
+    )
+
+    with pytest.raises(LlmBudgetSpent) as caught:
+        gateway.complete(LlmRole.SCORER, MESSAGES, Verdict, timeout_s=10)
+
+    assert caught.value.transient
+    assert caught.value.budget_s == 10
+    assert local.calls == []
+    [entry] = sink.entries
+    assert (entry.event, entry.status) == (FAILED_EVENT, "unavailable")
+
+
+def test_a_provider_missing_from_the_gateway_is_refused_at_construction() -> None:
+    with pytest.raises(ValueError, match=r"JUDGE_CLOUD.*anthropic"):
+        Gateway(
+            load_model_config(),
+            {Provider.LMSTUDIO: ScriptedProvider()},
+            pricing=load_pricing(),
+            ledger=InMemoryLedger(),
+        )
+
+
+def test_a_budget_spent_before_the_fallback_is_tried_names_no_fallback(
+    sink: RecordingSink,
+) -> None:
+    clock = Clock()
+    local = ScriptedProvider(*_transient(3), clock=clock, step=10.0)
+    cloud = ScriptedProvider(VALID)
+
+    with pytest.raises(LlmBudgetSpent) as caught:
+        _gateway(local, cloud, clock=clock).complete(LlmRole.JUDGE, MESSAGES, Verdict, timeout_s=30)
+
+    assert not any("fallback" in note for note in getattr(caught.value, "__notes__", ()))
+    assert cloud.calls == []
+    [entry] = sink.entries
+    assert entry.provider == "lmstudio"
+    assert dict(entry.payload or {})["fallback_used"] is False
+
+
+def test_a_budget_spent_on_the_fallback_names_the_fallback_row(sink: RecordingSink) -> None:
+    local = ScriptedProvider(*_transient(3))
+    cloud = ScriptedProvider(VALID)
+    # started, 3 local checks and attempts, then the cloud check passes and its attempt is late
+    clock = Ticking(0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 29.0, 30.0)
+
+    with pytest.raises(LlmBudgetSpent) as caught:
+        _gateway(local, cloud, clock=clock).complete(LlmRole.JUDGE, MESSAGES, Verdict, timeout_s=30)
+
+    assert "the fallback JUDGE_CLOUD was reached after JUDGE failed" in " ".join(
+        caught.value.__notes__
+    )
+    assert cloud.calls == []
+    [entry] = sink.entries
+    assert entry.provider == "anthropic"
+    assert dict(entry.payload or {})["fallback_used"] is True
+
+
+def test_the_spent_budget_keeps_the_skipped_fallbacks_no_key_note(sink: RecordingSink) -> None:
+    clock = Clock()
+    local = ScriptedProvider(*_transient(3), clock=clock, step=10.0)
+    cloud = ScriptedProvider(VALID, enabled=False)
+    gateway = _gateway(local, cloud, clock=clock)
+
+    with pytest.raises(LlmBudgetSpent) as caught:
+        gateway.complete(LlmRole.JUDGE, MESSAGES, Verdict, timeout_s=30)
+
+    notes = caught.value.__notes__
+    assert notes[0] == "the last attempt failed: down"
+    assert any("JUDGE_CLOUD" in n and "propulse/anthropic-api-key" in n for n in notes)
+    assert cloud.calls == []
+
+
+def test_a_badly_shaped_conversation_never_reaches_a_local_row(sink: RecordingSink) -> None:
+    local = ScriptedProvider(VALID)
+    late_system = (*MESSAGES, ChatMessage(role="system", content="late"))
+
+    with pytest.raises(InvalidConversation):
+        _gateway(local).complete(LlmRole.SCORER, late_system, Verdict, timeout_s=30)
+
+    assert local.calls == []
+    [entry] = sink.entries
+    assert (entry.event, entry.status) == (FAILED_EVENT, "invalid_request")

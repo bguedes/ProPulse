@@ -137,7 +137,8 @@ class CostCapExceeded(LlmError):  # noqa: N818 - name fixed by the spec
     Never retried and never rerouted. All amounts are integer micro-euros.
 
     Attributes:
-        month_to_date: What the month's ledger already holds, plus open reservations.
+        month_to_date: What the month has committed: the ledger's spend, the entries not yet
+            written and the open reservations.
         projection: The upper bound of the refused call.
         cap: The monthly cap.
     """
@@ -145,8 +146,9 @@ class CostCapExceeded(LlmError):  # noqa: N818 - name fixed by the spec
     def __init__(self, *, month_to_date: int, projection: int, cap: int) -> None:
         """Build the error; the message names the three amounts in EUR."""
         super().__init__(
-            f"the monthly cost cap would be exceeded: {format_eur(month_to_date)} spent this "
-            f"month plus {format_eur(projection)} projected is over the {format_eur(cap)} cap: "
+            f"the monthly cost cap would be exceeded: {format_eur(month_to_date)} committed "
+            f"this month (spent, unrecorded and reserved) plus {format_eur(projection)} "
+            f"projected is over the {format_eur(cap)} cap: "
             "edit monthly_cap_eur in propulse/config/pricing.toml, then restart with "
             "`uv run python -m companion start` (which rebuilds the image)"
         )
