@@ -3,8 +3,9 @@
 One job fires at each configured ``HH:MM`` in the configured time zone (06:00 and 18:00
 Europe/Paris as shipped), through an ``OrTrigger`` of cron triggers, so runs never overlap
 (``max_instances=1``) and missed firings collapse into one (``coalesce=True``). A tick while
-the first-run gate is red runs nothing and emits ``watcher.run_skipped``; anything a run raises
-is emitted as ``watcher.run_failed`` by type name and never reaches the scheduler. The
+its readiness is false (the keychain check, retro A4) runs nothing and emits
+``watcher.run_skipped``; anything a run raises is emitted as ``watcher.run_failed`` by type
+name and never reaches the scheduler. The
 scheduler starts with the app; on shutdown it asks a run in progress to stop after its current
 message, then waits for it. :meth:`WatcherScheduler.status` tells whether it runs and when it
 fires next.
@@ -64,7 +65,7 @@ def next_fire_time(trigger: OrTrigger, now: datetime) -> datetime | None:
 
 
 class WatcherScheduler:
-    """Runs the Watcher's job on the schedule, while the gate is green."""
+    """Runs the Watcher's job on the schedule, while its readiness holds."""
 
     def __init__(
         self,
@@ -81,7 +82,7 @@ class WatcherScheduler:
 
         Args:
             job: One scheduled run.
-            ready: Whether the first-run gate is green.
+            ready: Whether the Watcher may run: the keychain check (retro A4).
             times: The daily run times, ``HH:MM``.
             timezone: Their IANA time zone.
             scheduler_factory: Builds the APScheduler scheduler; for tests.
@@ -132,7 +133,7 @@ class WatcherScheduler:
         return True, next_fire_time(self._trigger, self._clock())
 
     def tick(self) -> None:
-        """One scheduled firing: run the job when the gate is green; never raises."""
+        """One scheduled firing: run the job when ready; never raises."""
         try:
             green = self._ready()
         except Exception:  # a failing check is a red gate; the gate reports its own failures

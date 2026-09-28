@@ -32,7 +32,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/GateEnvelope"
+                }
               }
             }
           }
@@ -64,7 +66,69 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/DraftStartedEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Content",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
               }
             }
           }
@@ -91,19 +155,71 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/ConfirmResultEnvelope"
                 }
               }
             }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Service Unavailable"
           }
         }
       }
@@ -128,19 +244,71 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/DiscardEnvelope"
                 }
               }
             }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Service Unavailable"
           }
         }
       }
@@ -819,6 +987,72 @@
           }
         }
       }
+    },
+    "/api/settings/ui/welcomed": {
+      "put": {
+        "summary": "Welcome",
+        "operationId": "welcome_api_settings_ui_welcomed_put",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WelcomedEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/cost": {
+      "get": {
+        "summary": "Cost",
+        "operationId": "cost_api_cost_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CostEnvelope"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -841,6 +1075,304 @@
         ],
         "title": "ApiError",
         "description": "The ``error`` of an envelope: a stable code and a message naming the remedy."
+      },
+      "CheckOutcome": {
+        "type": "string",
+        "enum": [
+          "pass",
+          "fail",
+          "blocked"
+        ],
+        "title": "CheckOutcome",
+        "description": "What a check found; ``blocked`` means an earlier check failed, so it did not run."
+      },
+      "CheckResult": {
+        "properties": {
+          "precondition": {
+            "$ref": "#/components/schemas/Precondition"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/CheckOutcome"
+          },
+          "resolved": {
+            "type": "string",
+            "title": "Resolved"
+          },
+          "remedy": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Remedy"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "precondition",
+          "outcome",
+          "resolved"
+        ],
+        "title": "CheckResult",
+        "description": "One check's outcome.\n\nAttributes:\n    precondition: The check.\n    outcome: Pass, fail or blocked.\n    resolved: The value the check used, such as the address it tried.\n    remedy: What resolves a failure; ``None`` unless the outcome is ``fail``."
+      },
+      "ConfirmResult": {
+        "properties": {
+          "status": {
+            "$ref": "#/components/schemas/ConfirmStatus"
+          },
+          "version": {
+            "type": "integer",
+            "title": "Version"
+          },
+          "previous_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous Version"
+          },
+          "claim_count": {
+            "type": "integer",
+            "title": "Claim Count"
+          },
+          "claims_added": {
+            "type": "integer",
+            "title": "Claims Added",
+            "default": 0
+          },
+          "claims_removed": {
+            "type": "integer",
+            "title": "Claims Removed",
+            "default": 0
+          },
+          "orphaned_required": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Orphaned Required",
+            "default": []
+          },
+          "removed": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Removed",
+            "default": []
+          },
+          "kept": {
+            "items": {
+              "$ref": "#/components/schemas/KeptFile"
+            },
+            "type": "array",
+            "title": "Kept",
+            "default": []
+          },
+          "source_deleted": {
+            "type": "boolean",
+            "title": "Source Deleted"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "status",
+          "version",
+          "claim_count",
+          "source_deleted"
+        ],
+        "title": "ConfirmResult",
+        "description": "What a confirmation did.\n\nAttributes:\n    status: ``created`` for a new version; ``unchanged`` when the source hash equals the\n        current version's, so no version was added.\n    version: The version now current.\n    previous_version: The version current before, or ``None`` on the first import.\n    claim_count: Its claim count.\n    claims_added: Claims whose fingerprint the previous version did not have.\n    claims_removed: Claims of the previous version this one no longer has.\n    orphaned_required: Fingerprints flagged ``required`` that match no current claim.\n    removed: The source files deleted, by name (``voice/<name>`` for voice samples).\n    kept: The source files left in place, and why.\n    source_deleted: Whether every source file was deleted."
+      },
+      "ConfirmResultEnvelope": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "title": "Ok"
+          },
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ConfirmResult"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "error": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ApiError"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "meta": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ok",
+          "data",
+          "error",
+          "meta"
+        ],
+        "title": "ConfirmResultEnvelope",
+        "description": "The envelope of ``POST /api/cv/import/{draft_id}/confirm``."
+      },
+      "ConfirmStatus": {
+        "type": "string",
+        "enum": [
+          "created",
+          "unchanged"
+        ]
+      },
+      "CostEnvelope": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "title": "Ok"
+          },
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CostReading"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "error": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ApiError"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "meta": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ok",
+          "data",
+          "error",
+          "meta"
+        ],
+        "title": "CostEnvelope",
+        "description": "The envelope of ``GET /api/cost``."
+      },
+      "CostReading": {
+        "properties": {
+          "month": {
+            "type": "string",
+            "title": "Month"
+          },
+          "spent_micro_eur": {
+            "$ref": "#/components/schemas/NonNegativeInt"
+          },
+          "cap_micro_eur": {
+            "$ref": "#/components/schemas/NonNegativeInt"
+          },
+          "state": {
+            "$ref": "#/components/schemas/MeterState"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "month",
+          "spent_micro_eur",
+          "cap_micro_eur",
+          "state"
+        ],
+        "title": "CostReading",
+        "description": "What the cost meter shows: the month's spend, the cap and the state.\n\nAttributes:\n    month: The UTC month, ``YYYY-MM``.\n    spent_micro_eur: The month-to-date spend.\n    cap_micro_eur: The monthly cap.\n    state: See :func:`meter_state`."
+      },
+      "CvSummary": {
+        "properties": {
+          "summary_sentences": {
+            "type": "integer",
+            "title": "Summary Sentences"
+          },
+          "experience": {
+            "items": {
+              "$ref": "#/components/schemas/ExperienceLine"
+            },
+            "type": "array",
+            "title": "Experience"
+          },
+          "education": {
+            "type": "integer",
+            "title": "Education"
+          },
+          "certifications": {
+            "type": "integer",
+            "title": "Certifications"
+          },
+          "languages": {
+            "type": "integer",
+            "title": "Languages"
+          },
+          "voice_samples": {
+            "type": "integer",
+            "title": "Voice Samples"
+          },
+          "claim_count": {
+            "type": "integer",
+            "title": "Claim Count"
+          },
+          "source_coverage_percent": {
+            "type": "integer",
+            "title": "Source Coverage Percent",
+            "default": 100
+          },
+          "unmatched_source_lines": {
+            "type": "integer",
+            "title": "Unmatched Source Lines",
+            "default": 0
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "summary_sentences",
+          "experience",
+          "education",
+          "certifications",
+          "languages",
+          "voice_samples",
+          "claim_count"
+        ],
+        "title": "CvSummary",
+        "description": "What an import found, shown to Bruno before he confirms.\n\nAttributes:\n    summary_sentences: How many summary sentences.\n    experience: Each experience's employer, role and period, in order.\n    education: How many degrees.\n    certifications: How many certifications.\n    languages: How many languages.\n    voice_samples: How many voice samples the version will hold.\n    claim_count: How many claims the CV yields.\n    source_coverage_percent: The share of non-trivial source lines the document accounts\n        for; a low value means the model left something out.\n    unmatched_source_lines: How many non-trivial source lines it does not account for."
       },
       "DigestProblem": {
         "properties": {
@@ -877,6 +1409,108 @@
         "title": "DigestProblem",
         "description": "A digest whose format changed, as a run names it: its ``Date`` header and its counts.\n\nAttributes:\n    sent_at: The digest's ``Date`` header in UTC; ``None`` when it could not be read.\n    cards: How many of its cards were read.\n    unparsed: How many of its anchored cards could not be read."
       },
+      "DiscardEnvelope": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "title": "Ok"
+          },
+          "data": {
+            "type": "null",
+            "title": "Data"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ApiError"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "meta": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ok",
+          "data",
+          "error",
+          "meta"
+        ],
+        "title": "DiscardEnvelope",
+        "description": "The envelope of ``DELETE /api/cv/import/{draft_id}``: no data."
+      },
+      "DraftStarted": {
+        "properties": {
+          "draft_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Draft Id"
+          },
+          "summary": {
+            "$ref": "#/components/schemas/CvSummary"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "draft_id",
+          "summary"
+        ],
+        "title": "DraftStarted",
+        "description": "An import waiting for Bruno's confirmation.\n\nAttributes:\n    draft_id: The UUIDv7 to confirm it with; single-use, and valid for 15 minutes.\n    summary: What the import found."
+      },
+      "DraftStartedEnvelope": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "title": "Ok"
+          },
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DraftStarted"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "error": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ApiError"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "meta": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ok",
+          "data",
+          "error",
+          "meta"
+        ],
+        "title": "DraftStartedEnvelope",
+        "description": "The envelope of ``POST /api/cv/import``: the held draft and its summary."
+      },
       "ErrorEnvelope": {
         "properties": {
           "ok": {
@@ -908,6 +1542,142 @@
         "title": "ErrorEnvelope",
         "description": "The envelope of a refused or failed request."
       },
+      "ExperienceLine": {
+        "properties": {
+          "employer": {
+            "type": "string",
+            "title": "Employer"
+          },
+          "role": {
+            "type": "string",
+            "title": "Role"
+          },
+          "period_text": {
+            "type": "string",
+            "title": "Period Text"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "employer",
+          "role",
+          "period_text"
+        ],
+        "title": "ExperienceLine",
+        "description": "One experience, as the import summary shows it."
+      },
+      "FirstRun": {
+        "properties": {
+          "cv_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cv Version"
+          },
+          "welcomed": {
+            "type": "boolean",
+            "title": "Welcomed"
+          }
+        },
+        "type": "object",
+        "required": [
+          "cv_version",
+          "welcomed"
+        ],
+        "title": "FirstRun",
+        "description": "What the first-run panels need beyond the checks.\n\nAttributes:\n    cv_version: The latest imported CV version; ``None`` before the first import.\n    welcomed: Whether the one-time welcome line was already shown."
+      },
+      "GateData": {
+        "properties": {
+          "green": {
+            "type": "boolean",
+            "title": "Green"
+          },
+          "checks": {
+            "items": {
+              "$ref": "#/components/schemas/CheckResult"
+            },
+            "type": "array",
+            "title": "Checks"
+          },
+          "hosted": {
+            "items": {
+              "$ref": "#/components/schemas/HostedLine"
+            },
+            "type": "array",
+            "title": "Hosted"
+          },
+          "first_run": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FirstRun"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "green",
+          "checks",
+          "hosted",
+          "first_run"
+        ],
+        "title": "GateData",
+        "description": "The gate report: the checks, the hosted routes and, in normal mode, the first run."
+      },
+      "GateEnvelope": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "title": "Ok"
+          },
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GateData"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "error": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ApiError"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "meta": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ok",
+          "data",
+          "error",
+          "meta"
+        ],
+        "title": "GateEnvelope",
+        "description": "The envelope of ``GET /api/gate``."
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -921,6 +1691,55 @@
         "type": "object",
         "title": "HTTPValidationError"
       },
+      "HostedLine": {
+        "properties": {
+          "role": {
+            "$ref": "#/components/schemas/LlmRole"
+          },
+          "provider": {
+            "$ref": "#/components/schemas/Provider"
+          },
+          "endpoint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Endpoint"
+          },
+          "model": {
+            "type": "string",
+            "title": "Model"
+          },
+          "data_policy": {
+            "type": "string",
+            "title": "Data Policy"
+          },
+          "fallback": {
+            "type": "boolean",
+            "title": "Fallback"
+          },
+          "provider_label": {
+            "type": "string",
+            "title": "Provider Label"
+          }
+        },
+        "type": "object",
+        "required": [
+          "role",
+          "provider",
+          "endpoint",
+          "model",
+          "data_policy",
+          "fallback",
+          "provider_label"
+        ],
+        "title": "HostedLine",
+        "description": "One route that leaves the machine, as the gate report serves it."
+      },
       "Hydration": {
         "type": "string",
         "enum": [
@@ -930,6 +1749,64 @@
         ]
       },
       "JsonValue": {},
+      "KeptFile": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "reason": {
+            "$ref": "#/components/schemas/KeptReason"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "reason"
+        ],
+        "title": "KeptFile",
+        "description": "A source file the confirmation did not delete.\n\nAttributes:\n    name: The file's name; ``voice/<name>`` for a voice sample.\n    reason: ``changed`` since the import read it, ``outside_inbox``, or ``delete_failed``."
+      },
+      "KeptReason": {
+        "type": "string",
+        "enum": [
+          "changed",
+          "outside_inbox",
+          "delete_failed"
+        ]
+      },
+      "LlmRole": {
+        "type": "string",
+        "enum": [
+          "SCORER",
+          "CV_ADAPTER",
+          "CLAIM_EXTRACTOR",
+          "ENSEMBLE_ATS",
+          "ENSEMBLE_RECRUITER",
+          "ENSEMBLE_BALANCED",
+          "JUDGE",
+          "ANSWER_DRAFTER",
+          "CV_IMPORTER"
+        ],
+        "title": "LlmRole",
+        "description": "Every job a model is asked to do; each one has exactly one row in ``models.toml``."
+      },
+      "MeterState": {
+        "type": "string",
+        "enum": [
+          "ok",
+          "approaching",
+          "at_cap",
+          "blocked"
+        ],
+        "title": "MeterState",
+        "description": "The cost meter's state, computed by the server (AD-17)."
+      },
+      "NonNegativeInt": {
+        "type": "integer",
+        "minimum": 0.0
+      },
       "OfferDTO": {
         "properties": {
           "source": {
@@ -1395,6 +2272,27 @@
         ],
         "title": "OfferSummary",
         "description": "An Offer as ``GET /api/offers`` lists it: :class:`OfferDTO` without its text."
+      },
+      "Precondition": {
+        "type": "string",
+        "enum": [
+          "keychain",
+          "local_inference",
+          "cv_location"
+        ],
+        "title": "Precondition",
+        "description": "The three preconditions, in the order they are checked.\n\nThe local model comes before the CV location (story 2.8): the CV import calls the\n``CV_IMPORTER`` model, so a missing CV must never hide whether the model answers."
+      },
+      "Provider": {
+        "type": "string",
+        "enum": [
+          "ollama",
+          "lmstudio",
+          "anthropic",
+          "openai_compatible"
+        ],
+        "title": "Provider",
+        "description": "Where a model runs: Ollama or LM Studio on the host (local), or hosted.\n\nHosted models run on Anthropic, or on an OpenAI-compatible endpoint Bruno declares in\n``config/providers.toml`` (ADR-0009)."
       },
       "RequiredBody": {
         "properties": {
@@ -1879,6 +2777,64 @@
           "schedule",
           "manual"
         ]
+      },
+      "Welcomed": {
+        "properties": {
+          "welcomed": {
+            "type": "boolean",
+            "title": "Welcomed"
+          }
+        },
+        "type": "object",
+        "required": [
+          "welcomed"
+        ],
+        "title": "Welcomed",
+        "description": "The welcome line was shown; the flag is only ever set, never cleared."
+      },
+      "WelcomedEnvelope": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "title": "Ok"
+          },
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Welcomed"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "error": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ApiError"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "meta": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ok",
+          "data",
+          "error",
+          "meta"
+        ],
+        "title": "WelcomedEnvelope",
+        "description": "The envelope of ``PUT /api/settings/ui/welcomed``."
       }
     }
   }

@@ -1,7 +1,9 @@
 """The ``{ok, data, error, meta}`` response envelope every JSON route answers with.
 
-:class:`ApiError` and :class:`ErrorEnvelope` are its typed forms for the OpenAPI schema, so the
-frontend's generated types name them.
+:class:`ApiError`, :class:`Envelope` and :class:`ErrorEnvelope` are its typed forms for the
+OpenAPI schema, so the frontend's generated types name them. Every route's named envelope
+subclasses ``Envelope[T]`` with only its docstring, so they are one model; :class:`ErrorEnvelope`
+stays its own, since its ``error`` is required.
 """
 
 from typing import Any
@@ -14,6 +16,15 @@ class ApiError(BaseModel):
 
     code: str
     message: str
+
+
+class Envelope[T](BaseModel):
+    """The envelope of a route whose ``data`` is a ``T``."""
+
+    ok: bool
+    data: T | None
+    error: ApiError | None
+    meta: dict[str, JsonValue]
 
 
 class ErrorEnvelope(BaseModel):
@@ -29,7 +40,7 @@ def envelope(
     *,
     ok: bool,
     data: object = None,
-    error: dict[str, str] | None = None,
+    error: dict[str, Any] | None = None,
     meta: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build the ``{ok, data, error, meta}`` response envelope."""

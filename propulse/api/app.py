@@ -1,22 +1,31 @@
 """The FastAPI application behind the first-run gate.
 
-Until every precondition is green, the app serves only the gate page (``GET /``), the gate
-report (``GET /api/gate``) and the health check (``GET /api/health``); every other route,
+The app serves in one of two modes (:class:`propulse.api.gate.ServeMode`), named by the
+composition root, never guessed from the report. In error mode (no store is open), until every
+precondition is green, it serves only the gate page (``GET /``), the gate report
+(``GET /api/gate``) and the health check (``GET /api/health``); every other route,
 the CV endpoints of :mod:`propulse.api.cv`, the Offer endpoints of :mod:`propulse.api.offers`,
 the criteria endpoints of :mod:`propulse.api.criteria` and the thin slice's endpoints and
 package page of :mod:`propulse.api.package` and the Watcher's endpoints of
-:mod:`propulse.api.watcher` included, answers 503
+:mod:`propulse.api.watcher` and the cost meter's read of :mod:`propulse.api.cost` included,
+answers 503
 (``preconditions_failed`` for ``/api/*``, the gate page elsewhere). The gate and the services
 are injected by the composition root, so this ring never imports an adapter.
 
-Once the gate is green, ``GET /`` serves the built frontend (story 2.5), ``index.html`` from
-the directory the root names, with a strict Content-Security-Policy, ``no-store`` and
-``nosniff``; its hashed bundles are served under ``/assets``, cached as immutable. A build is
-``index.html`` plus an ``assets`` directory; without one (or with an unreadable ``index.html``),
-and whenever the gate is red, ``/`` serves the gate page. The build is read once, when the app
+In normal mode (story 2.8), ``GET /`` and ``/assets`` serve the built frontend whether the gate
+is green or red, so the shell renders the first-run panels from ``GET /api/gate``; while red,
+the CV import, confirm and discard routes and exactly ``/api/settings/ui`` (the stored colour
+mode) are let through as well, and every other ``/api/*`` route answers 503
+``preconditions_failed``.
+
+Once the gate is green, ``GET /`` serves the built frontend (story 2.5), ``index.html`` from the
+directory the root names, with a strict Content-Security-Policy, ``no-store`` and ``nosniff``;
+its hashed bundles are served under ``/assets``, cached as immutable. A build is ``index.html``
+plus an ``assets`` directory; without one (or with an unreadable ``index.html``), and whenever
+the gate is red in error mode, ``/`` serves the gate page. The build is read once, when the app
 is created: a rebuilt frontend is served only after ProPulse restarts. The settings routes of
-:mod:`propulse.api.settings` sit behind the guard like every other route. There is no CORS:
-the frontend is served from this origin.
+:mod:`propulse.api.settings` sit behind the guard like every other route. There is no CORS: the
+frontend is served from this origin.
 
 Every route reads the gate through one cache: a single-flight lock, so N simultaneous requests
 run the checks once, and a short TTL, ``GATE_TTL_SECONDS``, so a reload re-runs them. Checks
@@ -33,10 +42,13 @@ from fastapi import FastAPI, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from propulse.api.common import HTTP_OK, HTTP_UNAVAILABLE, NO_STORE, failure, ok
+from propulse.api.cost import CostSource, build_cost_router
 from propulse.api.criteria import CriteriaService, build_criteria_router
 from propulse.api.cv import CvService, build_cv_router
-from propulse.api.envelope import envelope
+from propulse.api.gate import FirstRunSource, GateEnvelope, ServeMode, gate_data
 from propulse.api.gate_page import render_gate_page
 from propulse.api.offers import OfferScoringService, OfferService, build_offers_router
 from propulse.api.package import PackageService, build_package_router
@@ -55,14 +67,18 @@ PAGE_PATH: Final = "/"
 GATE_PATH: Final = "/api/gate"
 HEALTH_PATH: Final = "/api/health"
 UNGUARDED: Final = frozenset({PAGE_PATH, GATE_PATH, HEALTH_PATH})
+CV_IMPORT_PATH: Final = "/api/cv/import"
+SETTINGS_UI_PATH: Final = "/api/settings/ui"
 GATE_TTL_SECONDS: Final = 2.0
+ALLOWED_HOSTS: Final = ("127.0.0.1", "localhost")
+"""The ``Host`` values the app answers, any port: Compose publishes it on 127.0.0.1 only, so any
+other host is a DNS-rebound page."""
+TEST_HOSTS: tuple[str, ...] = ()
+"""Hosts the unit tests add (``testserver``, ``TestClient``'s host); empty in production."""
 PRECONDITIONS_FAILED: Final = "preconditions_failed"
 PRECONDITIONS_MESSAGE: Final = (
     f"ProPulse is not ready: a first-run check did not pass; open {APP_URL}/"
 )
-NO_STORE: Final = {"Cache-Control": "no-store"}
-HTTP_OK: Final = 200
-HTTP_UNAVAILABLE: Final = 503
 FRONTEND_DIST: Final = Path(__file__).resolve().parents[2] / "frontend" / "dist"
 INDEX_FILE: Final = "index.html"
 ASSETS_DIR: Final = "assets"
@@ -82,10 +98,21 @@ SPA_HEADERS: Final = {
 
 
 def report_data(report: GateReport) -> dict[str, Any]:
-    """Serialise ``report`` for the envelope's ``data``: the checks and the hosted routes."""
-    checks = [result.model_dump(mode="json") for result in report.results]
-    hosted = [route.model_dump(mode="json") for route in report.hosted]
-    return {"green": report.green, "checks": checks, "hosted": hosted}
+    """Serialise ``report`` for the envelope's ``data``, without a first run (error mode)."""
+    return gate_data(report).model_dump(mode="json")
+
+
+def onboarding_path(path: str) -> bool:
+    """Whether ``path`` is one the first-run panels need while the gate is red (normal mode).
+
+    The assets of the shell, the CV import, confirm and discard routes, and exactly
+    ``/api/settings/ui``, so the shell's one read of the stored colour mode is not lost.
+    """
+    return (
+        path.startswith(ASSETS_PATH + "/")
+        or path in (SETTINGS_UI_PATH, CV_IMPORT_PATH)
+        or path.startswith(CV_IMPORT_PATH + "/")
+    )
 
 
 def normalise(path: str) -> str:
@@ -94,10 +121,7 @@ def normalise(path: str) -> str:
 
 
 def _unavailable() -> JSONResponse:
-    body = envelope(
-        ok=False, error={"code": PRECONDITIONS_FAILED, "message": PRECONDITIONS_MESSAGE}
-    )
-    return JSONResponse(body, status_code=HTTP_UNAVAILABLE, headers=NO_STORE)
+    return failure(PRECONDITIONS_FAILED, PRECONDITIONS_MESSAGE, HTTP_UNAVAILABLE)
 
 
 def _page(report: GateReport) -> HTMLResponse:
@@ -157,6 +181,9 @@ def create_app(
     package: PackageService | None = None,
     watcher: WatcherService | None = None,
     settings: SettingsRepository | None = None,
+    cost: CostSource | None = None,
+    first_run: FirstRunSource | None = None,
+    mode: ServeMode = ServeMode.ERROR,
     frontend: Path | None = None,
     ttl: float | None = None,
     clock: Callable[[], float] = time.monotonic,
@@ -179,9 +206,16 @@ def create_app(
             none in error mode.
         settings: Bruno's settings (story 2.5), whose routes then sit behind the guard; none
             in error mode.
+        cost: The cost meter's source (story 2.7): the ledger, the cap and the gateway's
+            refusal record, whose route then sits behind the guard; none in error mode.
+        first_run: Where the gate report's ``first_run`` is read (story 2.8); read only in
+            normal mode, and ``null`` without it.
+        mode: ``normal`` once the store opened: the shell is served while the gate is red,
+            with the first-run routes let through; ``error`` (the default, and the only mode
+            without a store) keeps the server-rendered gate page until the gate is green.
         frontend: The built frontend's directory (``index.html`` and ``assets``), served at
-            ``/`` once the gate is green; none, or a directory without a build, serves the
-            gate page there instead.
+            ``/`` once the gate is green, or always in normal mode; none, or a directory
+            without a build, serves the gate page there instead.
         ttl: How long a report is reused, in seconds; ``GATE_TTL_SECONDS`` by default.
         clock: A monotonic clock, in seconds; for tests.
 
@@ -190,6 +224,7 @@ def create_app(
     """
     cached = CachedGate(gate, GATE_TTL_SECONDS if ttl is None else ttl, clock)
     index = load_index(frontend)
+    normal = mode is ServeMode.NORMAL
     app = FastAPI(title="ProPulse", docs_url=None, redoc_url=None, openapi_url=None)
 
     @app.middleware("http")
@@ -198,7 +233,7 @@ def create_app(
         if path in UNGUARDED:
             return await call_next(request)
         report = await run_in_threadpool(cached.report)
-        if report.green:
+        if report.green or (normal and onboarding_path(path)):
             response = await call_next(request)
             if path.startswith(ASSETS_PATH + "/"):
                 response.headers.update(
@@ -211,20 +246,22 @@ def create_app(
     @app.get(PAGE_PATH, response_class=HTMLResponse)
     def page() -> HTMLResponse:
         report = cached.report()
-        if report.green and index is not None:
+        if index is not None and (report.green or normal):
             return HTMLResponse(index, headers=SPA_HEADERS)
         return _page(report)
 
-    @app.get(GATE_PATH)
+    @app.get(GATE_PATH, response_model=GateEnvelope)
     def gate_report() -> JSONResponse:
-        body = envelope(ok=True, data=report_data(cached.report()))
-        return JSONResponse(body, headers=NO_STORE)
+        report = cached.report()
+        state = first_run.read() if normal and first_run is not None else None
+        data = gate_data(report, state).model_dump(mode="json")
+        return ok(data)
 
     @app.get(HEALTH_PATH)
     def health() -> JSONResponse:
         if not cached.report().green:
             return _unavailable()
-        return JSONResponse(envelope(ok=True, data={"status": "ready"}), headers=NO_STORE)
+        return ok({"status": "ready"})
 
     if cv is not None:
         app.include_router(build_cv_router(cv))
@@ -238,5 +275,9 @@ def create_app(
         app.include_router(build_watcher_router(watcher))
     if settings is not None:
         app.include_router(build_settings_router(settings))
+    if cost is not None:
+        app.include_router(build_cost_router(cost))
     _mount_assets(app, frontend)
+    # Added last, so it runs first: a foreign Host is refused before the gate or any route.
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=[*ALLOWED_HOSTS, *TEST_HOSTS])
     return app

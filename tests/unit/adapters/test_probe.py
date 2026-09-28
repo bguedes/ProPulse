@@ -11,6 +11,7 @@ from propulse.adapters.llm.probe import (
     PROBE_TIMEOUT_SECONDS,
     probe_inference,
 )
+from tests.fixtures.cv.fakes import Clock
 
 BASE = "http://host.docker.internal:11434"
 
@@ -100,16 +101,8 @@ def test_an_unusable_url_fails_without_raising(url: str) -> None:
     assert not probe_inference(url, OLLAMA_PROBE_PATHS, transport=transport)
 
 
-class FakeClock:
-    def __init__(self) -> None:
-        self.now = 50.0
-
-    def __call__(self) -> float:
-        return self.now
-
-
 def test_each_request_gets_only_what_is_left_of_one_deadline() -> None:
-    clock = FakeClock()
+    clock = Clock(50.0)
     timeouts: list[dict[str, float | None]] = []
 
     def handle(request: httpx.Request) -> httpx.Response:
@@ -126,7 +119,7 @@ def test_each_request_gets_only_what_is_left_of_one_deadline() -> None:
 
 
 def test_a_spent_deadline_skips_the_second_path() -> None:
-    clock = FakeClock()
+    clock = Clock(50.0)
     seen: list[str] = []
 
     def handle(request: httpx.Request) -> httpx.Response:

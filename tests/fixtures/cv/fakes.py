@@ -20,6 +20,13 @@ CALL_BUDGET_S: Final = 900.0
 type Reply = BaseModel | Exception
 
 
+class NoRefusals:
+    """A gateway meter's refusal record that never refused a call (story 2.7)."""
+
+    def blocked(self, month: str | None = None) -> bool:
+        return False
+
+
 class FakeGateway:
     """Plays back scripted documents or errors, and records every call."""
 
@@ -27,6 +34,7 @@ class FakeGateway:
         self.replies = list(replies)
         self.calls: list[tuple[LlmRole, list[ChatMessage], type[BaseModel], float]] = []
         self.closed = False
+        self.meter = NoRefusals()
 
     def script(self, *replies: Reply) -> None:
         self.replies = [*self.replies, *replies]
@@ -83,10 +91,10 @@ class MemoryInputs:
 
 
 class Clock:
-    """A monotonic clock that moves only when told."""
+    """A monotonic clock that moves only when told, from ``start``."""
 
-    def __init__(self) -> None:
-        self.now = 0.0
+    def __init__(self, start: float = 0.0) -> None:
+        self.now = start
 
     def __call__(self) -> float:
         return self.now

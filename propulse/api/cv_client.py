@@ -14,10 +14,9 @@ from uuid import UUID
 import httpx
 from pydantic import TypeAdapter, ValidationError
 
+from propulse.api.common import CLIENT_HEADER, CLIENT_VALUE
 from propulse.api.cv import (
     CLAIMS_PATH,
-    CLIENT_HEADER,
-    CLIENT_VALUE,
     CONFIRM_PATH,
     DRAFT_PATH,
     IMPORT_PATH,

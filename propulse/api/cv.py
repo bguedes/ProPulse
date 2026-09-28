@@ -6,12 +6,16 @@
 - ``GET /api/cv/claims`` lists the current version's claims and their ``required`` flags;
 - ``PUT /api/cv/claims/{fingerprint}/required`` sets one flag.
 
-Every state-changing route requires the header ``X-ProPulse-Client: cli``, which a browser
-cannot send cross-site without a CORS preflight the app never grants; without it the answer is
-403 ``forbidden``. The work is done by a :class:`CvService` that the composition root injects,
-so this ring never imports an adapter. Errors use the ``{ok, data, error, meta}`` envelope with
-the codes below; ``cv_not_faithful`` carries the offending strings in ``error.detail``, for
-Bruno's eyes only. An unexpected error is ``source_unavailable``, with no message leaked.
+Every state-changing route requires the header ``X-ProPulse-Client``, which a browser cannot
+send cross-site without a CORS preflight the app never grants; without it the answer is 403
+``forbidden``. The import, confirm and discard routes accept ``cli`` and ``app`` (the first-run
+panel, story 2.8), with the same-origin check of :mod:`propulse.api.guard`; the claims flag
+accepts ``cli`` only. The import, confirm and discard routes are the ones the gate lets through
+while it is red, in normal mode, so the first-run panel can import the CV. The work is done by a
+:class:`CvService` that the composition root injects, so this ring never imports an adapter.
+Errors use the ``{ok, data, error, meta}`` envelope with the codes below; ``cv_not_faithful``
+carries the offending strings in ``error.detail``, for Bruno's eyes only. An unexpected error is
+``source_unavailable``, with no message leaked.
 """
 
 import re
@@ -23,6 +27,28 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, StrictBool
 
+from propulse.api import guard
+from propulse.api.common import (
+    APP_CLIENT_VALUE,
+    CLIENT_VALUE,
+    COST_CAP_EXCEEDED,
+    HTTP_CONFLICT,
+    HTTP_ERROR,
+    HTTP_FORBIDDEN,
+    HTTP_INVALID,
+    HTTP_NOT_FOUND,
+    HTTP_UNAVAILABLE,
+    NO_CV_IMPORTED,
+    NO_STORE,
+    STORE_UNAVAILABLE,
+    Classified,
+    ErrorTable,
+    classify,
+    error_responses,
+    failure,
+    ok,
+)
+from propulse.api.envelope import Envelope, envelope
 from propulse.domain.claims import ClaimStatus
 from propulse.domain.inputs import ConfirmResult, DraftStarted
 from propulse.ports.errors import (
@@ -43,17 +69,10 @@ DRAFT_PATH: Final = "/api/cv/import/{draft_id}"
 CONFIRM_PATH: Final = "/api/cv/import/{draft_id}/confirm"
 CLAIMS_PATH: Final = "/api/cv/claims"
 REQUIRED_PATH: Final = "/api/cv/claims/{fingerprint}/required"
-CLIENT_HEADER: Final = "X-ProPulse-Client"
-CLIENT_VALUE: Final = "cli"
-APP_CLIENT_VALUE: Final = "app"  # the frontend served at ``/`` (story 2.5)
+IMPORT_CLIENTS: Final = (APP_CLIENT_VALUE, CLIENT_VALUE)
 FINGERPRINT: Final = re.compile(r"[0-9a-f]{16}")
-NO_STORE: Final = {"Cache-Control": "no-store"}
-STORE_FAILED: Final = "the encrypted store could not be read or written: check the app's output"
 SOURCE_FAILED: Final = "the CV source could not be handled: check the inbox and the app's output"
-FORBIDDEN_MESSAGE: Final = f"this route requires the header {CLIENT_HEADER}: {CLIENT_VALUE}"
-APP_FORBIDDEN_MESSAGE: Final = f"this route requires the header {CLIENT_HEADER}: {APP_CLIENT_VALUE}"
-HTTP_FORBIDDEN: Final = 403
-HTTP_ERROR: Final = 500
+SOURCE_UNAVAILABLE: Final = "source_unavailable"
 _BAD_FINGERPRINT: Final = "a fingerprint is 16 lowercase hexadecimal characters"
 _BAD_DRAFT_ID: Final = "the draft id is not a UUID"
 
@@ -90,32 +109,37 @@ class RequiredBody(BaseModel):
     required: StrictBool
 
 
-# The error codes, by exception type; the first match wins.
-ERRORS: Final[tuple[tuple[type[Exception], str, int], ...]] = (
-    (DocumentUnreadable, "document_unreadable", 422),
-    (AmbiguousSource, "ambiguous_source", 409),
-    (CvNotFaithful, "cv_not_faithful", 422),
-    (ImportInProgress, "import_in_progress", 409),
-    (CostCapExceeded, "cost_cap_exceeded", 503),
-    (LlmError, "llm_unavailable", 503),
-    (DraftNotFound, "draft_not_found", 404),
-    (NoCvImported, "no_cv_imported", 404),
-    (ClaimNotFound, "claim_not_found", 404),
-    (StoreError, "store_unavailable", HTTP_ERROR),
+class DraftStartedEnvelope(Envelope[DraftStarted]):
+    """The envelope of ``POST /api/cv/import``: the held draft and its summary."""
+
+
+class ConfirmResultEnvelope(Envelope[ConfirmResult]):
+    """The envelope of ``POST /api/cv/import/{draft_id}/confirm``."""
+
+
+class DiscardEnvelope(Envelope[None]):
+    """The envelope of ``DELETE /api/cv/import/{draft_id}``: no data."""
+
+
+ERROR_RESPONSES: Final = error_responses(
+    HTTP_FORBIDDEN, HTTP_NOT_FOUND, HTTP_CONFLICT, HTTP_INVALID, HTTP_ERROR, HTTP_UNAVAILABLE
 )
 
 
-def _body(*, ok: bool, data: object = None, error: dict[str, Any] | None = None) -> dict[str, Any]:
-    return {"ok": ok, "data": data, "error": error, "meta": {}}
-
-
-def _ok(data: object) -> JSONResponse:
-    return JSONResponse(_body(ok=True, data=data), headers=NO_STORE)
-
-
-def _failure(code: str, message: str, status: int) -> JSONResponse:
-    error = {"code": code, "message": message}
-    return JSONResponse(_body(ok=False, error=error), status_code=status, headers=NO_STORE)
+# The error codes, by exception type; the first match wins.
+ERRORS: Final[ErrorTable] = (
+    (DocumentUnreadable, "document_unreadable", HTTP_INVALID),
+    (AmbiguousSource, "ambiguous_source", HTTP_CONFLICT),
+    (CvNotFaithful, "cv_not_faithful", HTTP_INVALID),
+    (ImportInProgress, "import_in_progress", HTTP_CONFLICT),
+    (CostCapExceeded, COST_CAP_EXCEEDED, HTTP_UNAVAILABLE),
+    (LlmError, "llm_unavailable", HTTP_UNAVAILABLE),
+    (DraftNotFound, "draft_not_found", HTTP_NOT_FOUND),
+    (NoCvImported, NO_CV_IMPORTED, HTTP_NOT_FOUND),
+    (ClaimNotFound, "claim_not_found", HTTP_NOT_FOUND),
+    (StoreError, STORE_UNAVAILABLE, HTTP_ERROR),
+)
+FALLBACK: Final[Classified] = (SOURCE_UNAVAILABLE, SOURCE_FAILED, HTTP_ERROR)
 
 
 def error_response(err: Exception) -> JSONResponse:
@@ -129,19 +153,16 @@ def error_response(err: Exception) -> JSONResponse:
         ``cv_not_faithful``. A store error, an ``OSError`` or anything unexpected keeps its
         message to itself: ``store_unavailable`` or ``source_unavailable``, both 500.
     """
-    for kind, code, status in ERRORS:
-        if isinstance(err, kind):
-            message = STORE_FAILED if isinstance(err, StoreError) else str(err)
-            error: dict[str, Any] = {"code": code, "message": message}
-            if isinstance(err, CvNotFaithful):
-                error["detail"] = list(err.unsupported)
-            return JSONResponse(_body(ok=False, error=error), status_code=status, headers=NO_STORE)
-    return _failure("source_unavailable", SOURCE_FAILED, HTTP_ERROR)
+    code, message, status = classify(err, ERRORS, FALLBACK)
+    if not isinstance(err, CvNotFaithful):
+        return failure(code, message, status)
+    error = {"code": code, "message": message, "detail": list(err.unsupported)}
+    return JSONResponse(envelope(ok=False, error=error), status_code=status, headers=NO_STORE)
 
 
 def _guarded(call: Callable[[], object]) -> JSONResponse:
     try:
-        return _ok(call())
+        return ok(call())
     except Exception as err:  # every failure becomes an envelope; none leaks a message
         return error_response(err)
 
@@ -150,12 +171,9 @@ def _dump(model: BaseModel) -> dict[str, Any]:
     return model.model_dump(mode="json")
 
 
-def _from_cli(request: Request) -> bool:
-    return request.headers.get(CLIENT_HEADER) == CLIENT_VALUE
-
-
-def _forbidden() -> JSONResponse:
-    return _failure("forbidden", FORBIDDEN_MESSAGE, HTTP_FORBIDDEN)
+def _refused(request: Request) -> JSONResponse | None:
+    """Refuse an import-route request from neither the app nor the CLI, or from another site."""
+    return guard.refused(request, IMPORT_CLIENTS)
 
 
 def _draft_id(value: str) -> UUID | None:
@@ -176,25 +194,28 @@ def build_cv_router(service: CvService) -> APIRouter:
     """
     router = APIRouter()
 
-    @router.post(IMPORT_PATH)
+    @router.post(IMPORT_PATH, response_model=DraftStartedEnvelope, responses=ERROR_RESPONSES)
     def start_import(request: Request) -> JSONResponse:
-        if not _from_cli(request):
-            return _forbidden()
+        refusal = _refused(request)
+        if refusal is not None:
+            return refusal
         return _guarded(lambda: _dump(service.start_import()))
 
-    @router.post(CONFIRM_PATH)
+    @router.post(CONFIRM_PATH, response_model=ConfirmResultEnvelope, responses=ERROR_RESPONSES)
     def confirm(request: Request, draft_id: str) -> JSONResponse:
-        if not _from_cli(request):
-            return _forbidden()
+        refusal = _refused(request)
+        if refusal is not None:
+            return refusal
         parsed = _draft_id(draft_id)
         if parsed is None:
             return error_response(DraftNotFound(_BAD_DRAFT_ID))
         return _guarded(lambda: _dump(service.confirm(parsed)))
 
-    @router.delete(DRAFT_PATH)
+    @router.delete(DRAFT_PATH, response_model=DiscardEnvelope, responses=ERROR_RESPONSES)
     def discard(request: Request, draft_id: str) -> JSONResponse:
-        if not _from_cli(request):
-            return _forbidden()
+        refusal = _refused(request)
+        if refusal is not None:
+            return refusal
         parsed = _draft_id(draft_id)
         if parsed is None:
             return error_response(DraftNotFound(_BAD_DRAFT_ID))
@@ -206,8 +227,9 @@ def build_cv_router(service: CvService) -> APIRouter:
 
     @router.put(REQUIRED_PATH)
     def set_required(request: Request, fingerprint: str, body: RequiredBody) -> JSONResponse:
-        if not _from_cli(request):
-            return _forbidden()
+        refusal = guard.refused(request, (CLIENT_VALUE,))
+        if refusal is not None:
+            return refusal
         if FINGERPRINT.fullmatch(fingerprint) is None:
             return error_response(ClaimNotFound(_BAD_FINGERPRINT))
         return _guarded(lambda: _dump(service.set_required(fingerprint, body.required)))

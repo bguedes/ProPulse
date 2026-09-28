@@ -74,11 +74,10 @@ pythonpath = ["."]
 testpaths = ["tests"]
 addopts = [
     "--strict-markers",
-    "--cov=propulse.domain",
-    "--cov=propulse.pipeline",
-    "--cov=propulse.ensemble",
+    "--cov=propulse",
+    "--cov=companion",
     "--cov-report=term-missing",
-    "--cov-fail-under=80",
+    "--cov-fail-under=90",
 ]
 
 [tool.coverage.run]

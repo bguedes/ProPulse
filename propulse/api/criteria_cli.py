@@ -15,7 +15,7 @@ from collections.abc import Callable
 from typing import Any, Final
 
 from propulse import observability
-from propulse.api.criteria import INVALID_INPUT
+from propulse.api.common import INVALID_INPUT
 from propulse.api.offer_client import OfferApiError, OfferClient
 
 CRITERIA_COMMAND: Final = "criteria"

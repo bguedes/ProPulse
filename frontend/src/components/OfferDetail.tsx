@@ -17,12 +17,15 @@ import {
   SEP,
   sourceLabel,
 } from "../copy/offers";
+import { InlineErrorBanner } from "./InlineErrorBanner";
 
 interface OfferDetailProps {
   offer: Offer | null;
   error: string | null;
   dreamError: string | null;
   onToggleDream: () => void;
+  /** Read the Offer again, after a failed read. */
+  onReload: () => void;
 }
 
 function Section({ label, children }: { label: string; children: ReactNode }) {
@@ -42,14 +45,21 @@ function keywords(list: readonly string[] | null | undefined): string {
  * The selected Offer in the main pane (2.6 subset of the dossier): the file line, the title,
  * the company and location, a facts row (relevance, source, hydration, the dream button), then
  * the rationale, the matched and missed keywords, the snippet, and the listing URL as plain
- * selectable text: nothing here opens a browser or starts a generation.
+ * selectable text: nothing here opens a browser or starts a generation. A failed read is an
+ * error banner that reads it again; a failed dream save, one that toggles it again.
  */
-export function OfferDetail({ offer, error, dreamError, onToggleDream }: OfferDetailProps) {
+export function OfferDetail({
+  offer,
+  error,
+  dreamError,
+  onToggleDream,
+  onReload,
+}: OfferDetailProps) {
   if (offer === null) {
     return error === null ? null : (
-      <p role="alert" className="px-6 pt-5 font-mono text-masthead-meta text-state-error">
-        {error}
-      </p>
+      <div className="px-6 pt-5">
+        <InlineErrorBanner message={error} onRetry={onReload} />
+      </div>
     );
   }
   const sub = [offer.company, offer.location ?? null].filter(
@@ -86,9 +96,9 @@ export function OfferDetail({ offer, error, dreamError, onToggleDream }: OfferDe
           </button>
         </div>
         {dreamError === null ? null : (
-          <p role="alert" className="mt-2 font-mono text-masthead-meta text-state-error">
-            {dreamError}
-          </p>
+          <div className="mt-3">
+            <InlineErrorBanner message={dreamError} onRetry={onToggleDream} />
+          </div>
         )}
       </header>
       {scored && offer.rationale ? (

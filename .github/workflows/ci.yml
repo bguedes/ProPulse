@@ -44,7 +44,7 @@ jobs:
 
       - name: frontend tests
         working-directory: frontend
-        run: npm test
+        run: npm run test:coverage
 
       - name: frontend build
         working-directory: frontend
@@ -72,6 +72,9 @@ jobs:
 
       - name: pytest (the OpenAPI drift test included)
         run: uv run --locked pytest
+
+      - name: business-logic coverage (80 % floor)
+        run: uv run --locked coverage report --include='propulse/domain/*,propulse/pipeline/*,propulse/ensemble/*' --fail-under=80
 
       - name: generated API types match the committed schema
         shell: bash

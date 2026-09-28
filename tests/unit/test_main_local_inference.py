@@ -10,8 +10,8 @@ from fastapi.testclient import TestClient
 from propulse import main as entry
 from propulse.adapters.llm.probe import LMSTUDIO_PROBE_PATHS, OLLAMA_PROBE_PATHS
 from propulse.domain.llm import LlmRole, Provider
+from tests.fixtures.boot import base_env
 
-VALID_KEY = "0123456789abcdef" * 4
 OLLAMA = "http://ollama.test:11434"
 LMSTUDIO = "http://lmstudio.test:1234"
 
@@ -41,7 +41,7 @@ class Serve:
     def inference(self) -> dict[str, str]:
         [app] = self.apps
         checks = TestClient(app).get("/api/gate").json()["data"]["checks"]
-        check: dict[str, str] = checks[2]
+        check: dict[str, str] = checks[1]
         assert check["precondition"] == "local_inference"
         return check
 
@@ -61,8 +61,7 @@ class Probe:
 @pytest.fixture
 def data_dir(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     """A keyed data directory with the CV in place and both local URLs set."""
-    monkeypatch.setenv("PROPULSE_DB_KEY", VALID_KEY)
-    monkeypatch.setenv("PROPULSE_DATA_DIR", str(tmp_path))
+    base_env(monkeypatch, tmp_path)
     monkeypatch.setenv("PROPULSE_CV_SOURCE", str(tmp_path / "inbox" / "cv.docx"))
     monkeypatch.setenv("OLLAMA_BASE_URL", OLLAMA)
     monkeypatch.setenv("LMSTUDIO_BASE_URL", LMSTUDIO)
@@ -247,8 +246,9 @@ def test_the_gate_command_probes_the_routed_servers(
     )
 
     assert code == entry.EXIT_NOT_GREEN
-    last = capsys.readouterr().out.splitlines()[-2]  # the hosted roles' line follows
-    assert last == (
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[2].startswith("cv_location: blocked")  # the hosted roles' line follows it
+    assert lines[1] == (
         f"local_inference: fail - {OLLAMA}, {LMSTUDIO}; remedy: {OLLAMA_ADVICE}; "
         f"ProPulse tried {OLLAMA}"
     )

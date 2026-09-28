@@ -7,7 +7,7 @@ inside ``serve``, while the audit sink is wired.
 
 import json
 import shutil
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -20,11 +20,11 @@ from sqlalchemy import select
 from propulse import composition
 from propulse import main as entry
 from propulse.adapters.store import AuditLogRow, OfferRow, StoreSessions, build_engine
-from propulse.api import app as app_module
 from propulse.api.offer_client import OfferClient
 from propulse.api.watch_client import WatchClient
 from propulse.config.settings import DB_FILE_NAME
 from propulse.pipeline.scoring_worker import ScoringWorker
+from tests.fixtures.boot import VALID_KEY, AppBody, BodyServe, Probe, green_gate_env
 from tests.fixtures.cv.fakes import DOCX_FIXTURE, FakeGateway
 from tests.unit.adapters.mailbox.fake_imap import (
     ALLOWED,
@@ -34,29 +34,9 @@ from tests.unit.adapters.mailbox.fake_imap import (
     fixture,
 )
 
-VALID_KEY = "0123456789abcdef" * 4
-CLI_HEADERS = {"X-ProPulse-Client": "cli"}
 ALERTS = "jobalerts-noreply@linkedin.com"
 SIMILAR = "jobs-noreply@linkedin.com"
 TOKEN_MARKERS = ("otpToken", "midToken", "trackingId", "REDACTED", "/comm/")
-
-type Body = Callable[[FastAPI], None]
-
-
-class Probe:
-    def __call__(self, url: str, paths: Sequence[str]) -> bool:
-        return True
-
-
-class Serve:
-    """Runs the body while the app is served, the audit sink still wired."""
-
-    def __init__(self, body: Body) -> None:
-        self.body = body
-
-    def __call__(self, app: FastAPI) -> None:
-        with TestClient(app, headers=CLI_HEADERS):
-            self.body(app)
 
 
 class Schedules:
@@ -107,14 +87,10 @@ def data_dir(
     server: FakeImapServer,
     schedules: Schedules,
 ) -> Path:
-    monkeypatch.setenv("PROPULSE_DB_KEY", VALID_KEY)
-    monkeypatch.setenv("PROPULSE_DATA_DIR", str(tmp_path))
-    monkeypatch.delenv("PROPULSE_CV_SOURCE", raising=False)
-    monkeypatch.setattr(app_module, "GATE_TTL_SECONDS", 0.0)
+    green_gate_env(monkeypatch, tmp_path)
     monkeypatch.setattr(entry, "build_gateway", lambda settings, config, **wiring: FakeGateway())
     monkeypatch.setattr(ScoringWorker, "start", lambda self, ready=None: None)
     monkeypatch.setattr(composition, "tls_connect", lambda host, port: server.connect)
-    (tmp_path / "inbox").mkdir()
     shutil.copy(DOCX_FIXTURE, tmp_path / "inbox" / "cv.docx")  # the gate goes green
     return tmp_path
 
@@ -136,8 +112,8 @@ def credentials(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("PROPULSE_IMAP_PASSWORD", PASSWORD)
 
 
-def _serving(body: Body) -> None:
-    assert entry.main(Serve(body), probe=Probe()) == entry.EXIT_OK
+def _serving(body: AppBody) -> None:
+    assert entry.main(BodyServe(body), probe=Probe()) == entry.EXIT_OK
 
 
 def _watch(app: FastAPI, *argv: str) -> int:
@@ -343,5 +319,5 @@ def test_a_schedule_that_cannot_start_still_stops_the_worker(
     monkeypatch.setattr(composition, "WatcherScheduler", refuse)
 
     with pytest.raises(RuntimeError, match="no scheduler thread"):
-        entry.main(Serve(lambda app: None), probe=Probe())
+        entry.main(BodyServe(), probe=Probe())
     assert schedules.events == ["worker stop"]

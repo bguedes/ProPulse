@@ -24,6 +24,7 @@ dist/
 .mypy_cache/
 .ruff_cache/
 .coverage
+frontend/coverage/
 htmlcov/
 
 # Node (frontend/): installed modules and the build are never committed

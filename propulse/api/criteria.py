@@ -17,20 +17,27 @@ from fastapi import APIRouter, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 
-from propulse.api.cv import CLIENT_HEADER, CLIENT_VALUE, FORBIDDEN_MESSAGE, NO_STORE, STORE_FAILED
+from propulse.api import guard
+from propulse.api.common import (
+    CLIENT_VALUE,
+    CRITERIA_MISSING,
+    HTTP_CONFLICT,
+    HTTP_CREATED,
+    HTTP_ERROR,
+    HTTP_INVALID,
+    INVALID_INPUT,
+    STORE_UNAVAILABLE,
+    Classified,
+    ErrorTable,
+    classify,
+    failure,
+    ok,
+)
 from propulse.domain.scoring import CriteriaVersion
 from propulse.ports.errors import CriteriaInvalid, CriteriaMissing, StoreError
 
 CRITERIA_PATH: Final = "/api/criteria"
-INVALID_INPUT: Final = "invalid_input"
-CRITERIA_MISSING: Final = "criteria_missing"
 MAX_BODY_BYTES: Final = 200_000
-HTTP_OK: Final = 200
-HTTP_CREATED: Final = 201
-HTTP_FORBIDDEN: Final = 403
-HTTP_CONFLICT: Final = 409
-HTTP_INVALID: Final = 422
-HTTP_ERROR: Final = 500
 FAILED_MESSAGE: Final = "the criteria could not be handled: check the app's output"
 
 
@@ -46,28 +53,17 @@ class CriteriaService(Protocol):
         ...
 
 
-ERRORS: Final[tuple[tuple[type[Exception], str, int], ...]] = (
+ERRORS: Final[ErrorTable] = (
     (CriteriaInvalid, INVALID_INPUT, HTTP_INVALID),
     (CriteriaMissing, CRITERIA_MISSING, HTTP_CONFLICT),
-    (StoreError, "store_unavailable", HTTP_ERROR),
+    (StoreError, STORE_UNAVAILABLE, HTTP_ERROR),
 )
-
-
-def _respond(
-    ok: bool, *, data: object = None, error: dict[str, str] | None = None, status: int
-) -> JSONResponse:
-    body: dict[str, Any] = {"ok": ok, "data": data, "error": error, "meta": {}}
-    return JSONResponse(body, status_code=status, headers=NO_STORE)
+FALLBACK: Final[Classified] = ("criteria_failed", FAILED_MESSAGE, HTTP_ERROR)
 
 
 def error_response(err: Exception) -> JSONResponse:
     """Map a service error onto the envelope; a store or unexpected error leaks no message."""
-    for kind, code, status in ERRORS:
-        if isinstance(err, kind):
-            message = STORE_FAILED if isinstance(err, StoreError) else str(err)
-            return _respond(False, error={"code": code, "message": message}, status=status)
-    error = {"code": "criteria_failed", "message": FAILED_MESSAGE}
-    return _respond(False, error=error, status=HTTP_ERROR)
+    return failure(*classify(err, ERRORS, FALLBACK))
 
 
 def version_json(version: CriteriaVersion) -> dict[str, Any]:
@@ -77,14 +73,14 @@ def version_json(version: CriteriaVersion) -> dict[str, Any]:
 
 def _read(service: CriteriaService) -> JSONResponse:
     try:
-        return _respond(True, data=version_json(service.current_criteria()), status=HTTP_OK)
+        return ok(version_json(service.current_criteria()))
     except Exception as err:  # every failure becomes an envelope; none leaks a message
         return error_response(err)
 
 
 def _write(service: CriteriaService, raw: object) -> JSONResponse:
     try:
-        return _respond(True, data=version_json(service.set_criteria(raw)), status=HTTP_CREATED)
+        return ok(version_json(service.set_criteria(raw)), status=HTTP_CREATED)
     except Exception as err:  # every failure becomes an envelope; none leaks a message
         return error_response(err)
 
@@ -106,9 +102,9 @@ def build_criteria_router(service: CriteriaService) -> APIRouter:
 
     @router.put(CRITERIA_PATH)
     async def write(request: Request) -> JSONResponse:
-        if request.headers.get(CLIENT_HEADER) != CLIENT_VALUE:
-            error = {"code": "forbidden", "message": FORBIDDEN_MESSAGE}
-            return _respond(False, error=error, status=HTTP_FORBIDDEN)
+        refusal = guard.refused(request, (CLIENT_VALUE,))
+        if refusal is not None:
+            return refusal
         raw = await request.body()
         if len(raw) > MAX_BODY_BYTES:
             return error_response(CriteriaInvalid("criteria", "is too large"))

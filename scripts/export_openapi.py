@@ -46,6 +46,8 @@ def build_schema() -> dict[str, Any]:
         package=unused,
         watcher=unused,
         settings=unused,
+        cost=unused,
+        first_run=unused,
     )
     return app.openapi()
 

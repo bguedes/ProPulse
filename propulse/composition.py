@@ -3,14 +3,15 @@
 Like :mod:`propulse.main`, this module may construct concrete adapters (the import-linter
 contract names both); nothing else may. It writes nothing to stderr: the root does.
 
-The gate: keychain, CV location, then local inference, a failure blocking the checks after it;
+The gate: keychain, local inference, then the CV location, a failure blocking the checks after it;
 its report also lists the roles that leave the machine (story 2.12).
 The services: the CV import (story 1.8), manual Offers (2.10), scoring (2.4): the Scorer
 stage, the background worker that scores each stored Offer, and the criteria; and the thin
 slice (3.1): the CV adaptation stage, the ``.docx`` export and the clipboard block; and the
 mailbox Watcher (2.3): the read-only IMAP mailbox, the LinkedIn digest parser, the discover
 stage, whose new Offers join the Scorer's queue, and its schedule; and Bruno's settings and the
-built frontend (2.5).
+built frontend (2.5); and the cost meter's read (2.7): the ledger, the pricing's cap and the
+gateway meter's refusal record.
 """
 
 import os
@@ -43,8 +44,11 @@ from propulse.adapters.store import (
     StoreWatcherRuns,
 )
 from propulse.api import app as api_app
+from propulse.api.cost import CostSource, RefusalRecord
+from propulse.api.gate import FirstRunSource, ServeMode
 from propulse.config.hosted import HasKey, hosted_routes, key_presence, missing_keys
 from propulse.config.models import ModelConfig, chain_version
+from propulse.config.pricing import Pricing
 from propulse.config.settings import LMSTUDIO_BASE_URL_VAR, OLLAMA_BASE_URL_VAR, Settings
 from propulse.config.watcher import WatcherConfig
 from propulse.domain.llm import LlmRole, Provider
@@ -294,10 +298,58 @@ def _guarded(
 def shared_gate(gate: Gate) -> Gate:
     """``gate`` behind the app's single-flight cache and TTL, for every reader in the process.
 
-    The app and the background Scorer read the same cache, so a busy Scorer never probes more
+    The app and both background jobs read the same cache, so a busy Scorer never probes more
     often than the TTL the app uses.
     """
     return api_app.CachedGate(gate, api_app.GATE_TTL_SECONDS, time.monotonic).report
+
+
+def watcher_ready(gate: Gate) -> Ready:
+    """The scheduled Watcher's readiness: the keychain check alone (retro A4).
+
+    The Watcher reads the mailbox and writes Offers: it calls no model and reads no CV, so a
+    down local server or a missing CV never skips a scheduled pull.
+    """
+    return lambda: gate().passed(Precondition.KEYCHAIN)
+
+
+def scorer_ready(
+    gate: Gate,
+    settings: Settings,
+    *,
+    routing: ModelConfig,
+    cv_version: CvVersion,
+    clock: Callable[[], float] = time.monotonic,
+) -> Ready:
+    """The background Scorer's readiness (retro A4), read from the shared ``gate``.
+
+    With the ``SCORER`` role's own row (not its fallback) on a local server, the full gate: a
+    hosted fallback must never carry every call off the machine while that server is down; the
+    gate probes every local server a role uses, as before A4. With it on a hosted model, the
+    keychain and the CV only. While local inference fails, the shared report leaves the CV
+    check blocked, so the Scorer runs that check itself, behind the app's TTL: it then runs at
+    most once per TTL, as the shared cache runs it while local inference passes.
+    """
+    if routing.for_role(LlmRole.SCORER).provider.is_local:
+        return lambda: gate().green
+    cv_check = _guarded(Precondition.CV_LOCATION, lambda: _cv_location(settings, cv_version))
+    cv_passed: list[tuple[float, bool]] = []  # the last own CV result and when; worker-only
+
+    def own_cv() -> bool:
+        now = clock()
+        if not cv_passed or now - cv_passed[0][0] >= api_app.GATE_TTL_SECONDS:
+            cv_passed[:] = [(now, cv_check().outcome is CheckOutcome.PASS)]
+        return cv_passed[0][1]
+
+    def ready() -> bool:
+        report = gate()
+        if not report.passed(Precondition.KEYCHAIN):
+            return False
+        if report.passed(Precondition.LOCAL_INFERENCE):
+            return report.passed(Precondition.CV_LOCATION)
+        return own_cv()
+
+    return ready
 
 
 @dataclass(frozen=True)
@@ -312,9 +364,11 @@ class Services:
         cv_version: The latest imported CV version, for the gate.
         package: The CV adaptation, its export and its clipboard block.
         settings: Bruno's settings, the colour mode among them.
-        frontend: The built frontend's directory, served at ``/`` once the gate is green.
+        frontend: The built frontend's directory, served at ``/`` (the first-run panels while
+            the gate is red, the dashboard once it is green).
         discover: The mailbox Watcher's stage; ``None`` when no Watcher settings were given.
         watcher: The Watcher's settings, for its schedule; ``None`` likewise.
+        cost: The cost meter's source; ``None`` when no pricing and meter were given.
     """
 
     cv: CvInputsService
@@ -327,9 +381,14 @@ class Services:
     frontend: Path | None = field(default_factory=lambda: api_app.FRONTEND_DIST)
     discover: DiscoverStage | None = None
     watcher: WatcherConfig | None = None
+    cost: CostSource | None = None
 
     def app(self, gate: Gate) -> FastAPI:
-        """The app around ``gate``, serving every service."""
+        """The app around ``gate``, serving every service, in normal mode (story 2.8).
+
+        The shell is served while the gate is red, and the gate report carries the first run:
+        the latest CV version and whether the welcome line was shown.
+        """
         return api_app.create_app(
             gate,
             cv=self.cv,
@@ -339,6 +398,9 @@ class Services:
             package=self.package,
             watcher=self.discover,
             settings=self.settings,
+            cost=self.cost,
+            first_run=FirstRunSource(self.cv_version, self.settings),
+            mode=ServeMode.NORMAL,
             frontend=self.frontend,
         )
 
@@ -406,6 +468,8 @@ def wire_services(
     score_budget_s: float,
     adapt_budget_s: float,
     watcher: WatcherConfig | None = None,
+    pricing: Pricing | None = None,
+    refusals: RefusalRecord | None = None,
 ) -> Services:
     """Build the serving services on the open store.
 
@@ -419,6 +483,9 @@ def wire_services(
         score_budget_s: The budget of one Scorer call, in seconds.
         adapt_budget_s: The budget of one CV adaptation call, in seconds.
         watcher: The Watcher's settings; without them the app has no Watcher.
+        pricing: The loaded pricing, for the cost meter's cap.
+        refusals: The gateway meter's refusal record; without it or ``pricing`` the app has
+            no cost meter.
 
     Returns:
         The services; neither the worker nor the Watcher's schedule is started.
@@ -485,4 +552,9 @@ def wire_services(
             else wire_watcher(settings, sessions, offers, watcher, worker.enqueue)
         ),
         watcher=watcher,
+        cost=(
+            None
+            if pricing is None or refusals is None
+            else CostSource(ledger, pricing.cap_micro_eur, refusals)
+        ),
     )

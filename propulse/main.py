@@ -16,7 +16,7 @@ With no arguments, ``main`` serves. Boot runs in a fixed order:
 4. the audit sink is wired to the store, and ``store.migrated`` records the revision pair;
 5. retention: ``audit_log`` rows older than 90 days move into one ``audit_archive`` row, and
    ``store.audit_compacted`` records how many, when there were any;
-6. the first-run gate: keychain, CV location, then local inference, a failure blocking the
+6. the first-run gate: keychain, local inference, then the CV location, a failure blocking the
    checks after it; ``app.gate_evaluated`` records the three outcomes. Local inference probes
    every local server ``models.toml`` routes to (Ollama at ``OLLAMA_BASE_URL``, then LM Studio
    at ``LMSTUDIO_BASE_URL``) and passes only when each one answers; the remedy names every
@@ -24,9 +24,10 @@ With no arguments, ``main`` serves. Boot runs in a fixed order:
 7. the LLM gateway is built on the cost ledger (story 2.2) and injected into the CV import
    service (story 1.8), the Scorer (story 2.4) and the CV adaptation (story 3.1), wired by
    ``propulse.composition``; the background Scorer starts, then the mailbox Watcher's schedule
-   (story 2.3), which skips its runs while the gate is red; the roles that leave the machine are
-   printed on stdout; then the API server runs, through the injected ``serve``, until SIGTERM or
-   SIGINT;
+   (story 2.3); each waits only for the checks it needs (retro A4: the Watcher for the
+   keychain, a hosted Scorer for the keychain and the CV, a local one for the whole gate); the
+   roles that leave the machine are printed on stdout; then the API server runs, through the
+   injected ``serve``, until SIGTERM or SIGINT;
 8. on the way out the Watcher's schedule, the Scorer and the gateway are stopped, the sink is
    unwired, then the engine is disposed.
 
@@ -110,6 +111,7 @@ from propulse.api.cost_cli import COST_COMMAND, add_cost_parser, run_cost
 from propulse.api.criteria_cli import CRITERIA_COMMAND, add_criteria_parser, run_criteria
 from propulse.api.cv_cli import CV_COMMAND, CvClientFactory, add_cv_parser, run_cv
 from propulse.api.cv_client import CvClient
+from propulse.api.gate import ServeMode
 from propulse.api.offer_cli import OFFER_COMMAND, OfferClientFactory, add_offer_parser, run_offer
 from propulse.api.offer_client import OfferClient
 from propulse.api.server import ServerStartError
@@ -126,7 +128,9 @@ from propulse.composition import (  # noqa: F401 - the gate names are re-exporte
     check_local_servers,
     keychain_check,
     missing_key_lines,
+    scorer_ready,
     shared_gate,
+    watcher_ready,
     wire_services,
 )
 from propulse.config.models import (
@@ -288,7 +292,8 @@ def _start_app(gate: Gate, serve: Serve, services: Services | None = None) -> in
     _emit_gate(report)
     observability.write_hosted_routes(report.hosted)
     try:
-        serve(create_app(gate) if services is None else services.app(gate))
+        app = create_app(gate, mode=ServeMode.ERROR) if services is None else services.app(gate)
+        serve(app)
     except ServerStartError:
         return _refuse(PORT_REMEDY, EXIT_SERVER_FAILED)
     return EXIT_OK
@@ -402,6 +407,8 @@ def _serve(
                     score_budget_s=budgets[1],
                     adapt_budget_s=budgets[2],
                     watcher=watcher,
+                    pricing=pricing,
+                    refusals=gateway.meter,
                 )
                 gate = build_gate(
                     settings,
@@ -410,11 +417,15 @@ def _serve(
                     routing=model_config,
                     cv_version=services.cv_version,
                 )
-                cached = shared_gate(gate)  # the app and the Scorer share one cache
-                services.worker.start(lambda: cached().green)
+                cached = shared_gate(gate)  # the app and the background jobs share one cache
+                services.worker.start(
+                    scorer_ready(
+                        cached, settings, routing=model_config, cv_version=services.cv_version
+                    )
+                )
                 stops = []
                 try:
-                    stops.append(services.start_watcher(lambda: cached().green))
+                    stops.append(services.start_watcher(watcher_ready(cached)))
                     return _start_app(cached, serve, services)
                 finally:
                     for stop in stops:  # the Watcher first: it may still be adding Offers

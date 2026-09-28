@@ -11,16 +11,14 @@ from propulse.config.pricing import load_pricing
 from propulse.config.settings import DB_FILE_NAME
 from propulse.domain.cost import CostEntry, MonthSpend, RoleSpend, format_eur, month_of
 from propulse.observability import render_cost_report, write_cost_report
+from tests.fixtures.boot import VALID_KEY, base_env
 
-VALID_KEY = "0123456789abcdef" * 4
 CAP = load_pricing().cap_micro_eur
 
 
 @pytest.fixture
 def data_dir(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
-    monkeypatch.setenv("PROPULSE_DB_KEY", VALID_KEY)
-    monkeypatch.setenv("PROPULSE_DATA_DIR", str(tmp_path))
-    return tmp_path
+    return base_env(monkeypatch, tmp_path)
 
 
 def _ledger(data_dir: Path, *entries: CostEntry) -> None:
@@ -183,10 +181,13 @@ def test_the_current_utc_month_is_the_default(
     data_dir: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     _ledger(data_dir)
+    before = month_of(datetime.now(UTC))
 
     assert entry.main(argv=["cost"]) == entry.EXIT_OK
 
-    assert capsys.readouterr().out.startswith(f"month {month_of(datetime.now(UTC))} ")
+    after = month_of(datetime.now(UTC))
+    out = capsys.readouterr().out
+    assert out.startswith((f"month {before} ", f"month {after} "))
 
 
 def test_the_cost_command_writes_nothing_to_the_store(data_dir: Path) -> None:

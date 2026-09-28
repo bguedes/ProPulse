@@ -27,13 +27,27 @@ from typing import Any, Final, Protocol
 from fastapi import APIRouter, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, JsonValue, create_model
+from pydantic import BaseModel, create_model
 
-from propulse import observability
 from propulse.api import guard
-from propulse.api.cv import APP_CLIENT_VALUE, CLIENT_VALUE, NO_STORE, STORE_FAILED
-from propulse.api.envelope import ApiError, ErrorEnvelope
-from propulse.domain.components import Component
+from propulse.api.common import (
+    APP_CLIENT_VALUE,
+    CLIENT_VALUE,
+    HTTP_CONFLICT,
+    HTTP_ERROR,
+    HTTP_FORBIDDEN,
+    HTTP_INVALID,
+    INVALID_INPUT,
+    STORE_UNAVAILABLE,
+    Classified,
+    ErrorTable,
+    classify,
+    error_responses,
+    failure,
+    ok,
+    report_failure,
+)
+from propulse.api.envelope import Envelope
 from propulse.domain.watcher import WatcherRun, WatcherState, WatcherTrigger
 from propulse.ports.errors import StoreError, WatcherBusy, WatcherSinceInvalid
 
@@ -42,16 +56,10 @@ WATCHER_RUN_PATH: Final = "/api/watcher/run"
 WATCHER_FAILED: Final = "watcher_failed"
 WATCHER_FAILED_MESSAGE: Final = "the Watcher run could not be completed: check the app's output"
 WATCHER_BUSY: Final = "watcher_busy"
-INVALID_INPUT: Final = "invalid_input"
 SINCE_PARAM: Final = "since"
 SINCE_MALFORMED: Final = "since must be a date written YYYY-MM-DD"
 SINCE_REPEATED: Final = "since may be given once"
 _ISO_DAY: Final = re.compile(r"\d{4}-\d{2}-\d{2}")
-UNEXPECTED_EVENT: Final = "api.request_failed"
-HTTP_FORBIDDEN: Final = 403
-HTTP_CONFLICT: Final = 409
-HTTP_INVALID: Final = 422
-HTTP_ERROR: Final = 500
 RUN_CLIENTS: Final = frozenset({APP_CLIENT_VALUE, CLIENT_VALUE})
 
 # The response schemas, derived from the domain records so they cannot drift: a run carries its
@@ -76,28 +84,23 @@ WatcherStateReport: Final[type[BaseModel]] = create_model(
 )
 
 
-class WatcherRunEnvelope(BaseModel):
+class WatcherRunEnvelope(Envelope[WatcherRunReport]):
     """The envelope of ``POST /api/watcher/run``."""
 
-    ok: bool
-    data: WatcherRunReport | None
-    error: ApiError | None
-    meta: dict[str, JsonValue]
 
-
-class WatcherStateEnvelope(BaseModel):
+class WatcherStateEnvelope(Envelope[WatcherStateReport]):
     """The envelope of ``GET /api/watcher``."""
 
-    ok: bool
-    data: WatcherStateReport | None
-    error: ApiError | None
-    meta: dict[str, JsonValue]
 
+# The error codes, by exception type; anything else is ``watcher_failed``, recorded.
+ERRORS: Final[ErrorTable] = (
+    (WatcherSinceInvalid, INVALID_INPUT, HTTP_INVALID),
+    (WatcherBusy, WATCHER_BUSY, HTTP_CONFLICT),
+    (StoreError, STORE_UNAVAILABLE, HTTP_ERROR),
+)
+FALLBACK: Final[Classified] = (WATCHER_FAILED, WATCHER_FAILED_MESSAGE, HTTP_ERROR)
 
-RUN_ERRORS: Final[dict[int | str, dict[str, Any]]] = {
-    status: {"model": ErrorEnvelope}
-    for status in (HTTP_FORBIDDEN, HTTP_CONFLICT, HTTP_INVALID, HTTP_ERROR)
-}
+RUN_ERRORS: Final = error_responses(HTTP_FORBIDDEN, HTTP_CONFLICT, HTTP_INVALID, HTTP_ERROR)
 
 
 class WatcherService(Protocol):
@@ -124,15 +127,6 @@ def state_json(state: WatcherState) -> dict[str, Any]:
     return data
 
 
-def _body(*, ok: bool, data: object = None, error: dict[str, str] | None = None) -> dict[str, Any]:
-    return {"ok": ok, "data": data, "error": error, "meta": {}}
-
-
-def _failure(code: str, message: str, status: int) -> JSONResponse:
-    error = {"code": code, "message": message}
-    return JSONResponse(_body(ok=False, error=error), status_code=status, headers=NO_STORE)
-
-
 def parse_since(value: str | None) -> date | None:
     """The ``since`` query value as a date; ``None`` when absent.
 
@@ -152,22 +146,12 @@ def parse_since(value: str | None) -> date | None:
 def _guarded(call: Callable[[], object]) -> JSONResponse:
     try:
         data = call()
-    except WatcherSinceInvalid as err:
-        return _failure(INVALID_INPUT, str(err), HTTP_INVALID)
-    except WatcherBusy as err:
-        return _failure(WATCHER_BUSY, str(err), HTTP_CONFLICT)
-    except StoreError:
-        return _failure("store_unavailable", STORE_FAILED, HTTP_ERROR)
     except Exception as err:  # every failure becomes an envelope; none leaks a message
-        observability.emit(
-            UNEXPECTED_EVENT,
-            component=Component.API,
-            level="error",
-            status=WATCHER_FAILED,
-            payload=observability.describe_error(err),
-        )
-        return _failure(WATCHER_FAILED, WATCHER_FAILED_MESSAGE, HTTP_ERROR)
-    return JSONResponse(_body(ok=True, data=data), headers=NO_STORE)
+        code, message, status = classify(err, ERRORS, FALLBACK)
+        if code == WATCHER_FAILED:
+            report_failure(code, err)
+        return failure(code, message, status)
+    return ok(data)
 
 
 def build_watcher_router(service: WatcherService) -> APIRouter:
@@ -185,7 +169,7 @@ def build_watcher_router(service: WatcherService) -> APIRouter:
                 raise ValueError(SINCE_REPEATED)
             since = parse_since(values[0] if values else None)
         except ValueError as err:
-            return _failure(INVALID_INPUT, str(err), HTTP_INVALID)
+            return failure(INVALID_INPUT, str(err), HTTP_INVALID)
         return await run_in_threadpool(
             _guarded, lambda: run_json(service.run("manual", since=since))
         )
@@ -193,7 +177,7 @@ def build_watcher_router(service: WatcherService) -> APIRouter:
     @router.get(
         WATCHER_PATH,
         response_model=WatcherStateEnvelope,
-        responses={HTTP_ERROR: {"model": ErrorEnvelope}},
+        responses=error_responses(HTTP_ERROR),
     )
     def watcher_state() -> JSONResponse:
         return _guarded(lambda: state_json(service.state()))

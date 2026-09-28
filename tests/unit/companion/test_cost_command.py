@@ -4,7 +4,7 @@ import pytest
 
 from companion import __main__ as cli
 from companion import launcher
-from tests.unit.companion.test_gate import BASE_ENV, PS_ARGV, Recorder
+from tests.unit.companion.support import BASE_ENV, PS_ARGV, Recorder
 
 COST_ARGV = [
     *("docker", "compose", "exec", "-T", "propulse"),

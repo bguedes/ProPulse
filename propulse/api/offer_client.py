@@ -16,8 +16,8 @@ from uuid import UUID
 import httpx
 from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError
 
+from propulse.api.common import CLIENT_HEADER, CLIENT_VALUE
 from propulse.api.criteria import CRITERIA_PATH
-from propulse.api.cv import CLIENT_HEADER, CLIENT_VALUE
 from propulse.api.cv_client import BAD_RESPONSE, CONNECT_TIMEOUT_SECONDS, TIMED_OUT, UNREACHABLE
 from propulse.api.offers import OFFER_PATH, OFFERS_PATH, SCORE_PATH
 from propulse.api.package import ADAPT_PATH

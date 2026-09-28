@@ -16,8 +16,8 @@ from propulse.adapters.store import AuditLogRow, StoreAuditSink, StoreSessions, 
 from propulse.config.settings import DB_FILE_NAME, Settings
 from propulse.observability import emitter
 from propulse.ports.errors import StoreError, StoreKeyRejected
+from tests.fixtures.boot import VALID_KEY
 
-VALID_KEY = "0123456789abcdef" * 4
 REMEDY_LINE = (
     "PROPULSE_DB_KEY is not set: start ProPulse with `uv run python -m companion start`, "
     "not `docker compose up`\n"

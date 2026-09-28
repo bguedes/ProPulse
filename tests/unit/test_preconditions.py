@@ -45,9 +45,9 @@ def _spies(*outcomes: CheckOutcome) -> dict[Precondition, Spy]:
 PASS, FAIL, BLOCKED = CheckOutcome.PASS, CheckOutcome.FAIL, CheckOutcome.BLOCKED
 
 
-def test_the_order_is_keychain_cv_then_inference() -> None:
-    assert ORDER == (KEYCHAIN, CV, INFERENCE)
-    assert [item.value for item in ORDER] == ["keychain", "cv_location", "local_inference"]
+def test_the_order_is_keychain_inference_then_cv() -> None:
+    assert ORDER == (KEYCHAIN, INFERENCE, CV)
+    assert [item.value for item in ORDER] == ["keychain", "local_inference", "cv_location"]
 
 
 def test_all_pass_is_green_and_runs_each_check_once() -> None:
@@ -68,7 +68,7 @@ def test_all_pass_is_green_and_runs_each_check_once() -> None:
         ((PASS, FAIL, PASS), [PASS, FAIL, BLOCKED], [1, 1, 0]),
         ((PASS, PASS, FAIL), [PASS, PASS, FAIL], [1, 1, 1]),
     ],
-    ids=["keychain", "cv_location", "local_inference"],
+    ids=["keychain", "local_inference", "cv_location"],
 )
 def test_a_failure_blocks_the_checks_after_it_without_running_them(
     outcomes: tuple[CheckOutcome, ...], expected: list[CheckOutcome], calls: list[int]
@@ -86,10 +86,10 @@ def test_a_blocked_result_names_the_failed_check_and_has_no_remedy() -> None:
     report = evaluate(_spies(PASS, FAIL, PASS))
 
     blocked = report.results[2]
-    assert blocked.precondition is INFERENCE
+    assert blocked.precondition is CV
     assert blocked.outcome is BLOCKED
     assert blocked.remedy is None
-    assert "cv_location" in blocked.resolved
+    assert "local_inference" in blocked.resolved
     assert report.results[1].remedy == "fix it"
 
 
@@ -126,3 +126,12 @@ def test_results_are_frozen() -> None:
 
     with pytest.raises(ValidationError):
         result.outcome = FAIL  # type: ignore[misc]
+
+
+def test_passed_names_each_check_that_passed_and_never_a_blocked_one() -> None:
+    report = evaluate(_spies(PASS, FAIL, PASS))  # the CV check is blocked, never run
+
+    assert report.passed(KEYCHAIN)
+    assert not report.passed(INFERENCE)
+    assert not report.passed(CV)
+    assert not GateReport(results=()).passed(KEYCHAIN)

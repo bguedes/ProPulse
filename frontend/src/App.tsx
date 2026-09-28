@@ -1,64 +1,143 @@
+import { type ReactNode, useEffect, useRef } from "react";
+
+import { CostCapModal } from "./components/CostCapModal";
 import { EmptyState } from "./components/EmptyState";
+import { InlineErrorBanner } from "./components/InlineErrorBanner";
 import { Masthead } from "./components/Masthead";
 import { OfferDetail } from "./components/OfferDetail";
-import { OfferRail } from "./components/OfferRail";
+import { OfferRail, type RailHandle } from "./components/OfferRail";
+import { OnboardingSurface } from "./components/OnboardingSurface";
 import { ResizeNotice } from "./components/ResizeNotice";
+import { WelcomeLine } from "./components/WelcomeLine";
+import { type CostApi, SERVER_COST, useCostMeter } from "./cost/useCostMeter";
+import { registerChord } from "./keyboard/chords";
 import { type MorningApi, SERVER_MORNING, useMorningList } from "./offers/useMorningList";
-import { SERVER_SETTINGS, type SettingsApi, useTheme } from "./theme/useTheme";
+import {
+  type OnboardingApi,
+  SERVER_ONBOARDING,
+  useOnboarding,
+} from "./onboarding/useOnboarding";
+import { SERVER_SETTINGS, type SettingsApi, type ThemeState, useTheme } from "./theme/useTheme";
+import { ToastProvider } from "./toast/ToastProvider";
 
 interface AppProps {
   settings?: SettingsApi;
   morning?: MorningApi;
+  cost?: CostApi;
+  onboarding?: OnboardingApi;
+}
+
+interface DashboardProps {
+  theme: ThemeState;
+  morning: MorningApi;
+  cost: CostApi;
+  /** The one-time welcome line, at the top of the main pane. */
+  welcome: ReactNode;
 }
 
 /**
- * The Notebook shell: the masthead over a 380px rail and the main pane, split by a 1px ink
- * rule. The rail lists the morning's Offers; the main pane shows the selected one, or the
- * empty state when the queue is empty.
+ * The dashboard: the masthead over a 380px rail and the main pane, split by a 1px ink rule.
+ * The rail lists the morning's Offers; the main pane shows the selected one, or the empty
+ * state when the queue is empty. The cost meter closes the masthead; the cost cap modal opens
+ * over the page, without an overlay, when a request is refused by the cap. A failed Watcher run
+ * and an unsaved colour mode are error banners at the top of the main pane, each retrying its
+ * action. `g d` focuses the rail's listbox. Mounted only once onboarding is complete, so none of
+ * its reads meets a red gate.
  */
-export function App({ settings = SERVER_SETTINGS, morning = SERVER_MORNING }: AppProps) {
-  const theme = useTheme(settings);
+function Dashboard({ theme, morning, cost, welcome }: DashboardProps) {
   const list = useMorningList(morning);
+  const meter = useCostMeter(cost);
+  const wasRunning = useRef(false);
+  const rail = useRef<RailHandle>(null);
+  const { refresh } = meter;
+  useEffect(() => {
+    // A manual Watcher run has settled: read the spend again. Its new Offers are only queued
+    // for the Scorer, so their hosted spend, if any, shows on a later refresh.
+    if (wasRunning.current && !list.running) refresh();
+    wasRunning.current = list.running;
+  }, [list.running, refresh]);
+  useEffect(() => registerChord("g d", () => rail.current?.focusList()), []);
   const empty = list.offers !== null && list.offers.length === 0 && list.listError === null;
   return (
     <>
-      {/* viewport-shell carries no display utility: its media query alone must decide. */}
-      <div className="viewport-shell">
-        <div className="flex min-h-screen flex-col bg-surface-base text-text-primary">
-          <Masthead
-            mode={theme.mode}
-            error={theme.error}
-            onToggle={theme.toggle}
-            watcherRunning={list.running}
-            watcherError={list.watcherError}
-            watcherStatus={list.watcherStatus}
-            onRunWatcher={list.runNow}
+      <div className="flex min-h-screen flex-col bg-surface-base text-text-primary">
+        <Masthead
+          mode={theme.mode}
+          onToggle={theme.toggle}
+          watcherRunning={list.running}
+          watcherStatus={list.watcherStatus}
+          onRunWatcher={list.runNow}
+          cost={meter.reading}
+        />
+        <div className="grid flex-1 grid-cols-[var(--spacing-rail)_1fr]">
+          <OfferRail
+            ref={rail}
+            offers={list.offers}
+            error={list.listError}
+            running={list.running}
+            selected={list.selected}
+            onSelect={list.select}
+            onToggleDream={list.toggleDream}
+            onReload={list.reload}
           />
-          <div className="grid flex-1 grid-cols-[var(--spacing-rail)_1fr]">
-            <OfferRail
-              offers={list.offers}
-              error={list.listError}
-              running={list.running}
-              selected={list.selected}
-              onSelect={list.select}
-              onToggleDream={list.toggleDream}
-            />
-            <main className="min-w-0">
-              {list.selected !== null ? (
-                <OfferDetail
-                  offer={list.detail}
-                  error={list.detailError}
-                  dreamError={list.dreamError}
-                  onToggleDream={list.toggleDream}
-                />
-              ) : empty && !list.running ? (
-                <EmptyState lastRun={list.lastRun} />
-              ) : null}
-            </main>
-          </div>
+          <main className="min-w-0">
+            {list.watcherError === null && theme.error === null ? null : (
+              <div className="flex flex-col gap-3 px-6 pt-5">
+                {list.watcherError === null ? null : (
+                  <InlineErrorBanner message={list.watcherError} onRetry={list.runNow} />
+                )}
+                {theme.error === null ? null : (
+                  <InlineErrorBanner message={theme.error} onRetry={theme.retry} />
+                )}
+              </div>
+            )}
+            {welcome}
+            {list.selected !== null ? (
+              <OfferDetail
+                offer={list.detail}
+                error={list.detailError}
+                dreamError={list.dreamError}
+                onToggleDream={list.toggleDream}
+                onReload={list.reloadDetail}
+              />
+            ) : empty && !list.running ? (
+              <EmptyState lastRun={list.lastRun} />
+            ) : null}
+          </main>
         </div>
       </div>
-      <ResizeNotice />
+      {meter.capOpen ? <CostCapModal reading={meter.reading} onDismiss={meter.dismissCap} /> : null}
     </>
+  );
+}
+
+/**
+ * The Notebook shell. Until onboarding is complete (the gate green and a CV imported), it shows
+ * the first-run panels (story 2.8); then the dashboard, with the one-time welcome line when
+ * the panels were shown in this session.
+ */
+export function App({
+  settings = SERVER_SETTINGS,
+  morning = SERVER_MORNING,
+  cost = SERVER_COST,
+  onboarding = SERVER_ONBOARDING,
+}: AppProps) {
+  const theme = useTheme(settings);
+  const first = useOnboarding(onboarding);
+  const welcome = first.welcome ? <WelcomeLine onDismiss={first.dismissWelcome} /> : null;
+  return (
+    <ToastProvider>
+      {/* viewport-shell carries no display utility: its media query alone must decide. */}
+      <div className="viewport-shell">
+        {first.phase === "ready" ? (
+          <Dashboard theme={theme} morning={morning} cost={cost} welcome={welcome} />
+        ) : first.phase === "onboarding" ? (
+          <OnboardingSurface onboarding={first} />
+        ) : (
+          <div className="min-h-screen bg-surface-base" />
+        )}
+      </div>
+      <ResizeNotice />
+    </ToastProvider>
   );
 }

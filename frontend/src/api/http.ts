@@ -5,6 +5,10 @@
  * deadline all become an `ApiRequestError` whose `message` is displayable: the server's own
  * message when it gave one. Every request has a deadline (`REQUEST_TIMEOUT_MS` unless the
  * caller gives a longer one): past it, the request is aborted, so no screen waits forever.
+ *
+ * A refusal with the code `cost_cap_exceeded`, from any request sent here, is also announced to
+ * the listeners of `onCostCapRefusal` (the cost meter and its modal, story 2.7), after which the
+ * caller still receives the error as usual.
  */
 import { NO_ANSWER, NO_ANSWER_IN_TIME, UNREADABLE } from "../copy/shell";
 import type { components } from "./schema";
@@ -17,6 +21,8 @@ export const CLIENT_HEADER = "X-ProPulse-Client";
 export const CLIENT_VALUE = "app";
 /** The default deadline of a request. */
 export const REQUEST_TIMEOUT_MS = 30_000;
+/** The error code of a hosted model call refused by the monthly cost cap. */
+export const COST_CAP_EXCEEDED = "cost_cap_exceeded";
 
 /** A request the app refused or could not serve; `message` names the remedy. */
 export class ApiRequestError extends Error {
@@ -26,6 +32,29 @@ export class ApiRequestError extends Error {
     super(message);
     this.name = "ApiRequestError";
     this.code = code;
+  }
+}
+
+type RefusalListener = (error: ApiRequestError) => void;
+
+const refusalListeners = new Set<RefusalListener>();
+
+/** Listen for `cost_cap_exceeded` refusals from any request; returns the unsubscribe. */
+export function onCostCapRefusal(listener: RefusalListener): () => void {
+  refusalListeners.add(listener);
+  return () => {
+    refusalListeners.delete(listener);
+  };
+}
+
+function announceRefusal(error: ApiRequestError): void {
+  if (error.code !== COST_CAP_EXCEEDED) return;
+  for (const listener of [...refusalListeners]) {
+    try {
+      listener(error);
+    } catch {
+      // A listener's failure never changes the caller's error.
+    }
   }
 }
 
@@ -48,7 +77,7 @@ export function readInit(): RequestInit {
   return { method: "GET", headers: { Accept: "application/json" } };
 }
 
-export function writeInit(method: "POST" | "PUT", body?: unknown): RequestInit {
+export function writeInit(method: "POST" | "PUT" | "DELETE", body?: unknown): RequestInit {
   const headers: Record<string, string> = {
     Accept: "application/json",
     [CLIENT_HEADER]: CLIENT_VALUE,
@@ -117,7 +146,10 @@ export async function requestData(
   if (!isRecord(body)) throw unreadable();
   if (!response.ok || body["ok"] !== true) {
     const error = asError(body["error"]);
-    throw error === null ? unreadable() : new ApiRequestError(error.code, error.message);
+    if (error === null) throw unreadable();
+    const refused = new ApiRequestError(error.code, error.message);
+    announceRefusal(refused);
+    throw refused;
   }
   return body["data"];
 }

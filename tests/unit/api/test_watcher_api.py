@@ -28,7 +28,6 @@ from propulse.api.watcher import (
     WATCHER_RUN_PATH,
 )
 from propulse.domain.ids import uuid7
-from propulse.domain.preconditions import CheckOutcome, CheckResult, GateReport, Precondition
 from propulse.domain.watcher import (
     KEY_SET_COMMAND,
     MAX_LOOKBACK_DAYS,
@@ -46,23 +45,10 @@ from propulse.pipeline.stages.discover import BUSY_MESSAGE, DiscoverStage
 from propulse.ports.errors import StoreUnavailable, WatcherBusy, WatcherSinceInvalid
 from tests.fixtures.cv.fakes import RecordingSink
 from tests.fixtures.offers import MemoryOffers
+from tests.unit.api.support import report_green
 
 CLI = {"X-ProPulse-Client": "cli"}
 START = datetime(2026, 9, 24, 4, 0, tzinfo=UTC)
-
-
-def _report(green: bool) -> GateReport:
-    return GateReport(
-        results=tuple(
-            CheckResult(
-                precondition=item,
-                outcome=CheckOutcome.PASS if green else CheckOutcome.FAIL,
-                resolved="ok",
-                remedy=None if green else "fix it",
-            )
-            for item in Precondition
-        )
-    )
 
 
 def _run(status: WatcherStatus = "ok", trigger: WatcherTrigger = "manual") -> WatcherRun:
@@ -119,7 +105,7 @@ def sink() -> Iterator[RecordingSink]:
 
 
 def _client(watcher: FakeWatcher, *, green: bool = True) -> TestClient:
-    return TestClient(create_app(lambda: _report(green), watcher=watcher, ttl=0))
+    return TestClient(create_app(lambda: report_green(green), watcher=watcher, ttl=0))
 
 
 def test_a_manual_run_answers_the_run_row() -> None:
@@ -203,6 +189,23 @@ def test_a_failure_is_an_envelope_that_leaks_nothing(error: Exception, code: str
         assert body["ok"] is False
         assert body["error"]["code"] == code
         assert str(error) not in body["error"]["message"]
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        WatcherBusy(BUSY_MESSAGE),
+        StoreUnavailable("the store failed"),
+        WatcherSinceInvalid(SINCE_OUT_OF_RANGE),
+    ],
+)
+def test_a_known_refusal_is_not_recorded_as_a_failed_request(
+    error: Exception, sink: RecordingSink
+) -> None:
+    response = _client(FakeWatcher(error=error)).post(WATCHER_RUN_PATH, headers=CLI)
+
+    assert response.json()["ok"] is False
+    assert sink.by_event("api.request_failed") == []
 
 
 # --------------------------------------------------------------------------- client and command
@@ -484,7 +487,7 @@ def test_a_since_out_of_range_is_refused_by_the_real_stage(since: str) -> None:
         clock=lambda: START,
         timezone=ZoneInfo("Europe/Paris"),
     )
-    client = TestClient(create_app(lambda: _report(True), watcher=stage, ttl=0))
+    client = TestClient(create_app(lambda: report_green(True), watcher=stage, ttl=0))
 
     response = client.post(WATCHER_RUN_PATH, params={"since": since}, headers=CLI)
 

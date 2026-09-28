@@ -26,7 +26,13 @@ export const NO_ANSWER = "the app did not answer";
 export const NO_ANSWER_IN_TIME = "the app did not answer in time";
 export const UNREADABLE = "the app's answer could not be read";
 
-/** The masthead's inline error when a colour-mode pick could not be stored. */
+/** The inline retry of an error banner, unless the site names its own action. */
+export const RETRY = "Retry";
+
+/**
+ * The error banner when a colour-mode pick could not be stored.
+ * @errorBanner
+ */
 export function themeNotSaved(reason: string): string {
   return `Colour mode not saved: ${reason}. It holds until the page is reloaded.`;
 }

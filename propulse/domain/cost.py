@@ -17,6 +17,7 @@ boundary would move spend by a few hours at most.
 import re
 from datetime import UTC, datetime
 from decimal import ROUND_CEILING, ROUND_HALF_UP, Decimal
+from enum import StrEnum
 from typing import Annotated, Final
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator
@@ -153,6 +154,61 @@ def percent_of(spent_micro_eur: int, cap_micro_eur: int) -> int:
     if cap_micro_eur <= 0:
         return 0
     return spent_micro_eur * 100 // cap_micro_eur
+
+
+APPROACHING_RATIO: Final = Decimal("0.7")
+"""From this share of the cap on, the meter reads ``approaching`` (DESIGN.md)."""
+AT_CAP_RATIO: Final = Decimal("1.0")
+"""From this share of the cap on, the meter reads ``at_cap`` (DESIGN.md)."""
+
+
+class MeterState(StrEnum):
+    """The cost meter's state, computed by the server (AD-17)."""
+
+    OK = "ok"
+    APPROACHING = "approaching"
+    AT_CAP = "at_cap"
+    BLOCKED = "blocked"
+
+
+def meter_state(spent_micro_eur: int, cap_micro_eur: int, *, blocked: bool) -> MeterState:
+    """The meter's state: ``blocked`` first, then ``at_cap``, ``approaching``, ``ok``.
+
+    Args:
+        spent_micro_eur: The month-to-date spend.
+        cap_micro_eur: The monthly cap.
+        blocked: The gateway refused a hosted call this month.
+
+    Returns:
+        ``blocked`` when ``blocked``; ``at_cap`` when the spend is at least the cap;
+        ``approaching`` when it is at least 70 % of it; ``ok`` otherwise.
+    """
+    if blocked:
+        return MeterState.BLOCKED
+    spent = Decimal(spent_micro_eur)
+    if spent >= cap_micro_eur * AT_CAP_RATIO:
+        return MeterState.AT_CAP
+    if spent >= cap_micro_eur * APPROACHING_RATIO:
+        return MeterState.APPROACHING
+    return MeterState.OK
+
+
+class CostReading(BaseModel):
+    """What the cost meter shows: the month's spend, the cap and the state.
+
+    Attributes:
+        month: The UTC month, ``YYYY-MM``.
+        spent_micro_eur: The month-to-date spend.
+        cap_micro_eur: The monthly cap.
+        state: See :func:`meter_state`.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    month: str
+    spent_micro_eur: NonNegativeInt
+    cap_micro_eur: NonNegativeInt
+    state: MeterState
 
 
 class CostEntry(BaseModel):

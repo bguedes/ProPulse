@@ -18,11 +18,15 @@ NOT_CHECKED: Final = "not checked"
 
 @unique
 class Precondition(StrEnum):
-    """The three preconditions, in the order they are checked."""
+    """The three preconditions, in the order they are checked.
+
+    The local model comes before the CV location (story 2.8): the CV import calls the
+    ``CV_IMPORTER`` model, so a missing CV must never hide whether the model answers.
+    """
 
     KEYCHAIN = "keychain"
-    CV_LOCATION = "cv_location"
     LOCAL_INFERENCE = "local_inference"
+    CV_LOCATION = "cv_location"
 
 
 ORDER: Final = tuple(Precondition)
@@ -74,6 +78,13 @@ class GateReport(BaseModel):
         """Whether every precondition passed."""
         return len(self.results) == len(ORDER) and all(
             result.outcome is CheckOutcome.PASS for result in self.results
+        )
+
+    def passed(self, precondition: Precondition) -> bool:
+        """Whether ``precondition`` passed; a blocked or failed check did not."""
+        return any(
+            result.precondition is precondition and result.outcome is CheckOutcome.PASS
+            for result in self.results
         )
 
 

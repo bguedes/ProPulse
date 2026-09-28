@@ -1,8 +1,10 @@
-import { type KeyboardEvent, useEffect, useRef, useState } from "react";
+import { forwardRef, type KeyboardEvent, useEffect, useImperativeHandle, useRef, useState } from "react";
 
 import type { OfferSummary } from "../api/offers";
+import { chordPending } from "../keyboard/chords";
 import { LISTBOX_LABEL, RAIL_TITLE, railCount } from "../copy/offers";
 import { RAIL_LABEL } from "../copy/shell";
+import { InlineErrorBanner } from "./InlineErrorBanner";
 import { OfferRow } from "./OfferRow";
 import { SkeletonRows } from "./SkeletonRows";
 
@@ -13,6 +15,14 @@ interface OfferRailProps {
   selected: number | null;
   onSelect: (ref: number) => void;
   onToggleDream: () => void;
+  /** Read the queue again, after a failed read. */
+  onReload: () => void;
+}
+
+/** What the dashboard may ask of the rail: the `g d` chord focuses it. */
+export interface RailHandle {
+  /** Focus the listbox on the selected Offer, else the first; nothing when it is empty. */
+  focusList: () => void;
 }
 
 const DREAM_KEY = "s";
@@ -21,26 +31,29 @@ const DREAM_KEY = "s";
  * The left rail: `Watched offers`, the count, then the default queue as a listbox, in the
  * server's order. Roving focus: ↑/↓ move the active option and Home/End jump to the ends,
  * without selecting; Enter or a click selects; `s` toggles the dream flag of the selected row.
- * While a manual Watcher run is in flight, five skeleton rows stand in for the list.
+ * While a manual Watcher run is in flight, five skeleton rows stand in for the list. A failed
+ * read is an error banner whose `Retry` reads the queue again.
  */
-export function OfferRail({
-  offers,
-  error,
-  running,
-  selected,
-  onSelect,
-  onToggleDream,
-}: OfferRailProps) {
+export const OfferRail = forwardRef<RailHandle, OfferRailProps>(function OfferRail(
+  { offers, error, running, selected, onSelect, onToggleDream, onReload },
+  ref,
+) {
   const rows = offers ?? [];
-  const [active, setActive] = useState(0);
+  // The active option is tracked by its Offer, so a live re-read that re-orders the queue
+  // leaves it on the same row; its last index is the fallback once that Offer left.
+  const [active, setActive] = useState<{ no: number | null; index: number }>({
+    no: null,
+    index: 0,
+  });
   const options = useRef<(HTMLDivElement | null)[]>([]);
-  const current = Math.min(active, Math.max(rows.length - 1, 0));
+  const found = rows.findIndex((offer) => offer.display_no === active.no);
+  const current = found >= 0 ? found : Math.min(active.index, Math.max(rows.length - 1, 0));
+  const activate = (index: number): void =>
+    setActive({ no: rows[index]?.display_no ?? null, index });
 
   useEffect(() => {
-    if (selected === null || offers === null) return;
-    const index = offers.findIndex((offer) => offer.display_no === selected);
-    if (index >= 0) setActive(index);
-  }, [offers, selected]);
+    if (selected !== null) setActive((prior) => ({ no: selected, index: prior.index }));
+  }, [selected]);
 
   useEffect(() => {
     options.current = options.current.slice(0, rows.length);
@@ -49,9 +62,17 @@ export function OfferRail({
   const move = (index: number): void => {
     const target = Math.min(Math.max(index, 0), rows.length - 1);
     if (target < 0) return;
-    setActive(target);
+    activate(target);
     options.current[target]?.focus();
   };
+
+  useImperativeHandle(ref, () => ({
+    focusList: () => {
+      if (running) return;
+      const index = rows.findIndex((offer) => offer.display_no === selected);
+      move(index >= 0 ? index : 0);
+    },
+  }));
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
     if (event.altKey || event.ctrlKey || event.metaKey) return;
@@ -73,7 +94,8 @@ export function OfferRail({
       onSelect(row.display_no);
       return;
     }
-    if (event.key.toLowerCase() === DREAM_KEY && !event.shiftKey && selected !== null) {
+    const dream = event.key.toLowerCase() === DREAM_KEY && !event.shiftKey;
+    if (dream && selected !== null && !chordPending()) {
       event.preventDefault();
       onToggleDream();
     }
@@ -94,9 +116,9 @@ export function OfferRail({
         )}
       </div>
       {error === null ? null : (
-        <p role="alert" className="px-5 py-3 font-mono text-row-meta text-state-error">
-          {error}
-        </p>
+        <div className="px-5 py-3">
+          <InlineErrorBanner message={error} onRetry={onReload} />
+        </div>
       )}
       {running ? (
         <SkeletonRows />
@@ -112,7 +134,7 @@ export function OfferRail({
               selected={offer.display_no === selected}
               active={index === current}
               onPick={() => {
-                setActive(index);
+                activate(index);
                 onSelect(offer.display_no);
               }}
             />
@@ -121,4 +143,4 @@ export function OfferRail({
       )}
     </aside>
   );
-}
+});

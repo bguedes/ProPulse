@@ -20,6 +20,7 @@ from propulse.domain.preconditions import (
     Precondition,
     evaluate,
 )
+from tests.fixtures.cv.fakes import Clock
 
 PASS, FAIL = CheckOutcome.PASS, CheckOutcome.FAIL
 
@@ -41,7 +42,7 @@ def _report(*outcomes: CheckOutcome, resolved: str = "value") -> GateReport:
 
 
 GREEN = _report(PASS, PASS, PASS)
-CV_MISSING = _report(PASS, FAIL, PASS)
+INFERENCE_DOWN = _report(PASS, FAIL, PASS)
 
 
 class Gate:
@@ -64,7 +65,7 @@ def _client(gate: Gate) -> Iterator[TestClient]:
 
 @pytest.fixture
 def blocked_client() -> Iterator[TestClient]:
-    yield from _client(Gate(CV_MISSING))
+    yield from _client(Gate(INFERENCE_DOWN))
 
 
 @pytest.fixture
@@ -83,8 +84,8 @@ def test_the_page_lists_every_check_with_a_503_until_green(blocked_client: TestC
         assert f"<td>{name}</td>" in body
     assert "<td>fail</td>" in body
     assert "<td>blocked</td>" in body
-    assert "cv_location:value" in body
-    assert "fix cv_location" in body
+    assert "local_inference:value" in body
+    assert "fix local_inference" in body
     assert RELOAD_NOTE in body
 
 
@@ -96,7 +97,7 @@ def test_the_page_says_ready_when_green(green_client: TestClient) -> None:
 
 
 def test_the_page_carries_no_script_and_no_external_asset() -> None:
-    for report in (GREEN, CV_MISSING):
+    for report in (GREEN, INFERENCE_DOWN):
         page = render_gate_page(report).lower()
         assert "<script" not in page
         assert "<link" not in page
@@ -124,7 +125,7 @@ def test_the_gate_report_uses_the_envelope(blocked_client: TestClient) -> None:
     checks = body["data"]["checks"]
     assert [check["precondition"] for check in checks] == [item.value for item in ORDER]
     assert [check["outcome"] for check in checks] == ["pass", "fail", "blocked"]
-    assert checks[1]["remedy"] == "fix cv_location"
+    assert checks[1]["remedy"] == "fix local_inference"
 
 
 def test_health_is_503_with_the_code_until_green(blocked_client: TestClient) -> None:
@@ -158,7 +159,7 @@ def test_once_green_other_api_routes_are_no_longer_guarded(green_client: TestCli
 
 
 def test_each_page_or_status_request_reruns_the_gate() -> None:
-    gate = Gate(CV_MISSING, GREEN)
+    gate = Gate(INFERENCE_DOWN, GREEN)
     with TestClient(create_app(gate, ttl=0)) as client:
         assert client.get("/").status_code == 503
         assert client.get("/").status_code == 200
@@ -169,7 +170,7 @@ def test_each_page_or_status_request_reruns_the_gate() -> None:
 
 
 def test_the_guard_follows_a_green_to_red_transition() -> None:
-    gate = Gate(GREEN, CV_MISSING)
+    gate = Gate(GREEN, INFERENCE_DOWN)
     with TestClient(create_app(gate, ttl=0)) as client:
         assert client.get("/api/applications").status_code == 404
         assert client.get("/api/applications").status_code == 503
@@ -182,7 +183,7 @@ def test_a_non_api_route_is_gated_with_the_page(blocked_client: TestClient) -> N
 
     assert response.status_code == 503
     assert response.headers["content-type"].startswith("text/html")
-    assert "fix cv_location" in response.text
+    assert "fix local_inference" in response.text
 
 
 def test_a_non_api_route_passes_once_green(green_client: TestClient) -> None:
@@ -200,16 +201,8 @@ def test_a_trailing_slash_is_not_guarded(
         assert response.json()["error"]["code"] == PRECONDITIONS_FAILED
 
 
-class FakeClock:
-    def __init__(self) -> None:
-        self.now = 100.0
-
-    def __call__(self) -> float:
-        return self.now
-
-
 def test_every_route_shares_one_report_within_the_ttl() -> None:
-    gate, clock = Gate(CV_MISSING, GREEN), FakeClock()
+    gate, clock = Gate(INFERENCE_DOWN, GREEN), Clock(100.0)
     with TestClient(create_app(gate, clock=clock)) as client:
         assert client.get("/").status_code == 503
         assert client.get("/api/health").status_code == 503
@@ -233,7 +226,7 @@ def test_simultaneous_requests_run_the_gate_once() -> None:
         release.wait(5)
         return GREEN
 
-    cached = CachedGate(slow_gate, ttl=GATE_TTL_SECONDS, clock=FakeClock())
+    cached = CachedGate(slow_gate, ttl=GATE_TTL_SECONDS, clock=Clock(100.0))
     with ThreadPoolExecutor(max_workers=8) as pool:
         futures = [pool.submit(cached.report) for _ in range(8)]
         assert started.wait(5)
@@ -250,7 +243,7 @@ def test_the_page_asks_for_a_restart_when_the_keychain_failed() -> None:
     assert "restart ProPulse with `uv run python -m companion start`" in page
     assert RESTART_NOTE.split(":")[0] in page
     assert RELOAD_NOTE not in page
-    assert RELOAD_NOTE in render_gate_page(CV_MISSING)
+    assert RELOAD_NOTE in render_gate_page(INFERENCE_DOWN)
 
 
 def test_the_unavailable_message_names_the_app_url() -> None:

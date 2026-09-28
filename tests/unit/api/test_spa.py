@@ -6,13 +6,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from propulse.api.app import FRONTEND_DIST, SPA_CONTENT_SECURITY_POLICY, create_app
-from propulse.domain.preconditions import (
-    ORDER,
-    CheckOutcome,
-    CheckResult,
-    GateReport,
-    evaluate,
-)
+from propulse.domain.preconditions import CheckOutcome, GateReport
+from tests.unit.api.support import report_of
 
 INDEX = (
     '<!DOCTYPE html><html><body><div id="root"></div>'
@@ -25,23 +20,8 @@ CSP = (
 )
 
 
-def _report(outcome: CheckOutcome) -> GateReport:
-    checks = {
-        item: (
-            lambda item=item: CheckResult(
-                precondition=item,
-                outcome=outcome,
-                resolved="value",
-                remedy=None if outcome is CheckOutcome.PASS else "fix it",
-            )
-        )
-        for item in ORDER
-    }
-    return evaluate(checks)
-
-
-GREEN = _report(CheckOutcome.PASS)
-RED = _report(CheckOutcome.FAIL)
+GREEN = report_of(CheckOutcome.PASS)
+RED = report_of(CheckOutcome.FAIL)
 
 
 @pytest.fixture

@@ -9,6 +9,7 @@
  *   the last pick is the one stored; a save that throws or fails never blocks the next one.
  *   Saves settle in order, so the error shown is that of the most recent failed save, until a
  *   later save succeeds. The new mode is kept for the session either way.
+ * - `retry` stores the current mode again (the error banner's retry), in the same queue.
  */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
@@ -43,6 +44,8 @@ export interface ThemeState {
   mode: Theme;
   error: string | null;
   toggle: () => void;
+  /** Store the current mode again, after a failed save. */
+  retry: () => void;
 }
 
 function reason(err: unknown): string {
@@ -99,20 +102,30 @@ export function useTheme(api: SettingsApi = SERVER_SETTINGS): ThemeState {
     return () => query.removeEventListener("change", follow);
   }, []);
 
+  /** Queue a save of `next`, after every earlier one. */
+  const store = useCallback(
+    (next: Theme) => {
+      const run = (): Promise<void> =>
+        Promise.resolve()
+          .then(() => api.save(next))
+          .then(
+            () => setError(null),
+            (err: unknown) => setError(themeNotSaved(reason(err))),
+          );
+      saves.current = saves.current.then(run, run).catch(() => undefined);
+    },
+    [api],
+  );
+
   const toggle = useCallback(() => {
     const next = otherTheme(mode);
     picked.current = true;
     applyTheme(next);
     setMode(next);
-    const run = (): Promise<void> =>
-      Promise.resolve()
-        .then(() => api.save(next))
-        .then(
-          () => setError(null),
-          (err: unknown) => setError(themeNotSaved(reason(err))),
-        );
-    saves.current = saves.current.then(run, run).catch(() => undefined);
-  }, [api, mode]);
+    store(next);
+  }, [mode, store]);
 
-  return { mode, error, toggle };
+  const retry = useCallback(() => store(mode), [mode, store]);
+
+  return { mode, error, toggle, retry };
 }

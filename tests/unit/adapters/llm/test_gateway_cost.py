@@ -32,12 +32,11 @@ from propulse.ports.errors import (
     LlmSchemaViolation,
     LlmUnavailable,
 )
-from tests.unit.adapters.llm.support import InMemoryLedger
-from tests.unit.adapters.llm.test_gateway import (
+from tests.fixtures.cv.fakes import Clock, RecordingSink
+from tests.unit.adapters.llm.support import (
     MESSAGES,
     VALID,
-    Clock,
-    RecordingSink,
+    InMemoryLedger,
     ScriptedProvider,
     Verdict,
 )

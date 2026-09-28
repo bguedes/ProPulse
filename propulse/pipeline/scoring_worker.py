@@ -5,11 +5,27 @@ set`` and after each confirmed CV import, every Offer that is unscored or stale 
 Score was computed with an older criteria or CV version) is enqueued, in the order it was
 stored. Offers are scored in queue order; an Offer already waiting is not queued twice.
 
-Once it holds an Offer, the worker waits, polling every :data:`GATE_POLL_S` seconds, until the
-first-run gate is green, so no model is called while a precondition fails; with nothing queued
+Once it holds an Offer, the worker waits, polling every :data:`GATE_POLL_S` seconds, until its
+readiness holds (the checks the Scorer's model needs, retro A4), so no model is called while one
+fails; with nothing queued
 it never reads the gate. ``stop`` ends the
 thread after its current Offer, whatever is still queued; a thread that outlives the join is
 reported as ``offer.score_worker_stop_timeout``.
+
+Scoring that ends ``degraded`` (the monthly cost cap refused a hosted call) or ``failed`` (a
+transient model error) writes no Score, so the Offer is unscored again. The loop sweeps for
+such Offers (:meth:`ScoringWorker.sweep`) every :data:`STALE_SWEEP_S` seconds and as soon as the
+UTC month changes. An Offer refused by the cap is parked for its month: hourly sweeps skip it (a
+refused call would only be refused again) until the first sweep of the next month re-queues it.
+A ``failed`` Offer, or one whose scoring raised, is re-queued by the next sweep up to
+:data:`MAX_FAILURES` failures, then parked likewise; a failure to write the Score (the store,
+not the model) is not counted. An Offer skipped for a missing precondition (no criteria, no CV)
+is parked too. A success clears the count. ``enqueue_stale`` (start, a criteria or CV change)
+clears the park and every count, since the inputs changed: the limit holds per process and per
+input version within a UTC month, so a systematically failing Offer on a hosted role spends at
+most :data:`MAX_FAILURES` calls between two such events. Each parking emits
+``offer.score_parked`` with its reason.
+A sweep that queues anything emits ``offer.score_requeued`` with the count and the reason.
 
 Nothing the worker meets is raised to the adder: a missing precondition is emitted as
 ``offer.score_skipped``, any other error as ``offer.score_worker_failed``, by type name only.
@@ -18,15 +34,19 @@ The stage emits its own outcomes.
 
 import queue
 import threading
+import time
 from collections.abc import Callable
+from datetime import UTC, datetime
 from typing import Final
 from uuid import UUID
 
 from propulse import observability
 from propulse.domain.components import Component
+from propulse.domain.cost import month_of
 from propulse.domain.offers import Offer
 from propulse.domain.scoring import OfferScore
-from propulse.pipeline.results import StageResult
+from propulse.pipeline.results import StageResult, StageStatus
+from propulse.pipeline.stages.score import STORE_FAILED
 from propulse.ports.errors import CriteriaMissing, NoCvImported
 from propulse.ports.offers import OfferRepository
 from propulse.ports.scoring import ScoreRepository
@@ -34,16 +54,26 @@ from propulse.ports.scoring import ScoreRepository
 SKIPPED_EVENT: Final = "offer.score_skipped"
 WORKER_FAILED_EVENT: Final = "offer.score_worker_failed"
 STOP_TIMEOUT_EVENT: Final = "offer.score_worker_stop_timeout"
+REQUEUED_EVENT: Final = "offer.score_requeued"
+PARKED_EVENT: Final = "offer.score_parked"
 STOP_TIMEOUT_S: Final = 5.0
 GATE_POLL_S: Final = 15.0
 QUEUE_POLL_S: Final = 0.5
+STALE_SWEEP_S: Final = 3600.0
+MAX_FAILURES: Final = 3
 
 type Scorer = Callable[[Offer], StageResult[OfferScore]]
 type Ready = Callable[[], bool]
+type Monotonic = Callable[[], float]
+type WallClock = Callable[[], datetime]
 
 
 def _always() -> bool:
     return True
+
+
+def _utc_now() -> datetime:
+    return datetime.now(UTC)
 
 
 class ScoringWorker:
@@ -57,6 +87,9 @@ class ScoringWorker:
         *,
         gate_poll_s: float = GATE_POLL_S,
         queue_poll_s: float = QUEUE_POLL_S,
+        sweep_s: float = STALE_SWEEP_S,
+        clock: Monotonic = time.monotonic,
+        now: WallClock = _utc_now,
     ) -> None:
         """Wire the worker.
 
@@ -66,6 +99,9 @@ class ScoringWorker:
             scores: The Scores, to find the Offers unscored or stale.
             gate_poll_s: How long to wait between two looks at a red gate, in seconds.
             queue_poll_s: How long to wait for a queued Offer before looking at ``stop``.
+            sweep_s: How often the loop sweeps for unscored Offers, in seconds.
+            clock: A monotonic clock, in seconds; it times the sweeps.
+            now: The wall clock, timezone-aware; its UTC month releases the parked Offers.
         """
         self._score = score
         self._offers = offers
@@ -79,12 +115,19 @@ class ScoringWorker:
         self._ready: Ready = _always
         self._thread: threading.Thread | None = None
         self._held = False
+        self._sweep_s = sweep_s
+        self._clock = clock
+        self._now = now
+        self._parked: frozenset[UUID] = frozenset()
+        self._failures: dict[UUID, int] = {}
+        self._last_sweep = clock()
+        self._month = month_of(now())
 
     def start(self, ready: Ready = _always) -> None:
         """Enqueue every unscored or stale Offer, then start the thread.
 
         Args:
-            ready: Whether the first-run gate is green; the worker waits while it is not.
+            ready: Whether the Scorer may call its model; the worker waits while it may not.
         """
         self._ready = ready
         self._stop.clear()
@@ -117,7 +160,13 @@ class ScoringWorker:
         self._put(offer.id)
 
     def enqueue_stale(self) -> None:
-        """Queue every unscored or stale Offer, in stored order; a failure is emitted."""
+        """Queue every unscored or stale Offer, in stored order; a failure is emitted.
+
+        The inputs changed (start, criteria, CV), so the park and the failure counts are cleared.
+        """
+        with self._lock:
+            self._parked = frozenset()
+            self._failures = {}
         try:
             waiting = self._scores.stale_or_unscored()
         except Exception as err:  # reported by type name; the caller must not see it
@@ -125,6 +174,45 @@ class ScoringWorker:
             return
         for offer_id in waiting:
             self._put(offer_id)
+
+    def sweep(self) -> int:
+        """Queue the unscored or stale Offers if a sweep is due; the worker's own thread calls it.
+
+        Only the loop thread (or a test driving a stopped worker) may call it: the due check and
+        the sweep's bookkeeping are not guarded against a concurrent caller.
+
+        A sweep is due when ``sweep_s`` has passed since the last one, or when the UTC month
+        changed; a new month also releases the Offers parked by a cost-cap refusal. A failure
+        is emitted, never raised.
+
+        Returns:
+            How many Offers the sweep queued; 0 when none was due.
+        """
+        month = month_of(self._now())
+        rollover = month != self._month
+        if not rollover and self._clock() - self._last_sweep < self._sweep_s:
+            return 0
+        self._last_sweep = self._clock()
+        self._month = month
+        with self._lock:
+            if rollover:
+                self._parked = frozenset()
+                self._failures = {}
+            parked = self._parked
+        try:
+            waiting = self._scores.stale_or_unscored()
+        except Exception as err:  # reported by type name; the loop must go on
+            self._report(WORKER_FAILED_EVENT, None, err)
+            return 0
+        queued = sum(1 for offer_id in waiting if offer_id not in parked and self._put(offer_id))
+        if queued:
+            observability.emit(
+                REQUEUED_EVENT,
+                component=Component.SCORER,
+                status="queued",
+                payload={"count": queued, "reason": "month_rollover" if rollover else "periodic"},
+            )
+        return queued
 
     def run_pending(self) -> int:
         """Score every queued Offer in this thread, until the queue is empty; for tests.
@@ -142,21 +230,23 @@ class ScoringWorker:
             done += 1
 
     def pending(self) -> int:
-        """How many Offers wait: those queued, and one held while the gate is red."""
+        """How many Offers wait: those queued, and one held while not ready."""
         return self._queue.qsize() + (1 if self._held else 0)
 
-    def _put(self, offer_id: UUID) -> None:
+    def _put(self, offer_id: UUID) -> bool:
         with self._lock:
             if offer_id in self._waiting:
-                return
+                return False
             self._waiting.add(offer_id)
         self._queue.put(offer_id)
+        return True
 
     def _loop(self) -> None:
         while not self._stop.is_set():
             try:
                 offer_id = self._queue.get(timeout=self._queue_poll_s)
             except queue.Empty:
+                self._sweep_safely()
                 continue  # the gate is read only when an Offer is waiting
             self._held = True
             try:
@@ -167,6 +257,12 @@ class ScoringWorker:
                 self._process(offer_id)
             finally:
                 self._held = False
+
+    def _sweep_safely(self) -> None:
+        try:
+            self.sweep()
+        except Exception as err:  # the thread must outlive any sweep
+            self._report(WORKER_FAILED_EVENT, None, err)
 
     def _gate_green(self) -> bool:
         try:
@@ -180,11 +276,44 @@ class ScoringWorker:
         try:
             offer = self._offers.get(offer_id)
             if offer is not None:
-                self._score(offer)
+                result = self._score(offer)
+                self._settle(offer_id, result.status, result.reason)
         except (CriteriaMissing, NoCvImported) as err:
             self._report(SKIPPED_EVENT, offer_id, err, level="warning")
+            self._park(offer_id, "precondition")
         except Exception as err:  # the worker must outlive any one Offer
             self._report(WORKER_FAILED_EVENT, offer_id, err)
+            self._settle(offer_id, "failed", None)  # a raise may follow a paid call: count it
+
+    def _settle(self, offer_id: UUID, status: StageStatus, reason: str | None) -> None:
+        """Count a failure, park a cap refusal or an Offer failed ``MAX_FAILURES`` times."""
+        match status:
+            case "ok":
+                with self._lock:
+                    self._failures = {k: v for k, v in self._failures.items() if k != offer_id}
+            case "degraded":
+                self._park(offer_id, "cost_cap")
+            case "failed":
+                if reason == STORE_FAILED:  # the store, not the model: no call to limit
+                    return
+                with self._lock:
+                    count = self._failures.get(offer_id, 0) + 1
+                    self._failures = {**self._failures, offer_id: count}
+                if count >= MAX_FAILURES:
+                    self._park(offer_id, "max_failures")
+
+    def _park(self, offer_id: UUID, reason: str) -> None:
+        """Skip ``offer_id`` in sweeps until the month changes or ``enqueue_stale`` runs."""
+        with self._lock:
+            self._parked = self._parked | {offer_id}
+        observability.emit(
+            PARKED_EVENT,
+            component=Component.SCORER,
+            level="warning",
+            offer_id=offer_id,
+            status="parked",
+            payload={"reason": reason, "month": self._month},
+        )
 
     @staticmethod
     def _report(

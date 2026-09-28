@@ -330,6 +330,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/settings/ui/welcomed": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Welcome */
+        put: operations["welcome_api_settings_ui_welcomed_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/cost": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Cost */
+        get: operations["cost_api_cost_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -343,6 +377,172 @@ export interface components {
             code: string;
             /** Message */
             message: string;
+        };
+        /**
+         * CheckOutcome
+         * @description What a check found; ``blocked`` means an earlier check failed, so it did not run.
+         * @enum {string}
+         */
+        CheckOutcome: "pass" | "fail" | "blocked";
+        /**
+         * CheckResult
+         * @description One check's outcome.
+         *
+         *     Attributes:
+         *         precondition: The check.
+         *         outcome: Pass, fail or blocked.
+         *         resolved: The value the check used, such as the address it tried.
+         *         remedy: What resolves a failure; ``None`` unless the outcome is ``fail``.
+         */
+        CheckResult: {
+            precondition: components["schemas"]["Precondition"];
+            outcome: components["schemas"]["CheckOutcome"];
+            /** Resolved */
+            resolved: string;
+            /** Remedy */
+            remedy?: string | null;
+        };
+        /**
+         * ConfirmResult
+         * @description What a confirmation did.
+         *
+         *     Attributes:
+         *         status: ``created`` for a new version; ``unchanged`` when the source hash equals the
+         *             current version's, so no version was added.
+         *         version: The version now current.
+         *         previous_version: The version current before, or ``None`` on the first import.
+         *         claim_count: Its claim count.
+         *         claims_added: Claims whose fingerprint the previous version did not have.
+         *         claims_removed: Claims of the previous version this one no longer has.
+         *         orphaned_required: Fingerprints flagged ``required`` that match no current claim.
+         *         removed: The source files deleted, by name (``voice/<name>`` for voice samples).
+         *         kept: The source files left in place, and why.
+         *         source_deleted: Whether every source file was deleted.
+         */
+        ConfirmResult: {
+            status: components["schemas"]["ConfirmStatus"];
+            /** Version */
+            version: number;
+            /** Previous Version */
+            previous_version?: number | null;
+            /** Claim Count */
+            claim_count: number;
+            /**
+             * Claims Added
+             * @default 0
+             */
+            claims_added: number;
+            /**
+             * Claims Removed
+             * @default 0
+             */
+            claims_removed: number;
+            /**
+             * Orphaned Required
+             * @default []
+             */
+            orphaned_required: string[];
+            /**
+             * Removed
+             * @default []
+             */
+            removed: string[];
+            /**
+             * Kept
+             * @default []
+             */
+            kept: components["schemas"]["KeptFile"][];
+            /** Source Deleted */
+            source_deleted: boolean;
+        };
+        /**
+         * ConfirmResultEnvelope
+         * @description The envelope of ``POST /api/cv/import/{draft_id}/confirm``.
+         */
+        ConfirmResultEnvelope: {
+            /** Ok */
+            ok: boolean;
+            data: components["schemas"]["ConfirmResult"] | null;
+            error: components["schemas"]["ApiError"] | null;
+            /** Meta */
+            meta: {
+                [key: string]: components["schemas"]["JsonValue"];
+            };
+        };
+        /** @enum {string} */
+        ConfirmStatus: "created" | "unchanged";
+        /**
+         * CostEnvelope
+         * @description The envelope of ``GET /api/cost``.
+         */
+        CostEnvelope: {
+            /** Ok */
+            ok: boolean;
+            data: components["schemas"]["CostReading"] | null;
+            error: components["schemas"]["ApiError"] | null;
+            /** Meta */
+            meta: {
+                [key: string]: components["schemas"]["JsonValue"];
+            };
+        };
+        /**
+         * CostReading
+         * @description What the cost meter shows: the month's spend, the cap and the state.
+         *
+         *     Attributes:
+         *         month: The UTC month, ``YYYY-MM``.
+         *         spent_micro_eur: The month-to-date spend.
+         *         cap_micro_eur: The monthly cap.
+         *         state: See :func:`meter_state`.
+         */
+        CostReading: {
+            /** Month */
+            month: string;
+            spent_micro_eur: components["schemas"]["NonNegativeInt"];
+            cap_micro_eur: components["schemas"]["NonNegativeInt"];
+            state: components["schemas"]["MeterState"];
+        };
+        /**
+         * CvSummary
+         * @description What an import found, shown to Bruno before he confirms.
+         *
+         *     Attributes:
+         *         summary_sentences: How many summary sentences.
+         *         experience: Each experience's employer, role and period, in order.
+         *         education: How many degrees.
+         *         certifications: How many certifications.
+         *         languages: How many languages.
+         *         voice_samples: How many voice samples the version will hold.
+         *         claim_count: How many claims the CV yields.
+         *         source_coverage_percent: The share of non-trivial source lines the document accounts
+         *             for; a low value means the model left something out.
+         *         unmatched_source_lines: How many non-trivial source lines it does not account for.
+         */
+        CvSummary: {
+            /** Summary Sentences */
+            summary_sentences: number;
+            /** Experience */
+            experience: components["schemas"]["ExperienceLine"][];
+            /** Education */
+            education: number;
+            /** Certifications */
+            certifications: number;
+            /** Languages */
+            languages: number;
+            /** Voice Samples */
+            voice_samples: number;
+            /** Claim Count */
+            claim_count: number;
+            /**
+             * Source Coverage Percent
+             * @default 100
+             */
+            source_coverage_percent: number;
+            /**
+             * Unmatched Source Lines
+             * @default 0
+             */
+            unmatched_source_lines: number;
         };
         /**
          * DigestProblem
@@ -368,6 +568,51 @@ export interface components {
             unparsed: number;
         };
         /**
+         * DiscardEnvelope
+         * @description The envelope of ``DELETE /api/cv/import/{draft_id}``: no data.
+         */
+        DiscardEnvelope: {
+            /** Ok */
+            ok: boolean;
+            /** Data */
+            data: null;
+            error: components["schemas"]["ApiError"] | null;
+            /** Meta */
+            meta: {
+                [key: string]: components["schemas"]["JsonValue"];
+            };
+        };
+        /**
+         * DraftStarted
+         * @description An import waiting for Bruno's confirmation.
+         *
+         *     Attributes:
+         *         draft_id: The UUIDv7 to confirm it with; single-use, and valid for 15 minutes.
+         *         summary: What the import found.
+         */
+        DraftStarted: {
+            /**
+             * Draft Id
+             * Format: uuid
+             */
+            draft_id: string;
+            summary: components["schemas"]["CvSummary"];
+        };
+        /**
+         * DraftStartedEnvelope
+         * @description The envelope of ``POST /api/cv/import``: the held draft and its summary.
+         */
+        DraftStartedEnvelope: {
+            /** Ok */
+            ok: boolean;
+            data: components["schemas"]["DraftStarted"] | null;
+            error: components["schemas"]["ApiError"] | null;
+            /** Meta */
+            meta: {
+                [key: string]: components["schemas"]["JsonValue"];
+            };
+        };
+        /**
          * ErrorEnvelope
          * @description The envelope of a refused or failed request.
          */
@@ -382,14 +627,113 @@ export interface components {
                 [key: string]: components["schemas"]["JsonValue"];
             };
         };
+        /**
+         * ExperienceLine
+         * @description One experience, as the import summary shows it.
+         */
+        ExperienceLine: {
+            /** Employer */
+            employer: string;
+            /** Role */
+            role: string;
+            /** Period Text */
+            period_text: string;
+        };
+        /**
+         * FirstRun
+         * @description What the first-run panels need beyond the checks.
+         *
+         *     Attributes:
+         *         cv_version: The latest imported CV version; ``None`` before the first import.
+         *         welcomed: Whether the one-time welcome line was already shown.
+         */
+        FirstRun: {
+            /** Cv Version */
+            cv_version: number | null;
+            /** Welcomed */
+            welcomed: boolean;
+        };
+        /**
+         * GateData
+         * @description The gate report: the checks, the hosted routes and, in normal mode, the first run.
+         */
+        GateData: {
+            /** Green */
+            green: boolean;
+            /** Checks */
+            checks: components["schemas"]["CheckResult"][];
+            /** Hosted */
+            hosted: components["schemas"]["HostedLine"][];
+            first_run: components["schemas"]["FirstRun"] | null;
+        };
+        /**
+         * GateEnvelope
+         * @description The envelope of ``GET /api/gate``.
+         */
+        GateEnvelope: {
+            /** Ok */
+            ok: boolean;
+            data: components["schemas"]["GateData"] | null;
+            error: components["schemas"]["ApiError"] | null;
+            /** Meta */
+            meta: {
+                [key: string]: components["schemas"]["JsonValue"];
+            };
+        };
         /** HTTPValidationError */
         HTTPValidationError: {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
         };
+        /**
+         * HostedLine
+         * @description One route that leaves the machine, as the gate report serves it.
+         */
+        HostedLine: {
+            role: components["schemas"]["LlmRole"];
+            provider: components["schemas"]["Provider"];
+            /** Endpoint */
+            endpoint: string | null;
+            /** Model */
+            model: string;
+            /** Data Policy */
+            data_policy: string;
+            /** Fallback */
+            fallback: boolean;
+            /** Provider Label */
+            provider_label: string;
+        };
         /** @enum {string} */
         Hydration: "snippet_only" | "driven" | "pasted";
         JsonValue: unknown;
+        /**
+         * KeptFile
+         * @description A source file the confirmation did not delete.
+         *
+         *     Attributes:
+         *         name: The file's name; ``voice/<name>`` for a voice sample.
+         *         reason: ``changed`` since the import read it, ``outside_inbox``, or ``delete_failed``.
+         */
+        KeptFile: {
+            /** Name */
+            name: string;
+            reason: components["schemas"]["KeptReason"];
+        };
+        /** @enum {string} */
+        KeptReason: "changed" | "outside_inbox" | "delete_failed";
+        /**
+         * LlmRole
+         * @description Every job a model is asked to do; each one has exactly one row in ``models.toml``.
+         * @enum {string}
+         */
+        LlmRole: "SCORER" | "CV_ADAPTER" | "CLAIM_EXTRACTOR" | "ENSEMBLE_ATS" | "ENSEMBLE_RECRUITER" | "ENSEMBLE_BALANCED" | "JUDGE" | "ANSWER_DRAFTER" | "CV_IMPORTER";
+        /**
+         * MeterState
+         * @description The cost meter's state, computed by the server (AD-17).
+         * @enum {string}
+         */
+        MeterState: "ok" | "approaching" | "at_cap" | "blocked";
+        NonNegativeInt: number;
         /**
          * OfferDTO
          * @description An Offer as the API answers it, with the server-computed fields.
@@ -532,6 +876,24 @@ export interface components {
             /** Age Label */
             age_label: string;
         };
+        /**
+         * Precondition
+         * @description The three preconditions, in the order they are checked.
+         *
+         *     The local model comes before the CV location (story 2.8): the CV import calls the
+         *     ``CV_IMPORTER`` model, so a missing CV must never hide whether the model answers.
+         * @enum {string}
+         */
+        Precondition: "keychain" | "local_inference" | "cv_location";
+        /**
+         * Provider
+         * @description Where a model runs: Ollama or LM Studio on the host (local), or hosted.
+         *
+         *     Hosted models run on Anthropic, or on an OpenAI-compatible endpoint Bruno declares in
+         *     ``config/providers.toml`` (ADR-0009).
+         * @enum {string}
+         */
+        Provider: "ollama" | "lmstudio" | "anthropic" | "openai_compatible";
         /**
          * RequiredBody
          * @description The body of ``PUT .../required``.
@@ -716,6 +1078,28 @@ export interface components {
         WatcherStatus: "ok" | "unconfigured" | "degraded_unreachable" | "degraded_auth" | "degraded_config" | "format_changed" | "failed";
         /** @enum {string} */
         WatcherTrigger: "schedule" | "manual";
+        /**
+         * Welcomed
+         * @description The welcome line was shown; the flag is only ever set, never cleared.
+         */
+        Welcomed: {
+            /** Welcomed */
+            welcomed: boolean;
+        };
+        /**
+         * WelcomedEnvelope
+         * @description The envelope of ``PUT /api/settings/ui/welcomed``.
+         */
+        WelcomedEnvelope: {
+            /** Ok */
+            ok: boolean;
+            data: components["schemas"]["Welcomed"] | null;
+            error: components["schemas"]["ApiError"] | null;
+            /** Meta */
+            meta: {
+                [key: string]: components["schemas"]["JsonValue"];
+            };
+        };
     };
     responses: never;
     parameters: never;
@@ -760,7 +1144,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["GateEnvelope"];
                 };
             };
         };
@@ -800,7 +1184,61 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["DraftStartedEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
         };
@@ -822,16 +1260,61 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["ConfirmResultEnvelope"];
                 };
             };
-            /** @description Validation Error */
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Content */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
         };
@@ -853,16 +1336,61 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["DiscardEnvelope"];
                 };
             };
-            /** @description Validation Error */
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Content */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
         };
@@ -1425,6 +1953,73 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    welcome_api_settings_ui_welcomed_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WelcomedEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    cost_api_cost_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CostEnvelope"];
                 };
             };
             /** @description Internal Server Error */

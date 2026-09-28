@@ -11,7 +11,7 @@ from typing import Final
 import httpx
 from pydantic import BaseModel, ConfigDict, ValidationError
 
-from propulse.api.cv import CLIENT_HEADER, CLIENT_VALUE
+from propulse.api.common import CLIENT_HEADER, CLIENT_VALUE
 from propulse.api.cv_client import BAD_RESPONSE, CONNECT_TIMEOUT_SECONDS, TIMED_OUT, UNREACHABLE
 from propulse.api.offer_client import OfferApiError
 from propulse.api.server import APP_URL

@@ -9,7 +9,7 @@ import json
 import shutil
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -19,7 +19,6 @@ from fastapi.testclient import TestClient
 from pydantic import BaseModel
 
 from propulse import main as entry
-from propulse.api import app as app_module
 from propulse.api.offer_client import OfferClient
 from propulse.config.models import call_budget, load_model_config
 from propulse.domain.cv import CvDocument
@@ -27,11 +26,10 @@ from propulse.domain.llm import ChatMessage, LlmRole
 from propulse.domain.scoring import ScorerOutput
 from propulse.ports.errors import LlmUnavailable
 from scripts.bench_models import OFFERS as BENCH_OFFERS
-from tests.fixtures.cv.fakes import DOCX_FIXTURE
+from tests.fixtures.boot import CLI_HEADERS, AppBody, BodyServe, Probe, green_gate_env
+from tests.fixtures.cv.fakes import DOCX_FIXTURE, NoRefusals
 from tests.fixtures.cv.persona import faithful_document
 
-VALID_KEY = "0123456789abcdef" * 4
-CLI_HEADERS = {"X-ProPulse-Client": "cli"}
 EXAMPLE = Path(__file__).resolve().parents[2] / "criteria.example.toml"
 FRENCH = next(item.text for item in BENCH_OFFERS if item.key == "strong_fr")
 GERMAN = next(item.text for item in BENCH_OFFERS if item.key == "german_required")
@@ -39,14 +37,13 @@ ENGLISH = next(item.text for item in BENCH_OFFERS if item.key == "medium")
 RATIONALE = "PROPULSE-RATIONALE: strong RAG and architecture fit."
 WAIT_S = 10.0
 
-type Body = Callable[[FastAPI], None]
-
 
 class Gateway:
     """Answers the CV import with the persona, and scores by reading the Offer's text."""
 
     def __init__(self, *, down: bool = False) -> None:
         self.down = down
+        self.meter = NoRefusals()
         self.scored: list[str] = []
         self.timeouts: list[float] = []
         self.score = 88
@@ -85,35 +82,17 @@ class Gateway:
         return None
 
 
-class Probe:
-    def __call__(self, url: str, paths: Sequence[str]) -> bool:
-        return True
-
-
-class Serve:
-    def __init__(self, body: Body) -> None:
-        self.body = body
-
-    def __call__(self, app: FastAPI) -> None:
-        with TestClient(app, headers=CLI_HEADERS):
-            self.body(app)
-
-
 @pytest.fixture
 def data_dir(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
-    monkeypatch.setenv("PROPULSE_DB_KEY", VALID_KEY)
-    monkeypatch.setenv("PROPULSE_DATA_DIR", str(tmp_path))
-    monkeypatch.delenv("PROPULSE_CV_SOURCE", raising=False)
+    green_gate_env(monkeypatch, tmp_path)
     monkeypatch.delenv("PROPULSE_SCORE_THRESHOLD", raising=False)
-    monkeypatch.setattr(app_module, "GATE_TTL_SECONDS", 0.0)
-    (tmp_path / "inbox").mkdir()
     shutil.copy(DOCX_FIXTURE, tmp_path / "inbox" / "cv.docx")
     return tmp_path
 
 
-def _serve(monkeypatch: pytest.MonkeyPatch, gateway: Gateway, body: Body) -> None:
+def _serve(monkeypatch: pytest.MonkeyPatch, gateway: Gateway, body: AppBody) -> None:
     monkeypatch.setattr(entry, "build_gateway", lambda settings, config, **wiring: gateway)
-    assert entry.main(Serve(body), probe=Probe()) == entry.EXIT_OK
+    assert entry.main(BodyServe(body), probe=Probe()) == entry.EXIT_OK
 
 
 def _cli(app: FastAPI, argv: list[str], monkeypatch: pytest.MonkeyPatch, text: bytes = b"") -> int:
@@ -258,7 +237,7 @@ def test_an_invalid_threshold_is_refused_at_boot(
 ) -> None:
     monkeypatch.setenv("PROPULSE_SCORE_THRESHOLD", "101")
 
-    assert entry.main(Serve(lambda app: None), probe=Probe()) == entry.EXIT_SETTINGS_INVALID
+    assert entry.main(BodyServe(), probe=Probe()) == entry.EXIT_SETTINGS_INVALID
     assert capsys.readouterr().err.strip() == entry.SETTINGS_REMEDY
 
 

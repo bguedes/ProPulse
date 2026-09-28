@@ -11,6 +11,8 @@ from propulse.domain.cost import (
     MICRO_PER_EUR,
     PROJECTION_INPUT_HEADROOM,
     CostEntry,
+    CostReading,
+    MeterState,
     ModelRates,
     MonthSpend,
     RoleSpend,
@@ -18,6 +20,7 @@ from propulse.domain.cost import (
     actual_cost,
     eur_to_micro,
     format_eur,
+    meter_state,
     month_of,
     percent_of,
     project_cost,
@@ -168,3 +171,48 @@ def test_an_entry_is_not_estimated_by_default() -> None:
     entry = CostEntry(occurred_at=datetime(2026, 9, 1, tzinfo=UTC), month="2026-09", role="X")
 
     assert entry.estimated is False
+
+
+# The cost meter's state (story 2.7): blocked first, then the DESIGN.md ratios 1.0 and 0.7.
+CAP_10 = 10 * MICRO_PER_EUR
+
+
+@pytest.mark.parametrize(
+    ("spent", "expected"),
+    [
+        (0, MeterState.OK),
+        (6_999_999, MeterState.OK),
+        (6_999_000, MeterState.OK),
+        (7_000_000, MeterState.APPROACHING),
+        (9_999_000, MeterState.APPROACHING),
+        (9_999_999, MeterState.APPROACHING),
+        (10_000_000, MeterState.AT_CAP),
+        (12_000_000, MeterState.AT_CAP),
+    ],
+)
+def test_the_meter_state_follows_the_ratios_at_their_boundaries(
+    spent: int, expected: MeterState
+) -> None:
+    assert meter_state(spent, CAP_10, blocked=False) is expected
+
+
+@pytest.mark.parametrize("spent", [0, 7_000_000, 10_000_000])
+def test_a_blocked_month_reads_blocked_whatever_the_spend(spent: int) -> None:
+    assert meter_state(spent, CAP_10, blocked=True) is MeterState.BLOCKED
+
+
+def test_a_zero_cap_reads_at_cap() -> None:
+    assert meter_state(0, 0, blocked=False) is MeterState.AT_CAP
+
+
+def test_a_reading_carries_the_state_on_the_wire() -> None:
+    reading = CostReading(
+        month="2026-09", spent_micro_eur=2_340_000, cap_micro_eur=CAP_10, state=MeterState.OK
+    )
+
+    assert reading.model_dump(mode="json") == {
+        "month": "2026-09",
+        "spent_micro_eur": 2_340_000,
+        "cap_micro_eur": CAP_10,
+        "state": "ok",
+    }

@@ -34,26 +34,33 @@ from uuid import UUID
 from fastapi import APIRouter, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
-from pydantic import (
-    BaseModel,
-    ConfigDict,
-    Field,
-    JsonValue,
-    StrictBool,
-    StrictStr,
-    ValidationError,
-)
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr, ValidationError
 
 from propulse.api import guard
-from propulse.api.cv import (
+from propulse.api.common import (
     APP_CLIENT_VALUE,
-    CLIENT_HEADER,
     CLIENT_VALUE,
-    FORBIDDEN_MESSAGE,
-    NO_STORE,
-    STORE_FAILED,
+    COST_CAP_EXCEEDED,
+    CRITERIA_MISSING,
+    HTTP_CONFLICT,
+    HTTP_CREATED,
+    HTTP_ERROR,
+    HTTP_FORBIDDEN,
+    HTTP_INVALID,
+    HTTP_NOT_FOUND,
+    HTTP_OK,
+    HTTP_UNAVAILABLE,
+    INVALID_INPUT,
+    NO_CV_IMPORTED,
+    STORE_UNAVAILABLE,
+    Classified,
+    ErrorTable,
+    classify,
+    error_responses,
+    failure,
+    ok,
 )
-from propulse.api.envelope import ApiError, ErrorEnvelope
+from propulse.api.envelope import Envelope
 from propulse.domain.offers import Offer, OfferAddOutcome, OfferDTO, OfferSummary
 from propulse.domain.scoring import OfferScore, describe
 from propulse.pipeline.results import StageResult
@@ -72,27 +79,16 @@ DREAM_PATH: Final = "/api/offers/{ref}/dream"
 DREAM_CLIENTS: Final = frozenset({APP_CLIENT_VALUE, CLIENT_VALUE})
 DREAM_BODY_MESSAGE: Final = 'the body must be exactly {"is_dream": true | false}'
 MAX_DREAM_BODY_BYTES: Final = 1_000
-INVALID_INPUT: Final = "invalid_input"
 OFFER_NOT_FOUND: Final = "offer_not_found"
-CRITERIA_MISSING: Final = "criteria_missing"
-COST_CAP_EXCEEDED: Final = "cost_cap_exceeded"
 SCORING_FAILED: Final = "scoring_failed"
 OFFER_FAILED_MESSAGE: Final = "the Offer could not be handled: check the app's output"
-HTTP_OK: Final = 200
-HTTP_CREATED: Final = 201
-HTTP_FORBIDDEN: Final = 403
-HTTP_NOT_FOUND: Final = 404
-HTTP_CONFLICT: Final = 409
-HTTP_INVALID: Final = 422
-HTTP_ERROR: Final = 500
-HTTP_UNAVAILABLE: Final = 503
 MAX_BODY_BYTES: Final = 1_000_000
 """Far above the largest valid body: 100 000 characters of text, at most 4 bytes each, fit."""
-_BAD_REF: Final = "an Offer is named by its number or its UUID"
+BAD_REF: Final = "an Offer is named by its number or its UUID"
 MAX_DISPLAY_NO: Final = 2**63 - 1
 """The largest number SQLite can hold; a larger one names no Offer."""
 _NOT_JSON: Final = "must be a JSON object"
-_BAD_FLAG: Final = "must be true or false"
+BAD_FLAG: Final = "must be true or false"
 _TRUE: Final = frozenset({"true", "1"})
 _FALSE: Final = frozenset({"false", "0"})
 
@@ -157,31 +153,16 @@ class DreamChoice(BaseModel):
     is_dream: StrictBool
 
 
-class OfferListEnvelope(BaseModel):
+class OfferListEnvelope(Envelope[list[OfferSummary]]):
     """The envelope of ``GET /api/offers``; ``meta.hidden`` counts the Offers left out."""
 
-    ok: bool
-    data: list[OfferSummary] | None
-    error: ApiError | None
-    meta: dict[str, JsonValue]
 
-
-class OfferEnvelope(BaseModel):
+class OfferEnvelope(Envelope[OfferDTO]):
     """The envelope of ``GET /api/offers/{ref}`` and ``PUT /api/offers/{ref}/dream``."""
 
-    ok: bool
-    data: OfferDTO | None
-    error: ApiError | None
-    meta: dict[str, JsonValue]
 
-
-READ_ERRORS: Final[dict[int | str, dict[str, Any]]] = {
-    status: {"model": ErrorEnvelope} for status in (HTTP_NOT_FOUND, HTTP_INVALID, HTTP_ERROR)
-}
-DREAM_ERRORS: Final[dict[int | str, dict[str, Any]]] = {
-    status: {"model": ErrorEnvelope}
-    for status in (HTTP_FORBIDDEN, HTTP_NOT_FOUND, HTTP_INVALID, HTTP_ERROR)
-}
+READ_ERRORS: Final = error_responses(HTTP_NOT_FOUND, HTTP_INVALID, HTTP_ERROR)
+DREAM_ERRORS: Final = error_responses(HTTP_FORBIDDEN, HTTP_NOT_FOUND, HTTP_INVALID, HTTP_ERROR)
 DREAM_BODY: Final[dict[str, Any]] = {
     "requestBody": {
         "required": True,
@@ -191,44 +172,24 @@ DREAM_BODY: Final[dict[str, Any]] = {
 
 
 # The error codes, by exception type; the first match wins.
-ERRORS: Final[tuple[tuple[type[Exception], str, int], ...]] = (
+ERRORS: Final[ErrorTable] = (
     (OfferInputInvalid, INVALID_INPUT, HTTP_INVALID),
     (OfferNotFound, OFFER_NOT_FOUND, HTTP_NOT_FOUND),
     (CriteriaMissing, CRITERIA_MISSING, HTTP_CONFLICT),
-    (NoCvImported, "no_cv_imported", HTTP_CONFLICT),
-    (StoreError, "store_unavailable", HTTP_ERROR),
+    (NoCvImported, NO_CV_IMPORTED, HTTP_CONFLICT),
+    (StoreError, STORE_UNAVAILABLE, HTTP_ERROR),
 )
-
-
-def _body(*, ok: bool, data: object = None, error: dict[str, Any] | None = None) -> dict[str, Any]:
-    return {"ok": ok, "data": data, "error": error, "meta": {}}
+FALLBACK: Final[Classified] = ("offer_failed", OFFER_FAILED_MESSAGE, HTTP_ERROR)
+"""What an error :data:`ERRORS` does not name answers: no message leaked."""
 
 
 def _listing(data: object, hidden: int) -> JSONResponse:
-    body = {"ok": True, "data": data, "error": None, "meta": {"hidden": hidden}}
-    return JSONResponse(body, headers=NO_STORE)
-
-
-def _failure(code: str, message: str, status: int) -> JSONResponse:
-    error = {"code": code, "message": message}
-    return JSONResponse(_body(ok=False, error=error), status_code=status, headers=NO_STORE)
-
-
-def classify(err: Exception) -> tuple[str, str, int]:
-    """The error code, displayable message and HTTP status of a service error.
-
-    A store or unexpected error leaks no message.
-    """
-    for kind, code, status in ERRORS:
-        if isinstance(err, kind):
-            message = STORE_FAILED if isinstance(err, StoreError) else str(err)
-            return code, message, status
-    return "offer_failed", OFFER_FAILED_MESSAGE, HTTP_ERROR
+    return ok(data, meta={"hidden": hidden})
 
 
 def error_response(err: Exception) -> JSONResponse:
     """Map a service error onto the envelope; a store or unexpected error leaks no message."""
-    return _failure(*classify(err))
+    return failure(*classify(err, ERRORS, FALLBACK))
 
 
 def _guarded(call: Callable[[], object], status: int = HTTP_OK) -> JSONResponse:
@@ -236,7 +197,7 @@ def _guarded(call: Callable[[], object], status: int = HTTP_OK) -> JSONResponse:
         data = call()
     except Exception as err:  # every failure becomes an envelope; none leaks a message
         return error_response(err)
-    return JSONResponse(_body(ok=True, data=data), status_code=status, headers=NO_STORE)
+    return ok(data, status=status)
 
 
 type Clock = Callable[[], datetime]
@@ -319,8 +280,7 @@ def _add(
     except Exception as err:  # every failure becomes an envelope; none leaks a message
         return error_response(err)
     data = {"created": outcome.created, "offer": offer}
-    status = HTTP_CREATED if outcome.created else HTTP_OK
-    return JSONResponse(_body(ok=True, data=data), status_code=status, headers=NO_STORE)
+    return ok(data, status=HTTP_CREATED if outcome.created else HTTP_OK)
 
 
 def _score(
@@ -331,11 +291,10 @@ def _score(
     except Exception as err:  # every failure becomes an envelope; none leaks a message
         return error_response(err)
     if result.status == "degraded":
-        return _failure(COST_CAP_EXCEEDED, result.reason or "", HTTP_UNAVAILABLE)
+        return failure(COST_CAP_EXCEEDED, result.reason or "", HTTP_UNAVAILABLE)
     if result.status == "failed":
-        return _failure(SCORING_FAILED, result.reason or "", HTTP_UNAVAILABLE)
-    data = {"status": result.status, "cache_hit": result.cache_hit, "offer": dto.to_json()}
-    return JSONResponse(_body(ok=True, data=data), headers=NO_STORE)
+        return failure(SCORING_FAILED, result.reason or "", HTTP_UNAVAILABLE)
+    return ok({"status": result.status, "cache_hit": result.cache_hit, "offer": dto.to_json()})
 
 
 def parse_dream(raw: bytes) -> DreamChoice | None:
@@ -369,8 +328,9 @@ def build_offers_router(
 
     @router.post(OFFERS_PATH)
     async def add(request: Request) -> JSONResponse:
-        if request.headers.get(CLIENT_HEADER) != CLIENT_VALUE:
-            return _failure("forbidden", FORBIDDEN_MESSAGE, HTTP_FORBIDDEN)
+        refusal = guard.refused(request, (CLIENT_VALUE,))
+        if refusal is not None:
+            return refusal
         raw = await request.body()
         if len(raw) > MAX_BODY_BYTES:
             return error_response(OfferInputInvalid("body", "is too large"))
@@ -384,14 +344,14 @@ def build_offers_router(
     def list_offers(all: str | None = None) -> JSONResponse:
         include_all = parse_flag(all)
         if include_all is None:
-            return error_response(OfferInputInvalid("all", _BAD_FLAG))
+            return error_response(OfferInputInvalid("all", BAD_FLAG))
         return _listed(service, scoring, clock, include_all=include_all)
 
     @router.get(OFFER_PATH, response_model=OfferEnvelope, responses=READ_ERRORS)
     def get_offer(ref: str) -> JSONResponse:
         parsed = parse_ref(ref)
         if parsed is None:
-            return error_response(OfferInputInvalid("ref", _BAD_REF))
+            return error_response(OfferInputInvalid("ref", BAD_REF))
         return _guarded(lambda: offer_json(service.get(parsed), scoring, clock))
 
     @router.put(
@@ -403,10 +363,10 @@ def build_offers_router(
             return refusal
         parsed = parse_ref(ref)
         if parsed is None:
-            return error_response(OfferInputInvalid("ref", _BAD_REF))
+            return error_response(OfferInputInvalid("ref", BAD_REF))
         choice = parse_dream(await request.body())
         if choice is None:
-            return _failure(INVALID_INPUT, DREAM_BODY_MESSAGE, HTTP_INVALID)
+            return failure(INVALID_INPUT, DREAM_BODY_MESSAGE, HTTP_INVALID)
         return await run_in_threadpool(
             _guarded,
             lambda: offer_json(service.set_dream(parsed, choice.is_dream), scoring, clock),
@@ -417,14 +377,15 @@ def build_offers_router(
 
         @router.post(SCORE_PATH)
         def score_offer(request: Request, ref: str, force: str | None = None) -> JSONResponse:
-            if request.headers.get(CLIENT_HEADER) != CLIENT_VALUE:
-                return _failure("forbidden", FORBIDDEN_MESSAGE, HTTP_FORBIDDEN)
+            refusal = guard.refused(request, (CLIENT_VALUE,))
+            if refusal is not None:
+                return refusal
             parsed = parse_ref(ref)
             if parsed is None:
-                return error_response(OfferInputInvalid("ref", _BAD_REF))
+                return error_response(OfferInputInvalid("ref", BAD_REF))
             forced = parse_flag(force)
             if forced is None:
-                return error_response(OfferInputInvalid("force", _BAD_FLAG))
+                return error_response(OfferInputInvalid("force", BAD_FLAG))
             return _score(service, scorer, parsed, force=forced)
 
     return router

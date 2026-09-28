@@ -10,32 +10,19 @@ from pydantic import JsonValue
 
 from propulse import observability
 from propulse.api.app import create_app
-from propulse.domain.preconditions import ORDER, CheckOutcome, CheckResult, GateReport, evaluate
+from propulse.api.settings import read_welcomed
+from propulse.domain.preconditions import CheckOutcome
 from propulse.ports.errors import StoreError, StoreUnavailable
 from tests.fixtures.cv.fakes import RecordingSink
+from tests.unit.api.support import report_of
 
 PATH = "/api/settings/ui"
 APP = {"X-ProPulse-Client": "app"}
 SAME_ORIGIN = {**APP, "Sec-Fetch-Site": "same-origin"}
 
 
-def _report(outcome: CheckOutcome) -> GateReport:
-    checks = {
-        item: (
-            lambda item=item: CheckResult(
-                precondition=item,
-                outcome=outcome,
-                resolved="value",
-                remedy=None if outcome is CheckOutcome.PASS else "fix it",
-            )
-        )
-        for item in ORDER
-    }
-    return evaluate(checks)
-
-
-GREEN = _report(CheckOutcome.PASS)
-RED = _report(CheckOutcome.FAIL)
+GREEN = report_of(CheckOutcome.PASS)
+RED = report_of(CheckOutcome.FAIL)
 
 
 class MemorySettings:
@@ -313,3 +300,88 @@ def test_the_schema_types_both_routes() -> None:
     assert schemas["UiSettings"]["required"] == ["theme"]
     assert schemas["ThemeChoice"]["additionalProperties"] is False
     assert json.dumps(schema)  # serialisable, as the export writes it
+
+
+# --------------------------------------------------------------------------- the welcome flag
+
+WELCOMED = "/api/settings/ui/welcomed"
+
+
+def test_the_welcome_flag_is_merged_into_the_ui_document(
+    store: MemorySettings, client: TestClient, sink: RecordingSink
+) -> None:
+    store.documents["ui"] = {"theme": "lamplight"}
+
+    response = client.put(WELCOMED, headers=SAME_ORIGIN)
+
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json() == {"ok": True, "data": {"welcomed": True}, "error": None, "meta": {}}
+    assert store.documents["ui"] == {"theme": "lamplight", "welcomed": True}
+    assert client.get(PATH).json()["data"] == {"theme": "lamplight"}
+    [entry] = sink.by_event("settings.changed")
+    assert entry.payload == {"key": "ui", "welcomed": True}
+
+
+def test_welcoming_twice_records_once(
+    store: MemorySettings, client: TestClient, sink: RecordingSink
+) -> None:
+    for _ in range(2):
+        assert client.put(WELCOMED, headers=APP).status_code == 200
+
+    assert store.documents["ui"] == {"welcomed": True}
+    assert len(sink.by_event("settings.changed")) == 1
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [{}, {"X-ProPulse-Client": "cli"}, {**APP, "Sec-Fetch-Site": "cross-site"}],
+)
+def test_the_welcome_flag_is_refused_without_the_app_or_from_another_site(
+    store: MemorySettings, client: TestClient, headers: dict[str, str]
+) -> None:
+    response = client.put(WELCOMED, headers=headers)
+
+    assert response.status_code == 403
+    assert _error(response)["code"] == "forbidden"
+    assert store.writes == []
+
+
+def test_a_welcome_store_failure_is_a_500_without_its_message(
+    store: MemorySettings, client: TestClient
+) -> None:
+    store.fail = StoreError("secret detail")
+
+    response = client.put(WELCOMED, headers=APP)
+
+    assert response.status_code == 500
+    assert _error(response)["code"] == "store_unavailable"
+    assert "secret detail" not in response.text
+
+
+def test_the_welcome_flag_is_gated(store: MemorySettings) -> None:
+    with TestClient(create_app(lambda: RED, settings=store, ttl=0)) as client:
+        response = client.put(WELCOMED, headers=APP)
+
+    assert response.json()["error"]["code"] == "preconditions_failed"
+    assert store.writes == []
+
+
+@pytest.mark.parametrize(
+    ("document", "welcomed"),
+    [(None, False), ({}, False), ({"welcomed": True}, True), ({"welcomed": "yes"}, False)],
+)
+def test_read_welcomed_is_true_only_for_true(document: JsonValue, welcomed: bool) -> None:
+    store = MemorySettings({} if document is None else {"ui": document})
+
+    assert read_welcomed(store) is welcomed
+
+
+def test_the_schema_types_the_welcome_route() -> None:
+    schema = create_app(lambda: GREEN, settings=MemorySettings()).openapi()
+    route = schema["paths"][WELCOMED]["put"]
+
+    assert route["responses"]["200"]["content"]["application/json"]["schema"] == {
+        "$ref": "#/components/schemas/WelcomedEnvelope"
+    }
+    assert "requestBody" not in route

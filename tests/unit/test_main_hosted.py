@@ -16,52 +16,19 @@ from propulse import main as entry
 from propulse.adapters.store import AuditLogRow, build_engine
 from propulse.config.settings import DB_FILE_NAME
 from propulse.domain.llm import LlmRole
-from tests.unit.test_main_serve import VALID_KEY, Probe, Serve, data_dir
+from tests.fixtures.boot import VALID_KEY, CaptureServe, Probe, inference_env
+from tests.fixtures.hosted import KEY_VAR, LOCAL, PRICED, SENTINEL, hosted_files
 
-__all__ = ["data_dir"]  # the fixture, imported for these tests
-
-ENDPOINT = (
-    '[endpoints.acme]\nname = "acme"\nbase_url = "{url}"\n'
-    'structured_mode = "json_object"\nreasoning_style = "{style}"\n'
-    'data_policy = "test only"\n'
-)
-LOCAL = (
-    '[roles.{name}]\nprovider = "lmstudio"\nmodel = "m"\ntimeout_s = 60\nmax_retries = 1\n'
-    "temperature = 0.0\nseed = 42\n"
-)
-HOSTED = (
-    '[roles.SCORER]\nprovider = "openai_compatible"\nendpoint = "{endpoint}"\nmodel = "gpt-x"\n'
-    "timeout_s = 60\nmax_retries = 1\n{effort}"
-)
-PRICED = 'eur_per_usd = 1\n[models."acme:gpt-x"]\ninput_per_mtok = 1\noutput_per_mtok = 2\n'
-KEY_VAR = "PROPULSE_LLM_KEY_ACME"
-SENTINEL = "sk-sentinel-4f1d9a"  # a key that must never reach any output
 MISSING_LINE = (
     "SCORER is routed to acme but its key is missing: run uv run python -m companion key set acme\n"
 )
 NOTE = "test only"
 
 
-def _files(
-    root: Path,
-    *,
-    url: str = "https://api.acme.test/v1",
-    style: str = "reasoning_effort",
-    endpoint: str = "acme",
-    effort: str = "",
-    pricing: str = PRICED,
-) -> dict[str, Path]:
-    rows = [LOCAL.format(name=role.value) for role in LlmRole if role is not LlmRole.SCORER]
-    rows.append(HOSTED.format(endpoint=endpoint, effort=effort))
-    paths = {
-        "providers_path": root / "providers.toml",
-        "models_path": root / "models.toml",
-        "pricing_path": root / "pricing.toml",
-    }
-    paths["providers_path"].write_text(ENDPOINT.format(url=url, style=style), encoding="utf-8")
-    paths["models_path"].write_text("\n".join(rows), encoding="utf-8")
-    paths["pricing_path"].write_text(pricing, encoding="utf-8")
-    return paths
+@pytest.fixture
+def data_dir(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    """A keyed data directory, the CV expected in its inbox, and a test inference URL."""
+    return inference_env(monkeypatch, tmp_path)
 
 
 @pytest.mark.parametrize(
@@ -80,8 +47,8 @@ def test_an_unusable_hosted_configuration_exits_5_before_any_store(
     overrides: dict[str, str],
     named: tuple[str, ...],
 ) -> None:
-    serve = Serve()
-    paths = _files(tmp_path_factory.mktemp("config"), **overrides)
+    serve = CaptureServe()
+    paths = hosted_files(tmp_path_factory.mktemp("config"), **overrides)
 
     assert entry.main(serve, probe=Probe(), **paths) == entry.EXIT_MODEL_CONFIG_INVALID
 
@@ -96,10 +63,10 @@ def test_an_unusable_hosted_configuration_exits_5_before_any_store(
 def test_the_gate_command_refuses_an_invalid_providers_file(
     data_dir: Path, capsys: pytest.CaptureFixture[str], tmp_path_factory: pytest.TempPathFactory
 ) -> None:
-    paths = _files(tmp_path_factory.mktemp("config"), url="https://api.acme.test/v1?k=1")
+    paths = hosted_files(tmp_path_factory.mktemp("config"), url="https://api.acme.test/v1?k=1")
 
     code = entry.main(
-        Serve(),
+        CaptureServe(),
         argv=["gate"],
         probe=Probe(),
         models_path=paths["models_path"],
@@ -114,8 +81,8 @@ def test_a_valid_hosted_row_boots_and_serves(
     data_dir: Path, tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv(KEY_VAR, SENTINEL)
-    serve = Serve()
-    paths = _files(tmp_path_factory.mktemp("config"), effort='effort = "none"\n')
+    serve = CaptureServe()
+    paths = hosted_files(tmp_path_factory.mktemp("config"), effort='effort = "none"\n')
 
     assert entry.main(serve, probe=Probe(), **paths) == entry.EXIT_OK
     assert len(serve.apps) == 1
@@ -133,8 +100,8 @@ def test_a_hosted_role_without_its_key_exits_5_before_any_store(
         monkeypatch.delenv(KEY_VAR, raising=False)
     else:
         monkeypatch.setenv(KEY_VAR, value)
-    serve = Serve()
-    paths = _files(tmp_path_factory.mktemp("config"))
+    serve = CaptureServe()
+    paths = hosted_files(tmp_path_factory.mktemp("config"))
 
     assert entry.main(serve, probe=Probe(), **paths) == entry.EXIT_MODEL_CONFIG_INVALID
 
@@ -152,10 +119,10 @@ def test_the_gate_command_refuses_a_hosted_role_without_its_key(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.delenv(KEY_VAR, raising=False)
-    paths = _files(tmp_path_factory.mktemp("config"))
+    paths = hosted_files(tmp_path_factory.mktemp("config"))
 
     code = entry.main(
-        Serve(),
+        CaptureServe(),
         argv=["gate"],
         probe=Probe(),
         models_path=paths["models_path"],
@@ -176,7 +143,7 @@ def test_every_role_missing_its_key_gets_its_own_line(
     monkeypatch.delenv(KEY_VAR, raising=False)
     monkeypatch.delenv("PROPULSE_ANTHROPIC_API_KEY", raising=False)
     root = tmp_path_factory.mktemp("config")
-    paths = _files(root)
+    paths = hosted_files(root)
     judge = (
         '[roles.JUDGE]\nprovider = "anthropic"\nmodel = "claude-opus-5"\neffort = "low"\n'
         "timeout_s = 60\nmax_retries = 1\n"
@@ -191,7 +158,7 @@ def test_every_role_missing_its_key_gets_its_own_line(
     )
     paths["pricing_path"].write_text(pricing, encoding="utf-8")
 
-    assert entry.main(Serve(), probe=Probe(), **paths) == entry.EXIT_MODEL_CONFIG_INVALID
+    assert entry.main(CaptureServe(), probe=Probe(), **paths) == entry.EXIT_MODEL_CONFIG_INVALID
 
     assert capsys.readouterr().err.splitlines() == [
         MISSING_LINE.strip(),
@@ -204,7 +171,7 @@ def test_a_fallback_without_its_key_boots_and_is_not_listed(
     data_dir: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.delenv("PROPULSE_ANTHROPIC_API_KEY", raising=False)
-    serve = Serve()
+    serve = CaptureServe()
 
     assert entry.main(serve, probe=Probe()) == entry.EXIT_OK  # shipped: JUDGE -> JUDGE_CLOUD
 
@@ -218,7 +185,7 @@ def test_a_fallback_with_its_key_is_listed_as_a_fallback(
     data_dir: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("PROPULSE_ANTHROPIC_API_KEY", "sk-ant-sentinel")
-    serve = Serve()
+    serve = CaptureServe()
 
     assert entry.main(serve, probe=Probe()) == entry.EXIT_OK
 
@@ -247,8 +214,8 @@ def test_a_hosted_role_is_listed_everywhere_and_its_key_nowhere(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv(KEY_VAR, SENTINEL)
-    serve = Serve()
-    paths = _files(tmp_path_factory.mktemp("config"))
+    serve = CaptureServe()
+    paths = hosted_files(tmp_path_factory.mktemp("config"))
     expected = f"  SCORER -> acme | gpt-x | {NOTE}"
 
     assert entry.main(serve, probe=Probe(), **paths) == entry.EXIT_OK
@@ -264,6 +231,7 @@ def test_a_hosted_role_is_listed_everywhere_and_its_key_nowhere(
         "model": "gpt-x",
         "data_policy": NOTE,
         "fallback": False,
+        "provider_label": "acme",
     }
     page = client.get("/").text
     assert "Roles that leave the machine" in page
@@ -271,7 +239,7 @@ def test_a_hosted_role_is_listed_everywhere_and_its_key_nowhere(
     assert NOTE in page
 
     code = entry.main(
-        Serve(),
+        CaptureServe(),
         argv=["gate"],
         probe=Probe(),
         models_path=paths["models_path"],
@@ -314,7 +282,7 @@ def test_the_cv_and_offer_commands_read_the_endpoints_from_the_providers_path(
     argv: list[str],
     factory: dict[str, object],
 ) -> None:
-    paths = _files(tmp_path_factory.mktemp("config"))
+    paths = hosted_files(tmp_path_factory.mktemp("config"))
     routing = {"models_path": paths["models_path"], "providers_path": paths["providers_path"]}
 
     with pytest.raises(ReachedError):  # the hosted row's endpoint was found in the given file
@@ -336,8 +304,8 @@ def test_a_keychain_failure_serves_the_keychain_page_not_the_key_refusal(
     monkeypatch.delenv("PROPULSE_DB_KEY", raising=False)
     monkeypatch.setenv("PROPULSE_KEYCHAIN_STATUS", "unavailable")
     monkeypatch.delenv(KEY_VAR, raising=False)
-    serve = Serve()
-    paths = _files(tmp_path_factory.mktemp("config"))
+    serve = CaptureServe()
+    paths = hosted_files(tmp_path_factory.mktemp("config"))
 
     assert entry.main(serve, probe=Probe(), **paths) == entry.EXIT_OK
 
@@ -347,7 +315,7 @@ def test_a_keychain_failure_serves_the_keychain_page_not_the_key_refusal(
     assert not (data_dir / DB_FILE_NAME).exists()
 
     code = entry.main(
-        Serve(),
+        CaptureServe(),
         argv=["gate"],
         probe=Probe(),
         models_path=paths["models_path"],
@@ -375,7 +343,7 @@ def test_an_anthropic_role_without_its_key_refuses_boot_naming_key_set_anthropic
     )
     models = root / "models.toml"
     models.write_text("\n".join(rows), encoding="utf-8")
-    serve = Serve()
+    serve = CaptureServe()
 
     assert entry.main(serve, probe=Probe(), models_path=models) == entry.EXIT_MODEL_CONFIG_INVALID
 

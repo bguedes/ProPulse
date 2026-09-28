@@ -13,8 +13,7 @@ from typing import Final
 from fastapi import Request
 from fastapi.responses import JSONResponse
 
-from propulse.api.cv import CLIENT_HEADER, HTTP_FORBIDDEN, NO_STORE
-from propulse.api.envelope import envelope
+from propulse.api.common import CLIENT_HEADER, HTTP_FORBIDDEN, failure
 
 FORBIDDEN: Final = "forbidden"
 FETCH_SITE_HEADER: Final = "Sec-Fetch-Site"
@@ -29,8 +28,7 @@ def client_message(allowed: Collection[str]) -> str:
 
 def forbidden(message: str) -> JSONResponse:
     """The 403 envelope."""
-    body = envelope(ok=False, error={"code": FORBIDDEN, "message": message})
-    return JSONResponse(body, status_code=HTTP_FORBIDDEN, headers=NO_STORE)
+    return failure(FORBIDDEN, message, HTTP_FORBIDDEN)
 
 
 def refused(

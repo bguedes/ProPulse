@@ -2,79 +2,49 @@
 
 import json
 from collections.abc import Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 from fastapi import FastAPI
-from fastapi.testclient import TestClient
 from sqlalchemy import Engine
 
 from propulse import main as entry
 from propulse import observability
+from propulse.adapters.llm.gateway import Gateway
 from propulse.api import app as app_module
 from propulse.api.server import ServerStartError
+from propulse.config.pricing import load_pricing
 from propulse.config.settings import (
     DB_FILE_NAME,
     DEFAULT_LMSTUDIO_BASE_URL,
     DEFAULT_OLLAMA_BASE_URL,
     Settings,
 )
+from propulse.domain.cost import month_of
 from propulse.domain.llm import LlmRole
 from propulse.domain.preconditions import CheckOutcome, CheckResult, Precondition
-from propulse.ports.errors import StoreUnavailable
+from propulse.ports.errors import CostCapExceeded, StoreUnavailable
+from tests.fixtures.boot import (
+    INFERENCE,
+    VALID_KEY,
+    CaptureServe,
+    Probe,
+    drop_cv,
+    inference_env,
+)
 
-VALID_KEY = "0123456789abcdef" * 4
 OTHER_KEY = "fedcba9876543210" * 4
-INFERENCE = "http://inference.test:1234"
 INFERENCE_REMEDY = (
     "start LM Studio's local server on the host, or set LMSTUDIO_BASE_URL, or set "
     f'provider = "ollama" in models.toml to use Ollama instead; ProPulse tried {INFERENCE}'
 )
 
 
-class Serve:
-    """Stands in for uvicorn: keeps the app so the test can drive it."""
-
-    def __init__(self) -> None:
-        self.apps: list[FastAPI] = []
-
-    def __call__(self, app: FastAPI) -> None:
-        self.apps.append(app)
-
-    def client(self) -> TestClient:
-        [app] = self.apps
-        return TestClient(app)
-
-
-class Probe:
-    """Stands in for the inference probe: records the URLs and paths it was asked about."""
-
-    def __init__(self, answers: bool = True) -> None:
-        self.answers = answers
-        self.urls: list[str] = []
-        self.paths: list[tuple[str, ...]] = []
-
-    def __call__(self, url: str, paths: Sequence[str]) -> bool:
-        self.urls.append(url)
-        self.paths.append(tuple(paths))
-        return self.answers
-
-
 @pytest.fixture
 def data_dir(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     """A data directory with the key set, the CV expected in its inbox, and a test URL."""
-    monkeypatch.setenv("PROPULSE_DB_KEY", VALID_KEY)
-    monkeypatch.setenv("PROPULSE_DATA_DIR", str(tmp_path))
-    monkeypatch.setenv("PROPULSE_CV_SOURCE", str(tmp_path / "inbox" / "cv.docx"))
-    monkeypatch.setenv("LMSTUDIO_BASE_URL", INFERENCE)
-    return tmp_path
-
-
-def _drop_cv(data_dir: Path) -> Path:
-    cv = data_dir / "inbox" / "cv.docx"
-    cv.parent.mkdir(exist_ok=True)
-    cv.write_bytes(b"docx")
-    return cv
+    return inference_env(monkeypatch, tmp_path)
 
 
 NONE_LEAVES = "Roles that leave the machine: none - everything runs locally"
@@ -98,8 +68,8 @@ def test_all_green_serves_the_built_shell_and_stores_the_colour_mode(
     (build / "index.html").write_text("<!DOCTYPE html><div id=root></div>", encoding="utf-8")
     (build / "assets" / "index.js").write_text("export {};", encoding="utf-8")
     monkeypatch.setattr(app_module, "FRONTEND_DIST", build)
-    _drop_cv(data_dir)
-    serve = Serve()
+    drop_cv(data_dir)
+    serve = CaptureServe()
 
     assert entry.main(serve, probe=Probe(answers=True)) == entry.EXIT_OK
 
@@ -116,11 +86,113 @@ def test_all_green_serves_the_built_shell_and_stores_the_colour_mode(
     assert client.get("/api/settings/ui").json()["data"] == {"theme": "lamplight"}
 
 
+def _build(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> str:
+    build = tmp_path / "dist"
+    (build / "assets").mkdir(parents=True)
+    index = "<!DOCTYPE html><div id=root></div>"
+    (build / "index.html").write_text(index, encoding="utf-8")
+    (build / "assets" / "index.js").write_text("export {};", encoding="utf-8")
+    monkeypatch.setattr(app_module, "FRONTEND_DIST", build)
+    return index
+
+
+def test_a_red_gate_in_normal_mode_serves_the_shell_and_the_first_run(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    index = _build(tmp_path, monkeypatch)  # no CV dropped: the gate is red
+    serve = CaptureServe()
+
+    assert entry.main(serve, probe=Probe(answers=True)) == entry.EXIT_OK
+
+    client = serve.client()
+    assert client.get("/").text == index
+    assert client.get("/assets/index.js").status_code == 200
+    data = client.get("/api/gate").json()["data"]
+    assert data["green"] is False
+    assert data["first_run"] == {"cv_version": None, "welcomed": False}
+    assert client.get("/api/offers").status_code == 503
+
+
+def test_all_green_records_the_welcome_in_the_ui_document(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    drop_cv(data_dir)
+    serve = CaptureServe()
+    entry.main(serve, probe=Probe(answers=True))
+    client = serve.client()
+    app = {"X-ProPulse-Client": "app"}
+    client.put("/api/settings/ui", json={"theme": "lamplight"}, headers=app)
+
+    assert client.put("/api/settings/ui/welcomed", headers=app).status_code == 200
+
+    assert client.get("/api/gate").json()["data"]["first_run"]["welcomed"] is True
+    assert client.get("/api/settings/ui").json()["data"] == {"theme": "lamplight"}
+
+
+def test_error_mode_keeps_the_gate_page_and_serves_no_first_run(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _build(tmp_path, monkeypatch)
+    monkeypatch.delenv("PROPULSE_DB_KEY", raising=False)
+    monkeypatch.setenv("PROPULSE_DATA_DIR", str(tmp_path / "data"))
+    serve = CaptureServe()
+    entry.main(serve, probe=Probe())
+
+    client = serve.client()
+    page = client.get("/")
+    assert page.status_code == 503
+    assert "ProPulse cannot start yet" in page.text
+    assert client.get("/assets/index.js").status_code == 503
+    assert client.get("/api/gate").json()["data"]["first_run"] is None
+
+
+def test_all_green_serves_the_cost_meter_from_the_ledger_and_the_pricing(
+    data_dir: Path,
+) -> None:
+    drop_cv(data_dir)
+    serve = CaptureServe()
+
+    assert entry.main(serve, probe=Probe(answers=True)) == entry.EXIT_OK
+
+    before = month_of(datetime.now(UTC))
+    response = serve.client().get("/api/cost")
+    after = month_of(datetime.now(UTC))
+    assert response.status_code == 200
+    data = response.json()["data"]
+    assert data["spent_micro_eur"] == 0
+    assert data["cap_micro_eur"] == load_pricing().cap_micro_eur
+    assert data["state"] == "ok"
+    assert data["month"] in {before, after}
+
+
+def test_a_refusal_by_the_gateways_meter_reads_blocked_on_the_served_meter(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    drop_cv(data_dir)
+    built: list[Gateway] = []
+    real_build = entry.build_gateway
+
+    def capturing_build(settings: Settings, config: object, **wiring: object) -> object:
+        gateway = real_build(settings, config, **wiring)  # type: ignore[arg-type]
+        built.append(gateway)
+        return gateway
+
+    monkeypatch.setattr(entry, "build_gateway", capturing_build)
+    serve = CaptureServe()
+    assert entry.main(serve, probe=Probe(answers=True)) == entry.EXIT_OK
+
+    meter = built[0].meter
+    with pytest.raises(CostCapExceeded), meter.reserve(load_pricing().cap_micro_eur + 1):
+        pass
+
+    assert serve.client().get("/api/cost").json()["data"]["state"] == "blocked"
+
+
 def test_all_green_serves_the_ready_page_and_a_healthy_api(
     data_dir: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    _drop_cv(data_dir)
-    serve, probe = Serve(), Probe(answers=True)
+    drop_cv(data_dir)
+    serve, probe = CaptureServe(), Probe(answers=True)
 
     assert entry.main(serve, probe=probe) == entry.EXIT_OK
 
@@ -139,23 +211,22 @@ def test_all_green_serves_the_ready_page_and_a_healthy_api(
     }
 
 
-def test_a_missing_cv_blocks_inference_and_names_the_host_path(
+def test_a_missing_cv_fails_after_inference_and_names_the_host_path(
     data_dir: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.setenv("PROPULSE_HOST_DATA_DIR", "C:\\Users\\bruno\\AppData\\Local\\ProPulse")
-    serve, probe = Serve(), Probe()
+    serve, probe = CaptureServe(), Probe()
 
     assert entry.main(serve, probe=probe) == entry.EXIT_OK
 
-    assert probe.urls == []
     body = serve.client().get("/api/gate").json()["data"]
     outcomes = [check["outcome"] for check in body["checks"]]
-    assert outcomes == ["pass", "fail", "blocked"]
-    cv = body["checks"][1]
+    assert outcomes == ["pass", "pass", "fail"]
+    cv = body["checks"][2]
     host_cv = "C:\\Users\\bruno\\AppData\\Local\\ProPulse\\inbox\\cv.docx"
     assert cv["resolved"] == host_cv
     assert host_cv in cv["remedy"]
-    assert probe.urls == []
+    assert set(probe.urls) == {INFERENCE}  # the model is checked before the CV
     [event] = _gate_events(capsys.readouterr().out)
     assert event["level"] == "warning"
     assert str(data_dir) not in json.dumps(event)
@@ -163,16 +234,18 @@ def test_a_missing_cv_blocks_inference_and_names_the_host_path(
 
 
 def test_inference_down_fails_with_the_url_tried_and_guards_the_api(data_dir: Path) -> None:
-    _drop_cv(data_dir)
-    serve = Serve()
+    drop_cv(data_dir)
+    serve = CaptureServe()
 
     entry.main(serve, probe=Probe(answers=False))
 
     client = serve.client()
-    check = client.get("/api/gate").json()["data"]["checks"][2]
+    checks = client.get("/api/gate").json()["data"]["checks"]
+    check = checks[1]
     assert check["outcome"] == "fail"
     assert check["resolved"] == INFERENCE
     assert check["remedy"] == INFERENCE_REMEDY
+    assert checks[2]["outcome"] == "blocked"
     assert client.get("/api/offers").status_code == 503
     assert client.get("/api/health").status_code == 503
 
@@ -181,12 +254,12 @@ def test_dropping_the_cv_in_after_boot_turns_the_page_green_on_reload(
     data_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(app_module, "GATE_TTL_SECONDS", 0.0)  # a reload after the TTL
-    serve = Serve()
+    serve = CaptureServe()
     entry.main(serve, probe=Probe(answers=True))
     client = serve.client()
     assert client.get("/").status_code == 503
 
-    _drop_cv(data_dir)
+    drop_cv(data_dir)
 
     assert client.get("/").status_code == 200
     assert client.get("/api/health").status_code == 200
@@ -213,7 +286,7 @@ def test_error_mode_shows_the_companion_status_remedy_and_opens_no_store(
     monkeypatch.setenv("PROPULSE_DATA_DIR", str(tmp_path))
     if status is not None:
         monkeypatch.setenv("PROPULSE_KEYCHAIN_STATUS", status)
-    serve, probe = Serve(), Probe()
+    serve, probe = CaptureServe(), Probe()
 
     assert entry.main(serve, probe=probe) == entry.EXIT_OK
 
@@ -235,7 +308,7 @@ def test_the_page_escapes_a_hostile_resolved_value(
     data_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("PROPULSE_HOST_DATA_DIR", "/home/<script>alert(1)</script>")
-    serve = Serve()
+    serve = CaptureServe()
 
     entry.main(serve, probe=Probe())
 
@@ -249,7 +322,7 @@ def test_a_store_error_during_boot_still_exits_3(
 ) -> None:
     monkeypatch.setenv("PROPULSE_DB_KEY", VALID_KEY)
     monkeypatch.setenv("PROPULSE_DATA_DIR", str(tmp_path / "missing"))
-    serve = Serve()
+    serve = CaptureServe()
 
     assert entry.main(serve) == entry.EXIT_STORE_UNUSABLE
 
@@ -264,7 +337,7 @@ def test_invalid_settings_exit_1_with_a_remedy(
         return Settings(data_dir=object())  # type: ignore[arg-type]
 
     monkeypatch.setattr(entry, "Settings", invalid)
-    serve = Serve()
+    serve = CaptureServe()
 
     assert entry.main(serve) == entry.EXIT_SETTINGS_INVALID
 
@@ -302,7 +375,7 @@ def test_an_invalid_model_routing_exits_5_before_any_store(
     extra: str,
     named: tuple[str, ...],
 ) -> None:
-    serve = Serve()
+    serve = CaptureServe()
     routing = _routing(tmp_path_factory.mktemp("routing"), drop=drop, extra=extra)
 
     assert entry.main(serve, probe=Probe(), models_path=routing) == entry.EXIT_MODEL_CONFIG_INVALID
@@ -328,7 +401,7 @@ def test_sampling_on_a_cloud_row_exits_5_naming_the_role_and_key(
     )
     routing.write_text(text, encoding="utf-8")
 
-    assert entry.main(Serve(), probe=Probe(), models_path=routing) == 5
+    assert entry.main(CaptureServe(), probe=Probe(), models_path=routing) == 5
 
     err = capsys.readouterr().err
     assert "JUDGE_CLOUD" in err
@@ -344,7 +417,7 @@ def test_a_fallback_cycle_exits_5_naming_the_cycle(
     text = text.replace("[roles.JUDGE]\n", '[roles.JUDGE]\nfallback = "SCORER"\n')
     routing.write_text(text, encoding="utf-8")
 
-    assert entry.main(Serve(), probe=Probe(), models_path=routing) == 5
+    assert entry.main(CaptureServe(), probe=Probe(), models_path=routing) == 5
 
     assert "cycle" in capsys.readouterr().err
 
@@ -369,7 +442,7 @@ def test_boot_builds_the_gateway_and_closes_it_on_the_way_out(
         return gateway
 
     monkeypatch.setattr(entry, "build_gateway", tracking_build)
-    serve = Serve()
+    serve = CaptureServe()
 
     assert entry.main(serve, probe=Probe()) == entry.EXIT_OK
 
@@ -420,27 +493,27 @@ def test_empty_values_count_as_unset(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture
 def booted(data_dir: Path, capsys: pytest.CaptureFixture[str]) -> Path:
     """A migrated store after one boot whose output is discarded."""
-    assert entry.main(Serve(), probe=Probe()) == entry.EXIT_OK
+    assert entry.main(CaptureServe(), probe=Probe()) == entry.EXIT_OK
     capsys.readouterr()
     return data_dir
 
 
 def _gate(probe: Probe | None = None) -> int:
-    return entry.main(Serve(), argv=["gate"], probe=probe or Probe())
+    return entry.main(CaptureServe(), argv=["gate"], probe=probe or Probe())
 
 
 def test_gate_prints_three_passes_with_their_values_and_exits_0(
     booted: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    _drop_cv(booted)
+    drop_cv(booted)
 
     assert _gate() == entry.EXIT_OK
 
     captured = capsys.readouterr()
     assert captured.out.splitlines() == [
         f"keychain: pass - {entry.KEYCHAIN_RESOLVED}",
-        f"cv_location: pass - {(booted / 'inbox' / 'cv.docx').as_posix()}",
         f"local_inference: pass - {INFERENCE}",
+        f"cv_location: pass - {(booted / 'inbox' / 'cv.docx').as_posix()}",
         NONE_LEAVES,
     ]
     assert captured.err == ""
@@ -455,20 +528,21 @@ def test_gate_prints_the_remedy_of_a_failure_and_exits_1(
 
     lines = capsys.readouterr().out.splitlines()
     assert lines[0].startswith("keychain: pass")
-    assert lines[1].startswith("cv_location: fail - ")
-    assert "; remedy: put your master CV at " in lines[1]
-    assert lines[2].startswith("local_inference: blocked - not checked")
-    assert "remedy" not in lines[2]
-    assert probe.urls == []
+    assert lines[1] == f"local_inference: pass - {INFERENCE}"
+    assert lines[2].startswith("cv_location: fail - ")
+    assert "; remedy: put your master CV at " in lines[2]
+    assert set(probe.urls) == {INFERENCE}
 
 
 def test_gate_with_inference_down_exits_1(booted: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    _drop_cv(booted)
+    drop_cv(booted)
 
     assert _gate(Probe(answers=False)) == entry.EXIT_NOT_GREEN
 
-    *_, last, leaves = capsys.readouterr().out.splitlines()
-    assert last == (f"local_inference: fail - {INFERENCE}; remedy: {INFERENCE_REMEDY}")
+    _, inference, cv, leaves = capsys.readouterr().out.splitlines()
+    assert inference == (f"local_inference: fail - {INFERENCE}; remedy: {INFERENCE_REMEDY}")
+    assert cv.startswith("cv_location: blocked - not checked until local_inference passes")
+    assert "remedy" not in cv
     assert leaves == NONE_LEAVES
 
 
@@ -604,7 +678,7 @@ class _ClosedStdout:
 def test_gate_with_a_failing_stdout_exits_1(
     booted: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    _drop_cv(booted)
+    drop_cv(booted)
     monkeypatch.setattr("sys.stdout", _ClosedStdout())
 
     assert _gate() == entry.EXIT_OUTPUT_FAILED
@@ -613,7 +687,7 @@ def test_gate_with_a_failing_stdout_exits_1(
 
 
 def test_gate_outcomes_match_the_domain_names() -> None:
-    assert [item.value for item in Precondition] == ["keychain", "cv_location", "local_inference"]
+    assert [item.value for item in Precondition] == ["keychain", "local_inference", "cv_location"]
     assert [item.value for item in CheckOutcome] == ["pass", "fail", "blocked"]
 
 
@@ -623,17 +697,17 @@ def test_gate_outcomes_match_the_domain_names() -> None:
 def test_a_raising_check_fails_with_only_the_exception_type(
     data_dir: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    _drop_cv(data_dir)
+    drop_cv(data_dir)
 
     def exploding(url: str, paths: Sequence[str]) -> bool:
         raise RuntimeError(f"secret detail {data_dir}")
 
-    serve = Serve()
+    serve = CaptureServe()
     assert entry.main(serve, probe=exploding) == entry.EXIT_OK
 
     response = serve.client().get("/api/gate")
     assert response.status_code == 200
-    check = response.json()["data"]["checks"][2]
+    check = response.json()["data"]["checks"][1]
     assert check["outcome"] == "fail"
     assert check["resolved"] == INFERENCE
     assert "RuntimeError" in check["remedy"]
@@ -686,7 +760,7 @@ def test_a_malformed_key_gets_its_own_remedy_without_echoing_it(
     monkeypatch.setenv("PROPULSE_DB_KEY", "zz-not-a-key-zz")
     monkeypatch.setenv("PROPULSE_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("PROPULSE_KEYCHAIN_STATUS", "unavailable")
-    serve = Serve()
+    serve = CaptureServe()
 
     assert entry.main(serve, probe=Probe()) == entry.EXIT_OK
 
@@ -707,7 +781,7 @@ def test_the_page_in_error_mode_asks_for_a_restart(
 ) -> None:
     monkeypatch.delenv("PROPULSE_DB_KEY", raising=False)
     monkeypatch.setenv("PROPULSE_DATA_DIR", str(tmp_path))
-    serve = Serve()
+    serve = CaptureServe()
     entry.main(serve, probe=Probe())
 
     page = serve.client().get("/").text
@@ -720,12 +794,12 @@ def test_a_relative_cv_source_is_taken_inside_the_data_dir(
     data_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("PROPULSE_CV_SOURCE", "inbox/cv.docx")
-    _drop_cv(data_dir)
-    serve = Serve()
+    drop_cv(data_dir)
+    serve = CaptureServe()
 
     entry.main(serve, probe=Probe())
 
-    check = serve.client().get("/api/gate").json()["data"]["checks"][1]
+    check = serve.client().get("/api/gate").json()["data"]["checks"][2]
     assert check["outcome"] == "pass"
     assert check["resolved"] == (data_dir / "inbox" / "cv.docx").as_posix()
 
@@ -736,11 +810,11 @@ def test_a_cv_source_outside_the_data_dir_is_labelled_a_container_path(
     elsewhere = tmp_path_factory.mktemp("elsewhere") / "cv.docx"
     monkeypatch.setenv("PROPULSE_CV_SOURCE", str(elsewhere))
     monkeypatch.setenv("PROPULSE_HOST_DATA_DIR", "/Users/bruno/ProPulse")
-    serve = Serve()
+    serve = CaptureServe()
 
     entry.main(serve, probe=Probe())
 
-    check = serve.client().get("/api/gate").json()["data"]["checks"][1]
+    check = serve.client().get("/api/gate").json()["data"]["checks"][2]
     assert check["resolved"] == elsewhere.as_posix()
     assert f"{elsewhere.as_posix()} (a path inside the container)" in check["remedy"]
 
@@ -749,11 +823,11 @@ def test_a_host_path_is_not_labelled_a_container_path(
     data_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("PROPULSE_HOST_DATA_DIR", "/Users/bruno/ProPulse")
-    serve = Serve()
+    serve = CaptureServe()
 
     entry.main(serve, probe=Probe())
 
-    remedy = serve.client().get("/api/gate").json()["data"]["checks"][1]["remedy"]
+    remedy = serve.client().get("/api/gate").json()["data"]["checks"][2]["remedy"]
     assert "/Users/bruno/ProPulse/inbox/cv.docx," in remedy
     assert "inside the container" not in remedy
 

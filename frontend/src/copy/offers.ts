@@ -74,8 +74,9 @@ export function relevance(score: number | null | undefined): string {
   return score === null || score === undefined ? "Relevance not scored yet" : `Relevance ${score} / 100`;
 }
 
-export const DREAM_OFF = "☆ Dream file";
-export const DREAM_ON = "★ Dream file";
+/** The dream button: a white or black small star, text glyphs, never an emoji. */
+export const DREAM_OFF = "⭒ Dream file";
+export const DREAM_ON = "⭑ Dream file";
 /** The button's accessible name; `aria-pressed` states whether the Offer is filed. */
 export const DREAM_BUTTON_NAME = "Dream file";
 export const SECTION_RATIONALE = "Fit rationale";
@@ -86,14 +87,17 @@ export const SECTION_LISTING = "Listing URL";
 export const NONE_LISTED = "none";
 
 // ------------------------------------------------------------------------ errors and state
+/** @errorBanner */
 export function offersNotLoaded(reason: string): string {
   return `Offers not loaded: ${reason}.`;
 }
 
+/** @errorBanner */
 export function offerNotLoaded(reason: string): string {
   return `Offer not loaded: ${reason}.`;
 }
 
+/** @errorBanner */
 export function dreamNotSaved(reason: string): string {
   return `Dream file not saved: ${reason}.`;
 }
@@ -101,16 +105,23 @@ export function dreamNotSaved(reason: string): string {
 export const RUN_WATCHER = "RUN WATCHER";
 export const RUN_WATCHER_NAME = "Run the Watcher now";
 
+/** @errorBanner */
 export function watcherNotRun(reason: string): string {
   return `Watcher not run: ${reason}.`;
 }
 
-/** A run that finished but not `ok`: its remedy. */
+/**
+ * A run that finished but not `ok`: its remedy.
+ * @errorBanner
+ */
 export function watcherRemedy(remedy: string): string {
   return `Watcher: ${remedy}.`;
 }
 
-/** A run that finished but not `ok`, and named no remedy. */
+/**
+ * A run that finished but not `ok`, and named no remedy.
+ * @errorBanner
+ */
 export function watcherEnded(status: string): string {
   return `Watcher: the run ended ${status}; check the app's output.`;
 }

@@ -23,13 +23,14 @@ from typing import Final
 from uuid import UUID
 
 from propulse import observability
+from propulse.api.common import INVALID_INPUT
 from propulse.api.offer_client import (
     OfferApiError,
     OfferClient,
     adapt_read_timeout,
     score_read_timeout,
 )
-from propulse.api.offers import INVALID_INPUT, parse_ref
+from propulse.api.offers import parse_ref
 from propulse.config.models import (
     DEFAULT_MODELS_PATH,
     ImportBudgetError,

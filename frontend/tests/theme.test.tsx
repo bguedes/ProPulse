@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
 import { App } from "../src/App";
-import { deferred, fakeSettings, osColourScheme, quietMorning } from "./support";
+import { deferred, fakeSettings, osColourScheme, quietMorning, greenOnboarding } from "./support";
 import type { UiSettings } from "../src/api/settings";
 
 function theme(): string | undefined {
@@ -19,7 +19,7 @@ describe("the colour mode", () => {
     osColourScheme(true);
     const settings = fakeSettings(null);
 
-    render(<App settings={settings} morning={quietMorning()} />);
+    render(<App onboarding={greenOnboarding()} settings={settings} morning={quietMorning()} />);
 
     await waitFor(() => expect(toggle()).toHaveTextContent("LAMPLIGHT"));
     expect(theme()).toBe("lamplight");
@@ -30,7 +30,7 @@ describe("the colour mode", () => {
   it("follows a light OS on first launch", async () => {
     osColourScheme(false);
 
-    render(<App settings={fakeSettings(null)} morning={quietMorning()} />);
+    render(<App onboarding={greenOnboarding()} settings={fakeSettings(null)} morning={quietMorning()} />);
 
     await waitFor(() => expect(toggle()).toHaveTextContent("DAYLIGHT"));
     expect(theme()).toBe("daylight");
@@ -41,7 +41,7 @@ describe("the colour mode", () => {
   it("lets a stored preference win over the OS", async () => {
     osColourScheme(true);
 
-    render(<App settings={fakeSettings("daylight")} morning={quietMorning()} />);
+    render(<App onboarding={greenOnboarding()} settings={fakeSettings("daylight")} morning={quietMorning()} />);
 
     await waitFor(() => expect(toggle()).toHaveTextContent("DAYLIGHT"));
     expect(theme()).toBe("daylight");
@@ -50,7 +50,7 @@ describe("the colour mode", () => {
   it("follows later OS changes until Bruno picks, then ignores them", async () => {
     const os = osColourScheme(false);
     const settings = fakeSettings(null);
-    render(<App settings={settings} morning={quietMorning()} />);
+    render(<App onboarding={greenOnboarding()} settings={settings} morning={quietMorning()} />);
     await waitFor(() => expect(theme()).toBe("daylight"));
 
     act(() => os.set(true));
@@ -68,7 +68,7 @@ describe("the colour mode", () => {
 
   it("ignores OS changes once a stored preference is read", async () => {
     const os = osColourScheme(false);
-    render(<App settings={fakeSettings("daylight")} morning={quietMorning()} />);
+    render(<App onboarding={greenOnboarding()} settings={fakeSettings("daylight")} morning={quietMorning()} />);
     await waitFor(() => expect(theme()).toBe("daylight"));
     await act(async () => {
       await Promise.resolve();
@@ -82,7 +82,7 @@ describe("the colour mode", () => {
   it("flips data-theme in the same tick as the click, then stores the pick", async () => {
     osColourScheme(false);
     const settings = fakeSettings(null);
-    render(<App settings={settings} morning={quietMorning()} />);
+    render(<App onboarding={greenOnboarding()} settings={settings} morning={quietMorning()} />);
     await waitFor(() => expect(theme()).toBe("daylight"));
 
     fireEvent.click(toggle());
@@ -98,7 +98,7 @@ describe("the colour mode", () => {
     osColourScheme(false);
     const settings = fakeSettings(null);
     const user = userEvent.setup();
-    render(<App settings={settings} morning={quietMorning()} />);
+    render(<App onboarding={greenOnboarding()} settings={settings} morning={quietMorning()} />);
     await waitFor(() => expect(theme()).toBe("daylight"));
 
     await user.tab(); // RUN WATCHER, then the toggle
@@ -110,9 +110,9 @@ describe("the colour mode", () => {
     await waitFor(() => expect(settings.saved).toEqual(["lamplight"]));
   });
 
-  it("keeps the new mode and shows an inline error when the save fails", async () => {
+  it("keeps the new mode and shows an error banner atop the main pane when the save fails", async () => {
     osColourScheme(false);
-    render(<App settings={fakeSettings(null, { failSaves: true })} morning={quietMorning()} />);
+    render(<App onboarding={greenOnboarding()} settings={fakeSettings(null, { failSaves: true })} morning={quietMorning()} />);
     await waitFor(() => expect(theme()).toBe("daylight"));
 
     fireEvent.click(toggle());
@@ -122,7 +122,8 @@ describe("the colour mode", () => {
       "Colour mode not saved: the encrypted store could not be read or written. " +
         "It holds until the page is reloaded.",
     );
-    expect(alert.closest("header")).not.toBeNull();
+    expect(alert.closest("main")).not.toBeNull();
+    expect(alert.closest("header")).toBeNull();
     expect(theme()).toBe("lamplight");
     expect(toggle()).toHaveTextContent("LAMPLIGHT");
   });
@@ -130,7 +131,7 @@ describe("the colour mode", () => {
   it("clears the error once a later save succeeds", async () => {
     osColourScheme(false);
     const settings = fakeSettings(null, { failSaves: true });
-    render(<App settings={settings} morning={quietMorning()} />);
+    render(<App onboarding={greenOnboarding()} settings={settings} morning={quietMorning()} />);
     await waitFor(() => expect(theme()).toBe("daylight"));
     fireEvent.click(toggle());
     await screen.findByRole("alert");
@@ -146,7 +147,7 @@ describe("the colour mode", () => {
     osColourScheme(false);
     const read = deferred<UiSettings>();
     const settings = { ...fakeSettings(null), read: () => read.promise };
-    render(<App settings={settings} morning={quietMorning()} />);
+    render(<App onboarding={greenOnboarding()} settings={settings} morning={quietMorning()} />);
 
     fireEvent.click(toggle());
     await act(async () => {
@@ -173,7 +174,7 @@ describe("the colour mode", () => {
         return Promise.resolve({ theme: next });
       },
     };
-    render(<App settings={settings} morning={quietMorning()} />);
+    render(<App onboarding={greenOnboarding()} settings={settings} morning={quietMorning()} />);
     await waitFor(() => expect(theme()).toBe("daylight"));
 
     fireEvent.click(toggle());
@@ -197,7 +198,7 @@ describe("the colour mode", () => {
     osColourScheme(true);
     const settings = { ...fakeSettings(null), read: () => Promise.reject(new Error("down")) };
 
-    render(<App settings={settings} morning={quietMorning()} />);
+    render(<App onboarding={greenOnboarding()} settings={settings} morning={quietMorning()} />);
 
     await waitFor(() => expect(theme()).toBe("lamplight"));
     expect(screen.queryByRole("alert")).toBeNull();
@@ -216,7 +217,7 @@ describe("the colour mode", () => {
         return Promise.resolve({ theme: next });
       },
     };
-    render(<App settings={settings} morning={quietMorning()} />);
+    render(<App onboarding={greenOnboarding()} settings={settings} morning={quietMorning()} />);
     await waitFor(() => expect(theme()).toBe("daylight"));
 
     fireEvent.click(toggle());
@@ -240,7 +241,7 @@ describe("the colour mode", () => {
           : second.promise.then(() => ({ theme: next }));
       },
     };
-    render(<App settings={settings} morning={quietMorning()} />);
+    render(<App onboarding={greenOnboarding()} settings={settings} morning={quietMorning()} />);
     await waitFor(() => expect(theme()).toBe("daylight"));
 
     fireEvent.click(toggle());
@@ -266,7 +267,7 @@ describe("the colour mode", () => {
           : Promise.reject(new Error("store down"));
       },
     };
-    render(<App settings={settings} morning={quietMorning()} />);
+    render(<App onboarding={greenOnboarding()} settings={settings} morning={quietMorning()} />);
     await waitFor(() => expect(theme()).toBe("daylight"));
 
     fireEvent.click(toggle());
@@ -282,7 +283,7 @@ describe("the colour mode", () => {
       read: () => Promise.resolve<UiSettings>({ theme: null }),
       save: () => Promise.reject(new Error("")),
     };
-    render(<App settings={settings} morning={quietMorning()} />);
+    render(<App onboarding={greenOnboarding()} settings={settings} morning={quietMorning()} />);
     await waitFor(() => expect(theme()).toBe("daylight"));
 
     fireEvent.click(toggle());
@@ -298,7 +299,7 @@ describe("the first paint", () => {
     osColourScheme(false);
     document.documentElement.dataset["themePending"] = "";
     const read = deferred<UiSettings>();
-    render(<App settings={{ ...fakeSettings(null), read: () => read.promise }} morning={quietMorning()} />);
+    render(<App onboarding={greenOnboarding()} settings={{ ...fakeSettings(null), read: () => read.promise }} morning={quietMorning()} />);
 
     expect(document.documentElement.dataset["themePending"]).toBe("");
     await act(async () => {
@@ -315,7 +316,7 @@ describe("the first paint", () => {
     document.documentElement.dataset["themePending"] = "";
 
     render(
-      <App settings={{ ...fakeSettings(null), read: () => Promise.reject(new Error("x")) }} morning={quietMorning()} />,
+      <App onboarding={greenOnboarding()} settings={{ ...fakeSettings(null), read: () => Promise.reject(new Error("x")) }} morning={quietMorning()} />,
     );
 
     await waitFor(() =>
@@ -329,7 +330,7 @@ describe("the first paint", () => {
       osColourScheme(false);
       document.documentElement.dataset["themePending"] = "";
       render(
-        <App settings={{ ...fakeSettings(null), read: () => new Promise(() => undefined) }} morning={quietMorning()} />,
+        <App onboarding={greenOnboarding()} settings={{ ...fakeSettings(null), read: () => new Promise(() => undefined) }} morning={quietMorning()} />,
       );
 
       act(() => vi.advanceTimersByTime(299));

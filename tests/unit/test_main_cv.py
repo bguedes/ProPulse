@@ -6,7 +6,7 @@ by a scripted fake. Each scenario runs inside ``serve``, while the audit sink is
 
 import json
 import shutil
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -16,38 +16,18 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from propulse import main as entry
-from propulse.api import app as app_module
 from propulse.api.cv_cli import NOT_SAVED
 from propulse.api.cv_client import READ_TIMEOUT_SECONDS, CvClient
 from propulse.domain.cv import CvDocument, ExperienceEntry
 from propulse.domain.llm import LlmRole
 from propulse.ports.errors import LlmBudgetSpent, LlmUnavailable
+from tests.fixtures.boot import BodyServe, Probe, green_gate_env
 from tests.fixtures.cv.fakes import DOCX_FIXTURE, PDF_FIXTURE, FakeGateway
 from tests.fixtures.cv.persona import faithful_document
 
-VALID_KEY = "0123456789abcdef" * 4
-CLI_HEADERS = {"X-ProPulse-Client": "cli"}
 INVENTED = "Led a team of 200 engineers at a Fortune 500 company."
 
 type Scenario = Callable[[TestClient], None]
-
-
-class Probe:
-    def __call__(self, url: str, paths: Sequence[str]) -> bool:
-        return True
-
-
-class Serve:
-    """Runs the scenario while the app is served, the audit sink still wired."""
-
-    def __init__(self, scenario: Scenario) -> None:
-        self.scenario = scenario
-        self.apps: list[FastAPI] = []
-
-    def __call__(self, app: FastAPI) -> None:
-        self.apps.append(app)
-        with TestClient(app, headers=CLI_HEADERS) as client:
-            self.scenario(client)
 
 
 @pytest.fixture
@@ -59,12 +39,7 @@ def gateway(monkeypatch: pytest.MonkeyPatch) -> FakeGateway:
 
 @pytest.fixture
 def data_dir(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
-    monkeypatch.setenv("PROPULSE_DB_KEY", VALID_KEY)
-    monkeypatch.setenv("PROPULSE_DATA_DIR", str(tmp_path))
-    monkeypatch.delenv("PROPULSE_CV_SOURCE", raising=False)
-    monkeypatch.setattr(app_module, "GATE_TTL_SECONDS", 0.0)  # every gate read is fresh
-    (tmp_path / "inbox").mkdir()
-    return tmp_path
+    return green_gate_env(monkeypatch, tmp_path)
 
 
 def _drop(data_dir: Path, fixture: Path = DOCX_FIXTURE, name: str = "cv.docx") -> Path:
@@ -74,7 +49,7 @@ def _drop(data_dir: Path, fixture: Path = DOCX_FIXTURE, name: str = "cv.docx") -
 
 
 def _run(scenario: Scenario) -> None:
-    assert entry.main(Serve(scenario), probe=Probe()) == entry.EXIT_OK
+    assert entry.main(BodyServe(client=scenario), probe=Probe()) == entry.EXIT_OK
 
 
 def _edited() -> CvDocument:
@@ -91,7 +66,7 @@ def _events(out: str) -> list[dict[str, Any]]:
 
 
 def _cv_check(client: TestClient) -> dict[str, Any]:
-    check: dict[str, Any] = client.get("/api/gate").json()["data"]["checks"][1]
+    check: dict[str, Any] = client.get("/api/gate").json()["data"]["checks"][2]
     return check
 
 
@@ -335,10 +310,13 @@ def test_claim_errors_use_their_codes(data_dir: Path, gateway: FakeGateway) -> N
     _run(scenario)
 
 
-def test_the_cv_routes_sit_behind_the_gate(data_dir: Path, gateway: FakeGateway) -> None:
+def test_only_the_import_routes_pass_a_red_gate(data_dir: Path, gateway: FakeGateway) -> None:
     def scenario(client: TestClient) -> None:  # no CV file, no version: the gate is red
-        response = client.post("/api/cv/import")
-        assert (response.status_code, response.json()["error"]["code"]) == (
+        assert client.get("/api/gate").json()["data"]["green"] is False
+        imported = client.post("/api/cv/import")  # reached: the first-run panel imports
+        assert imported.json()["error"]["code"] != "preconditions_failed"
+        claims = client.get("/api/cv/claims")
+        assert (claims.status_code, claims.json()["error"]["code"]) == (
             503,
             "preconditions_failed",
         )
@@ -362,7 +340,7 @@ def test_the_gate_command_passes_on_an_imported_version(
     _run(scenario)
     capsys.readouterr()
 
-    assert entry.main(Serve(lambda client: None), argv=["gate"], probe=Probe()) == entry.EXIT_OK
+    assert entry.main(BodyServe(), argv=["gate"], probe=Probe()) == entry.EXIT_OK
     assert "cv_location: pass - CV version 1 imported" in _out(capsys).splitlines()
 
 
@@ -404,7 +382,7 @@ def _serving(
 ) -> None:
     _drop(data_dir)
     gateway.script(*(replies or (faithful_document(),)))
-    serve = Serve(lambda client: body(client.app))  # type: ignore[arg-type]
+    serve = BodyServe(body)
     assert entry.main(serve, probe=Probe()) == entry.EXIT_OK
 
 
@@ -567,7 +545,9 @@ def test_the_served_stage_gets_the_budget_of_the_configured_row(
     def scenario(client: TestClient) -> None:
         assert client.post("/api/cv/import").json()["ok"] is True
 
-    assert entry.main(Serve(scenario), probe=Probe(), models_path=routing) == entry.EXIT_OK
+    assert (
+        entry.main(BodyServe(client=scenario), probe=Probe(), models_path=routing) == entry.EXIT_OK
+    )
     [(role, _, _, timeout)] = gateway.calls
     assert (role, timeout) == (LlmRole.CV_IMPORTER, 900.0)
 
@@ -591,7 +571,9 @@ def test_a_spent_budget_is_llm_unavailable_with_the_remedy(
             ),
         }
 
-    assert entry.main(Serve(scenario), probe=Probe(), models_path=routing) == entry.EXIT_OK
+    assert (
+        entry.main(BodyServe(client=scenario), probe=Probe(), models_path=routing) == entry.EXIT_OK
+    )
     assert (data_dir / "inbox" / "cv.docx").is_file()
 
 
@@ -599,7 +581,7 @@ def test_an_overflowing_importer_budget_refuses_to_serve(
     data_dir: Path, capsys: pytest.CaptureFixture[str], tmp_path_factory: pytest.TempPathFactory
 ) -> None:
     routing = _routing(tmp_path_factory.mktemp("routing"), timeout_s=1e308, max_retries=10)
-    serve = Serve(lambda client: None)
+    serve = BodyServe()
 
     assert entry.main(serve, probe=Probe(), models_path=routing) == 5
 

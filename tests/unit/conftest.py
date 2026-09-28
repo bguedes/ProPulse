@@ -1,9 +1,12 @@
 """Unit-test isolation for the first-run gate's settings.
 
 The host's own ``OLLAMA_BASE_URL``, ``LMSTUDIO_BASE_URL``, CV source and companion variables
-never reach a test, and the CV source points at a file that does not exist, so the inference
-probe stays blocked unless a test opts in. A local frontend build never reaches a test either:
-the served app looks for it in a directory that does not exist, unless a test points it at one.
+never reach a test, and the CV source points at a file that does not exist. The inference
+probe's refusing default transport is set for every test by ``tests/conftest.py``. A local
+frontend build never reaches a test either: the served app looks for it in a directory that
+does not exist, unless a test points it at one. The app also admits ``testserver``, the host
+``TestClient`` sends, through ``TEST_HOSTS`` (empty in production); ``test_host_and_guard.py``
+empties it again and checks the shipped allow-list.
 """
 
 from pathlib import Path
@@ -44,3 +47,9 @@ def no_frontend_build(
     missing = tmp_path_factory.mktemp("no-build") / "dist"
     monkeypatch.setattr(app_module, "FRONTEND_DIST", missing)
     return missing
+
+
+@pytest.fixture(autouse=True)
+def test_client_host(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Admit ``testserver`` (``TestClient``'s host) alongside the shipped allow-list."""
+    monkeypatch.setattr(app_module, "TEST_HOSTS", ("testserver",))

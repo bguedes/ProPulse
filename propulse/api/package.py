@@ -19,25 +19,28 @@ and ``adaptation_stale`` (409, each naming its remedy), ``cost_cap_exceeded`` an
 only). The page shows the same errors inline, with the same HTTP status.
 """
 
-from typing import Any, Final, Protocol
+from typing import Final, Protocol
 from uuid import UUID
 
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 
-from propulse import observability
-from propulse.api import guard
-from propulse.api.cv import CLIENT_HEADER, CLIENT_VALUE, FORBIDDEN_MESSAGE, NO_STORE
-from propulse.api.offers import (
+from propulse.api import guard, offers
+from propulse.api.common import (
+    CLIENT_VALUE,
     COST_CAP_EXCEEDED,
+    FORBIDDEN_MESSAGE,
     HTTP_CONFLICT,
     HTTP_ERROR,
-    HTTP_FORBIDDEN,
     HTTP_UNAVAILABLE,
+    Classified,
+    ErrorTable,
     classify,
-    parse_flag,
-    parse_ref,
+    failure,
+    ok,
+    report_failure,
 )
+from propulse.api.offers import BAD_FLAG, BAD_REF, parse_flag, parse_ref
 from propulse.api.package_page import (
     PAGE_HEADERS,
     render_package_page,
@@ -45,7 +48,6 @@ from propulse.api.package_page import (
 )
 from propulse.api.server import APP_URL
 from propulse.domain.adaptation import Adaptation
-from propulse.domain.components import Component
 from propulse.domain.offers import Offer
 from propulse.pipeline.offer_package import Package
 from propulse.pipeline.results import StageResult
@@ -65,21 +67,17 @@ ADAPT_FAILED: Final = "adapt_failed"
 EXPORT_FAILED: Final = "export_failed"
 NOT_ADAPTED: Final = "not_adapted"
 ADAPTATION_STALE: Final = "adaptation_stale"
-_BAD_REF: Final = "an Offer is named by its number or its UUID"
-_BAD_FLAG: Final = "must be true or false"
 _EXPORT_MESSAGE: Final = "the adapted CV could not be exported: check the app's output"
 PAGE_CLIENT: Final = "page"
 PACKAGE_CLIENTS: Final = frozenset({CLIENT_VALUE, PAGE_CLIENT})
 CROSS_SITE_MESSAGE: Final = "the package is exported only from ProPulse's own page"
-UNEXPECTED_EVENT: Final = "api.request_failed"
 
 # The error codes of this slice, by exception type; anything else is the Offer routes' mapping.
-ERRORS: Final[tuple[tuple[type[Exception], str, int], ...]] = (
+ERRORS: Final[ErrorTable] = (
     (OfferNotHydrated, "offer_not_hydrated", HTTP_CONFLICT),
     (OfferNotScored, "offer_not_scored", HTTP_CONFLICT),
     (NotAdapted, NOT_ADAPTED, HTTP_CONFLICT),
     (AdaptationStale, ADAPTATION_STALE, HTTP_CONFLICT),
-    (ExportFailed, EXPORT_FAILED, HTTP_ERROR),
 )
 
 
@@ -106,46 +104,24 @@ def page_url(display_no: int) -> str:
     return APP_URL + PAGE_PATH.format(ref=display_no)
 
 
-def _envelope(
-    *, ok: bool, data: object = None, error: dict[str, str] | None = None
-) -> dict[str, Any]:
-    return {"ok": ok, "data": data, "error": error, "meta": {}}
-
-
-def _failure(code: str, message: str, status: int) -> JSONResponse:
-    body = _envelope(ok=False, error={"code": code, "message": message})
-    return JSONResponse(body, status_code=status, headers=NO_STORE)
-
-
-def classify_error(err: Exception) -> tuple[str, str, int]:
+def classify_error(err: Exception) -> Classified:
     """The code, message and HTTP status of ``err``; an export failure leaks no message.
 
     A server-side failure the service did not already record (anything answered 500 but an
     export failure) is recorded here, by its type only, before it is answered.
     """
-    for kind, code, status in ERRORS:
-        if isinstance(err, kind):
-            message = _EXPORT_MESSAGE if isinstance(err, ExportFailed) else str(err)
-            return code, message, status
-    code, message, status = classify(err)
-    if status >= HTTP_ERROR:
-        observability.emit(
-            UNEXPECTED_EVENT,
-            component=Component.API,
-            level="error",
-            status=code,
-            payload=observability.describe_error(err),
-        )
+    if isinstance(err, ExportFailed):
+        return EXPORT_FAILED, _EXPORT_MESSAGE, HTTP_ERROR
+    code, message, status = classify(err, ERRORS + offers.ERRORS, offers.FALLBACK)
+    server_side = status >= HTTP_ERROR
+    if server_side:
+        report_failure(code, err)
     return code, message, status
 
 
 def _error(err: Exception) -> JSONResponse:
     """Map an error onto the envelope."""
-    return _failure(*classify_error(err))
-
-
-def _ok(data: object) -> JSONResponse:
-    return JSONResponse(_envelope(ok=True, data=data), headers=NO_STORE)
+    return failure(*classify_error(err))
 
 
 def _adapt(service: PackageService, ref: UUID | int, *, force: bool) -> JSONResponse:
@@ -154,10 +130,10 @@ def _adapt(service: PackageService, ref: UUID | int, *, force: bool) -> JSONResp
     except Exception as err:  # every failure becomes an envelope; none leaks a message
         return _error(err)
     if result.status == "degraded":
-        return _failure(COST_CAP_EXCEEDED, result.reason or "", HTTP_UNAVAILABLE)
+        return failure(COST_CAP_EXCEEDED, result.reason or "", HTTP_UNAVAILABLE)
     if result.status == "failed":
-        return _failure(ADAPT_FAILED, result.reason or "", HTTP_UNAVAILABLE)
-    return _ok(
+        return failure(ADAPT_FAILED, result.reason or "", HTTP_UNAVAILABLE)
+    return ok(
         {
             "status": result.status,
             "cache_hit": result.cache_hit,
@@ -173,7 +149,7 @@ def _package(service: PackageService, ref: UUID | int) -> JSONResponse:
         package = service.package(ref)
     except Exception as err:  # every failure becomes an envelope; none leaks a message
         return _error(err)
-    return _ok({"block": package.block.text(), "host_path": package.host_path})
+    return ok({"block": package.block.text(), "host_path": package.host_path})
 
 
 def _refused_origin(request: Request) -> JSONResponse | None:
@@ -190,7 +166,7 @@ def _page(service: PackageService, ref: str) -> HTMLResponse:
     parsed = parse_ref(ref)
     try:
         if parsed is None:
-            raise OfferInputInvalid("ref", _BAD_REF)
+            raise OfferInputInvalid("ref", BAD_REF)
         package = service.preview(parsed)
     except Exception as err:  # every failure becomes an inline error; none leaks a message
         code, message, status = classify_error(err)
@@ -212,14 +188,15 @@ def build_package_router(service: PackageService) -> APIRouter:
 
     @router.post(ADAPT_PATH)
     def adapt(request: Request, ref: str, force: str | None = None) -> JSONResponse:
-        if request.headers.get(CLIENT_HEADER) != CLIENT_VALUE:
-            return _failure("forbidden", FORBIDDEN_MESSAGE, HTTP_FORBIDDEN)
+        refusal = guard.refused(request, (CLIENT_VALUE,))
+        if refusal is not None:
+            return refusal
         parsed = parse_ref(ref)
         if parsed is None:
-            return _error(OfferInputInvalid("ref", _BAD_REF))
+            return _error(OfferInputInvalid("ref", BAD_REF))
         forced = parse_flag(force)
         if forced is None:
-            return _error(OfferInputInvalid("force", _BAD_FLAG))
+            return _error(OfferInputInvalid("force", BAD_FLAG))
         return _adapt(service, parsed, force=forced)
 
     @router.post(PACKAGE_PATH)
@@ -229,7 +206,7 @@ def build_package_router(service: PackageService) -> APIRouter:
             return refused
         parsed = parse_ref(ref)
         if parsed is None:
-            return _error(OfferInputInvalid("ref", _BAD_REF))
+            return _error(OfferInputInvalid("ref", BAD_REF))
         return _package(service, parsed)
 
     @router.get(PAGE_PATH, response_class=HTMLResponse)

@@ -10,6 +10,11 @@
   ``invalid_input``, and nothing is stored. A pick that changes the stored theme is recorded
   as ``settings.changed``, by Bruno; re-picking the stored theme records nothing.
 
+- ``PUT /api/settings/ui/welcomed`` records that the first-run welcome line was shown (story
+  2.8): it merges ``welcomed: true`` into the ``ui`` document, like a theme pick, with the same
+  client-header and same-origin checks, and answers ``{welcomed: true}``. It takes no body. The
+  flag is read by the gate report's ``first_run`` (:mod:`propulse.api.gate`), never here.
+
 The preferences are the ``ui`` document of the injected :class:`SettingsRepository`; a pick is
 merged into it in one store transaction, keeping keys this module does not know (a stored
 document that is not a JSON object is replaced). Both routes declare their response models, so the
@@ -25,28 +30,31 @@ from pydantic import BaseModel, ConfigDict, JsonValue, ValidationError
 
 from propulse import observability
 from propulse.api import guard
-from propulse.api.cv import (
+from propulse.api.common import (
     APP_CLIENT_VALUE,
     APP_FORBIDDEN_MESSAGE,
     HTTP_ERROR,
     HTTP_FORBIDDEN,
-    NO_STORE,
+    HTTP_INVALID,
+    INVALID_INPUT,
     STORE_FAILED,
+    STORE_UNAVAILABLE,
+    error_responses,
+    failure,
+    ok,
 )
-from propulse.api.envelope import ApiError, ErrorEnvelope, envelope
+from propulse.api.envelope import Envelope
 from propulse.domain.components import Component
 from propulse.ports.errors import StoreError
 from propulse.ports.settings import SettingsRepository
 
 UI_PATH: Final = "/api/settings/ui"
+WELCOMED_PATH: Final = "/api/settings/ui/welcomed"
 UI_KEY: Final = "ui"
 THEME_FIELD: Final = "theme"
+WELCOMED_FIELD: Final = "welcomed"
 CHANGED_EVENT: Final = "settings.changed"
-INVALID_INPUT: Final = "invalid_input"
-STORE_UNAVAILABLE: Final = "store_unavailable"
 MAX_BODY_BYTES: Final = 1_000
-HTTP_OK: Final = 200
-HTTP_INVALID: Final = 422
 CROSS_SITE_MESSAGE: Final = "settings are changed only from ProPulse's own page"
 INVALID_MESSAGE: Final = 'the body must be exactly {"theme": "daylight" | "lamplight"}'
 
@@ -69,29 +77,27 @@ class ThemeChoice(BaseModel):
     theme: Theme
 
 
-class UiSettingsEnvelope(BaseModel):
+class Welcomed(BaseModel):
+    """The welcome line was shown; the flag is only ever set, never cleared."""
+
+    model_config = ConfigDict(frozen=True)
+
+    welcomed: bool
+
+
+class WelcomedEnvelope(Envelope[Welcomed]):
+    """The envelope of ``PUT /api/settings/ui/welcomed``."""
+
+
+class UiSettingsEnvelope(Envelope[UiSettings]):
     """The envelope of ``GET /api/settings/ui``."""
 
-    ok: bool
-    data: UiSettings | None
-    error: ApiError | None
-    meta: dict[str, JsonValue]
 
-
-class ThemeChoiceEnvelope(BaseModel):
+class ThemeChoiceEnvelope(Envelope[ThemeChoice]):
     """The envelope of ``PUT /api/settings/ui``: the stored pick."""
 
-    ok: bool
-    data: ThemeChoice | None
-    error: ApiError | None
-    meta: dict[str, JsonValue]
 
-
-ERROR_RESPONSES: Final[dict[int | str, dict[str, Any]]] = {
-    HTTP_FORBIDDEN: {"model": ErrorEnvelope},
-    HTTP_INVALID: {"model": ErrorEnvelope},
-    HTTP_ERROR: {"model": ErrorEnvelope},
-}
+ERROR_RESPONSES: Final = error_responses(HTTP_FORBIDDEN, HTTP_INVALID, HTTP_ERROR)
 PUT_BODY: Final[dict[str, Any]] = {
     "requestBody": {
         "required": True,
@@ -100,15 +106,12 @@ PUT_BODY: Final[dict[str, Any]] = {
 }
 
 
-def _respond(
-    *, data: BaseModel | None = None, error: tuple[str, str] | None = None, status: int = HTTP_OK
-) -> JSONResponse:
-    body = envelope(
-        ok=error is None,
-        data=None if data is None else data.model_dump(mode="json"),
-        error=None if error is None else {"code": error[0], "message": error[1]},
-    )
-    return JSONResponse(body, status_code=status, headers=NO_STORE)
+def _respond(data: BaseModel) -> JSONResponse:
+    return ok(data.model_dump(mode="json"))
+
+
+def _store_failed() -> JSONResponse:
+    return failure(STORE_UNAVAILABLE, STORE_FAILED, HTTP_ERROR)
 
 
 def _stored(store: SettingsRepository) -> dict[str, JsonValue]:
@@ -159,18 +162,55 @@ def write_theme(store: SettingsRepository, choice: ThemeChoice) -> ThemeChoice:
     return choice
 
 
+def read_welcomed(store: SettingsRepository) -> bool:
+    """Whether the first-run welcome line was shown: ``welcomed`` is exactly ``true``.
+
+    Raises:
+        StoreError: The store could not be read, or the document is not a JSON object.
+    """
+    return _stored(store).get(WELCOMED_FIELD) is True
+
+
+def write_welcomed(store: SettingsRepository) -> Welcomed:
+    """Merge ``welcomed: true`` into the ``ui`` document in one transaction.
+
+    ``settings.changed`` is recorded only when the flag was not already set.
+
+    Raises:
+        StoreError: The store could not be read or written; nothing was recorded.
+    """
+    previous, _ = store.update(UI_KEY, {WELCOMED_FIELD: True})
+    before = previous.get(WELCOMED_FIELD) if isinstance(previous, dict) else None
+    if before is not True:
+        observability.emit(
+            CHANGED_EVENT,
+            component=Component.API,
+            actor="bruno",
+            status="updated",
+            payload={"key": UI_KEY, WELCOMED_FIELD: True},
+        )
+    return Welcomed(welcomed=True)
+
+
+def _welcome(store: SettingsRepository) -> JSONResponse:
+    try:
+        return _respond(write_welcomed(store))
+    except StoreError:  # the store's message is not the client's
+        return _store_failed()
+
+
 def _read(store: SettingsRepository) -> JSONResponse:
     try:
-        return _respond(data=read_ui(store))
+        return _respond(read_ui(store))
     except StoreError:  # the store's message is not the client's
-        return _respond(error=(STORE_UNAVAILABLE, STORE_FAILED), status=HTTP_ERROR)
+        return _store_failed()
 
 
 def _write(store: SettingsRepository, choice: ThemeChoice) -> JSONResponse:
     try:
-        return _respond(data=write_theme(store, choice))
+        return _respond(write_theme(store, choice))
     except StoreError:  # the store's message is not the client's
-        return _respond(error=(STORE_UNAVAILABLE, STORE_FAILED), status=HTTP_ERROR)
+        return _store_failed()
 
 
 def refused(request: Request) -> JSONResponse | None:
@@ -204,9 +244,7 @@ def build_settings_router(store: SettingsRepository) -> APIRouter:
     """
     router = APIRouter()
 
-    @router.get(
-        UI_PATH, response_model=UiSettingsEnvelope, responses={HTTP_ERROR: {"model": ErrorEnvelope}}
-    )
+    @router.get(UI_PATH, response_model=UiSettingsEnvelope, responses=error_responses(HTTP_ERROR))
     def read() -> JSONResponse:
         return _read(store)
 
@@ -222,7 +260,18 @@ def build_settings_router(store: SettingsRepository) -> APIRouter:
             return refusal
         choice = parse_choice(await request.body())
         if choice is None:
-            return _respond(error=(INVALID_INPUT, INVALID_MESSAGE), status=HTTP_INVALID)
+            return failure(INVALID_INPUT, INVALID_MESSAGE, HTTP_INVALID)
         return await run_in_threadpool(_write, store, choice)
+
+    @router.put(
+        WELCOMED_PATH,
+        response_model=WelcomedEnvelope,
+        responses=error_responses(HTTP_FORBIDDEN, HTTP_ERROR),
+    )
+    async def welcome(request: Request) -> JSONResponse:
+        refusal = refused(request)
+        if refusal is not None:
+            return refusal
+        return await run_in_threadpool(_welcome, store)
 
     return router

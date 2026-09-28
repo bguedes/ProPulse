@@ -17,6 +17,11 @@ request's reservation, so no concurrent check counts the same spend twice.
 request that was sent but reported no usage. An entry the ledger cannot write is kept in
 memory: its cost counts in every later check, each later record or reserve retries it, and
 every failed write emits ``gateway.ledger_failed``.
+
+A refusal is remembered for the cost meter (story 2.7): :meth:`CostMeter.reserve` raising
+:class:`CostCapExceeded` marks its month blocked; a later successful reservation in that month,
+or a new month, clears it. :meth:`CostMeter.blocked` answers it. The mark lives in memory and
+resets at restart, which is also when a raised cap takes effect.
 """
 
 import threading
@@ -72,6 +77,7 @@ class CostMeter:
         self._lock = threading.Lock()
         self._reserved = 0
         self._unrecorded: list[CostEntry] = []
+        self._blocked_month: str | None = None
 
     @property
     def reserved(self) -> int:
@@ -84,6 +90,19 @@ class CostMeter:
         """The entries the ledger could not write yet."""
         with self._lock:
             return tuple(self._unrecorded)
+
+    def blocked(self, month: str | None = None) -> bool:
+        """Whether a hosted call was refused in ``month`` and none was reserved since.
+
+        Args:
+            month: The UTC month, ``YYYY-MM``; the clock's current month when ``None``.
+
+        Returns:
+            ``True`` when the latest reservation attempt in ``month`` was refused by the cap.
+        """
+        chosen = month_of(self._now()) if month is None else month
+        with self._lock:
+            return self._blocked_month == chosen
 
     def project(self, row: ModelRow, input_tokens: int) -> int:
         """The upper bound of one request on ``row``: see :func:`project_cost`.
@@ -121,7 +140,9 @@ class CostMeter:
             committed = spent + pending + self._reserved
             cap = self._pricing.cap_micro_eur
             if committed + projection > cap:
+                self._blocked_month = month
                 raise CostCapExceeded(month_to_date=committed, projection=projection, cap=cap)
+            self._blocked_month = None
             self._reserved += projection
             reservation = Reservation(projection)
         try:

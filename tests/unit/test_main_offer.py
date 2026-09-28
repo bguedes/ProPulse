@@ -7,7 +7,6 @@ The app is booted by ``main`` on a real keyed store in ``tmp_path``. Each scenar
 import io
 import json
 import shutil
-from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -18,54 +17,30 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from propulse import main as entry
-from propulse.api import app as app_module
 from propulse.api.offer_cli import MAX_STDIN_BYTES
 from propulse.api.offer_client import OfferClient
 from propulse.pipeline.scoring_worker import ScoringWorker
+from tests.fixtures.boot import CLI_HEADERS, AppBody, BodyServe, Probe, green_gate_env
 from tests.fixtures.cv.fakes import DOCX_FIXTURE, FakeGateway
 
-VALID_KEY = "0123456789abcdef" * 4
-CLI_HEADERS = {"X-ProPulse-Client": "cli"}
 URL = "https://jobs.example.com/view/42/?utm_source=linkedin#apply"
 TEXT = "PROPULSE-OFFER-TEXT: we are hiring a Solution Architect in Paris, hybrid."
 ADD = ["offer", "add", "--url", URL, "--title", "Solution Architect", "--company", "Example"]
 
-type Body = Callable[[FastAPI], None]
-
-
-class Probe:
-    def __call__(self, url: str, paths: Sequence[str]) -> bool:
-        return True
-
-
-class Serve:
-    """Runs the body while the app is served, the audit sink still wired."""
-
-    def __init__(self, body: Body) -> None:
-        self.body = body
-
-    def __call__(self, app: FastAPI) -> None:
-        with TestClient(app, headers=CLI_HEADERS):
-            self.body(app)
-
 
 @pytest.fixture
 def data_dir(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
-    monkeypatch.setenv("PROPULSE_DB_KEY", VALID_KEY)
-    monkeypatch.setenv("PROPULSE_DATA_DIR", str(tmp_path))
-    monkeypatch.delenv("PROPULSE_CV_SOURCE", raising=False)
-    monkeypatch.setattr(app_module, "GATE_TTL_SECONDS", 0.0)
+    green_gate_env(monkeypatch, tmp_path)
     monkeypatch.setattr(entry, "build_gateway", lambda settings, config, **wiring: FakeGateway())
     # The background Scorer (story 2.4, covered by test_main_scoring) would emit its own entries
     # while these scenarios read the audit lines; it is not started here.
     monkeypatch.setattr(ScoringWorker, "start", lambda self, ready=None: None)
-    (tmp_path / "inbox").mkdir()
     shutil.copy(DOCX_FIXTURE, tmp_path / "inbox" / "cv.docx")  # the gate goes green
     return tmp_path
 
 
-def _serving(body: Body) -> None:
-    assert entry.main(Serve(body), probe=Probe()) == entry.EXIT_OK
+def _serving(body: AppBody) -> None:
+    assert entry.main(BodyServe(body), probe=Probe()) == entry.EXIT_OK
 
 
 def _stdin(monkeypatch: pytest.MonkeyPatch, data: bytes) -> None:

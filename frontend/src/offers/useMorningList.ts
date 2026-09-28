@@ -2,7 +2,18 @@
  * The morning list's state: the default queue, the selected Offer, the dream flag and the
  * manual Watcher run.
  *
- * - The queue is read once on mount, and again after each manual run.
+ * - The queue is read on mount and after each manual run. It is also read again in the
+ *   background, with the Watcher state, once the last read of the queue is `LIST_REFRESH_MS`
+ *   old (never sooner), while the document is visible, no manual run is in progress and no
+ *   other read of the queue is in flight; a return to the page (focus or visibility) checks at
+ *   once. Scores that settle and Offers from scheduled runs then appear on their own. For the
+ *   queue, the Watcher state and the detail alike, only the latest read's answer is applied.
+ * - A background read is silent: no toast, no status line, no skeleton, and a failure keeps
+ *   the last list with no banner. It keeps the selection: the pane is read again quietly (never
+ *   cleared) when the selected row differs from what the pane shows, or the pane is empty, and
+ *   stays open when the Offer left the queue. A quiet success clears a detail error.
+ * - A dream flag whose save is in flight, or settled after a read was sent, keeps its on-screen
+ *   value over that read's answer.
  * - Selecting an Offer clears the pane and reads its detail (`GET /api/offers/{ref}`), and
  *   nothing else: it never scores, adapts, packages or opens a browser. A late answer for an
  *   earlier pick is dropped.
@@ -11,8 +22,10 @@
  *   still the latest, so a late failure never undoes a later success.
  * - A manual run keeps the rail in skeleton rows until the queue is read again; the selected
  *   Offer is then read again, or the selection cleared when it left the queue. A refusal (a
- *   run already in progress) or any error is an inline masthead line, never a toast; a polite
- *   status line says the run started and how it ended.
+ *   run already in progress) or any error is an error banner at the top of the main pane,
+ *   never a toast; a polite status line says the run started and how it ended.
+ * - Each error has its natural retry: `reload` reads the queue again, `reloadDetail` the
+ *   selected Offer, `toggleDream` re-toggles (the flag reverted), and `runNow` runs again.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 
@@ -57,6 +70,39 @@ export function morningApi(fetcher: Fetcher): MorningApi {
 
 export const SERVER_MORNING: MorningApi = morningApi((input, init) => fetch(input, init));
 
+/** How often the queue is read again in the background while the page is visible: never faster. */
+export const LIST_REFRESH_MS = 30_000;
+
+/** Every Offer field the detail pane shows: when the row differs, the pane is read again. */
+const PANE_FIELDS = [
+  "title",
+  "company",
+  "location",
+  "posted_date",
+  "listing_url",
+  "snippet",
+  "hydration",
+  "score",
+  "score_band",
+  "rationale",
+  "matched",
+  "missed",
+  "target_language",
+] as const satisfies readonly (keyof OfferSummary & keyof OfferDetail)[];
+
+function paneStale(pane: OfferDetail, row: OfferSummary): boolean {
+  return PANE_FIELDS.some(
+    (field) => JSON.stringify(pane[field] ?? null) !== JSON.stringify(row[field] ?? null),
+  );
+}
+
+/** The local dream flag of an Offer: in flight, or settled at a tick of the dream clock. */
+interface LocalDream {
+  isDream: boolean;
+  pending: boolean;
+  settledAt: number;
+}
+
 /** The last run's finish, as the server gave it: `null` before any run, `undefined` unknown. */
 export type LastRun = string | null | undefined;
 
@@ -75,6 +121,10 @@ export interface MorningState {
   select: (ref: number) => void;
   toggleDream: () => void;
   runNow: () => void;
+  /** Read the queue again (the rail's retry). */
+  reload: () => void;
+  /** Read the selected Offer again (the detail's retry). */
+  reloadDetail: () => void;
 }
 
 function withDream<T extends OfferSummary>(offer: T, ref: number, isDream: boolean): T {
@@ -95,42 +145,118 @@ export function useMorningList(api: MorningApi = SERVER_MORNING): MorningState {
   const live = useRef(true);
   const picked = useRef<number | null>(null);
   const dreamSaves = useRef(new Map<number, number>());
+  const localDreams = useRef(new Map<number, LocalDream>());
+  /** Ticks once per settled dream save; a read records it when sent. */
+  const dreamClock = useRef(0);
+  const listReads = useRef(0);
+  const listInFlight = useRef(0);
+  const lastListRead = useRef(0);
+  const watcherReads = useRef(0);
+  const detailReads = useRef(0);
+  const detailInFlight = useRef(0);
+  const shown = useRef<OfferSummary[] | null>(null);
+  const pane = useRef<OfferDetail | null>(null);
+  const runInFlight = useRef(false);
 
-  /** Read the queue; resolves with it, or `null` when it could not be read. */
+  useEffect(() => {
+    pane.current = detail;
+  }, [detail]);
+
+  /** `offer` as a read sent at `sentAt` gives it, with the local dream flag where it is newer. */
+  const withLocalDream = useCallback(<T extends OfferSummary>(offer: T, sentAt: number): T => {
+    const local = localDreams.current.get(offer.display_no);
+    if (local === undefined || (!local.pending && sentAt >= local.settledAt)) return offer;
+    return offer.is_dream === local.isDream ? offer : { ...offer, is_dream: local.isDream };
+  }, []);
+
+  /**
+   * Read the queue; resolves  /**
+   * Read the queue; resolves with it, or `null` when it could not be read or a newer read
+   * started meanwhile. A `background` failure keeps the last list and shows no banner.
+   */
   const loadList = useCallback(
-    (): Promise<OfferSummary[] | null> =>
-      Promise.resolve()
+    ({ background = false } = {}): Promise<OfferSummary[] | null> => {
+      listReads.current += 1;
+      listInFlight.current += 1;
+      const read = listReads.current;
+      const sentAt = dreamClock.current;
+      lastListRead.current = Date.now();
+      const latest = (): boolean => live.current && listReads.current === read;
+      return Promise.resolve()
         .then(() => api.list())
+        .finally(() => {
+          listInFlight.current -= 1;
+        })
         .then(
           (loaded) => {
-            if (!live.current) return null;
-            setOffers(loaded);
+            if (!latest()) return null;
+            const merged = loaded.map((offer) => withLocalDream(offer, sentAt));
+            if (JSON.stringify(merged) !== JSON.stringify(shown.current)) {
+              shown.current = merged;
+              setOffers(merged);
+            }
             setListError(null);
-            return loaded;
+            return merged;
           },
           (err: unknown) => {
-            if (!live.current) return null;
+            if (!latest() || background) return null;
             setOffers((current) => current ?? []);
             setListError(offersNotLoaded(reasonOf(err)));
             return null;
           },
-        ),
-    [api],
+        );
+    },
+    [api, withLocalDream],
   );
 
-  const loadWatcher = useCallback(
-    (): Promise<void> =>
+  const loadWatcher = useCallback((): Promise<void> => {
+    watcherReads.current += 1;
+    const read = watcherReads.current;
+    return Promise.resolve()
+      .then(() => api.watcher())
+      .then(
+        (state) => {
+          if (live.current && watcherReads.current === read) {
+            setLastRun(state.last_run?.finished_at ?? null);
+          }
+        },
+        () => {
+          // The last run stays unknown; the empty state then omits its line.
+        },
+      );
+  }, [api]);
+
+  /**
+   * Read Offer `ref`'s detail. Only the latest detail read is applied, and only while `ref`
+   * is still picked. A `quiet` failure keeps the pane and shows nothing.
+   */
+  const readDetail = useCallback(
+    (ref: number, quiet: boolean) => {
+      detailReads.current += 1;
+      detailInFlight.current += 1;
+      const read = detailReads.current;
+      const sentAt = dreamClock.current;
+      const latest = (): boolean =>
+        live.current && detailReads.current === read && picked.current === ref;
       Promise.resolve()
-        .then(() => api.watcher())
+        .then(() => api.get(ref))
+        .finally(() => {
+          detailInFlight.current -= 1;
+        })
         .then(
-          (state) => {
-            if (live.current) setLastRun(state.last_run?.finished_at ?? null);
+          (loaded) => {
+            if (!latest()) return;
+            setDetail(withLocalDream(loaded, sentAt));
+            setDetailError(null);
           },
-          () => {
-            // The last run stays unknown; the empty state then omits its line.
+          (err: unknown) => {
+            if (!latest() || quiet) return;
+            setDetail(null);
+            setDetailError(offerNotLoaded(reasonOf(err)));
           },
-        ),
-    [api],
+        );
+    },
+    [api, withLocalDream],
   );
 
   useEffect(() => {
@@ -149,23 +275,13 @@ export function useMorningList(api: MorningApi = SERVER_MORNING): MorningState {
       setDetail(null);
       setDreamError(null);
       setDetailError(null);
-      Promise.resolve()
-        .then(() => api.get(ref))
-        .then(
-          (loaded) => {
-            if (live.current && picked.current === ref) setDetail(loaded);
-          },
-          (err: unknown) => {
-            if (!live.current || picked.current !== ref) return;
-            setDetail(null);
-            setDetailError(offerNotLoaded(reasonOf(err)));
-          },
-        );
+      readDetail(ref, false);
     },
-    [api],
+    [readDetail],
   );
 
   const applyDream = useCallback((ref: number, isDream: boolean) => {
+    shown.current = shown.current?.map((offer) => withDream(offer, ref, isDream)) ?? null;
     setOffers((current) => current?.map((offer) => withDream(offer, ref, isDream)) ?? null);
     setDetail((current) => (current === null ? null : withDream(current, ref, isDream)));
   }, []);
@@ -181,17 +297,24 @@ export function useMorningList(api: MorningApi = SERVER_MORNING): MorningState {
     const save = (dreamSaves.current.get(ref) ?? 0) + 1;
     dreamSaves.current.set(ref, save);
     const latest = (): boolean => live.current && dreamSaves.current.get(ref) === save;
+    const settle = (isDream: boolean): void => {
+      dreamClock.current += 1;
+      localDreams.current.set(ref, { isDream, pending: false, settledAt: dreamClock.current });
+      applyDream(ref, isDream);
+    };
+    const settledAt = localDreams.current.get(ref)?.settledAt ?? 0;
+    localDreams.current.set(ref, { isDream: next, pending: true, settledAt });
     applyDream(ref, next);
     setDreamError(null);
     Promise.resolve()
       .then(() => api.setDream(ref, next))
       .then(
         (stored) => {
-          if (latest()) applyDream(ref, stored.is_dream);
+          if (latest()) settle(stored.is_dream);
         },
         (err: unknown) => {
           if (!latest()) return;
-          applyDream(ref, !next);
+          settle(!next);
           setDreamError(dreamNotSaved(reasonOf(err)));
         },
       );
@@ -215,8 +338,50 @@ export function useMorningList(api: MorningApi = SERVER_MORNING): MorningState {
     [select],
   );
 
+  /** A silent background read of the queue and the Watcher state, when one is due. */
+  const readInBackground = useCallback(() => {
+    if (runInFlight.current || listInFlight.current > 0) return;
+    if (document.visibilityState !== "visible") return;
+    if (Date.now() - lastListRead.current < LIST_REFRESH_MS) return;
+    const ref = picked.current;
+    void Promise.all([loadList({ background: true }), loadWatcher()]).then(([loaded]) => {
+      if (loaded === null || ref === null || picked.current !== ref || !live.current) return;
+      if (detailInFlight.current > 0) return;
+      const row = loaded.find((offer) => offer.display_no === ref);
+      const shownDetail = pane.current;
+      if (row === undefined) return;
+      if (shownDetail === null || shownDetail.display_no !== ref || paneStale(shownDetail, row)) {
+        readDetail(ref, true);
+      }
+    });
+  }, [loadList, loadWatcher, readDetail]);
+
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const schedule = (): void => {
+      const due = lastListRead.current + LIST_REFRESH_MS - Date.now();
+      timer = setTimeout(
+        () => {
+          readInBackground();
+          schedule();
+        },
+        due > 0 ? due : LIST_REFRESH_MS,
+      );
+    };
+    schedule();
+    const onReturn = (): void => readInBackground();
+    window.addEventListener("focus", onReturn);
+    document.addEventListener("visibilitychange", onReturn);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener("focus", onReturn);
+      document.removeEventListener("visibilitychange", onReturn);
+    };
+  }, [readInBackground]);
+
   const runNow = useCallback(() => {
     if (running) return;
+    runInFlight.current = true;
     setRunning(true);
     setWatcherError(null);
     setWatcherStatus(WATCHER_RUNNING);
@@ -245,9 +410,18 @@ export function useMorningList(api: MorningApi = SERVER_MORNING): MorningState {
         },
       )
       .finally(() => {
+        runInFlight.current = false;
         if (live.current) setRunning(false);
       });
   }, [api, loadList, loadWatcher, refreshPick, running]);
+
+  const reload = useCallback(() => {
+    void loadList();
+  }, [loadList]);
+
+  const reloadDetail = useCallback(() => {
+    if (picked.current !== null) select(picked.current);
+  }, [select]);
 
   return {
     offers,
@@ -263,5 +437,7 @@ export function useMorningList(api: MorningApi = SERVER_MORNING): MorningState {
     select,
     toggleDream,
     runNow,
+    reload,
+    reloadDetail,
   };
 }

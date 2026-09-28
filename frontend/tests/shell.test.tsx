@@ -5,14 +5,14 @@ import { render, screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
 import { App } from "../src/App";
-import { fakeSettings, osColourScheme, quietMorning } from "./support";
+import { fakeSettings, osColourScheme, quietMorning, greenOnboarding } from "./support";
 
 const APP_CSS = readFileSync(resolve(__dirname, "../src/styles/app.css"), "utf8");
 const INDEX_HTML = readFileSync(resolve(__dirname, "../index.html"), "utf8");
 
 function renderShell() {
   osColourScheme(false);
-  return render(<App settings={fakeSettings(null)} morning={quietMorning()} />);
+  return render(<App onboarding={greenOnboarding()} settings={fakeSettings(null)} morning={quietMorning()} />);
 }
 
 describe("the shell", () => {

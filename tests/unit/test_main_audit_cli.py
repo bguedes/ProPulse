@@ -29,10 +29,10 @@ from propulse.config.settings import DB_FILE_NAME
 from propulse.domain.components import Component
 from propulse.domain.ids import uuid7
 from propulse.observability import AuditEntry, format_timestamp, render_json, render_line
+from tests.fixtures.boot import VALID_KEY
 from tests.integration.store.support import aged_entry, insert_aged
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-VALID_KEY = "0123456789abcdef" * 4
 OTHER_KEY = "fedcba9876543210" * 4
 O1 = UUID("0192f0c4-8a1e-7cc0-9d2a-3f4b5c6d7e81")
 O2 = UUID("0192f0c4-8a1e-7cc0-9d2a-3f4b5c6d7e82")

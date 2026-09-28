@@ -1,7 +1,7 @@
 """The gateway: routing, validation, retries, fallback, typed errors, one audit entry a call."""
 
 import json
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Iterator
 
 import httpx
 import httpx2
@@ -24,117 +24,23 @@ from propulse.adapters.llm.ollama_provider import OllamaProvider
 from propulse.config.models import ModelRow, load_model_config
 from propulse.config.pricing import load_pricing
 from propulse.config.settings import Settings
-from propulse.domain.cost import TokenUsage
 from propulse.domain.hashing import short_hash
 from propulse.domain.llm import ChatMessage, LlmRole, Provider
-from propulse.observability import AuditEntry
 from propulse.ports.errors import LlmBudgetSpent, LlmRefused, LlmSchemaViolation, LlmUnavailable
 from propulse.ports.llm import LLMGateway
-from tests.unit.adapters.llm.support import InMemoryLedger, local_row, routing
-
-SECRET_PROMPT = "Bruno's CV says: led the RAG platform at ACME"
-SECRET_OUTPUT = "matches RAG and OCI"
-MESSAGES = (
-    ChatMessage(role="system", content="You score job offers."),
-    ChatMessage(role="user", content=SECRET_PROMPT),
+from tests.fixtures.cv.fakes import Clock, RecordingSink
+from tests.unit.adapters.llm.support import (
+    MESSAGES,
+    SECRET_OUTPUT,
+    SECRET_PROMPT,
+    VALID,
+    InMemoryLedger,
+    Reply,
+    ScriptedProvider,
+    Verdict,
+    local_row,
+    routing,
 )
-VALID = json.dumps({"score": 91, "rationale": SECRET_OUTPUT})
-
-
-class Verdict(BaseModel):
-    score: int
-    rationale: str
-
-
-type Reply = str | Exception
-
-
-class Clock:
-    """A clock that only moves when a provider spends time."""
-
-    def __init__(self) -> None:
-        self.now = 0.0
-
-    def __call__(self) -> float:
-        return self.now
-
-
-class ScriptedProvider:
-    """A provider that plays back scripted replies, records each call and spends time.
-
-    ``count`` is what ``count_tokens`` answers (or raises), after ``count_step`` seconds;
-    ``usage``, when given, is handed to ``on_usage`` before each scripted reply, as a real
-    provider does, and ``unmetered`` hands ``None`` instead (sent, no usage came back).
-    """
-
-    def __init__(
-        self,
-        *replies: Reply,
-        clock: Clock | None = None,
-        step: float = 0.0,
-        enabled: bool = True,
-        count: int | Exception = 1000,
-        usage: TokenUsage | None = None,
-        unmetered: bool = False,
-        count_step: float = 0.0,
-    ) -> None:
-        self.replies = list(replies)
-        self.calls: list[tuple[str, float]] = []
-        self.counts: list[str] = []
-        self.count_timeouts: list[float] = []
-        self.unmetered = unmetered
-        self.count_step = count_step
-        self.clock = clock
-        self.step = step
-        self.enabled = enabled
-        self.count = count
-        self.usage = usage
-        self.requests_sent = 0
-
-    def count_tokens(
-        self,
-        row: ModelRow,
-        messages: Sequence[ChatMessage],
-        schema: type[BaseModel],
-        timeout_s: float,
-    ) -> int:
-        self.counts.append(row.name)
-        self.count_timeouts.append(timeout_s)
-        if self.clock is not None:
-            self.clock.now += self.count_step
-        if isinstance(self.count, Exception):
-            raise self.count
-        return self.count
-
-    def complete(
-        self,
-        row: ModelRow,
-        messages: Sequence[ChatMessage],
-        schema: type[BaseModel],
-        timeout_s: float,
-        *,
-        on_usage: Callable[[TokenUsage | None], None],
-    ) -> str:
-        self.calls.append((row.name, timeout_s))
-        self.requests_sent += 1
-        if self.clock is not None:
-            self.clock.now += self.step
-        reply = self.replies.pop(0)
-        if self.unmetered:
-            on_usage(None)
-        elif self.usage is not None:
-            on_usage(self.usage)
-        if isinstance(reply, Exception):
-            raise reply
-        return reply
-
-
-class RecordingSink:
-    def __init__(self) -> None:
-        self.entries: list[AuditEntry] = []
-
-    def record(self, entry: AuditEntry) -> None:
-        self.entries.append(entry)
 
 
 @pytest.fixture

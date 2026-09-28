@@ -3,8 +3,10 @@
  */
 import { vi } from "vitest";
 
+import type { GateData } from "../src/api/gate";
 import type { Theme, ThemeChoice, UiSettings } from "../src/api/settings";
 import type { MorningApi } from "../src/offers/useMorningList";
+import type { OnboardingApi } from "../src/onboarding/useOnboarding";
 import type { SettingsApi } from "../src/theme/useTheme";
 
 export interface FakeColourScheme {
@@ -98,5 +100,33 @@ export function quietMorning(): MorningApi {
         remedy: null,
         schedule_running: false,
       }),
+  };
+}
+
+/** A gate report with every check passed, a CV imported and the welcome already shown. */
+export function greenGate(): GateData {
+  return {
+    green: true,
+    checks: [
+      { precondition: "keychain", outcome: "pass", resolved: "PROPULSE_DB_KEY" },
+      { precondition: "local_inference", outcome: "pass", resolved: "http://127.0.0.1:1234" },
+      { precondition: "cv_location", outcome: "pass", resolved: "CV version 1 imported" },
+    ],
+    hosted: [],
+    first_run: { cv_version: 1, welcomed: true },
+  };
+}
+
+/** An onboarding API for tests about the dashboard: already complete at mount. */
+export function greenOnboarding(): OnboardingApi {
+  const never = (): Promise<never> => Promise.reject(new Error("not used by this test"));
+  const gate = greenGate();
+  return {
+    initial: gate,
+    readGate: () => Promise.resolve(gate),
+    startImport: never,
+    confirmImport: never,
+    discardImport: never,
+    saveWelcomed: never,
   };
 }

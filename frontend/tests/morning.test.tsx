@@ -9,13 +9,13 @@ import { App } from "../src/App";
 import { morningApi, useMorningList } from "../src/offers/useMorningList";
 import { parisTime } from "../src/offers/parisTime";
 import { deferred, fakeApp, type FakeApp, offer } from "./morning-support";
-import { fakeSettings, osColourScheme } from "./support";
+import { fakeSettings, osColourScheme, greenOnboarding } from "./support";
 
 const APP_CSS = readFileSync(resolve(__dirname, "../src/styles/app.css"), "utf8");
 
 function renderApp(app: FakeApp) {
   osColourScheme(false);
-  return render(<App settings={fakeSettings(null)} morning={morningApi(app.fetcher)} />);
+  return render(<App onboarding={greenOnboarding()} settings={fakeSettings(null)} morning={morningApi(app.fetcher)} />);
 }
 
 async function listbox(): Promise<HTMLElement> {
@@ -229,7 +229,7 @@ describe("the dream file", () => {
     );
     expect(app.log).toContain("PUT /api/offers/40/dream");
     expect(app.bodies).toEqual([{ is_dream: true }]);
-    expect(screen.getByRole("button", { name: "Dream file" })).toHaveTextContent("★ Dream file");
+    expect(screen.getByRole("button", { name: "Dream file" })).toHaveTextContent("⭑ Dream file");
 
     view.unmount();
     renderApp(app);
@@ -259,7 +259,7 @@ describe("the dream file", () => {
     await user.click(button);
 
     await waitFor(() => expect(button).toHaveAttribute("aria-pressed", "false"));
-    expect(button).toHaveTextContent("☆ Dream file");
+    expect(button).toHaveTextContent("⭒ Dream file");
     expect(app.bodies).toEqual([{ is_dream: false }]);
   });
 
@@ -314,10 +314,12 @@ describe("the Watcher", () => {
     expect(rows.map((row) => row.id)).toEqual(["offer-50"]);
     expect(button).toBeEnabled();
     expect(screen.queryByRole("alert")).toBeNull(); // no error line, and no toast
-    expect(screen.getByRole("status")).toHaveTextContent("Watcher finished.");
+    expect(within(screen.getByRole("banner")).getByRole("status")).toHaveTextContent(
+      "Watcher finished.",
+    );
   });
 
-  it("names a busy Watcher inline in the masthead", async () => {
+  it("names a busy Watcher in a banner at the top of the main pane", async () => {
     const app = ranked();
     app.runGate = deferred<number>();
     const user = userEvent.setup();
@@ -329,7 +331,9 @@ describe("the Watcher", () => {
 
     const masthead = screen.getByRole("banner");
     const busy = "Watcher not run: a run is in progress; retry in a minute.";
-    expect(await within(masthead).findByRole("alert")).toHaveTextContent(busy);
+    const alert = await within(screen.getByRole("main")).findByRole("alert");
+    expect(alert).toHaveTextContent(busy);
+    expect(within(masthead).queryByRole("alert")).toBeNull();
     expect(within(masthead).getByRole("status")).toHaveTextContent(busy);
     expect(within(await listbox()).getAllByRole("option")).toHaveLength(5);
   });
@@ -489,8 +493,7 @@ describe("review fixes", () => {
 
     await user.click(screen.getByRole("button", { name: "Run the Watcher now" }));
 
-    const masthead = screen.getByRole("banner");
-    expect(await within(masthead).findByRole("alert")).toHaveTextContent(
+    expect(await within(screen.getByRole("main")).findByRole("alert")).toHaveTextContent(
       "Watcher: the mailbox refused the login.",
     );
     await waitFor(() =>
@@ -507,7 +510,7 @@ describe("review fixes", () => {
 
     await user.click(screen.getByRole("button", { name: "Run the Watcher now" }));
 
-    expect(await within(screen.getByRole("banner")).findByRole("alert")).toHaveTextContent(
+    expect(await within(screen.getByRole("main")).findByRole("alert")).toHaveTextContent(
       "Watcher: the run ended failed; check the app's output.",
     );
   });
@@ -518,7 +521,7 @@ describe("review fixes", () => {
     const user = userEvent.setup();
     renderApp(app);
     await listbox();
-    const status = screen.getByRole("status");
+    const status = within(screen.getByRole("banner")).getByRole("status");
     expect(status).toHaveTextContent(/^$/);
 
     await user.click(screen.getByRole("button", { name: "Run the Watcher now" }));
