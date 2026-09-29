@@ -5,10 +5,11 @@ them, ``target_language`` included. :class:`NewAdaptation` is one run's result b
 store dates it; :class:`Adaptation` is the stored row. An Offer's current adaptation is its
 latest row.
 
-A run whose every attempt failed the claim gate (story 3.4) is stored apart, as a
-:class:`NewRejection`: the ungated CV and its findings, never exported. A run whose attempts
-passed the claim gate but never the tone gate (story 3.5) is stored as an adaptation carrying
-its ``tone_violations``: exportable, and shown flagged.
+A run whose every attempt failed a blocking gate, the claim gate (story 3.4) or the language
+gate (story 3.6), is stored apart, as a :class:`NewRejection`: the ungated CV, its findings and
+its detected language, never exported. A run whose attempts passed both blocking gates but never
+the tone gate (story 3.5) or the keyword gate (story 3.6) is stored as an adaptation carrying its
+``tone_violations`` and ``missing_keywords``: exportable, and shown flagged.
 
 The header is Bruno's own: :func:`keep_header` puts the source CV's header back on the model's
 document, so a name, a contact or a headline is never rewritten.
@@ -21,14 +22,14 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from propulse.domain.claim_diff import Finding
+from propulse.domain.claim_diff import ClaimDiff, Finding
 from propulse.domain.claims import Claim
 from propulse.domain.cv import CvDocument
 from propulse.domain.hashing import short_hash
 from propulse.domain.inputs import InputVersion
 from propulse.domain.offers import Hydration, Offer, TargetLanguage
 from propulse.domain.run_keys import stage_run_key
-from propulse.domain.tone import ToneViolation
+from propulse.domain.tone import ToneVerdict, ToneViolation
 
 STAGE: Final = "adapt"
 HYDRATED: Final[frozenset[Hydration]] = frozenset({"pasted", "driven"})
@@ -52,6 +53,8 @@ class AdaptInputs(BaseModel):
         cv_version: The CV input version adapted.
         cv_document: That version's canonical CV.
         required_claims: The fingerprints of its claims the adaptation may never drop, sorted.
+        keywords: The Offer's matched keywords the CV holds, which the adapted CV must surface
+            in its opening sections (story 3.6), in the Scorer's order.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -64,6 +67,7 @@ class AdaptInputs(BaseModel):
     cv_version: int
     cv_document: CvDocument
     required_claims: tuple[str, ...] = ()
+    keywords: tuple[str, ...] = ()
 
     @classmethod
     def of(
@@ -73,6 +77,7 @@ class AdaptInputs(BaseModel):
         target_language: TargetLanguage,
         cv: InputVersion,
         required_claims: Iterable[str] = (),
+        keywords: Iterable[str] = (),
     ) -> "AdaptInputs":
         """The inputs of adapting ``cv`` to ``offer``, whose full text must be present.
 
@@ -90,6 +95,7 @@ class AdaptInputs(BaseModel):
             cv_version=cv.version,
             cv_document=cv.cv_document,
             required_claims=tuple(sorted(required_claims)),
+            keywords=tuple(keywords),
         )
 
     def input_hash(self) -> str:
@@ -108,6 +114,48 @@ def keep_header(adapted: CvDocument, source: CvDocument) -> CvDocument:
     return adapted.model_copy(update={"header": source.header})
 
 
+class GatedAttempt(BaseModel):
+    """One adaptation attempt's output, its header restored, and the four gates' verdicts.
+
+    The claim and language gates block; the tone and keyword gates flag (stories 3.4-3.6).
+
+    Attributes:
+        output: The adapted CV.
+        verdict: The claim check's verdict.
+        tone: The tone gate's verdict.
+        missing: The keywords absent from the opening sections.
+        detected: The language detected, when it is not the target.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    output: CvDocument
+    verdict: ClaimDiff
+    tone: ToneVerdict
+    missing: tuple[str, ...] = ()
+    detected: TargetLanguage | None = None
+
+    @property
+    def usable(self) -> bool:
+        """Whether the attempt passed both blocking gates: claims and language."""
+        return self.verdict.passed and self.detected is None
+
+    @property
+    def flagged(self) -> bool:
+        """Whether a flagging gate, tone or keywords, failed."""
+        return not self.tone.passed or bool(self.missing)
+
+    @property
+    def flag_count(self) -> int:
+        """How many tone violations and missing keywords the attempt carries."""
+        return len(self.tone.violations) + len(self.missing)
+
+    @property
+    def passed(self) -> bool:
+        """Whether the attempt passed all four gates."""
+        return self.usable and not self.flagged
+
+
 class NewAdaptation(BaseModel):
     """One adaptation run's result, before the store dates it.
 
@@ -121,6 +169,8 @@ class NewAdaptation(BaseModel):
         cv_version: The CV input version adapted.
         prompt_version: The short hash of the prompt text.
         tone_violations: The tone gate's violations on the stored CV; empty when it passed.
+        missing_keywords: The keywords absent from the stored CV's opening sections; empty
+            when the keyword gate passed.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -133,6 +183,12 @@ class NewAdaptation(BaseModel):
     cv_version: int = Field(gt=0)
     prompt_version: str
     tone_violations: tuple[ToneViolation, ...] = ()
+    missing_keywords: tuple[str, ...] = ()
+
+    @property
+    def flagged(self) -> bool:
+        """Whether a flagging gate, tone or keywords, failed on the stored CV."""
+        return bool(self.tone_violations or self.missing_keywords)
 
 
 class Adaptation(NewAdaptation):
@@ -146,9 +202,11 @@ class Adaptation(NewAdaptation):
 
 
 class NewRejection(BaseModel):
-    """A run whose every attempt failed the claim gate, before the store dates it.
+    """A run whose every attempt failed a blocking gate, before the store dates it.
 
-    Never exported: the export reads only adaptations.
+    Never exported: the export reads only adaptations. The last attempt failed the claim gate,
+    the language gate or both: ``findings`` and ``drops`` are then empty for a language-only
+    rejection, and ``detected_language`` is ``None`` for a claims-only one.
 
     Attributes:
         run_key: This run's key; unique.
@@ -157,9 +215,11 @@ class NewRejection(BaseModel):
         cv_document: The last attempt's CV, ungated, its header restored.
         findings: That attempt's fabrications.
         drops: The required claims that attempt dropped.
-        target_language: The language it is written in.
+        target_language: The language it should have been written in.
         cv_version: The CV input version adapted.
         prompt_version: The short hash of the adapter's prompt text.
+        detected_language: The language that attempt was detected in, when it was not
+            ``target_language``; ``None`` when the language gate passed.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -173,6 +233,12 @@ class NewRejection(BaseModel):
     target_language: TargetLanguage
     cv_version: int = Field(gt=0)
     prompt_version: str
+    detected_language: TargetLanguage | None = None
+
+    @property
+    def claims_failed(self) -> bool:
+        """Whether the rejected attempt failed the claim gate."""
+        return bool(self.findings or self.drops)
 
 
 class Rejection(NewRejection):

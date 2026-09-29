@@ -1,41 +1,47 @@
-"""The CV adaptation stage: one Offer, one CV, gated by claims and tone (stories 3.1, 3.4, 3.5).
+"""The CV adaptation stage: one Offer, one CV, gated four ways (stories 3.1, 3.4, 3.5, 3.6).
 
-The model, through the gateway under role ``CV_ADAPTER``, rewrites Bruno's current CV in the
-Offer's ``target_language``, reordered and rephrased toward the Offer, inventing nothing; the
-source header is put back verbatim. Then the ``CLAIM_EXTRACTOR`` role pairs every
-claim-bearing item of that output with the canonical claims it restates (schema-constrained,
-extraction only), and the pure comparator :func:`propulse.domain.claim_diff.diff` checks the
-pairing in both directions. The pure tone gate :func:`propulse.domain.tone.check_cv` checks the
-same output against the three tone rules. An attempt passes when both gates pass, and a pass is
-stored as the adaptation. A failure is retried, the adapter being told which items the claim
-check rejected and which tone rules the text broke, up to :data:`MAX_ATTEMPTS` attempts. After
-the last one, the last attempt that passed the claim check is stored as the adaptation with its
-tone violations, exportable and shown flagged (also when a later attempt's call failed); when
-none passed the claim check, the last attempt's ungated CV and its findings are stored as a
-rejection, which is never exported, and the result is ``failed``, its reason naming the package
-page that quotes the claims. A flagged result is never stored over a clean adaptation under the
-same key: the rerun is then ``failed``, and the clean one stays current.
+Before the prompt, the pure :func:`propulse.domain.keywords.prepare` moves the CV's lines that carry
+the Offer's keywords (the first five matched keywords the CV's opening holds) first, within
+each experience entry and within the summary. The model, through the gateway under role
+``CV_ADAPTER``, rewrites that CV in the Offer's ``target_language``, reordered and rephrased toward
+the Offer, surfacing the keywords in its opening, inventing nothing; the source header is put back
+verbatim. Then the ``CLAIM_EXTRACTOR`` role pairs every claim-bearing item of that output with the
+canonical claims it restates (schema-constrained, extraction only), and the pure comparator
+:func:`propulse.domain.claim_diff.diff` checks the pairing in both directions. Three pure gates
+check the same output: the language gate (:func:`propulse.domain.language.check_cv`), the tone gate
+(:func:`propulse.domain.tone.check_cv`) and the keyword gate
+(:func:`propulse.domain.keywords.missing_in_opening`). The claim and language gates block; the tone
+and keyword gates flag. An attempt passing all four is stored as the adaptation. A failure is
+retried, the adapter being told which items the claim check rejected, which tone rules the text
+broke, which keywords its opening lacks and which language it was detected in, up to
+:data:`MAX_ATTEMPTS` attempts. After the last one, of the attempts that passed both blocking gates,
+the one with the fewest tone and keyword flags (the earliest on a tie) is stored as the adaptation
+with its tone violations and missing keywords, exportable and shown flagged (also when a later
+attempt's call failed); when none passed both, the last attempt's ungated CV, its claim findings and
+its detected language are stored as a rejection, which is never exported, and the result is
+``failed``, its reason naming the package page that explains it. A flagged result is never stored
+over a clean adaptation under the same key: the rerun is then ``failed``, and the clean one stays
+current.
 
 Each run is addressed by its run key (AD-8): a clean ``ok`` result already stored under the
 same key is returned without a model call, and a zero-cost cache hit is recorded, unless the
 caller forces a new run. A flagged one is not a cache hit: the next run is a forced one. The
 configuration version folds in both prompts, both roles' chains, the comparator's version and
-the tone gate's version.
+the tone, language and keyword gates' versions.
 
 Preconditions raise before any call, each after an ``offer.adapt_skipped`` entry:
 :class:`OfferNotHydrated` without the Offer's full text, :class:`OfferNotScored` without a
 Score (so without ``target_language``), :class:`NoCvImported` without a CV. Everything after
 them returns a :class:`StageResult`: ``degraded`` when the cost cap refused a call, ``failed``
 when a model or the store did (no rejection is then stored) or when every attempt failed the
-gate. Entries carry run keys, hashes, counts and verdict or rule codes only; the CV and a
-banned phrase never reach an entry or stdout.
+gate. Entries carry run keys, hashes, counts and verdict, rule or language codes only; the CV,
+a banned phrase and a keyword never reach an entry or stdout.
 """
 
 import json
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 from uuid import UUID
@@ -44,6 +50,7 @@ from propulse import observability
 from propulse.domain.adaptation import (
     Adaptation,
     AdaptInputs,
+    GatedAttempt,
     NewAdaptation,
     NewRejection,
     is_hydrated,
@@ -68,11 +75,24 @@ from propulse.domain.cv import CvDocument
 from propulse.domain.hashing import short_hash
 from propulse.domain.ids import uuid7
 from propulse.domain.inputs import InputVersion
+from propulse.domain.keywords import (
+    KEYWORDS_VERSION,
+    missing_in_opening,
+    prepare,
+    required_keywords,
+)
+from propulse.domain.language import LANGUAGE_VERSION
+from propulse.domain.language import check_cv as check_language
 from propulse.domain.llm import ChatMessage, LlmRole
-from propulse.domain.offers import Offer
+from propulse.domain.offers import Offer, TargetLanguage
 from propulse.domain.run_keys import KEY_SEPARATOR, forced_run_key
-from propulse.domain.tone import TONE_VERSION, ToneVerdict, check_cv
+from propulse.domain.tone import TONE_VERSION, check_cv
 from propulse.pipeline.results import StageResult
+from propulse.pipeline.stages.adapt_reasons import (
+    MAX_ATTEMPTS,
+    flagged_kept_reason,
+    rejected_reason,
+)
 from propulse.ports.adaptation import AdaptationRepository, RejectionRepository
 from propulse.ports.cost import CostLedger
 from propulse.ports.errors import (
@@ -93,14 +113,17 @@ PROMPT_PATH: Final = PROMPTS / "adapt.md"
 EXTRACT_PROMPT_PATH: Final = PROMPTS / "extract_claims.md"
 ROLE: Final = LlmRole.CV_ADAPTER
 EXTRACTOR_ROLE: Final = LlmRole.CLAIM_EXTRACTOR
-MAX_ATTEMPTS: Final = 3
 ADAPTED_EVENT: Final = "offer.adapted"
 FAILED_EVENT: Final = "offer.adapt_failed"
 SKIPPED_EVENT: Final = "offer.adapt_skipped"
 CHECK_FAILED_EVENT: Final = "offer.claim_check_failed"
 TONE_FAILED_EVENT: Final = "offer.tone_check_failed"
+KEYWORD_FAILED_EVENT: Final = "offer.keyword_check_failed"
+LANGUAGE_FAILED_EVENT: Final = "offer.language_check_failed"
 ATTEMPT_FAILED_EVENT: Final = "offer.adapt_attempt_failed"
 STATUS_TONE_FLAGGED: Final = "tone_flagged"
+STATUS_KEYWORDS_FLAGGED: Final = "keywords_flagged"
+STATUS_FLAGGED: Final = "flagged"
 REJECTED_EVENT: Final = "offer.adapt_rejected"
 STATUS_CACHE_HIT: Final = "cache_hit"
 STATUS_REJECTED: Final = "rejected"
@@ -114,17 +137,23 @@ SKIP_CODES: Final[dict[type[Exception], str]] = {
 _MS_PER_S: Final = 1000
 OFFER_TAG: Final = "offer"
 LANGUAGE_TAG: Final = "target_language"
+KEYWORDS_TAG: Final = "keywords"
 CV_TAG: Final = "cv"
 ITEMS_TAG: Final = "items"
 CANONICAL_TAG: Final = "canonical"
 REJECTED_TAG: Final = "rejected"
 FEEDBACK_INTRO: Final = (
-    "Your adapted CV failed the claim check or the tone check. The `<rejected>` block lists, as "
-    "JSON, each item that restates no fact of the CV (`fabrications`, with the reason), each "
-    "fact you must keep but dropped (`dropped`) and each tone rule the text broke (`tone`, with "
-    "the rule, the phrase or bullet, and what is wrong). Answer with the whole adapted CV again, "
+    "Your adapted CV failed the claim check, the language check, the tone check or the keyword "
+    "check. The `<rejected>` block lists, as JSON, each item that restates no fact of the CV "
+    "(`fabrications`, with the reason), each fact you must keep but dropped (`dropped`), each "
+    "tone rule the text broke (`tone`, with the rule, the phrase or bullet, and what is wrong), "
+    "each keyword missing from the summary and the first experience entry (`missing_keywords`) "
+    "and, when the text is not in the target language, the language it was detected in "
+    "(`language`, with `detected` and `target`). Answer with the whole adapted CV again, "
     "following every rule: remove or correct each fabricated item, keep each dropped fact, state "
-    "numbers exactly as the CV does, and fix each tone violation."
+    "numbers exactly as the CV does, fix each tone violation, surface each missing keyword in "
+    "the summary or the first experience entry, and write every text field in the target "
+    "language."
 )
 _ESCAPED_LT: Final = "\\u003c"
 
@@ -157,48 +186,6 @@ def _relative_page(display_no: int) -> str:
 def cv_hash(document: CvDocument) -> str:
     """The short hash of a CV's canonical JSON: what entries carry instead of the CV."""
     return short_hash(document.model_dump_json())
-
-
-def rejected_reason(display_no: int, page: str, *, earlier_pass: bool = False) -> str:
-    """The reason of a run whose every attempt failed the gate: it names the page, no claim.
-
-    Args:
-        display_no: The Offer's number.
-        page: Its package page.
-        earlier_pass: A passed adaptation already exists under the same key (a forced rerun):
-            it stays current, and the page shows it rather than the rejection.
-    """
-    if earlier_pass:
-        return (
-            f"Offer #{display_no}'s forced rerun failed the claim check {MAX_ATTEMPTS} times "
-            f"and was not stored for export; the earlier passed adaptation stays current: {page}"
-        )
-    return (
-        f"Offer #{display_no}'s adapted CV failed the claim check {MAX_ATTEMPTS} times and "
-        f"cannot be exported: the rejected claims are quoted at {page}"
-    )
-
-
-def tone_kept_reason(display_no: int, page: str) -> str:
-    """The reason of a rerun that still broke the tone rules: it names the page, no phrase."""
-    return (
-        f"Offer #{display_no}'s rerun still broke the tone rules and was not stored; the "
-        f"earlier clean adaptation stays current: {page}"
-    )
-
-
-@dataclass(frozen=True)
-class _Gated:
-    """One attempt's output, its header restored, and both gates' verdicts on it."""
-
-    output: CvDocument
-    verdict: ClaimDiff
-    tone: ToneVerdict
-
-    @property
-    def passed(self) -> bool:
-        """Whether the attempt passed the claim check and the tone gate."""
-        return self.verdict.passed and self.tone.passed
 
 
 class AdaptStage:
@@ -264,6 +251,8 @@ class AdaptStage:
                     extractor_chain_version,
                     COMPARATOR_VERSION,
                     TONE_VERSION,
+                    LANGUAGE_VERSION,
+                    KEYWORDS_VERSION,
                 )
             )
         )
@@ -279,7 +268,7 @@ class AdaptStage:
 
     @property
     def config_version(self) -> str:
-        """The short hash of both prompts, both chains, the comparator's and the tone gate's."""
+        """The short hash of both prompts, both chains, the comparator and the three gates."""
         return self._config
 
     def run(self, offer: Offer, *, force: bool = False) -> Adapted:
@@ -322,10 +311,10 @@ class AdaptStage:
     def cache_key(self, offer: Offer) -> str:
         """The run key a run on ``offer`` would use now, before any force; nothing is called.
 
-        It follows the Offer's text, its ``target_language``, the current CV, the required
-        claims, both prompts, both chains, the comparator and the tone gate
-        (:data:`~propulse.domain.tone.TONE_VERSION`), so an adaptation stored under another key
-        is stale.
+        It follows the Offer's text, its ``target_language``, its required keywords, the current
+        CV, the required claims, both prompts, both chains, the comparator and the tone,
+        language and keyword gates' versions, so an adaptation stored under another key is
+        stale.
 
         Raises:
             OfferNotHydrated: The Offer's full text is missing.
@@ -350,7 +339,11 @@ class AdaptStage:
             raise NoCvImported(NO_CV)
         required = required_fingerprints(cv.claim_set, self._inputs.requirements())
         return AdaptInputs.of(
-            offer, target_language=score.target_language, cv=cv, required_claims=required
+            offer,
+            target_language=score.target_language,
+            cv=cv,
+            required_claims=required,
+            keywords=required_keywords(score.matched, cv.cv_document, score.target_language),
         )
 
     def _run(self, offer: Offer, inputs: AdaptInputs, *, force: bool) -> Adapted:
@@ -359,19 +352,19 @@ class AdaptStage:
         key = self._key(offer.id, digest)
         try:
             cached = self._adaptations.latest_cached(key)
-            clean = cached is not None and not cached.tone_violations
+            clean = cached is not None and not cached.flagged
             if clean and cached is not None and not force:
                 return self._cache_hit(cached, key, digest, started)
             ran_before = cached is not None or self._rejections.latest_cached(key) is not None
             this_run = forced_run_key(key, self._nonce()) if ran_before else key
             gated = self._attempts(offer, inputs, this_run, digest)
-            if not gated.verdict.passed:
+            if not gated.usable:
                 self._rejections.add(self._rejection(offer, inputs, gated, this_run, key))
                 return self._rejected(
                     offer, gated, this_run, digest, started, earlier_pass=cached is not None
                 )
-            if clean and not gated.tone.passed:
-                return self._tone_kept_clean(offer, gated, this_run, digest, started)
+            if clean and gated.flagged:
+                return self._flagged_kept_clean(offer, gated, this_run, digest, started)
             stored = self._adaptations.add(self._adaptation(offer, inputs, gated, this_run, key))
         except CostCapExceeded as err:
             return self._failed(offer, key, digest, started, "degraded", str(err), err)
@@ -398,44 +391,59 @@ class AdaptStage:
             cache_hit=True,
         )
 
-    def _attempts(self, offer: Offer, inputs: AdaptInputs, this_run: str, digest: str) -> _Gated:
+    def _attempts(
+        self, offer: Offer, inputs: AdaptInputs, this_run: str, digest: str
+    ) -> GatedAttempt:
         """Adapt and gate up to :data:`MAX_ATTEMPTS` times.
 
         Returns:
-            The first attempt that passed both gates; else the last that passed the claim
-            check, its tone violations kept, also when a later attempt's call failed; else the
-            last attempt.
+            The first attempt that passed all four gates; else, among those that passed both
+            blocking gates, the one with the fewest tone and keyword flags (the earliest on a
+            tie), its flags kept, also when a later attempt's call failed; else the last
+            attempt.
 
         Raises:
-            CostCapExceeded: The cost cap refused a call before any attempt passed the claims.
-            LlmError: A model call failed before any attempt passed the claims.
+            CostCapExceeded: The cost cap refused a call before any attempt was usable.
+            LlmError: A model call failed before any attempt was usable.
         """
         messages = self._messages(inputs)
-        claim_clean: _Gated | None = None
+        usable: GatedAttempt | None = None
         attempt = 1
         while True:
             try:
                 gated = self._attempt(inputs, messages, this_run)
             except (CostCapExceeded, LlmError) as err:
-                if claim_clean is None:
+                if usable is None:
                     raise
                 self._emit_attempt_failed(offer, this_run, digest, attempt, err)
-                return claim_clean
+                return usable
             if gated.passed:
                 return gated
-            if gated.verdict.passed:
-                claim_clean = gated
-            else:
-                self._emit_check_failed(offer, gated, this_run, digest, attempt)
-            if not gated.tone.passed:
-                self._emit_tone_failed(offer, gated, this_run, digest, attempt)
+            if gated.usable and (usable is None or gated.flag_count < usable.flag_count):
+                usable = gated
+            self._emit_gate_failures(offer, gated, this_run, digest, attempt)
             if attempt >= MAX_ATTEMPTS:
-                return gated if claim_clean is None else claim_clean
-            messages = [*messages, *self._feedback(gated)]
+                return gated if usable is None else usable
+            messages = [*messages, *self._feedback(gated, inputs.target_language)]
             attempt += 1
 
-    def _attempt(self, inputs: AdaptInputs, messages: list[ChatMessage], this_run: str) -> _Gated:
-        """One adapter call, one extractor call, and the comparator's verdict.
+    def _emit_gate_failures(
+        self, offer: Offer, gated: GatedAttempt, this_run: str, digest: str, attempt: int
+    ) -> None:
+        """One entry per gate the attempt failed."""
+        if not gated.verdict.passed:
+            self._emit_check_failed(offer, gated, this_run, digest, attempt)
+        if gated.detected is not None:
+            self._emit_language_failed(offer, gated, this_run, digest, attempt)
+        if not gated.tone.passed:
+            self._emit_tone_failed(offer, gated, this_run, digest, attempt)
+        if gated.missing:
+            self._emit_keywords_failed(offer, gated, this_run, digest, attempt)
+
+    def _attempt(
+        self, inputs: AdaptInputs, messages: list[ChatMessage], this_run: str
+    ) -> GatedAttempt:
+        """One adapter call, one extractor call, the comparator's and the pure gates' verdicts.
 
         Raises:
             CostCapExceeded: The cost cap refused a call.
@@ -458,10 +466,16 @@ class AdaptStage:
             extraction,
             employers=position_employers(inputs.cv_document),
         )
-        return _Gated(restored, verdict, check_cv(restored))
+        return GatedAttempt(
+            output=restored,
+            verdict=verdict,
+            tone=check_cv(restored),
+            missing=missing_in_opening(restored, inputs.keywords),
+            detected=check_language(restored, inputs.target_language),
+        )
 
     def _adaptation(
-        self, offer: Offer, inputs: AdaptInputs, gated: _Gated, this_run: str, key: str
+        self, offer: Offer, inputs: AdaptInputs, gated: GatedAttempt, this_run: str, key: str
     ) -> NewAdaptation:
         return NewAdaptation(
             run_key=this_run,
@@ -472,10 +486,11 @@ class AdaptStage:
             cv_version=inputs.cv_version,
             prompt_version=self.prompt_version,
             tone_violations=gated.tone.violations,
+            missing_keywords=gated.missing,
         )
 
     def _rejection(
-        self, offer: Offer, inputs: AdaptInputs, gated: _Gated, this_run: str, key: str
+        self, offer: Offer, inputs: AdaptInputs, gated: GatedAttempt, this_run: str, key: str
     ) -> NewRejection:
         return NewRejection(
             run_key=this_run,
@@ -487,14 +502,18 @@ class AdaptStage:
             target_language=inputs.target_language,
             cv_version=inputs.cv_version,
             prompt_version=self.prompt_version,
+            detected_language=gated.detected,
         )
 
     def _messages(self, inputs: AdaptInputs) -> list[ChatMessage]:
-        """The system prompt, then one user turn of three delimited blocks.
+        """The system prompt, then one user turn of four delimited blocks.
 
-        The Offer and the CV are JSON inside ``<offer>`` and ``<cv>``; every ``<`` inside them is
-        written as its JSON unicode escape, so a text can never close its block or open another.
+        The Offer, the keywords and the CV are JSON inside ``<offer>``, ``<keywords>`` and
+        ``<cv>``; every ``<`` inside them is written as its JSON unicode escape, so a text can
+        never close its block or open another. The CV is the canonical one prepared by
+        :func:`~propulse.domain.keywords.prepare`: the lines carrying a keyword come first.
         """
+        prepared = prepare(inputs.cv_document, inputs.keywords)
         offer = {
             "title": inputs.title,
             "company": inputs.company,
@@ -503,14 +522,15 @@ class AdaptStage:
         content = _blocks(
             (OFFER_TAG, _json_block(offer)),
             (LANGUAGE_TAG, inputs.target_language),
-            (CV_TAG, _json_block(inputs.cv_document.model_dump(mode="json"))),
+            (KEYWORDS_TAG, _json_block(list(inputs.keywords))),
+            (CV_TAG, _json_block(prepared.model_dump(mode="json"))),
         )
         return [
             ChatMessage(role="system", content=self._prompt),
             ChatMessage(role="user", content=content),
         ]
 
-    def _feedback(self, gated: _Gated) -> list[ChatMessage]:
+    def _feedback(self, gated: GatedAttempt, target: TargetLanguage) -> list[ChatMessage]:
         """The adapter's rejected answer, then a user turn naming each rejected item and rule."""
         rejected = {
             "fabrications": [
@@ -524,6 +544,10 @@ class AdaptStage:
                 {"rule": item.rule.value, "phrase": item.phrase, "detail": item.detail}
                 for item in gated.tone.violations
             ],
+            "missing_keywords": list(gated.missing),
+            "language": (
+                None if gated.detected is None else {"detected": gated.detected, "target": target}
+            ),
         }
         return [
             ChatMessage(role="assistant", content=gated.output.model_dump_json()),
@@ -559,7 +583,7 @@ class AdaptStage:
         }
 
     def _emit_check_failed(
-        self, offer: Offer, gated: _Gated, this_run: str, digest: str, attempt: int
+        self, offer: Offer, gated: GatedAttempt, this_run: str, digest: str, attempt: int
     ) -> None:
         observability.emit(
             CHECK_FAILED_EVENT,
@@ -574,7 +598,7 @@ class AdaptStage:
         )
 
     def _emit_tone_failed(
-        self, offer: Offer, gated: _Gated, this_run: str, digest: str, attempt: int
+        self, offer: Offer, gated: GatedAttempt, this_run: str, digest: str, attempt: int
     ) -> None:
         """One failed tone check: its counts per rule code, never a phrase or a bullet."""
         observability.emit(
@@ -593,10 +617,42 @@ class AdaptStage:
             },
         )
 
+    def _emit_language_failed(
+        self, offer: Offer, gated: GatedAttempt, this_run: str, digest: str, attempt: int
+    ) -> None:
+        """One failed language check: the detected language's code, never a text."""
+        observability.emit(
+            LANGUAGE_FAILED_EVENT,
+            component=Component.CV_ADAPTER,
+            level="warning",
+            offer_id=offer.id,
+            run_key=this_run,
+            input_hash=digest,
+            output_hash=cv_hash(gated.output),
+            status="failed",
+            payload={"attempt": attempt, "detected_language": gated.detected},
+        )
+
+    def _emit_keywords_failed(
+        self, offer: Offer, gated: GatedAttempt, this_run: str, digest: str, attempt: int
+    ) -> None:
+        """One failed keyword check: how many keywords are missing, never a keyword."""
+        observability.emit(
+            KEYWORD_FAILED_EVENT,
+            component=Component.CV_ADAPTER,
+            level="warning",
+            offer_id=offer.id,
+            run_key=this_run,
+            input_hash=digest,
+            output_hash=cv_hash(gated.output),
+            status="failed",
+            payload={"attempt": attempt, "missing_keywords": len(gated.missing)},
+        )
+
     def _emit_attempt_failed(
         self, offer: Offer, this_run: str, digest: str, attempt: int, error: Exception
     ) -> None:
-        """A call failed on a retry after a claim-clean attempt, which is kept flagged."""
+        """A call failed on a retry after a usable attempt, which is kept flagged."""
         observability.emit(
             ATTEMPT_FAILED_EVENT,
             component=Component.CV_ADAPTER,
@@ -608,10 +664,13 @@ class AdaptStage:
             payload={"attempt": attempt, **observability.describe_error(error)},
         )
 
-    def _tone_kept_clean(
-        self, offer: Offer, gated: _Gated, this_run: str, digest: str, started: float
+    def _flagged_kept_clean(
+        self, offer: Offer, gated: GatedAttempt, this_run: str, digest: str, started: float
     ) -> Adapted:
-        """A rerun that still broke the tone rules over a clean adaptation: nothing stored."""
+        """A rerun still flagged (tone or keywords) over a clean adaptation: nothing stored."""
+        tone_failed = not gated.tone.passed
+        keywords_failed = bool(gated.missing)
+        status = STATUS_TONE_FLAGGED if tone_failed else STATUS_KEYWORDS_FLAGGED
         observability.emit(
             REJECTED_EVENT,
             component=Component.CV_ADAPTER,
@@ -620,17 +679,21 @@ class AdaptStage:
             run_key=this_run,
             input_hash=digest,
             output_hash=cv_hash(gated.output),
-            status=STATUS_TONE_FLAGGED,
+            status=STATUS_FLAGGED if tone_failed and keywords_failed else status,
             duration_ms=self._elapsed_ms(started),
             payload={
                 "attempts": MAX_ATTEMPTS,
                 "violations": len(gated.tone.violations),
                 **gated.tone.rule_counts(),
+                "missing_keywords": len(gated.missing),
             },
         )
+        page = self._page_url(offer.display_no)
         return StageResult(
             status="failed",
-            reason=tone_kept_reason(offer.display_no, self._page_url(offer.display_no)),
+            reason=flagged_kept_reason(
+                offer.display_no, page, tone=tone_failed, keywords=keywords_failed
+            ),
             run_key=this_run,
             duration_ms=self._elapsed_ms(started),
         )
@@ -638,7 +701,7 @@ class AdaptStage:
     def _rejected(
         self,
         offer: Offer,
-        gated: _Gated,
+        gated: GatedAttempt,
         this_run: str,
         digest: str,
         started: float,
@@ -655,12 +718,20 @@ class AdaptStage:
             output_hash=cv_hash(gated.output),
             status=STATUS_REJECTED,
             duration_ms=self._elapsed_ms(started),
-            payload={"attempts": MAX_ATTEMPTS, **self._verdict_payload(gated.verdict)},
+            payload={
+                "attempts": MAX_ATTEMPTS,
+                **self._verdict_payload(gated.verdict),
+                "detected_language": gated.detected,
+            },
         )
         return StageResult(
             status="failed",
             reason=rejected_reason(
-                offer.display_no, self._page_url(offer.display_no), earlier_pass=earlier_pass
+                offer.display_no,
+                self._page_url(offer.display_no),
+                earlier_pass=earlier_pass,
+                claims=not gated.verdict.passed,
+                detected=gated.detected,
             ),
             run_key=this_run,
             duration_ms=self._elapsed_ms(started),
@@ -684,6 +755,7 @@ class AdaptStage:
                 "prompt_version": adaptation.prompt_version,
                 "stored_run_key": adaptation.run_key,
                 "tone_violations": len(adaptation.tone_violations),
+                "missing_keywords": len(adaptation.missing_keywords),
             },
         )
 

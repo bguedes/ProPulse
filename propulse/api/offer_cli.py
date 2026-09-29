@@ -285,6 +285,7 @@ def _adapt(
             adapted.url,
             cache_hit=adapted.cache_hit,
             tone_flags=adapted.tone_flags,
+            keyword_flags=adapted.keyword_flags,
         )
     )
 

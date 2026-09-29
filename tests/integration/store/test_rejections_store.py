@@ -163,7 +163,7 @@ def test_the_0016_downgrade_drops_an_empty_table(migrated: Engine) -> None:
         command.downgrade(migration_config(connection), "0015")
 
     assert "adaptation_rejections" not in inspect(migrated).get_table_names()
-    assert run_migrations(migrated) == ("0015", "0017")
+    assert run_migrations(migrated) == ("0015", "0018")
 
 
 @pytest.mark.parametrize("call", ["add", "cached"])
@@ -186,7 +186,7 @@ def test_an_unreadable_row_is_a_store_error(
         connection.execute(
             text(
                 "INSERT INTO adaptation_rejections VALUES ('y', :offer, 'dddddddddddddddd', "
-                "'dddddddddddddddd', '{}', 'not json', '[]', 'en', 1, 'p', 't')"
+                "'dddddddddddddddd', '{}', 'not json', '[]', 'en', 1, 'p', 't', NULL)"
             ),
             {"offer": str(stored_offer.id)},
         )

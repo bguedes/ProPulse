@@ -99,6 +99,9 @@ class FakeExporter:
     def host_path(self, offer_id: UUID, document: CvDocument) -> str:
         return HOST_PATH.format(offer_id=offer_id, name=document.header.name)
 
+    def pdf_host_path(self, offer_id: UUID, document: CvDocument) -> str:
+        return self.host_path(offer_id, document).removesuffix(".docx") + ".pdf"
+
     def export(
         self, offer_id: UUID, document: CvDocument, target_language: TargetLanguage
     ) -> ExportResult:
@@ -108,6 +111,8 @@ class FakeExporter:
         return ExportResult(
             host_path=self.host_path(offer_id, document),
             file_hash=short_hash(document.model_dump_json()),
+            pdf_host_path=self.pdf_host_path(offer_id, document),
+            pdf_file_hash=short_hash(document.model_dump_json() + ".pdf"),
         )
 
 

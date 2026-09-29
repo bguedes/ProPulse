@@ -15,6 +15,7 @@ dependencies = [
     "pydantic-settings==2.15.0",
     "pypdf==6.19.0",
     "python-docx==1.2.0",
+    "reportlab==5.0.1",
     "sqlalchemy==2.0.54",
     "sqlcipher3==0.6.2",
     "tzdata==2026.4",
@@ -68,6 +69,11 @@ ignore_missing_imports = true
 module = ["apscheduler", "apscheduler.*"]
 ignore_missing_imports = true
 
+[[tool.mypy.overrides]]
+# ReportLab ships no type information; only propulse.adapters.render.pdf imports it.
+module = ["reportlab", "reportlab.*"]
+ignore_missing_imports = true
+
 # --------------------------------------------------------------------------- pytest
 [tool.pytest.ini_options]
 pythonpath = ["."]
@@ -117,7 +123,7 @@ forbidden_modules = [
     "httpx", "requests", "aiohttp", "socket", "urllib", "http", "ftplib", "subprocess",
     "imaplib", "smtplib", "sqlcipher3", "sqlite3", "sqlalchemy", "alembic", "ollama",
     "anthropic", "openai", "keyring", "playwright", "fastapi", "starlette", "uvicorn",
-    "sse_starlette", "apscheduler", "docx", "pypdf", "weasyprint",
+    "sse_starlette", "apscheduler", "docx", "pypdf", "reportlab", "weasyprint",
 ]
 
 [[tool.importlinter.contracts]]
@@ -137,7 +143,7 @@ forbidden_modules = [
     "httpx", "requests", "aiohttp", "socket", "urllib", "http", "ftplib", "subprocess",
     "imaplib", "smtplib", "sqlcipher3", "sqlite3", "sqlalchemy", "alembic", "ollama",
     "anthropic", "openai", "keyring", "playwright", "fastapi", "starlette", "uvicorn",
-    "sse_starlette", "apscheduler", "docx", "pypdf", "weasyprint",
+    "sse_starlette", "apscheduler", "docx", "pypdf", "reportlab", "weasyprint",
 ]
 
 [[tool.importlinter.contracts]]
@@ -158,7 +164,7 @@ forbidden_modules = [
     "httpx", "requests", "aiohttp", "socket", "urllib", "http", "ftplib", "subprocess",
     "imaplib", "smtplib", "sqlcipher3", "sqlite3", "sqlalchemy", "alembic", "ollama",
     "anthropic", "openai", "keyring", "playwright", "fastapi", "starlette", "uvicorn",
-    "sse_starlette", "apscheduler", "docx", "pypdf", "weasyprint",
+    "sse_starlette", "apscheduler", "docx", "pypdf", "reportlab", "weasyprint",
 ]
 
 [[tool.importlinter.contracts]]
@@ -177,7 +183,7 @@ forbidden_modules = [
     "httpx", "requests", "aiohttp", "socket", "urllib", "http", "ftplib", "subprocess",
     "imaplib", "smtplib", "sqlcipher3", "sqlite3", "sqlalchemy", "alembic", "ollama",
     "anthropic", "openai", "keyring", "playwright", "fastapi", "starlette", "uvicorn",
-    "sse_starlette", "apscheduler", "docx", "pypdf", "weasyprint",
+    "sse_starlette", "apscheduler", "docx", "pypdf", "reportlab", "weasyprint",
 ]
 
 [[tool.importlinter.contracts]]

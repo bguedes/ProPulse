@@ -3,11 +3,13 @@
 :class:`StoreAdaptations` implements :class:`propulse.ports.adaptation.AdaptationRepository` on
 the domain unit of work. Rows are append-only (migration ``0009`` triggers), one per adaptation
 run. An Offer's latest row, by creation time then id, is its current adaptation. Its tone flags
-(story 3.5, migration ``0017``) are a JSON list.
+(story 3.5, migration ``0017``) and its missing keywords (story 3.6, migration ``0018``) are
+JSON lists.
 
 :class:`StoreRejections` implements :class:`propulse.ports.adaptation.RejectionRepository`: one
-append-only row (migration ``0016`` triggers) per run whose every attempt failed the claim
-gate. Nothing that exports reads it.
+append-only row (migration ``0016`` triggers) per run whose every attempt failed a blocking
+gate, claims or language (its ``detected_language``, migration ``0018``). Nothing that exports
+reads it.
 """
 
 from collections.abc import Callable
@@ -43,6 +45,7 @@ _REJECTION_INVALID: Final = "an adaptation_rejections row could not be read back
 _FINDINGS: Final = TypeAdapter(tuple[Finding, ...])
 _DROPS: Final = TypeAdapter(tuple[Claim, ...])
 _TONE: Final = TypeAdapter(tuple[ToneViolation, ...])
+_KEYWORDS: Final = TypeAdapter(tuple[str, ...])
 
 
 class AdaptationRow(StoreBase):
@@ -60,6 +63,7 @@ class AdaptationRow(StoreBase):
     prompt_version: Mapped[str] = mapped_column(Text)
     created_at: Mapped[str] = mapped_column(Text)
     tone_violations: Mapped[str] = mapped_column(Text, default="[]")
+    missing_keywords: Mapped[str] = mapped_column(Text, default="[]")
 
 
 class RejectionRow(StoreBase):
@@ -78,6 +82,7 @@ class RejectionRow(StoreBase):
     cv_version: Mapped[int] = mapped_column(Integer)
     prompt_version: Mapped[str] = mapped_column(Text)
     created_at: Mapped[str] = mapped_column(Text)
+    detected_language: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 def _system_clock() -> datetime:
@@ -100,6 +105,7 @@ def to_adaptation(row: AdaptationRow) -> Adaptation:
             cv_version=row.cv_version,
             prompt_version=row.prompt_version,
             tone_violations=_TONE.validate_json(row.tone_violations),
+            missing_keywords=_KEYWORDS.validate_json(row.missing_keywords),
             created_at=row.created_at,
         )
     except (ValidationError, ValueError) as err:
@@ -137,6 +143,7 @@ class StoreAdaptations:
             cv_version=adaptation.cv_version,
             prompt_version=adaptation.prompt_version,
             tone_violations=_json_list(adaptation.tone_violations),
+            missing_keywords=_KEYWORDS.dump_json(adaptation.missing_keywords).decode("utf-8"),
             created_at=format_timestamp(self._clock()),
         )
         try:
@@ -194,6 +201,7 @@ def to_rejection(row: RejectionRow) -> Rejection:
             target_language=row.target_language,  # validated by the model
             cv_version=row.cv_version,
             prompt_version=row.prompt_version,
+            detected_language=row.detected_language,  # validated by the model
             created_at=row.created_at,
         )
     except (ValidationError, ValueError) as err:
@@ -236,6 +244,7 @@ class StoreRejections:
             target_language=rejection.target_language,
             cv_version=rejection.cv_version,
             prompt_version=rejection.prompt_version,
+            detected_language=rejection.detected_language,
             created_at=format_timestamp(self._clock()),
         )
         try:

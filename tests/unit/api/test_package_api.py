@@ -15,7 +15,7 @@ from propulse import observability
 from propulse.api.app import create_app
 from propulse.api.offer_cli import adapt_timeout, add_offer_parser, run_offer
 from propulse.api.offer_client import ADAPT_ATTEMPTS, Adapted, OfferClient, adapt_read_timeout
-from propulse.api.package import ADAPT_DEGRADED_MESSAGE, ADAPT_FAILED_MESSAGE, page_url
+from propulse.api.package import ADAPT_DEGRADED_MESSAGE, ADAPT_FAILED_MESSAGE
 from propulse.api.package_page import (
     COMMAND_SCRIPT,
     CONTENT_SECURITY_POLICY,
@@ -32,115 +32,25 @@ from propulse.domain.adaptation import Adaptation
 from propulse.domain.claim_diff import ClaimExtraction
 from propulse.domain.cv import CvDocument
 from propulse.domain.llm import LlmRole
-from propulse.domain.offers import MANUAL_SOURCE, Offer, RawOffer
-from propulse.domain.preconditions import CheckOutcome, CheckResult, GateReport, Precondition
+from propulse.domain.offers import Offer
 from propulse.domain.tone import MAX_MEAN_WORDS, ToneRule, ToneViolation
 from propulse.pipeline.manual_offer import ManualOfferService
-from propulse.pipeline.offer_package import OfferPackage, Package
+from propulse.pipeline.offer_package import Package
 from propulse.pipeline.results import StageResult, StageStatus
-from propulse.pipeline.stages.adapt import MAX_ATTEMPTS, AdaptStage
+from propulse.pipeline.stages.adapt import MAX_ATTEMPTS
 from propulse.ports.errors import CostCapExceeded, LlmUnavailable
 from tests.fixtures.adaptation import (
     ADAPTED_MARKER,
     HOST_PATH,
-    FakeExporter,
-    MemoryAdaptations,
-    MemoryRejections,
-    RoleGateway,
-    RoleReply,
     adapted_document,
-    faithful_extractor,
-    score_in,
 )
-from tests.fixtures.cv.fakes import MemoryInputs, RecordingSink
+from tests.fixtures.cv.fakes import RecordingSink
 from tests.fixtures.offers import MemoryOffers
-from tests.fixtures.scoring import MemoryLedger, MemoryScores, cv_version, offer
+from tests.fixtures.package_rig import CLI, GREEN, PAGE_URL, RED, Rig
+from tests.fixtures.scoring import cv_version, offer
 
-GREEN = GateReport(
-    results=tuple(
-        CheckResult(precondition=item, outcome=CheckOutcome.PASS, resolved="ok")
-        for item in Precondition
-    )
-)
-RED = GateReport(
-    results=(
-        CheckResult(
-            precondition=Precondition.KEYCHAIN,
-            outcome=CheckOutcome.FAIL,
-            resolved="x",
-            remedy="fix it",
-        ),
-    )
-)
-CLI = {"X-ProPulse-Client": "cli"}
-PAGE_URL = "http://127.0.0.1:8000/offers/1/package"
 EXTERNAL = re.compile(r"""(?:(?<![-\w])(?:src|href)=|@import|url\(|//[a-z])""", re.IGNORECASE)
 """An attribute loading a resource, a CSS import or URL, or a protocol-relative/absolute URL."""
-
-
-class AdapterGateway(RoleGateway):
-    """A gateway whose extractor pairs faithfully; ``script`` scripts the adapter."""
-
-    def __init__(self) -> None:
-        super().__init__({LlmRole.CV_ADAPTER: [], LlmRole.CLAIM_EXTRACTOR: [faithful_extractor]})
-
-    def script(self, *replies: RoleReply) -> None:  # type: ignore[override]
-        super().script(LlmRole.CV_ADAPTER, *replies)
-
-
-class Rig:
-    """The routes on the real service and stage, over in-memory stores and a fake exporter."""
-
-    def __init__(self, *, gate: GateReport = GREEN) -> None:
-        self.gateway = AdapterGateway()
-        self.offers = MemoryOffers()
-        self.scores = MemoryScores()
-        self.inputs = MemoryInputs()
-        self.inputs.versions = [cv_version()]
-        self.adaptations = MemoryAdaptations()
-        self.rejections = MemoryRejections()
-        self.exporter = FakeExporter()
-        stage = AdaptStage(
-            self.gateway,
-            inputs=self.inputs,
-            scores=self.scores,
-            adaptations=self.adaptations,
-            rejections=self.rejections,
-            ledger=MemoryLedger(),
-            call_budget_s=900.0,
-            chain_version="f" * 16,
-            extractor_budget_s=300.0,
-            extractor_chain_version="a" * 16,
-            page_url=page_url,
-        )
-        manual = ManualOfferService(self.offers)
-        self.service = OfferPackage(
-            manual.get,
-            stage.run,
-            self.adaptations,
-            self.exporter,
-            cache_key=stage.cache_key,
-            rejections=self.rejections,
-        )
-        app = create_app(lambda: gate, offers=manual, package=self.service, ttl=0)
-        self.client = TestClient(app, headers=CLI)
-
-    def add(
-        self, title: str = "Architect", *, hydration: str = "pasted", scored: bool = True
-    ) -> int:
-        number = len(self.offers.offers) + 1
-        raw = RawOffer(
-            source=MANUAL_SOURCE,
-            native_id=f"https://example.com/{number}",
-            title=title,
-            company="Corp",
-            listing_url=f"https://example.com/{number}",
-            snippet="text",
-        )
-        offer = self.offers.add(raw, hydration=hydration, description="Full text.").offer  # type: ignore[arg-type]
-        if scored:
-            self.scores.add(score_in(offer.id, "fr"))
-        return offer.display_no
 
 
 @pytest.fixture(autouse=True)
@@ -707,7 +617,13 @@ def test_the_page_lists_the_tone_flags_and_keeps_the_copy_button(
     flags = html.index(TONE_HEADING)
     assert html.index('<pre id="block">') < flags < html.index('<button id="copy"')
     assert 'data-src="/api/offers/1/package"' in html
-    assert sink.by_event("offer.package_viewed")[0].payload == {"tone_violations": 2}
+    assert sink.by_event("offer.package_viewed")[0].payload == {
+        "tone_violations": 2,
+        "missing_keywords": 0,
+        "structure_passed": 7,
+        "structure_checks": 7,
+        "structure_failed": (),
+    }
 
     exported = _post_package(rig)
 
@@ -724,7 +640,13 @@ def test_a_clean_page_shows_no_tone_flags(rig: Rig, sink: RecordingSink) -> None
     html = rig.client.get("/offers/1/package").text
 
     assert TONE_HEADING not in html and "tone-flags" not in html
-    assert sink.by_event("offer.package_viewed")[0].payload == {"tone_violations": 0}
+    assert sink.by_event("offer.package_viewed")[0].payload == {
+        "tone_violations": 0,
+        "missing_keywords": 0,
+        "structure_passed": 7,
+        "structure_checks": 7,
+        "structure_failed": (),
+    }
 
 
 def test_adapt_answers_the_tone_flag_count(rig: Rig) -> None:

@@ -58,6 +58,7 @@ IO = frozenset(
         "apscheduler",
         "docx",
         "pypdf",
+        "reportlab",
         "weasyprint",
     }
 )

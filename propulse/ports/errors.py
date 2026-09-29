@@ -268,16 +268,29 @@ class AdaptationStale(AdaptationError):  # noqa: N818 - named like its siblings
 
 
 class AdaptationRejected(AdaptationError):  # noqa: N818 - named like its siblings
-    """The Offer's latest adaptation of the current inputs failed the claim check (story 3.4).
+    """The Offer's latest adaptation of the current inputs was rejected (stories 3.4, 3.6).
 
-    A rejection is never exported; the message names the package page and the command that
-    retries, never a claim.
+    Its last attempt failed the claim check, the language check or both, which ``claims`` and
+    ``language`` record. A rejection is never exported; the message names the checks, the
+    package page and the command that retries, never a claim.
     """
 
-    def __init__(self, display_no: int) -> None:
-        """Build the error; the message names the page and the command that adapts again."""
+    def __init__(self, display_no: int, *, claims: bool = True, language: bool = False) -> None:
+        """Build the error; the message names the page and the command that adapts again.
+
+        Args:
+            display_no: The Offer's number.
+            claims: The rejected attempt failed the claim check.
+            language: The rejected attempt failed the language check.
+        """
+        self.claims = claims or not language
+        self.language = language
+        checks = ["the claim check"] if self.claims else []
+        if language:
+            checks.append("the language check")
+        check = " and ".join(checks)
         super().__init__(
-            f"Offer #{display_no}'s adapted CV failed the claim check and cannot be exported: "
+            f"Offer #{display_no}'s adapted CV failed {check} and cannot be exported: "
             f"see /offers/{display_no}/package, then run "
             f"`uv run python -m companion offer adapt {display_no} --force`"
         )

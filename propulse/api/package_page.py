@@ -8,18 +8,26 @@ answers the block, so the file and the text describe the same adaptation. The br
 clipboard (AD-15): with ``ClipboardItem``, the write starts inside the click and receives the
 block as a promise, so a slow export or Safari's strict user-activation rule cannot void it;
 without it, the page falls back to fetching, then ``writeText``. On success the page says
-``Copied to clipboard. CV exported to <path>``; on failure, a JSON error or a reply that is not
-JSON (the gate's page, for instance), it shows a readable error inline.
+``Copied to clipboard. CV exported to <path> (PDF: <pdf path>)``, the ``.docx`` first, the
+``.pdf`` rendered from the same CV beside it (story 3.6); on failure, a JSON error or a reply
+that is not JSON (the gate's page, for instance), it shows a readable error inline.
 
 When the adaptation carries tone flags (story 3.5: it passed the claim check, but no attempt
 passed the tone gate), a **Tone flags** section above the Copy button lists each violation, its
-rule and, in ``<code>``, the phrase or bullet. Copy still exports it.
+rule and, in ``<code>``, the phrase or bullet. Copy still exports it. When the adaptation's
+opening lacks some of the Offer's matched keywords (story 3.6), a **Missing keywords** section
+beside it lists each, in ``<code>``. Copy still exports it too.
+
+A **Structure** line states how many of the standard structure checks the adapted CV passes
+(``Structure: P/N standard checks``), computed from the CV's structure, and names each failed
+check.
 
 When the Offer's adaptation failed the claim check (story 3.4), the page shows the rejection
 instead: a ``role="alert"`` banner, each rejected claim quoted in ``<code>``, each dropped claim
 listed, the ungated CV as plain text in a ``<pre>`` under **Not exported**, and the exact command
 that retries, with a button that copies that command. There is no package Copy button: a
-rejection is never exported.
+rejection is never exported. A rejection by the language check (story 3.6) says so in its title
+and banner, naming the language detected and the Offer's target language.
 
 Every value that reaches the page is HTML-escaped. The page loads no external asset and makes
 no other network call: its one style and its scripts are inline, and the
@@ -37,13 +45,19 @@ from propulse.domain.adaptation import Adaptation, Rejection
 from propulse.domain.claim_diff import FabricationReason
 from propulse.domain.claims import PART_SEPARATOR
 from propulse.domain.cv import CvDocument
+from propulse.domain.cv_structure import CHECK_LABELS, SectionRegularity, section_regularity
 from propulse.domain.offers import Offer
+from propulse.domain.scoring import language_name
 from propulse.domain.tone import MAX_MEAN_WORDS, ToneRule, ToneViolation
 
 API_PACKAGE_PATH: Final = "/api/offers/{ref}/package"
 COPY_LABEL: Final = "Copy"
 UNAVAILABLE_TITLE: Final = "The package is not available"
 COPIED_PREFIX: Final = "Copied to clipboard. CV exported to "
+PDF_PREFIX: Final = " (PDF: "
+PDF_SUFFIX: Final = ")"
+STRUCTURE_LINE: Final = "Structure: {passed}/{checks} standard checks"
+STRUCTURE_FAILED: Final = "Failed: "
 COPY_FAILED_PREFIX: Final = "Copy failed: "
 PASSED_NOTE: Final = (
     "The claim check passed: every claim of this adapted CV restates your CV. Open the file "
@@ -51,8 +65,15 @@ PASSED_NOTE: Final = (
 )
 TONE_HEADING: Final = "Tone flags"
 TONE_NOTE: Final = (
-    "No attempt passed the tone check, so this CV breaks the rules below. It passed the claim "
-    "check and Copy still exports it: fix these in the file, or adapt again."
+    "No attempt passed every check, and the one kept, with the fewest flags, breaks the tone "
+    "rules below. It passed the claim check and Copy still exports it: fix these in the file, "
+    "or adapt again."
+)
+KEYWORDS_HEADING: Final = "Missing keywords"
+KEYWORDS_NOTE: Final = (
+    "The attempt kept does not name these skills the Offer matched, which your CV's opening "
+    "holds, in its summary or first position. Copy still exports it: add them there in the "
+    "file, or adapt again."
 )
 TONE_LABELS: Final[dict[ToneRule, str]] = {
     ToneRule.BANNED_PHRASE: "banned phrase",
@@ -61,8 +82,16 @@ TONE_LABELS: Final[dict[ToneRule, str]] = {
 }
 REJECTED_TITLE: Final = "Offer #{display_no}: the adapted CV failed the claim check"
 REJECTED_BANNER: Final = (
-    "The adapted CV failed the claim check on every attempt, so it cannot be exported or "
+    "The last attempt at adapting the CV failed the claim check, so it cannot be exported or "
     "copied. The claims below are why."
+)
+LANGUAGE_REJECTED_TITLE: Final = "Offer #{display_no}: the adapted CV is in the wrong language"
+BOTH_REJECTED_TITLE: Final = (
+    "Offer #{display_no}: the adapted CV failed the claim check and the language check"
+)
+LANGUAGE_BANNER: Final = (
+    "The last attempt wrote the adapted CV in {detected} rather than {target}, the Offer's "
+    "language, so it cannot be exported or copied."
 )
 FABRICATIONS_HEADING: Final = "Claims your CV does not support"
 DROPS_HEADING: Final = "Required claims left out"
@@ -79,7 +108,6 @@ REASON_LABELS: Final[dict[FabricationReason, str]] = {
     "unknown_source": "paired with a claim your CV does not have",
     "numbers_differ": "its numbers differ from your CV's",
 }
-LANGUAGE_NAMES: Final = {"en": "English", "fr": "French"}
 PAGE_TIMEZONE: Final = ZoneInfo("Europe/Paris")
 MONTHS: Final = (
     "January",
@@ -108,9 +136,10 @@ STYLE: Final = (
 )
 SCRIPT: Final = (
     "(function(){"
-    'var b=document.getElementById("copy"),s=document.getElementById("status"),path="";'
+    'var b=document.getElementById("copy"),s=document.getElementById("status"),path="",pdf="";'
     'function fail(m){s.className="error";s.textContent="' + COPY_FAILED_PREFIX + '"+m;}'
-    'function done(){s.className="";s.textContent="' + COPIED_PREFIX + '"+path;}'
+    'function done(){s.className="";s.textContent="' + COPIED_PREFIX + '"+path+'
+    '(pdf?"' + PDF_PREFIX + '"+pdf+"' + PDF_SUFFIX + '":"");}'
     "function load(){"
     'return fetch(b.getAttribute("data-src"),{method:"POST",cache:"no-store",'
     'credentials:"same-origin",headers:{"X-ProPulse-Client":"page"}})'
@@ -119,7 +148,7 @@ SCRIPT: Final = (
     '"ProPulse answered "+r.status+" without a package: reload the page, then retry");}'
     "if(!e||e.ok!==true||!e.data){var x=e&&e.error;"
     'throw new Error(x?x.code+": "+x.message:"the package could not be read");}'
-    "path=e.data.host_path;return e.data.block;});});}"
+    'path=e.data.host_path;pdf=e.data.pdf_host_path||"";return e.data.block;});});}'
     'b.addEventListener("click",function(){s.className="";s.textContent="";'
     "var c=navigator.clipboard,w,p;"
     'if(!c){fail("this browser does not offer the clipboard here");return;}'
@@ -208,30 +237,65 @@ def _tone_flags(violations: tuple[ToneViolation, ...]) -> str:
     )
 
 
-def render_package_page(offer: Offer, adaptation: Adaptation, block: str, host_path: str) -> str:
+def _missing_keywords(keywords: tuple[str, ...]) -> str:
+    """The missing keywords section; nothing when no keyword is missing."""
+    if not keywords:
+        return ""
+    items = "".join(f"<li><code>{escape(keyword)}</code></li>" for keyword in keywords)
+    return (
+        f'<section class="alert" aria-labelledby="missing-keywords"><h2 id="missing-keywords">'
+        f"{escape(KEYWORDS_HEADING)}</h2><p>{escape(KEYWORDS_NOTE)}</p><ul>{items}</ul>"
+        "</section>"
+    )
+
+
+def _pdf_note(pdf_host_path: str) -> str:
+    """Where the ``.pdf`` goes, after the ``.docx``'s path."""
+    if not pdf_host_path:
+        return ", with a PDF of the same CV beside it"
+    return f", with a PDF of the same CV at <code>{escape(pdf_host_path)}</code>"
+
+
+def _structure(regularity: SectionRegularity) -> str:
+    """The structure line, then the failed checks by name when a check failed."""
+    line = STRUCTURE_LINE.format(passed=regularity.passed, checks=regularity.checks)
+    failed = ""
+    if regularity.failed:
+        items = "".join(f"<li>{escape(CHECK_LABELS[code])}</li>" for code in regularity.failed)
+        failed = f"<p>{escape(STRUCTURE_FAILED)}</p><ul>{items}</ul>"
+    return f'<section aria-label="Structure"><p>{escape(line)}</p>{failed}</section>'
+
+
+def render_package_page(
+    offer: Offer, adaptation: Adaptation, block: str, host_path: str, pdf_host_path: str = ""
+) -> str:
     """Render the page of ``offer``'s package; nothing is written.
 
     Args:
         offer: The Offer.
-        adaptation: The adaptation packaged, for its language, its date and its tone flags.
+        adaptation: The adaptation packaged, for its language, its date, its tone flags and
+            its missing keywords.
         block: The clipboard block's text.
-        host_path: Where the Copy button exports the CV, on the host.
+        host_path: Where the Copy button exports the CV's ``.docx``, on the host.
+        pdf_host_path: Where it exports its ``.pdf``, on the host; ``""`` when not known.
 
     Returns:
         A complete HTML document.
     """
     title = f"Offer #{offer.display_no} package"
     source = API_PACKAGE_PATH.format(ref=offer.display_no)
-    language = LANGUAGE_NAMES.get(adaptation.target_language, adaptation.target_language)
+    language = language_name(adaptation.target_language)
     body = (
         f"<p>{escape(offer.title)} at {escape(offer.company)}</p>"
         f"<p>Adapted CV in {escape(language)} ({escape(adaptation.target_language)}), "
         f"adapted {escape(readable_time(adaptation.created_at))} (Paris time); "
         "Copy exports it to "
-        f"<code>{escape(host_path)}</code></p>"
+        f"<code>{escape(host_path)}</code>{_pdf_note(pdf_host_path)}</p>"
         f'<p class="check">{escape(PASSED_NOTE)}</p>'
+        f"{_structure(section_regularity(adaptation.cv_document))}"
         f'<pre id="block">{escape(block)}</pre>'
         f"{_tone_flags(adaptation.tone_violations)}"
+        f"{_missing_keywords(adaptation.missing_keywords)}"
         f'<button id="copy" type="button" data-src="{escape(source)}">{COPY_LABEL}</button>'
         '<p id="status" role="status" aria-live="polite"></p>'
     )
@@ -291,6 +355,28 @@ def _rejection_lists(rejection: Rejection) -> str:
     return "".join(parts)
 
 
+def _rejection_title(rejection: Rejection) -> str:
+    """The title template: the claim check's, the language check's, or both."""
+    if rejection.detected_language is None:
+        return REJECTED_TITLE
+    return BOTH_REJECTED_TITLE if rejection.claims_failed else LANGUAGE_REJECTED_TITLE
+
+
+def _rejection_banners(rejection: Rejection) -> str:
+    """The language banner when the language check failed, the claim banner when claims did."""
+    parts: list[str] = []
+    detected = rejection.detected_language
+    if detected is not None:
+        banner = LANGUAGE_BANNER.format(
+            detected=language_name(detected),
+            target=language_name(rejection.target_language),
+        )
+        parts.append(f"<p>{escape(banner)}</p>")
+    if detected is None or rejection.claims_failed:
+        parts.append(f"<p>{escape(REJECTED_BANNER)}</p>")
+    return "".join(parts)
+
+
 def render_rejection_page(offer: Offer, rejection: Rejection) -> str:
     """Render the rejection of ``offer``'s adaptation: why, the ungated CV, and the retry.
 
@@ -303,11 +389,11 @@ def render_rejection_page(offer: Offer, rejection: Rejection) -> str:
     Returns:
         A complete HTML document.
     """
-    title = REJECTED_TITLE.format(display_no=offer.display_no)
+    title = _rejection_title(rejection).format(display_no=offer.display_no)
     command = RETRY_COMMAND.format(display_no=offer.display_no)
     body = (
         f"<p>{escape(offer.title)} at {escape(offer.company)}</p>"
-        f'<div class="alert" role="alert"><p>{escape(REJECTED_BANNER)}</p>'
+        f'<div class="alert" role="alert">{_rejection_banners(rejection)}'
         f"{_rejection_lists(rejection)}</div>"
         f"<h2>{escape(RETRY_HEADING)}</h2><p>{escape(RETRY_NOTE)}</p>"
         f'<pre id="command">{escape(command)}</pre>'

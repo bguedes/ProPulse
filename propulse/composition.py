@@ -32,6 +32,7 @@ from propulse.adapters.mailbox.linkedin_digest import LinkedInDigestParser
 from propulse.adapters.render.docx import render_docx
 from propulse.adapters.render.extract import extract_text
 from propulse.adapters.render.inbox import Inbox, cv_candidates, resolve_cv_source
+from propulse.adapters.render.pdf import render_pdf
 from propulse.adapters.scheduler import WatcherScheduler
 from propulse.adapters.store import (
     StoreAdaptations,
@@ -592,7 +593,7 @@ def wire_services(
         page_url=page_url,
     )
     manual = ManualOfferService(offers, on_created=worker.enqueue, on_hydrated=worker.enqueue)
-    exporter = FileExporter(settings, render_docx)
+    exporter = FileExporter(settings, render_docx, render_pdf)
     package = OfferPackage(
         manual.get,
         adapter.run,

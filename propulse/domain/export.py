@@ -1,7 +1,8 @@
 """What leaves ProPulse for an application form (AD-15, AD-19): the clipboard block and the file.
 
 :class:`ExportResult` is what writing the adapted CV to disk produced: the path Bruno's file
-picker needs (the **host** path) and the file's hash. :class:`ClipboardBlock` is the text the
+picker needs (the **host** path) of the ``.docx``, the file's hash, and the host path and hash
+of the ``.pdf`` beside it. :class:`ClipboardBlock` is the text the
 browser puts on the clipboard, in the AD-15 form: one ``--- Label ---`` line, then its value,
 ending with the host path of the exported CV.
 
@@ -163,12 +164,17 @@ class ExportResult(BaseModel):
         host_path: Where the file is on Bruno's machine (Windows or POSIX form), or its
             container path when the host data directory is unknown.
         file_hash: The short hash of the file's bytes.
+        pdf_host_path: Where the ``.pdf`` rendered from the same CV is, in the same form, or
+            ``""`` when no ``.pdf`` was written.
+        pdf_file_hash: The short hash of the ``.pdf``'s bytes, or ``""`` when none was written.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     host_path: str
     file_hash: str
+    pdf_host_path: str = ""
+    pdf_file_hash: str = ""
 
 
 class ClipboardBlock(BaseModel):

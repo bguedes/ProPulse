@@ -98,6 +98,7 @@ class Adapted(BaseModel):
         display_no: The Offer's number.
         url: The package page.
         tone_flags: How many tone violations the stored CV carries; 0 when it is clean.
+        keyword_flags: How many matched keywords its opening lacks; 0 when none.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -108,6 +109,7 @@ class Adapted(BaseModel):
     display_no: int
     url: str
     tone_flags: int = 0
+    keyword_flags: int = 0
 
 
 class Hydrated(BaseModel):

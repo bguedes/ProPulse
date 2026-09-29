@@ -138,7 +138,15 @@ def test_the_package_exports_the_current_adaptation_and_names_its_host_path(
     assert text.endswith(f"--- Adapted CV filepath ---\n{host}")
     [entry] = sink.by_event(EXPORTED_EVENT)
     assert entry.component is Component.PACKAGE_ASSEMBLER
-    assert entry.payload == {"file_hash": package.file_hash, "host_path": host}
+    pdf = host.removesuffix(".docx") + ".pdf"
+    assert package.pdf_host_path == pdf
+    assert entry.payload == {
+        "file_hash": package.file_hash,
+        "host_path": host,
+        "pdf_host_path": pdf,
+        "pdf_file_hash": package.pdf_file_hash,
+    }
+    assert package.pdf_file_hash
     assert entry.run_key == current.run_key
     out = capsys.readouterr().out
     assert "alex@example.com" not in out
@@ -153,11 +161,15 @@ def test_the_preview_writes_nothing_and_names_the_file(sink: RecordingSink) -> N
 
     assert rig.exporter.exported == []
     assert sink.by_event(EXPORTED_EVENT) == []
-    assert preview.file_hash is None
-    assert preview.host_path == HOST_PATH.format(offer_id=rig.offer.id, name="Alex Example")
+    assert preview.file_hash is None and preview.pdf_file_hash is None
+    host = HOST_PATH.format(offer_id=rig.offer.id, name="Alex Example")
+    assert preview.host_path == host
+    assert preview.pdf_host_path == host.removesuffix(".docx") + ".pdf"
     assert preview.block.text() == rig.service.package(1).block.text()
     [viewed] = sink.by_event(VIEWED_EVENT)
     assert (viewed.actor, viewed.component) == ("bruno", Component.API)
+    assert viewed.payload["structure_passed"] == viewed.payload["structure_checks"] == 7
+    assert viewed.payload["structure_failed"] == ()
 
 
 def test_no_adaptation_yet_renders_nothing(sink: RecordingSink) -> None:
@@ -390,5 +402,11 @@ def test_a_tone_flagged_adaptation_is_previewed_and_packaged_with_its_flags(
     assert package.adaptation == preview.adaptation
     assert rig.exporter.exported[0][1] == dirty
     [viewed] = sink.by_event(VIEWED_EVENT)
-    assert viewed.payload == {"tone_violations": 1}
+    assert viewed.payload == {
+        "tone_violations": 1,
+        "missing_keywords": 0,
+        "structure_passed": 7,
+        "structure_checks": 7,
+        "structure_failed": (),
+    }
     assert "passionate" not in sink.dumps().casefold()

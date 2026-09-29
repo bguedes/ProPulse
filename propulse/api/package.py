@@ -2,12 +2,16 @@
 
 - ``POST /api/offers/{ref}/adapt`` adapts the current CV to one Offer now, synchronously;
   ``?force=true`` calls the model even for inputs already adapted. ``data`` is ``{"status",
-  "cache_hit", "run_key", "display_no", "url", "tone_flags"}``, ``url`` being the package page
-  and ``tone_flags`` the count of tone violations the stored CV carries (story 3.5). It requires
+  "cache_hit", "run_key", "display_no", "url", "tone_flags", "keyword_flags"}``, ``url`` being
+  the package page, ``tone_flags`` the count of tone violations the stored CV carries (story
+  3.5) and ``keyword_flags`` the count of matched keywords missing from its opening (3.6). It
+  requires
   ``X-ProPulse-Client: cli``, like every state-changing route;
 - ``POST /api/offers/{ref}/package`` exports the Offer's current adaptation to ``.docx`` and
-  returns ``{"block", "host_path"}``: the file and the block come from one call. A rejection
-  (story 3.4) is never exported: it answers ``claim_check_failed``. It requires
+  ``.pdf`` and returns ``{"block", "host_path", "pdf_host_path"}``: the files and the block
+  come from one call; the block names the ``.docx``. A rejection
+  (stories 3.4, 3.6) is never exported: it answers ``language_check_failed`` when only the language
+  check failed, ``claim_check_failed`` otherwise, the message naming each failed check. It requires
   ``X-ProPulse-Client: page`` (the package page's Copy button) or ``cli``, and refuses a
   ``Sec-Fetch-Site`` other than ``same-origin``, so another site cannot trigger an export;
 - ``GET /offers/{ref}/package`` is the package page of :mod:`propulse.api.package_page`. It
@@ -16,13 +20,13 @@
 
 The work is done by a :class:`PackageService` the composition root injects. Errors use the
 envelope: ``offer_not_hydrated``, ``offer_not_scored``, ``no_cv_imported``, ``not_adapted``,
-``adaptation_stale`` and ``claim_check_failed`` (409, each naming its remedy),
-``cost_cap_exceeded`` and ``adapt_failed`` (503, a claim check that failed every attempt
-naming the page that quotes the claims), ``export_failed`` (500), then those of
+``adaptation_stale``, ``claim_check_failed`` and ``language_check_failed`` (409, each naming
+its remedy), ``cost_cap_exceeded`` and ``adapt_failed`` (503; a rejection names the checks its
+last attempt failed and the page that explains them), ``export_failed`` (500), then those of
 :mod:`propulse.api.offers`. A 500 the service did not already record is recorded as
 ``api.request_failed`` (its error type only). The page shows the same errors inline, with the
 same HTTP status, except a rejection: the page's rejection view answers 200, while
-``POST .../package`` answers it 409 ``claim_check_failed``.
+``POST .../package`` answers it 409 ``claim_check_failed`` or ``language_check_failed``.
 """
 
 from typing import Final, Protocol
@@ -76,6 +80,7 @@ EXPORT_FAILED: Final = "export_failed"
 NOT_ADAPTED: Final = "not_adapted"
 ADAPTATION_STALE: Final = "adaptation_stale"
 CLAIM_CHECK_FAILED: Final = "claim_check_failed"
+LANGUAGE_CHECK_FAILED: Final = "language_check_failed"
 _EXPORT_MESSAGE: Final = "the adapted CV could not be exported: check the app's output"
 ADAPT_DEGRADED_MESSAGE: Final = (
     "the adaptation was not run: the cost cap refused it; check the app's output, then run "
@@ -129,6 +134,8 @@ def classify_error(err: Exception) -> Classified:
     """
     if isinstance(err, ExportFailed):
         return EXPORT_FAILED, _EXPORT_MESSAGE, HTTP_ERROR
+    if isinstance(err, AdaptationRejected) and err.language and not err.claims:
+        return LANGUAGE_CHECK_FAILED, str(err), HTTP_CONFLICT
     code, message, status = classify(err, ERRORS + offers.ERRORS, offers.FALLBACK)
     server_side = status >= HTTP_ERROR
     if server_side:
@@ -158,6 +165,9 @@ def _adapt(service: PackageService, ref: UUID | int, *, force: bool) -> JSONResp
             "display_no": offer.display_no,
             "url": page_url(offer.display_no),
             "tone_flags": 0 if result.artifact is None else len(result.artifact.tone_violations),
+            "keyword_flags": (
+                0 if result.artifact is None else len(result.artifact.missing_keywords)
+            ),
         }
     )
 
@@ -167,7 +177,13 @@ def _package(service: PackageService, ref: UUID | int) -> JSONResponse:
         package = service.package(ref)
     except Exception as err:  # every failure becomes an envelope; none leaks a message
         return _error(err)
-    return ok({"block": package.block.text(), "host_path": package.host_path})
+    return ok(
+        {
+            "block": package.block.text(),
+            "host_path": package.host_path,
+            "pdf_host_path": package.pdf_host_path,
+        }
+    )
 
 
 def _refused_origin(request: Request) -> JSONResponse | None:
@@ -194,7 +210,11 @@ def _page(service: PackageService, ref: str) -> HTMLResponse:
         html = render_rejection_page(package.offer, package.rejection)
         return HTMLResponse(html, headers=PAGE_HEADERS)
     html = render_package_page(
-        package.offer, package.adaptation, package.block.text(), package.host_path
+        package.offer,
+        package.adaptation,
+        package.block.text(),
+        package.host_path,
+        package.pdf_host_path,
     )
     return HTMLResponse(html, headers=PAGE_HEADERS)
 

@@ -1,0 +1,116 @@
+"""The adaptation routes on the real service and stage, over in-memory stores."""
+
+from fastapi.testclient import TestClient
+
+from propulse.api.app import create_app
+from propulse.api.package import page_url
+from propulse.domain.llm import LlmRole
+from propulse.domain.offers import MANUAL_SOURCE, RawOffer
+from propulse.domain.preconditions import CheckOutcome, CheckResult, GateReport, Precondition
+from propulse.pipeline.manual_offer import ManualOfferService
+from propulse.pipeline.offer_package import OfferPackage
+from propulse.pipeline.stages.adapt import AdaptStage
+from tests.fixtures.adaptation import (
+    FakeExporter,
+    MemoryAdaptations,
+    MemoryRejections,
+    RoleGateway,
+    RoleReply,
+    faithful_extractor,
+    score_in,
+)
+from tests.fixtures.cv.fakes import MemoryInputs
+from tests.fixtures.offers import MemoryOffers
+from tests.fixtures.scoring import MemoryLedger, MemoryScores, cv_version
+
+GREEN = GateReport(
+    results=tuple(
+        CheckResult(precondition=item, outcome=CheckOutcome.PASS, resolved="ok")
+        for item in Precondition
+    )
+)
+RED = GateReport(
+    results=(
+        CheckResult(
+            precondition=Precondition.KEYCHAIN,
+            outcome=CheckOutcome.FAIL,
+            resolved="x",
+            remedy="fix it",
+        ),
+    )
+)
+CLI = {"X-ProPulse-Client": "cli"}
+PAGE_URL = "http://127.0.0.1:8000/offers/1/package"
+
+
+class AdapterGateway(RoleGateway):
+    """A gateway whose extractor pairs faithfully; ``script`` scripts the adapter."""
+
+    def __init__(self) -> None:
+        super().__init__({LlmRole.CV_ADAPTER: [], LlmRole.CLAIM_EXTRACTOR: [faithful_extractor]})
+
+    def script(self, *replies: RoleReply) -> None:  # type: ignore[override]
+        super().script(LlmRole.CV_ADAPTER, *replies)
+
+
+class Rig:
+    """The routes on the real service and stage, over in-memory stores and a fake exporter."""
+
+    def __init__(self, *, gate: GateReport = GREEN) -> None:
+        self.gateway = AdapterGateway()
+        self.offers = MemoryOffers()
+        self.scores = MemoryScores()
+        self.inputs = MemoryInputs()
+        self.inputs.versions = [cv_version()]
+        self.adaptations = MemoryAdaptations()
+        self.rejections = MemoryRejections()
+        self.exporter = FakeExporter()
+        stage = AdaptStage(
+            self.gateway,
+            inputs=self.inputs,
+            scores=self.scores,
+            adaptations=self.adaptations,
+            rejections=self.rejections,
+            ledger=MemoryLedger(),
+            call_budget_s=900.0,
+            chain_version="f" * 16,
+            extractor_budget_s=300.0,
+            extractor_chain_version="a" * 16,
+            page_url=page_url,
+        )
+        manual = ManualOfferService(self.offers)
+        self.service = OfferPackage(
+            manual.get,
+            stage.run,
+            self.adaptations,
+            self.exporter,
+            cache_key=stage.cache_key,
+            rejections=self.rejections,
+        )
+        app = create_app(lambda: gate, offers=manual, package=self.service, ttl=0)
+        self.client = TestClient(app, headers=CLI)
+
+    def add(
+        self,
+        title: str = "Architect",
+        *,
+        hydration: str = "pasted",
+        scored: bool = True,
+        matched: tuple[str, ...] | None = None,
+    ) -> int:
+        number = len(self.offers.offers) + 1
+        raw = RawOffer(
+            source=MANUAL_SOURCE,
+            native_id=f"https://example.com/{number}",
+            title=title,
+            company="Corp",
+            listing_url=f"https://example.com/{number}",
+            snippet="text",
+        )
+        offer = self.offers.add(raw, hydration=hydration, description="Full text.").offer  # type: ignore[arg-type]
+        if scored:
+            score = score_in(offer.id, "fr")
+            if matched is not None:
+                score = score.model_copy(update={"matched": matched})
+            self.scores.add(score)
+        return offer.display_no

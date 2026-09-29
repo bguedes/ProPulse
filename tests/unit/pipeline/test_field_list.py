@@ -4,6 +4,7 @@ from pathlib import Path
 
 from propulse.adapters.export import FileExporter
 from propulse.adapters.render.docx import render_docx
+from propulse.adapters.render.pdf import render_pdf
 from propulse.composition import exported_cv
 from propulse.config.settings import Settings
 from propulse.domain.ats import anticipate
@@ -21,7 +22,7 @@ def _cv_value(values: FieldListValues) -> str:
 
 
 def test_the_cv_file_is_filled_only_once_the_offer_s_cv_is_exported(tmp_path: Path) -> None:
-    exporter = FileExporter(Settings(data_dir=tmp_path), render_docx)
+    exporter = FileExporter(Settings(data_dir=tmp_path), render_docx, render_pdf)
     version = cv_version()
     offer_id = uuid7()
     values = FieldListValues(lambda: version, exported_cv(exporter))
