@@ -1,5 +1,6 @@
 import { type ReactNode, useEffect, useRef } from "react";
 
+import { type AnswersApi, SERVER_ANSWERS } from "../api/answers";
 import { type GenerationApi, SERVER_GENERATION } from "../api/jobs";
 import type { OfferDetail as Offer } from "../api/offers";
 import {
@@ -23,6 +24,7 @@ import { FieldAnticipationPanel } from "./FieldAnticipationPanel";
 import { GenerationPanel } from "./GenerationPanel";
 import { HydrateForm } from "./HydrateForm";
 import { InlineErrorBanner } from "./InlineErrorBanner";
+import { OpenAnswersGrid } from "./OpenAnswersGrid";
 
 interface OfferDetailProps {
   offer: Offer | null;
@@ -40,6 +42,14 @@ interface OfferDetailProps {
   hydratedTick?: number;
   /** Starts and follows a hydrated Offer's generation (story 3.7B). */
   generation?: GenerationApi;
+  /** Reads the Offer again quietly, keeping the pane, once a generation ends (story 3.8B). */
+  onGenerated?: () => void;
+  /** Why the quiet re-read failed: a banner in the pane whose retry reads it again. */
+  refreshError?: string | null;
+  /** Saves and clears Bruno's answers (story 3.8B). */
+  answers?: AnswersApi;
+  /** Leaves for the package page; a test hands its own. */
+  navigate?: (path: string) => void;
 }
 
 function Section({ label, children }: { label: string; children: ReactNode }) {
@@ -63,7 +73,8 @@ function keywords(list: readonly string[] | null | undefined): string {
  * shows the paste form (story 3.2) in place of its package, with the reason stated; a hydrated
  * one shows its apply URL, when given, as plain text, then the fields its form is expected to
  * ask for (story 3.3), collapsed until opened or `F`, then its generation panel (story 3.7B),
- * which starts a job only on its own button. A failed read is an error banner that
+ * which starts a job only on its own button, then its drafted answers (story 3.8B), edited in
+ * place. A failed read is an error banner that
  * reads it again; a failed dream save, one that toggles it again.
  */
 export function OfferDetail({
@@ -77,6 +88,10 @@ export function OfferDetail({
   onHydrate,
   hydratedTick = 0,
   generation = SERVER_GENERATION,
+  onGenerated,
+  refreshError = null,
+  answers = SERVER_ANSWERS,
+  navigate,
 }: OfferDetailProps) {
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
@@ -171,6 +186,20 @@ export function OfferDetail({
             displayNo={offer.display_no}
             job={offer.job}
             api={generation}
+            {...(onGenerated === undefined ? {} : { onGenerated })}
+            {...(navigate === undefined ? {} : { navigate })}
+          />
+          {refreshError === null ? null : (
+            <div className="mt-5 max-w-[var(--spacing-measure)]">
+              <InlineErrorBanner message={refreshError} {...(onGenerated === undefined ? {} : { onRetry: onGenerated })} />
+            </div>
+          )}
+          <OpenAnswersGrid
+            key={`answers-${offer.display_no}`}
+            displayNo={offer.display_no}
+            answers={offer.answers}
+            targetLanguage={offer.target_language}
+            api={answers}
           />
         </>
       )}

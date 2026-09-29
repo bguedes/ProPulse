@@ -2,6 +2,7 @@
  * The morning list's copy, verbatim. Direct, senior register: no celebration, no "we", no
  * exclamation, no progress theatre.
  */
+import type { AnswerLanguage, ToneViolation } from "../api/answers";
 import type { AtsType, FieldKind, Hydration, Paused, PauseReason } from "../api/offers";
 
 export const RAIL_TITLE = "Watched offers";
@@ -304,6 +305,96 @@ export const STREAM_RETRIES_REASON = "the event stream keeps failing to reconnec
  */
 export const PACKAGE_NOT_LINKED =
   "Package not linked: the app answered a link that is not a package page.";
+
+// ---------------------------------------------------------- the answers grid (story 3.8B)
+export const SECTION_ANSWERS = "Open-ended answers";
+/** The grid of an Offer whose form is expected to ask no open question. */
+export const NO_OPEN_QUESTION = "The form is not expected to ask any open question.";
+/** The sub-heading of the edits kept for fields the form no longer asks. */
+export const NO_LONGER_ASKED = "No longer asked";
+export const DELETE_MY_TEXT = "Delete my text";
+/** Appended to the label of an answer Bruno edited. */
+export const EDITED_BY_HAND = " · edited by hand";
+/** A blank text is never sent: the draft stands. */
+export const BLANK_NOT_SAVED = "An empty answer is not saved; the draft stays";
+/** A blank text is never sent: the text stored earlier stands. */
+export const BLANK_NOT_SAVED_EDIT = "An empty answer is not saved; the text stored earlier stays";
+/** The polite status of a cell's save. */
+export const ANSWER_SAVING = "Saving…";
+export const ANSWER_SAVED = "Saved";
+/** The package link's label while the answers are being saved before it opens. */
+export const OPEN_PACKAGE_WAITING = "Saving the answers, then opening the package…";
+
+/** A paste cut to the longest answer the app stores. */
+export function answerCut(limit: number): string {
+  return `Text cut to ${limit} characters, the most an answer holds.`;
+}
+export const ANSWER_STALE = "Drafted for another language or question list: generate again";
+export const DRAFT_CHANGED = "The draft was generated again after this text was edited.";
+export const USE_NEW_DRAFT = "Use the new draft";
+export const REPLACE_CONFIRM = "Replace my text with the new draft?";
+export const REPLACE = "Replace";
+export const KEEP_MINE = "Keep mine";
+
+/** An answer's length against its budget: `1204 / 2000`. */
+export function answerLength(count: number, budget: number): string {
+  return `${count} / ${budget}`;
+}
+
+/** `Over by 100 characters (limit 2000)`. */
+export function overBudget(over: number, limit: number): string {
+  return `Over by ${over} character${over === 1 ? "" : "s"} (limit ${limit})`;
+}
+
+/** How each tone rule reads in front of the phrase that breaks it. */
+export const TONE_RULES = {
+  banned_phrase: "banned phrase",
+  sentence_length: "sentence length",
+  em_dash: "em dash",
+} as const satisfies Record<ToneViolation["rule"], string>;
+
+/** One tone violation: `banned phrase: passionate`. */
+export function toneViolation(violation: ToneViolation): string {
+  return `${TONE_RULES[violation.rule]}: ${violation.phrase}`;
+}
+
+export const LANGUAGE_NAMES = {
+  en: "English",
+  fr: "French",
+} as const satisfies Record<AnswerLanguage, string>;
+
+/** `Written in English, not French`. */
+export function languageMismatch(written: AnswerLanguage, target: AnswerLanguage): string {
+  return `Written in ${LANGUAGE_NAMES[written]}, not ${LANGUAGE_NAMES[target]}`;
+}
+
+/** The accessible name of a retired answer's delete action: `Delete my text for Why us`. */
+export function deleteAnswerName(label: string): string {
+  return `Delete my text for ${label}`;
+}
+
+/** @errorBanner */
+export function answerNotSaved(reason: string): string {
+  return `Answer not saved: ${reason}.`;
+}
+
+/** @errorBanner */
+export function answerNotCleared(reason: string): string {
+  return `Answer not cleared: ${reason}.`;
+}
+
+/**
+ * A quiet re-read of the Offer (after a generation) that failed; the pane keeps what it shows.
+ * @errorBanner
+ */
+export function offerNotRefreshed(reason: string): string {
+  return `Offer not read again: ${reason}.`;
+}
+
+/** @errorBanner */
+export function answerNotCopied(reason: string): string {
+  return `Answer not copied: ${reason}.`;
+}
 
 // ------------------------------------------------------------------------ errors and state
 /** @errorBanner */

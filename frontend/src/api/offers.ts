@@ -9,7 +9,8 @@
  * client does not know (a band, a hydration, a source) makes the answer unreadable, never a
  * blank label. Only the detail carries the expected field list (story 3.3), its values filled
  * by the server from the confirmed CV: nothing here derives a field or a value. The detail also
- * carries the Offer's latest generation job (story 3.7B), or `null` without one.
+ * carries the Offer's latest generation job (story 3.7B), or `null` without one, and its drafted
+ * answers merged with Bruno's edits (story 3.8), each checked like the rest.
  */
 import {
   type Fetcher,
@@ -19,6 +20,7 @@ import {
   unreadable,
   writeInit,
 } from "./http";
+import { isAnswerList } from "./answers";
 import { isOfferJob } from "./jobs";
 import type { components, paths } from "./schema";
 
@@ -185,6 +187,7 @@ function asDetail(data: unknown): OfferDetail {
   if (!optional(record["apply_url"], (present) => typeof present === "string")) throw unreadable();
   if (!isAtsTarget(record["field_list"])) throw unreadable();
   if (!optional(record["job"], isOfferJob)) throw unreadable();
+  if (!isAnswerList(record["answers"])) throw unreadable();
   return data as OfferDetail;
 }
 

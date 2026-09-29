@@ -108,6 +108,8 @@ function Dashboard({ theme, morning, cost, generation, welcome, gateBanners }: D
                 dreamError={list.dreamError}
                 onToggleDream={list.toggleDream}
                 onReload={list.reloadDetail}
+                onGenerated={list.refreshDetail}
+                refreshError={list.refreshError}
                 hydrating={list.hydrating}
                 hydrateError={list.hydrateError}
                 onHydrate={list.hydrate}

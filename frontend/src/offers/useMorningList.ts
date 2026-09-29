@@ -26,6 +26,9 @@
  *   never a toast; a polite status line says the run started and how it ended.
  * - Each error has its natural retry: `reload` reads the queue again, `reloadDetail` the
  *   selected Offer, `toggleDream` re-toggles (the flag reverted), and `runNow` runs again.
+ *   `refreshDetail` reads the selected Offer again without clearing the pane (a generation
+ *   ended), so the answers grid keeps its unsaved edits; it is skipped while a detail read is
+ *   in flight, and a failure is `refreshError`, shown in the pane with a retry.
  * - `hydrate` stores the text pasted for the selected Offer (story 3.2), one store per Offer at
  *   a time: `hydrating` holds for that Offer only, from the post until its detail is read again
  *   (so no second post can leave meanwhile), and another Offer picked meanwhile stays usable.
@@ -51,6 +54,7 @@ import {
   HYDRATE_STORED,
   hydrateNotSaved,
   offerNotLoaded,
+  offerNotRefreshed,
   offersNotLoaded,
   WATCHER_FINISHED,
   WATCHER_RUNNING,
@@ -142,6 +146,13 @@ export interface MorningState {
   reload: () => void;
   /** Read the selected Offer again (the detail's retry). */
   reloadDetail: () => void;
+  /**
+   * Read the selected Offer again quietly, keeping the pane (a generation ended, story 3.8B):
+   * a failure keeps what the pane shows.
+   */
+  refreshDetail: () => void;
+  /** Why the last `refreshDetail` failed; the pane keeps what it shows. */
+  refreshError: string | null;
   /** Store the pasted full text of the selected Offer, and its apply URL when given. */
   hydrate: (text: string, applyUrl: string) => void;
 }
@@ -156,6 +167,7 @@ export function useMorningList(api: MorningApi = SERVER_MORNING): MorningState {
   const [selected, setSelected] = useState<number | null>(null);
   const [detail, setDetail] = useState<OfferDetail | null>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
+  const [refreshError, setRefreshError] = useState<string | null>(null);
   const [dreamError, setDreamError] = useState<string | null>(null);
   const [running, setRunning] = useState(false);
   const [watcherError, setWatcherError] = useState<string | null>(null);
@@ -250,10 +262,10 @@ export function useMorningList(api: MorningApi = SERVER_MORNING): MorningState {
 
   /**
    * Read Offer `ref`'s detail. Only the latest detail read is applied, and only while `ref`
-   * is still picked. A `quiet` failure keeps the pane and shows nothing.
+   * is still picked. A `quiet` failure keeps the pane and shows nothing but `onQuietFailure`.
    */
   const readDetail = useCallback(
-    (ref: number, quiet: boolean): Promise<void> => {
+    (ref: number, quiet: boolean, onQuietFailure?: (message: string) => void): Promise<void> => {
       detailReads.current += 1;
       detailInFlight.current += 1;
       const read = detailReads.current;
@@ -270,9 +282,14 @@ export function useMorningList(api: MorningApi = SERVER_MORNING): MorningState {
             if (!latest()) return;
             setDetail(withLocalDream(loaded, sentAt));
             setDetailError(null);
+            setRefreshError(null);
           },
           (err: unknown) => {
-            if (!latest() || quiet) return;
+            if (!latest()) return;
+            if (quiet) {
+              onQuietFailure?.(offerNotRefreshed(reasonOf(err)));
+              return;
+            }
             setDetail(null);
             setDetailError(offerNotLoaded(reasonOf(err)));
           },
@@ -297,6 +314,7 @@ export function useMorningList(api: MorningApi = SERVER_MORNING): MorningState {
       setDetail(null);
       setDreamError(null);
       setDetailError(null);
+      setRefreshError(null);
       void readDetail(ref, false);
     },
     [readDetail],
@@ -444,6 +462,12 @@ export function useMorningList(api: MorningApi = SERVER_MORNING): MorningState {
     if (picked.current !== null) select(picked.current);
   }, [select]);
 
+  const refreshDetail = useCallback(() => {
+    // A read already in flight answers with the newer state; this one would supersede it.
+    if (picked.current === null || detailInFlight.current > 0) return;
+    void readDetail(picked.current, true, setRefreshError);
+  }, [readDetail]);
+
   const hydrate = useCallback(
     (text: string, applyUrl: string) => {
       const ref = picked.current;
@@ -501,6 +525,8 @@ export function useMorningList(api: MorningApi = SERVER_MORNING): MorningState {
     runNow,
     reload,
     reloadDetail,
+    refreshDetail,
+    refreshError,
     hydrate,
   };
 }

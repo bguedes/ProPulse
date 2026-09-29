@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { type MouseEvent, useEffect, useId, useRef, useState } from "react";
 
 import { reasonOf } from "../api/http";
 import {
@@ -11,6 +11,7 @@ import {
   parseJobEvent,
   STREAM_CLOSED,
 } from "../api/jobs";
+import { flushAll } from "../answers/flush";
 import {
   FOLLOW_AGAIN,
   FORCE_IGNORED,
@@ -29,6 +30,7 @@ import {
   keywordFlags,
   NO_REASON_GIVEN,
   OPEN_PACKAGE,
+  OPEN_PACKAGE_WAITING,
   PACKAGE_NOT_LINKED,
   PACKAGE_READY,
   SECTION_PACKAGE,
@@ -179,7 +181,83 @@ function EarlierAnnotations({ phase }: { phase: Generating }) {
   );
 }
 
-function PackageReady({ job, onAgain, busy }: { job: JobView; onAgain: () => void; busy: boolean }) {
+/** The browser's own navigation, as one object so a test can stand in for it. */
+export const browserNavigation = {
+  assign: (path: string): void => {
+    window.location.assign(path);
+  },
+};
+
+/** Leave for `path` in this tab. */
+export function goTo(path: string): void {
+  browserNavigation.assign(path);
+}
+
+/**
+ * The package link (a package page path only). A click sends the pending answer edits first
+ * (`flushAll`), then leaves, whether they were saved or not (a failure keeps its banner); a
+ * click that opens another tab or window (a modifier, or the middle button through
+ * `auxclick`) keeps the browser's own behaviour, the edits sent alongside. While the edits are
+ * being sent the link is busy and says so; a second click meanwhile does not leave twice.
+ */
+function PackageLink({ path, navigate }: { path: string; navigate: (path: string) => void }) {
+  const [waiting, setWaiting] = useState(false);
+  const flushing = useRef(false);
+  const live = useRef(true);
+  useEffect(
+    () => () => {
+      live.current = false;
+    },
+    [],
+  );
+
+  const flushThen = (then: () => void): void => {
+    if (flushing.current) return;
+    flushing.current = true;
+    setWaiting(true);
+    void flushAll().then(() => {
+      flushing.current = false;
+      if (live.current) setWaiting(false);
+      then();
+    });
+  };
+
+  const onClick = (event: MouseEvent<HTMLAnchorElement>): void => {
+    const elsewhere =
+      event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey;
+    if (elsewhere) {
+      flushThen(() => undefined);
+      return;
+    }
+    event.preventDefault();
+    if (flushing.current) return;
+    flushThen(() => navigate(path));
+  };
+
+  return (
+    <a
+      href={path}
+      aria-busy={waiting ? true : undefined}
+      onClick={onClick}
+      onAuxClick={() => flushThen(() => undefined)}
+      className="font-mono text-masthead-meta text-text-primary underline"
+    >
+      {waiting ? OPEN_PACKAGE_WAITING : OPEN_PACKAGE}
+    </a>
+  );
+}
+
+function PackageReady({
+  job,
+  onAgain,
+  busy,
+  navigate,
+}: {
+  job: JobView;
+  onAgain: () => void;
+  busy: boolean;
+  navigate: (path: string) => void;
+}) {
   const path = packagePath(job.url);
   const flags = flagsLine(job);
   const note = answersNote(job);
@@ -188,9 +266,7 @@ function PackageReady({ job, onAgain, busy }: { job: JobView; onAgain: () => voi
       {path === null ? (
         <InlineErrorBanner message={PACKAGE_NOT_LINKED} />
       ) : (
-        <a href={path} className="font-mono text-masthead-meta text-text-primary underline">
-          {OPEN_PACKAGE}
-        </a>
+        <PackageLink path={path} navigate={navigate} />
       )}
       {flags === null ? null : (
         <p data-part="package-flags" className="font-mono text-row-meta text-text-annotation">
@@ -213,6 +289,10 @@ interface GenerationPanelProps {
   /** Its latest job, as its detail carries it: followed when in flight, read when finished. */
   job: OfferJob | null | undefined;
   api: GenerationApi;
+  /** Called once a job this panel followed has ended: the pane reads the Offer again. */
+  onGenerated?: () => void;
+  /** Leaves for the package page; the browser's own navigation unless a test hands another. */
+  navigate?: (path: string) => void;
 }
 
 /**
@@ -229,9 +309,17 @@ interface GenerationPanelProps {
  * banner with the job's reason and a retry that starts a new job, not forced. A job in flight
  * when the pane opens (a reload) is followed, its annotations replayed; a finished one is read
  * once; a newer job seen on a re-read of the Offer is picked up while the panel is idle or
- * ended. Actions that remove the focused button move focus to the panel's heading.
+ * ended. Actions that remove the focused button move focus to the panel's heading. Once a job it
+ * followed ends, `onGenerated` lets the pane read the Offer again (its new drafted answers);
+ * the package link sends the pending answer edits (`flushAll`) before it leaves.
  */
-export function GenerationPanel({ displayNo, job, api }: GenerationPanelProps) {
+export function GenerationPanel({
+  displayNo,
+  job,
+  api,
+  onGenerated,
+  navigate = goTo,
+}: GenerationPanelProps) {
   const [phase, setPhase] = useState<Phase>(() => initialPhase(job));
   const [starting, setStarting] = useState(false);
   const [refusal, setRefusal] = useState<string | null>(null);
@@ -249,6 +337,23 @@ export function GenerationPanel({ displayNo, job, api }: GenerationPanelProps) {
     moveFocus.current = false;
     heading.current?.focus();
   }, [phase]);
+
+  /** A job was followed (or lost while followed) since the last end: its end asks for a re-read. */
+  const followed = useRef(false);
+  const generated = useRef(onGenerated);
+  useEffect(() => {
+    generated.current = onGenerated;
+  }, [onGenerated]);
+  useEffect(() => {
+    if (phase.kind === "generating" || phase.kind === "lost") {
+      followed.current = true;
+      return;
+    }
+    if ((phase.kind === "ok" || phase.kind === "ended") && followed.current) {
+      followed.current = false;
+      generated.current?.();
+    }
+  }, [phase.kind]);
 
   const jobKey = job === null || job === undefined ? null : `${job.job_id}:${job.status}`;
   const seenKey = useRef(jobKey);
@@ -414,7 +519,12 @@ export function GenerationPanel({ displayNo, job, api }: GenerationPanelProps) {
           <GhostButton label={GENERATE_PACKAGE} onClick={() => start(false)} disabled={starting} />
         ) : null}
         {phase.kind === "ok" ? (
-          <PackageReady job={phase.job} onAgain={() => start(true)} busy={starting} />
+          <PackageReady
+            job={phase.job}
+            onAgain={() => start(true)}
+            busy={starting}
+            navigate={navigate}
+          />
         ) : null}
         {phase.kind === "ended" ? (
           <InlineErrorBanner
