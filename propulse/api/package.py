@@ -2,7 +2,8 @@
 
 - ``POST /api/offers/{ref}/adapt`` adapts the current CV to one Offer now, synchronously;
   ``?force=true`` calls the model even for inputs already adapted. ``data`` is ``{"status",
-  "cache_hit", "run_key", "display_no", "url"}``, ``url`` being the package page. It requires
+  "cache_hit", "run_key", "display_no", "url", "tone_flags"}``, ``url`` being the package page
+  and ``tone_flags`` the count of tone violations the stored CV carries (story 3.5). It requires
   ``X-ProPulse-Client: cli``, like every state-changing route;
 - ``POST /api/offers/{ref}/package`` exports the Offer's current adaptation to ``.docx`` and
   returns ``{"block", "host_path"}``: the file and the block come from one call. A rejection
@@ -156,6 +157,7 @@ def _adapt(service: PackageService, ref: UUID | int, *, force: bool) -> JSONResp
             "run_key": result.run_key,
             "display_no": offer.display_no,
             "url": page_url(offer.display_no),
+            "tone_flags": 0 if result.artifact is None else len(result.artifact.tone_violations),
         }
     )
 

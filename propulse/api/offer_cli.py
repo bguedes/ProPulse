@@ -280,7 +280,11 @@ def _adapt(
     adapted = client.adapt(args.ref, force=args.force, read_timeout_s=timeout)
     return _written(
         observability.render_adapted(
-            adapted.display_no, adapted.status, adapted.url, cache_hit=adapted.cache_hit
+            adapted.display_no,
+            adapted.status,
+            adapted.url,
+            cache_hit=adapted.cache_hit,
+            tone_flags=adapted.tone_flags,
         )
     )
 

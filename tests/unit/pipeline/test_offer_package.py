@@ -370,3 +370,25 @@ def test_a_rejection_under_another_key_is_not_shown(sink: RecordingSink) -> None
 
     with pytest.raises(NotAdapted):
         rig.service.preview(1)
+
+
+def test_a_tone_flagged_adaptation_is_previewed_and_packaged_with_its_flags(
+    sink: RecordingSink,
+) -> None:
+    rig = Rig()
+    dirty = adapted_document().model_copy(
+        update={"summary": (f"{ADAPTED_MARKER} A passionate architect.",)}
+    )
+    rig.gateway.replies = {**rig.gateway.replies, LlmRole.CV_ADAPTER: [dirty]}
+    rig.service.adapt(1)
+
+    preview = rig.service.preview(1)
+    package = rig.service.package(1)
+
+    assert isinstance(preview, Package)
+    assert [flag.phrase for flag in preview.adaptation.tone_violations] == ["passionate"]
+    assert package.adaptation == preview.adaptation
+    assert rig.exporter.exported[0][1] == dirty
+    [viewed] = sink.by_event(VIEWED_EVENT)
+    assert viewed.payload == {"tone_violations": 1}
+    assert "passionate" not in sink.dumps().casefold()

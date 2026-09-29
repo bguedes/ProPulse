@@ -17,11 +17,15 @@ existing adaptation stale until ``offer adapt`` runs again.
 Only gated adaptations are packaged (story 3.4). When no adaptation is stored under that key but
 a rejection is, :meth:`OfferPackage.package` refuses with :class:`AdaptationRejected`, and
 :meth:`OfferPackage.preview` returns the rejection, for the page to quote its claims. A passed
-adaptation under the key always wins over a rejection, a later forced one included.
+adaptation under the key always wins over a rejection, a later forced one included. An
+adaptation stored with tone flags (story 3.5: it passed the claim check but never the tone
+gate) is packaged like any other; its flags travel on the adaptation, for the page to list
+them above the Copy button.
 
 Entries: ``offer.exported`` (the file's hash and host path), ``offer.export_failed``, and
 ``offer.package_viewed`` when Bruno opens the package page (``rejected`` when it shows a
-rejection). None carries the block, the CV or a claim.
+rejection; its payload counts the tone flags shown). None carries the block, the CV, a claim or
+a banned phrase.
 """
 
 from collections.abc import Callable
@@ -205,6 +209,7 @@ class OfferPackage:
             run_key=adaptation.run_key,
             input_hash=cv_hash(adaptation.cv_document),
             status="ok",
+            payload={"tone_violations": len(adaptation.tone_violations)},
         )
         block = ClipboardBlock.of(adaptation.cv_document.header, host)
         return Package(offer, adaptation, block, host)

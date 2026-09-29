@@ -1,4 +1,4 @@
-"""The adaptations store (story 3.1): append-only, the latest row current, encrypted at rest."""
+"""The adaptations store (stories 3.1, 3.5): append-only, the latest current, tone flags."""
 
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -20,6 +20,7 @@ from propulse.domain.adaptation import NewAdaptation
 from propulse.domain.hashing import short_hash
 from propulse.domain.ids import uuid7
 from propulse.domain.offers import MANUAL_SOURCE, Offer, RawOffer
+from propulse.domain.tone import ToneRule, ToneViolation
 from propulse.ports.errors import AdaptationsAppendOnlyViolation, StoreError, StoreUnavailable
 from tests.fixtures.adaptation import ADAPTED_MARKER, adapted_document
 
@@ -158,7 +159,7 @@ def test_the_0009_downgrade_drops_an_empty_table(migrated: Engine) -> None:
         command.downgrade(migration_config(connection), "0008")
 
     assert "adaptations" not in inspect(migrated).get_table_names()
-    assert run_migrations(migrated) == ("0008", "0016")
+    assert run_migrations(migrated) == ("0008", "0017")
 
 
 @pytest.mark.parametrize("call", ["add", "current", "cached"])
@@ -183,10 +184,87 @@ def test_an_unreadable_row_is_a_store_error(
         connection.execute(
             text(
                 "INSERT INTO adaptations VALUES ('y', :offer, 'dddddddddddddddd', "
-                "'dddddddddddddddd', 'not json', 'en', 1, 'p', 't')"
+                "'dddddddddddddddd', 'not json', 'en', 1, 'p', 't', '[]')"
             ),
             {"offer": str(stored_offer.id)},
         )
 
     with pytest.raises(StoreError, match="could not be read back"):
         adaptations.current(stored_offer.id)
+
+
+# ------------------------------------------------------------------------ tone flags (3.5, 0017)
+
+FLAGS = (
+    ToneViolation(rule=ToneRule.BANNED_PHRASE, phrase="passionate", detail="a banned phrase"),
+    ToneViolation(rule=ToneRule.EM_DASH, phrase="Built X \N{EM DASH} cut Y", detail="a dash"),
+)
+
+
+def test_tone_flags_round_trip(adaptations: StoreAdaptations, stored_offer: Offer) -> None:
+    flagged = new_adaptation(stored_offer).model_copy(update={"tone_violations": FLAGS})
+
+    stored = adaptations.add(flagged)
+
+    assert stored.tone_violations == FLAGS
+    assert adaptations.current(stored_offer.id) == stored
+    assert adaptations.add(new_adaptation(stored_offer)).tone_violations == ()
+
+
+def test_a_flagged_row_is_still_append_only(
+    adaptations: StoreAdaptations, stored_offer: Offer, migrated: Engine
+) -> None:
+    adaptations.add(new_adaptation(stored_offer).model_copy(update={"tone_violations": FLAGS}))
+
+    with pytest.raises(AdaptationsAppendOnlyViolation), migrated.begin() as connection:
+        connection.execute(update(AdaptationRow).values(tone_violations="[]"))
+    with pytest.raises(AdaptationsAppendOnlyViolation), migrated.begin() as connection:
+        connection.execute(delete(AdaptationRow))
+
+
+def test_a_row_stored_before_0017_reads_back_unflagged(
+    stored_offer: Offer, migrated: Engine, sessions: StoreSessions
+) -> None:
+    with migrated.begin() as connection:
+        command.downgrade(migration_config(connection), "0016")
+    with migrated.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO adaptations VALUES ('old', :offer, 'eeeeeeeeeeeeeeee', "
+                "'eeeeeeeeeeeeeeee', :cv, 'en', 1, 'p', '2026-09-28T00:00:00.000Z')"
+            ),
+            {"offer": str(stored_offer.id), "cv": adapted_document().model_dump_json()},
+        )
+
+    assert run_migrations(migrated) == ("0016", "0017")
+    current = StoreAdaptations(sessions).current(stored_offer.id)
+    assert current is not None and current.tone_violations == ()
+    with pytest.raises(AdaptationsAppendOnlyViolation), migrated.begin() as connection:
+        connection.execute(text("DELETE FROM adaptations"))  # the 0009 triggers survived
+
+
+def test_the_0017_downgrade_refuses_while_a_row_holds_flags(
+    adaptations: StoreAdaptations, stored_offer: Offer, migrated: Engine
+) -> None:
+    adaptations.add(new_adaptation(stored_offer).model_copy(update={"tone_violations": FLAGS}))
+
+    with pytest.raises(RuntimeError, match="tone flags"), migrated.begin() as connection:
+        command.downgrade(migration_config(connection), "0016")
+
+    columns = {column["name"] for column in inspect(migrated).get_columns("adaptations")}
+    assert "tone_violations" in columns
+
+
+def test_the_0017_downgrade_drops_the_column_while_no_row_is_flagged(
+    adaptations: StoreAdaptations, stored_offer: Offer, migrated: Engine
+) -> None:
+    adaptations.add(new_adaptation(stored_offer))
+
+    with migrated.begin() as connection:
+        command.downgrade(migration_config(connection), "0016")
+
+    columns = {column["name"] for column in inspect(migrated).get_columns("adaptations")}
+    assert "tone_violations" not in columns
+    with pytest.raises(AdaptationsAppendOnlyViolation), migrated.begin() as connection:
+        connection.execute(text("DELETE FROM adaptations"))  # the triggers survived
+    assert run_migrations(migrated) == ("0016", "0017")

@@ -97,6 +97,7 @@ class Adapted(BaseModel):
         run_key: The run's key.
         display_no: The Offer's number.
         url: The package page.
+        tone_flags: How many tone violations the stored CV carries; 0 when it is clean.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -106,6 +107,7 @@ class Adapted(BaseModel):
     run_key: str | None
     display_no: int
     url: str
+    tone_flags: int = 0
 
 
 class Hydrated(BaseModel):

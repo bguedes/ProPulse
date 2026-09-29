@@ -615,9 +615,17 @@ def render_scored(offer: OfferDTO, *, cache_hit: bool) -> str:
     )
 
 
-def render_adapted(display_no: int, status: str, url: str, *, cache_hit: bool) -> list[str]:
-    """``Offer #N adapted: ok`` (``(stored result)`` for a cache hit), then the page to open."""
+def render_adapted(
+    display_no: int, status: str, url: str, *, cache_hit: bool, tone_flags: int = 0
+) -> list[str]:
+    """``Offer #N adapted: ok``, then the page to open.
+
+    ``(stored result)`` follows for a cache hit, and ``(tone flags: N)`` when the stored CV
+    carries tone violations.
+    """
     suffix = " (stored result)" if cache_hit else ""
+    if tone_flags > 0:
+        suffix += f" (tone flags: {tone_flags})"
     return [f"Offer #{display_no} adapted: {_display(status)}{suffix}", f"open {_display(url)}"]
 
 

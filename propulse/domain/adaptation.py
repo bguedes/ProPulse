@@ -6,7 +6,9 @@ store dates it; :class:`Adaptation` is the stored row. An Offer's current adapta
 latest row.
 
 A run whose every attempt failed the claim gate (story 3.4) is stored apart, as a
-:class:`NewRejection`: the ungated CV and its findings, never exported.
+:class:`NewRejection`: the ungated CV and its findings, never exported. A run whose attempts
+passed the claim gate but never the tone gate (story 3.5) is stored as an adaptation carrying
+its ``tone_violations``: exportable, and shown flagged.
 
 The header is Bruno's own: :func:`keep_header` puts the source CV's header back on the model's
 document, so a name, a contact or a headline is never rewritten.
@@ -26,6 +28,7 @@ from propulse.domain.hashing import short_hash
 from propulse.domain.inputs import InputVersion
 from propulse.domain.offers import Hydration, Offer, TargetLanguage
 from propulse.domain.run_keys import stage_run_key
+from propulse.domain.tone import ToneViolation
 
 STAGE: Final = "adapt"
 HYDRATED: Final[frozenset[Hydration]] = frozenset({"pasted", "driven"})
@@ -117,6 +120,7 @@ class NewAdaptation(BaseModel):
         target_language: The language it is written in.
         cv_version: The CV input version adapted.
         prompt_version: The short hash of the prompt text.
+        tone_violations: The tone gate's violations on the stored CV; empty when it passed.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -128,6 +132,7 @@ class NewAdaptation(BaseModel):
     target_language: TargetLanguage
     cv_version: int = Field(gt=0)
     prompt_version: str
+    tone_violations: tuple[ToneViolation, ...] = ()
 
 
 class Adaptation(NewAdaptation):

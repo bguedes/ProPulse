@@ -11,6 +11,10 @@ without it, the page falls back to fetching, then ``writeText``. On success the 
 ``Copied to clipboard. CV exported to <path>``; on failure, a JSON error or a reply that is not
 JSON (the gate's page, for instance), it shows a readable error inline.
 
+When the adaptation carries tone flags (story 3.5: it passed the claim check, but no attempt
+passed the tone gate), a **Tone flags** section above the Copy button lists each violation, its
+rule and, in ``<code>``, the phrase or bullet. Copy still exports it.
+
 When the Offer's adaptation failed the claim check (story 3.4), the page shows the rejection
 instead: a ``role="alert"`` banner, each rejected claim quoted in ``<code>``, each dropped claim
 listed, the ungated CV as plain text in a ``<pre>`` under **Not exported**, and the exact command
@@ -34,6 +38,7 @@ from propulse.domain.claim_diff import FabricationReason
 from propulse.domain.claims import PART_SEPARATOR
 from propulse.domain.cv import CvDocument
 from propulse.domain.offers import Offer
+from propulse.domain.tone import MAX_MEAN_WORDS, ToneRule, ToneViolation
 
 API_PACKAGE_PATH: Final = "/api/offers/{ref}/package"
 COPY_LABEL: Final = "Copy"
@@ -44,6 +49,16 @@ PASSED_NOTE: Final = (
     "The claim check passed: every claim of this adapted CV restates your CV. Open the file "
     "before uploading it all the same."
 )
+TONE_HEADING: Final = "Tone flags"
+TONE_NOTE: Final = (
+    "No attempt passed the tone check, so this CV breaks the rules below. It passed the claim "
+    "check and Copy still exports it: fix these in the file, or adapt again."
+)
+TONE_LABELS: Final[dict[ToneRule, str]] = {
+    ToneRule.BANNED_PHRASE: "banned phrase",
+    ToneRule.SENTENCE_LENGTH: f"mean sentence length over {MAX_MEAN_WORDS} words",
+    ToneRule.EM_DASH: "em-dash inside a bullet",
+}
 REJECTED_TITLE: Final = "Offer #{display_no}: the adapted CV failed the claim check"
 REJECTED_BANNER: Final = (
     "The adapted CV failed the claim check on every attempt, so it cannot be exported or "
@@ -179,12 +194,26 @@ def _document(title: str, body: str, *, script: bool = False, extra: str = "") -
     )
 
 
+def _tone_flags(violations: tuple[ToneViolation, ...]) -> str:
+    """The tone flags section; nothing when there is no flag."""
+    if not violations:
+        return ""
+    items = "".join(
+        f"<li>{escape(TONE_LABELS[violation.rule])}: <code>{escape(violation.phrase)}</code></li>"
+        for violation in violations
+    )
+    return (
+        f'<section class="alert" aria-labelledby="tone-flags"><h2 id="tone-flags">'
+        f"{escape(TONE_HEADING)}</h2><p>{escape(TONE_NOTE)}</p><ul>{items}</ul></section>"
+    )
+
+
 def render_package_page(offer: Offer, adaptation: Adaptation, block: str, host_path: str) -> str:
     """Render the page of ``offer``'s package; nothing is written.
 
     Args:
         offer: The Offer.
-        adaptation: The adaptation packaged, for its language and date.
+        adaptation: The adaptation packaged, for its language, its date and its tone flags.
         block: The clipboard block's text.
         host_path: Where the Copy button exports the CV, on the host.
 
@@ -202,6 +231,7 @@ def render_package_page(offer: Offer, adaptation: Adaptation, block: str, host_p
         f"<code>{escape(host_path)}</code></p>"
         f'<p class="check">{escape(PASSED_NOTE)}</p>'
         f'<pre id="block">{escape(block)}</pre>'
+        f"{_tone_flags(adaptation.tone_violations)}"
         f'<button id="copy" type="button" data-src="{escape(source)}">{COPY_LABEL}</button>'
         '<p id="status" role="status" aria-live="polite"></p>'
     )

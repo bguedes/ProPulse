@@ -280,7 +280,7 @@ def test_a_downgrade_refuses_while_archives_exist(migrated: Engine, archived: st
         command.downgrade(migration_config(connection), "0002")
 
     assert [archive.id for archive in _archives(migrated)] == [archived]
-    assert _version(migrated) == "0016"  # the whole downgrade rolled back, head included
+    assert _version(migrated) == "0017"  # the whole downgrade rolled back, head included
 
 
 def test_a_downgrade_without_archives_drops_the_table_and_index(migrated: Engine) -> None:

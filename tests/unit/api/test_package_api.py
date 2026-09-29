@@ -1,4 +1,4 @@
-"""The adaptation's surfaces (stories 3.1, 3.4): the adapt and package routes, the page, the CLI."""
+"""The adaptation surfaces (stories 3.1, 3.4, 3.5): adapt and package routes, the page, the CLI."""
 
 import argparse
 import base64
@@ -22,13 +22,19 @@ from propulse.api.package_page import (
     PASSED_NOTE,
     SCRIPT,
     STYLE,
+    TONE_HEADING,
+    TONE_LABELS,
+    TONE_NOTE,
+    render_package_page,
 )
 from propulse.config.models import ImportBudgetError, call_budget, load_model_config
 from propulse.domain.adaptation import Adaptation
 from propulse.domain.claim_diff import ClaimExtraction
+from propulse.domain.cv import CvDocument
 from propulse.domain.llm import LlmRole
 from propulse.domain.offers import MANUAL_SOURCE, Offer, RawOffer
 from propulse.domain.preconditions import CheckOutcome, CheckResult, GateReport, Precondition
+from propulse.domain.tone import MAX_MEAN_WORDS, ToneRule, ToneViolation
 from propulse.pipeline.manual_offer import ManualOfferService
 from propulse.pipeline.offer_package import OfferPackage, Package
 from propulse.pipeline.results import StageResult, StageStatus
@@ -655,3 +661,119 @@ def test_the_page_shows_the_rejection_without_a_package_copy_button(
     assert EXTERNAL.search(html) is None
     assert rig.exporter.exported == []
     assert sink.by_event("offer.package_viewed")[0].status == "rejected"
+
+
+# ------------------------------------------------------------------------ tone flags (story 3.5)
+
+HOSTILE_DASH = "Designed <b>a platform</b> \N{EM DASH} for 40 teams & more."
+
+
+def _dirty_document() -> CvDocument:
+    """A claim-clean adapted CV with a banned phrase and an em-dash inside a bullet."""
+    doc = adapted_document()
+    first, *rest = doc.experience
+    bullets = tuple(HOSTILE_DASH if "40 teams" in bullet else bullet for bullet in first.bullets)
+    return doc.model_copy(
+        update={
+            "summary": (f"{ADAPTED_MARKER} Passionate architect of retrieval platforms.",),
+            "experience": (first.model_copy(update={"bullets": bullets}), *rest),
+        }
+    )
+
+
+def _tone_flagged(rig: Rig) -> None:
+    """Adapt Offer 1 so that every attempt passes the claim check and fails the tone gate."""
+    rig.add()
+    rig.gateway.script(*[_dirty_document()] * MAX_ATTEMPTS)
+    response = rig.client.post("/api/offers/1/adapt")
+    assert response.status_code == 200 and response.json()["data"]["status"] == "ok"
+    assert response.json()["data"]["tone_flags"] == 2
+
+
+def test_the_page_lists_the_tone_flags_and_keeps_the_copy_button(
+    rig: Rig, sink: RecordingSink
+) -> None:
+    _tone_flagged(rig)
+
+    response = rig.client.get("/offers/1/package")
+
+    html = response.text
+    assert response.status_code == 200
+    assert TONE_HEADING in html and TONE_NOTE in html
+    assert "banned phrase: <code>passionate</code>" in html
+    escaped = "Designed &lt;b&gt;a platform&lt;/b&gt; \N{EM DASH} for 40 teams &amp; more."
+    assert f"em-dash inside a bullet: <code>{escaped}</code>" in html
+    assert "<b>a platform</b>" not in html
+    flags = html.index(TONE_HEADING)
+    assert html.index('<pre id="block">') < flags < html.index('<button id="copy"')
+    assert 'data-src="/api/offers/1/package"' in html
+    assert sink.by_event("offer.package_viewed")[0].payload == {"tone_violations": 2}
+
+    exported = _post_package(rig)
+
+    assert exported.status_code == 200 and exported.json()["ok"] is True
+    [(_, document, _)] = rig.exporter.exported
+    assert HOSTILE_DASH in document.experience[0].bullets
+
+
+def test_a_clean_page_shows_no_tone_flags(rig: Rig, sink: RecordingSink) -> None:
+    rig.add()
+    rig.gateway.script(adapted_document())
+    rig.client.post("/api/offers/1/adapt")
+
+    html = rig.client.get("/offers/1/package").text
+
+    assert TONE_HEADING not in html and "tone-flags" not in html
+    assert sink.by_event("offer.package_viewed")[0].payload == {"tone_violations": 0}
+
+
+def test_adapt_answers_the_tone_flag_count(rig: Rig) -> None:
+    rig.add()
+    rig.gateway.script(adapted_document())
+
+    clean = rig.client.post("/api/offers/1/adapt").json()["data"]
+
+    assert clean["tone_flags"] == 0
+
+
+def test_offer_adapt_names_the_tone_flags(rig: Rig, capsys: pytest.CaptureFixture[str]) -> None:
+    capsys.readouterr()
+    _tone_flagged(rig)  # the route answered tone_flags 2
+    capsys.readouterr()
+
+    assert run_offer(_args(["offer", "adapt", "1", "--force"]), lambda: _client(rig)) == 0
+
+    assert _printed(capsys)[0] == "Offer #1 adapted: ok (tone flags: 2)"
+
+
+def test_the_adapt_route_carries_the_count_of_a_flagged_run(rig: Rig) -> None:
+    rig.add()
+    rig.gateway.script(*[_dirty_document()] * MAX_ATTEMPTS)
+
+    data = rig.client.post("/api/offers/1/adapt").json()["data"]
+
+    assert (data["status"], data["tone_flags"]) == ("ok", 2)
+    assert "passionate" not in str(data).casefold()
+
+
+@pytest.mark.parametrize("rule", list(ToneRule))
+def test_every_tone_rule_renders_its_label_and_its_escaped_phrase(rule: ToneRule) -> None:
+    phrase = "<i>x</i> & y"
+    adaptation = Adaptation(
+        run_key="a" * 16,
+        cache_key="a" * 16,
+        offer_id=offer().id,
+        cv_document=adapted_document(),
+        target_language="en",
+        cv_version=1,
+        prompt_version="p",
+        tone_violations=(ToneViolation(rule=rule, phrase=phrase),),
+        created_at="2026-09-29T10:00:00.000Z",
+    )
+
+    html = render_package_page(offer(), adaptation, "block", r"C:\cv.docx")
+
+    assert f"{TONE_LABELS[rule]}: <code>&lt;i&gt;x&lt;/i&gt; &amp; y</code>" in html
+    assert "<i>x</i>" not in html
+    assert set(TONE_LABELS) == set(ToneRule)
+    assert str(MAX_MEAN_WORDS) in TONE_LABELS[ToneRule.SENTENCE_LENGTH]
