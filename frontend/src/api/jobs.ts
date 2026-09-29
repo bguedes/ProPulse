@@ -45,7 +45,10 @@ const EVENT_STATUS_SET = {
   degraded: true,
   failed: true,
 } as const satisfies Record<Schemas["EventStatus"], true>;
-const STAGE_SET = { adapt: true } as const satisfies Record<Schemas["StageName"], true>;
+const STAGE_SET = { adapt: true, answers: true } as const satisfies Record<
+  Schemas["StageName"],
+  true
+>;
 
 /** The part of an `EventSource` the panel uses; a test hands a fake one. */
 export interface EventSourceLike {
@@ -108,7 +111,13 @@ function isSummary(value: unknown): boolean {
     isRecord(value) &&
     typeof value["cache_hit"] === "boolean" &&
     isCount(value["tone_flags"]) &&
-    isCount(value["keyword_flags"])
+    isCount(value["keyword_flags"]) &&
+    isCount(value["answers"]) &&
+    isCount(value["answer_flags"]) &&
+    (value["answers_result"] === undefined ||
+      value["answers_result"] === null ||
+      member(RESULT_SET, value["answers_result"])) &&
+    (value["answers_reason"] === undefined || isNullableString(value["answers_reason"]))
   );
 }
 

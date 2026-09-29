@@ -56,6 +56,7 @@ from propulse.api.gate import FirstRunSource, GateEnvelope, ServeMode, gate_data
 from propulse.api.gate_page import render_gate_page
 from propulse.api.jobs import JobService, build_jobs_router
 from propulse.api.offers import (
+    AnswerViews,
     FieldValues,
     LatestJobs,
     OfferScoringService,
@@ -194,6 +195,7 @@ def create_app(
     package: PackageService | None = None,
     jobs: JobService | None = None,
     latest_jobs: LatestJobs | None = None,
+    answers: AnswerViews | None = None,
     watcher: WatcherService | None = None,
     settings: SettingsRepository | None = None,
     cost: CostSource | None = None,
@@ -223,6 +225,8 @@ def create_app(
             in error mode.
         latest_jobs: Reads an Offer's latest generation job for its detail (story 3.7B);
             without it, the detail's ``job`` is ``null``.
+        answers: The drafted answers merged with Bruno's edits, and the routes that store his
+            edits (story 3.8); without it, the detail's ``answers`` is ``null``.
         watcher: The mailbox Watcher (story 2.3), whose routes then sit behind the guard;
             none in error mode.
         settings: Bruno's settings (story 2.5), whose routes then sit behind the guard; none
@@ -289,7 +293,9 @@ def create_app(
         app.include_router(build_cv_router(cv))
     if offers is not None:
         app.include_router(
-            build_offers_router(offers, scoring, field_values=field_values, jobs=latest_jobs)
+            build_offers_router(
+                offers, scoring, field_values=field_values, jobs=latest_jobs, answers=answers
+            )
         )
     if criteria is not None:
         app.include_router(build_criteria_router(criteria))

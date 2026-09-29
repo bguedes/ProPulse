@@ -14,7 +14,9 @@ migration ``0009`` and ``adaptation_rejections`` from migration ``0016``, whose 
 onto :class:`propulse.ports.errors.AdaptationsAppendOnlyViolation`, and ``watcher_runs`` from
 migration ``0010``, whose messages map onto
 :class:`propulse.ports.errors.WatcherRunsAppendOnlyViolation`, and ``job_events`` from migration
-``0019``, whose messages map onto :class:`propulse.ports.errors.JobEventsAppendOnlyViolation`.
+``0019``, whose messages map onto :class:`propulse.ports.errors.JobEventsAppendOnlyViolation`,
+and ``answer_drafts`` from migration ``0020``, whose messages map onto
+:class:`propulse.ports.errors.AnswerDraftsAppendOnlyViolation`.
 """
 
 from typing import Final
@@ -60,6 +62,10 @@ WATCHER_RUNS_REPLACE_REJECTED: Final = "watcher_runs is append-only: a run is wr
 JOB_EVENTS_UPDATE_REJECTED: Final = "job_events is append-only: updates are rejected"
 JOB_EVENTS_DELETE_REJECTED: Final = "job_events is append-only: deletes are rejected"
 JOB_EVENTS_REPLACE_REJECTED: Final = "job_events is append-only: an event is written once"
+
+ANSWER_DRAFTS_UPDATE_REJECTED: Final = "answer_drafts is append-only: updates are rejected"
+ANSWER_DRAFTS_DELETE_REJECTED: Final = "answer_drafts is append-only: deletes are rejected"
+ANSWER_DRAFTS_REPLACE_REJECTED: Final = "answer_drafts is append-only: a run is written once"
 
 TRIGGER_MESSAGES: Final = frozenset(
     {
@@ -122,6 +128,12 @@ JOB_EVENTS_TRIGGER_MESSAGES: Final = frozenset(
 )
 """The ``job_events`` messages (migration ``0019``), mapped onto
 ``JobEventsAppendOnlyViolation``."""
+
+ANSWER_DRAFTS_TRIGGER_MESSAGES: Final = frozenset(
+    {ANSWER_DRAFTS_UPDATE_REJECTED, ANSWER_DRAFTS_DELETE_REJECTED, ANSWER_DRAFTS_REPLACE_REJECTED}
+)
+"""The ``answer_drafts`` messages (migration ``0020``), mapped onto
+``AnswerDraftsAppendOnlyViolation``."""
 
 RETENTION_CUTOFF_SQL: Final = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-90 days')"
 """The rolling 90-day cutoff, computed by SQLite itself.

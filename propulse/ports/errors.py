@@ -304,6 +304,18 @@ class JobEventsAppendOnlyViolation(StoreError):  # noqa: N818 - named like its s
     """The database refused to change or delete a ``job_events`` row (story 3.7)."""
 
 
+class AnswerDraftsAppendOnlyViolation(StoreError):  # noqa: N818 - named like its siblings
+    """The database refused to change or delete an ``answer_drafts`` row (story 3.8)."""
+
+
+class AnswerFieldNotFound(OfferError):  # noqa: N818 - named like OfferNotFound
+    """The field is not one of the Offer's current open questions (story 3.8)."""
+
+    def __init__(self, display_no: int) -> None:
+        """Build the error; the message names the Offer's number, never the field's text."""
+        super().__init__(f"this field is not an open question of Offer #{display_no}")
+
+
 class JobError(Exception):
     """Base error for the generation jobs (story 3.7)."""
 

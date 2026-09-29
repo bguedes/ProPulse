@@ -25,6 +25,7 @@ from propulse.config.models import call_budget, load_model_config
 from propulse.domain.llm import ChatMessage, LlmRole
 from propulse.domain.scoring import ScorerOutput
 from tests.fixtures.adaptation import ADAPTED_MARKER, adapted_document, faithful_extractor
+from tests.fixtures.answers import ANSWER_MARKER, drafter
 from tests.fixtures.boot import CLI_HEADERS, BodyServe, Probe, green_gate_env
 from tests.fixtures.cv.fakes import DOCX_FIXTURE, NoRefusals
 from tests.fixtures.cv.persona import faithful_document
@@ -57,6 +58,8 @@ class Gateway:
             return schema.model_validate(faithful_document().model_dump())
         if role is LlmRole.CLAIM_EXTRACTOR:
             return schema.model_validate(faithful_extractor(messages).model_dump())
+        if role is LlmRole.ANSWER_DRAFTER:
+            return schema.model_validate(drafter()(messages).model_dump())
         if role is LlmRole.CV_ADAPTER:
             content = messages[-1].content
             start = content.index("<target_language>") + len("<target_language>")
@@ -125,6 +128,7 @@ def test_one_offer_one_cv_one_pasteable_block(
         page_client = TestClient(app, headers={"X-ProPulse-Client": "page"})
         seen["package"] = page_client.post("/api/offers/1/package").json()["data"]
         seen["offer_id"] = offer["id"]
+        seen["detail"] = client.get("/api/offers/1").json()["data"]
 
     assert entry.main(BodyServe(body), probe=Probe()) == entry.EXIT_OK
 
@@ -134,6 +138,9 @@ def test_one_offer_one_cv_one_pasteable_block(
         "Adapting CV for Offer #1",
         "Attempt 1 of 3",
         "CV adapted for Offer #1",
+        "Drafting answers for Offer #1",
+        "Attempt 1 of 3",
+        "Answers drafted for Offer #1",
         "Offer #1 adapted: ok",
         "open http://127.0.0.1:8000/offers/1/package",
     ]
@@ -157,8 +164,18 @@ def test_one_offer_one_cv_one_pasteable_block(
     assert gateway.budgets[LlmRole.CLAIM_EXTRACTOR] == call_budget(
         load_model_config(), LlmRole.CLAIM_EXTRACTOR
     )
+    assert gateway.budgets[LlmRole.ANSWER_DRAFTER] == call_budget(
+        load_model_config(), LlmRole.ANSWER_DRAFTER
+    )
+    detail = seen["detail"]
+    assert [item["field"] for item in detail["answers"]] == [
+        "Cover letter / motivation",
+        "Why this role",
+    ]
+    assert all(ANSWER_MARKER in item["text"] for item in detail["answers"])
     out = seen["printed"] + capsys.readouterr().out
     assert ADAPTED_MARKER not in out
+    assert ANSWER_MARKER not in out
     assert "alex@example.com" not in out
     assert "PROPULSE-OFFER-3-1" not in out
 

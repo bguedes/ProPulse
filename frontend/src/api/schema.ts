@@ -209,6 +209,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/offers/{ref}/answers/{field}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Edit Answer */
+        put: operations["edit_answer_api_offers__ref__answers__field__put"];
+        post?: never;
+        /** Clear Answer */
+        delete: operations["clear_answer_api_offers__ref__answers__field__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/offers/{ref}/score": {
         parameters: {
             query?: never;
@@ -436,6 +454,87 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /**
+         * AnswerEnvelope
+         * @description The envelope of ``PUT`` and ``DELETE /api/offers/{ref}/answers/{field}``.
+         */
+        AnswerEnvelope: {
+            /** Ok */
+            ok: boolean;
+            data: components["schemas"]["AnswerView"] | null;
+            error: components["schemas"]["ApiError"] | null;
+            /** Meta */
+            meta: {
+                [key: string]: components["schemas"]["JsonValue"];
+            };
+        };
+        /** @enum {string} */
+        AnswerLanguage: "en" | "fr";
+        /**
+         * AnswerView
+         * @description One open question as the Offer detail answers it: the draft merged with Bruno's edit.
+         *
+         *     Attributes:
+         *         field: The field's label.
+         *         char_budget: Its budget; for a field no longer asked, the draft's, else
+         *             :data:`MAX_EDIT_LENGTH`.
+         *         draft: The drafted answer; ``None`` when no draft answers this field.
+         *         edited: Whether Bruno's own text stands in for the draft.
+         *         text: The text to paste: the edit when there is one, else the draft, else ``""``.
+         *         over_budget: ``text`` holds more code points than ``char_budget``.
+         *         tone_violations: The tone rules ``text`` breaks.
+         *         language_mismatch: The language ``text`` was detected in, when it is not the draft's
+         *             target language (else the current one); ``None`` when it is, or undetermined.
+         *         draft_changed: An edit exists and the draft was regenerated after it.
+         *         asked: Whether the field is one of the Offer's current open questions; an edit of a
+         *             field no longer asked is still shown, after the asked ones, so it can be cleared.
+         *         stale: The draft was made for another target language or another list of open
+         *             questions than the Offer's current ones.
+         */
+        AnswerView: {
+            /** Field */
+            field: string;
+            /** Char Budget */
+            char_budget: number;
+            /** Draft */
+            draft?: string | null;
+            /**
+             * Edited
+             * @default false
+             */
+            edited: boolean;
+            /**
+             * Text
+             * @default
+             */
+            text: string;
+            /**
+             * Over Budget
+             * @default false
+             */
+            over_budget: boolean;
+            /**
+             * Tone Violations
+             * @default []
+             */
+            tone_violations: components["schemas"]["ToneViolation"][];
+            language_mismatch?: components["schemas"]["AnswerLanguage"] | null;
+            /**
+             * Draft Changed
+             * @default false
+             */
+            draft_changed: boolean;
+            /**
+             * Asked
+             * @default true
+             */
+            asked: boolean;
+            /**
+             * Stale
+             * @default false
+             */
+            stale: boolean;
+        };
         /**
          * ApiError
          * @description The ``error`` of an envelope: a stable code and a message naming the remedy.
@@ -970,12 +1069,17 @@ export interface components {
         JobStatus: "queued" | "running" | "finished";
         /**
          * JobSummary
-         * @description What the last stage's result line needs: counts and flags only.
+         * @description What the result line needs: counts and flags only, each stage setting its own.
          *
          *     Attributes:
-         *         cache_hit: The stage returned a stored result without a model call.
+         *         cache_hit: The CV adaptation returned a stored result without a model call.
          *         tone_flags: How many tone violations the adapted CV carries.
          *         keyword_flags: How many matched keywords its opening lacks.
+         *         answers: How many open questions got a drafted answer (story 3.8).
+         *         answer_flags: How many of those answers carry a tone or language flag.
+         *         answers_result: How the answers stage ended; ``None`` when it did not run. The job's
+         *             own result stays the CV adaptation's, so a drafting failure never hides the package.
+         *         answers_reason: Why the answers stage did not end ``ok``; ``None`` otherwise.
          */
         JobSummary: {
             /**
@@ -993,6 +1097,19 @@ export interface components {
              * @default 0
              */
             keyword_flags: number;
+            /**
+             * Answers
+             * @default 0
+             */
+            answers: number;
+            /**
+             * Answer Flags
+             * @default 0
+             */
+            answer_flags: number;
+            answers_result?: components["schemas"]["JobResult"] | null;
+            /** Answers Reason */
+            answers_reason?: string | null;
         };
         /**
          * JobView
@@ -1090,6 +1207,9 @@ export interface components {
          *             until the detail read fills them from the confirmed CV.
          *         job: The Offer's latest generation job (story 3.7B); filled by the detail read only,
          *             ``null`` everywhere else and without a job; the list items leave it out.
+         *         answers: Its open questions, each drafted answer merged with Bruno's edit (story 3.8);
+         *             filled by the detail read only, ``[]`` without an open question, ``null`` before
+         *             any draft or edit and everywhere else; the list items leave it out.
          */
         OfferDTO: {
             /** Source */
@@ -1143,6 +1263,8 @@ export interface components {
             age_label: string;
             field_list: components["schemas"]["AtsTarget"];
             job?: components["schemas"]["OfferJob"] | null;
+            /** Answers */
+            answers?: components["schemas"]["AnswerView"][] | null;
         };
         /**
          * OfferEnvelope
@@ -1193,7 +1315,7 @@ export interface components {
         };
         /**
          * OfferSummary
-         * @description An Offer as ``GET /api/offers`` lists it: :class:`OfferDTO` without its text, its apply URL, its field list and its latest job (:data:`LIST_OMITTED`).
+         * @description An Offer as ``GET /api/offers`` lists it: :class:`OfferDTO` without its text, its apply URL, its field list, its latest job and its answers (:data:`LIST_OMITTED`).
          */
         OfferSummary: {
             /** Source */
@@ -1293,8 +1415,8 @@ export interface components {
         ScoreBand: "high" | "mid" | "low";
         /** @enum {string} */
         SourceState: "never_run" | "ok" | "unconfigured" | "degraded" | "format_changed";
-        /** @constant */
-        StageName: "adapt";
+        /** @enum {string} */
+        StageName: "adapt" | "answers";
         /** @enum {string} */
         TargetLanguage: "en" | "fr";
         /** @enum {string} */
@@ -1319,6 +1441,32 @@ export interface components {
             meta: {
                 [key: string]: components["schemas"]["JsonValue"];
             };
+        };
+        /**
+         * ToneRule
+         * @description The rule a violation breaks.
+         * @enum {string}
+         */
+        ToneRule: "banned_phrase" | "sentence_length" | "em_dash";
+        /**
+         * ToneViolation
+         * @description One broken rule.
+         *
+         *     Attributes:
+         *         rule: The rule.
+         *         phrase: The banned phrase as the denylist lists it, the bullet holding an em-dash, or
+         *             the mean sentence length (for example ``31.0``).
+         *         detail: What is wrong, in words, for Bruno and for the regenerating model.
+         */
+        ToneViolation: {
+            rule: components["schemas"]["ToneRule"];
+            /** Phrase */
+            phrase: string;
+            /**
+             * Detail
+             * @default
+             */
+            detail: string;
         };
         /**
          * UiSettings
@@ -2062,6 +2210,149 @@ export interface operations {
             };
             /** @description Not Found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    edit_answer_api_offers__ref__answers__field__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                ref: string;
+                field: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Text */
+                    text: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AnswerEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    clear_answer_api_offers__ref__answers__field__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                ref: string;
+                field: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AnswerEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

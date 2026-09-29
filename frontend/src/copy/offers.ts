@@ -250,6 +250,26 @@ export function keywordFlags(count: number): string {
   return `${count} keyword flag${count === 1 ? "" : "s"}`;
 }
 
+/** The answers drafted to the open questions (story 3.8): `2 drafted answers`. */
+export function draftedAnswers(count: number): string {
+  return `${count} drafted answer${count === 1 ? "" : "s"}`;
+}
+
+/** The drafted answers that carry a tone or language flag: `1 flagged answer`. */
+export function flaggedAnswers(count: number): string {
+  return `${count} flagged answer${count === 1 ? "" : "s"}`;
+}
+
+/** The drafting held back (the cost cap, for instance) while the CV is adapted. */
+export function answersDegraded(reason: string): string {
+  return `Answers not drafted, held back: ${reason}.`;
+}
+
+/** The drafting failed while the CV is adapted. */
+export function answersFailed(reason: string): string {
+  return `Answers not drafted: ${reason}.`;
+}
+
 /** @errorBanner */
 export function generationNotStarted(reason: string): string {
   return `Generation not started: ${reason}.`;

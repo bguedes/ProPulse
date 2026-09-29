@@ -256,7 +256,7 @@ def test_the_0019_downgrade_drops_both_empty_tables(migrated: Engine) -> None:
 
     names = inspect(migrated).get_table_names()
     assert "generation_jobs" not in names and "job_events" not in names
-    assert run_migrations(migrated) == ("0018", "0019")
+    assert run_migrations(migrated) == ("0018", "0020")
 
 
 def test_the_latest_job_of_an_offer_is_its_newest_whatever_its_status(

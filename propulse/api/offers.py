@@ -13,7 +13,12 @@
   list is computed from the URL string; nothing is fetched. Every other answer carries the
   list with empty values, and the list items leave it out. The detail also carries ``job``,
   the Offer's latest generation job (``{job_id, status, result}``, story 3.7B), or ``null``
-  without one; every other answer carries ``null`` and the list items leave it out;
+  without one, and ``answers`` (story 3.8): its open questions, each drafted answer merged with
+  Bruno's edit (:class:`~propulse.domain.answers.AnswerView`), ``[]`` without an open question,
+  ``null`` before any draft or edit or when the store cannot be read; every other answer
+  carries ``null`` for both and the list items leave them out;
+- ``PUT`` and ``DELETE /api/offers/{ref}/answers/{field}`` store and clear Bruno's edit of one
+  drafted answer (story 3.8, see :mod:`propulse.api.answers`);
 - ``GET /api/offers`` is the default queue: unscored Offers and those scored at or above the
   threshold, by Score, highest first, unscored last, leaving out any Offer that requires a
   language outside the working languages, but keeping every dream Offer whatever its Score or
@@ -49,6 +54,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr, ValidationError
 
 from propulse.api import guard
+from propulse.api.answers import AnswerEdits, add_answer_routes
 from propulse.api.common import (
     APP_CLIENT_VALUE,
     CLIENT_VALUE,
@@ -74,6 +80,7 @@ from propulse.api.common import (
     report_failure,
 )
 from propulse.api.envelope import Envelope
+from propulse.domain.answers import AnswerView
 from propulse.domain.ats import AtsTarget
 from propulse.domain.jobs import OfferJob
 from propulse.domain.offers import (
@@ -106,6 +113,7 @@ MAX_DREAM_BODY_BYTES: Final = 1_000
 OFFER_NOT_FOUND: Final = "offer_not_found"
 SCORING_FAILED: Final = "scoring_failed"
 LATEST_JOB_FAILED: Final = "latest_job_failed"
+ANSWERS_FAILED: Final = "answers_failed"
 OFFER_FAILED_MESSAGE: Final = "the Offer could not be handled: check the app's output"
 MAX_BODY_BYTES: Final = 1_000_000
 """Far above the largest valid body: 100 000 characters of text, at most 4 bytes each, fit."""
@@ -158,6 +166,14 @@ class LatestJobs(Protocol):
 
     def latest_for_offer(self, offer_id: UUID) -> OfferJob | None:
         """The Offer's latest job, or ``None`` without one."""
+        ...
+
+
+class AnswerViews(AnswerEdits, Protocol):
+    """The drafted answers and Bruno's edits; ``pipeline.answer_book.AnswerBook`` has them."""
+
+    def views(self, offer: Offer) -> tuple[AnswerView, ...] | None:
+        """The Offer's open questions, each draft merged with Bruno's edit."""
         ...
 
 
@@ -309,24 +325,36 @@ def _latest_job(jobs: LatestJobs, offer_id: UUID) -> OfferJob | None:
         return None
 
 
+def _answers(answers: AnswerViews, offer: Offer) -> tuple[AnswerView, ...] | None:
+    """The Offer's merged answers; ``None`` when they cannot be read, recorded by type."""
+    try:
+        return answers.views(offer)
+    except Exception as err:  # the detail must still answer; nothing leaks but the type
+        report_failure(ANSWERS_FAILED, err)
+        return None
+
+
 def detail_json(
     offer: Offer,
     scoring: OfferScoringService | None,
     clock: Clock,
     values: FieldValues | None,
     jobs: LatestJobs | None = None,
+    answers: AnswerViews | None = None,
 ) -> dict[str, Any]:
     """:func:`offer_json`, filled for the detail read.
 
-    Its field list's values come from ``values`` and its latest generation job from ``jobs``,
-    each when given; without ``jobs``, or when the jobs store cannot be read, ``job`` is
-    ``null``.
+    Its field list's values come from ``values``, its latest generation job from ``jobs`` and
+    its merged answers from ``answers``, each when given; without one, or when its store cannot
+    be read, ``job`` or ``answers`` is ``null``.
     """
     dto = _dto(offer, scoring, clock)
     if values is not None:
         dto = dto.model_copy(update={"field_list": values.fill(offer.id, dto.field_list)})
     if jobs is not None:
         dto = dto.model_copy(update={"job": _latest_job(jobs, offer.id)})
+    if answers is not None:
+        dto = dto.model_copy(update={"answers": _answers(answers, offer)})
     return dto.to_json()
 
 
@@ -453,6 +481,7 @@ def build_offers_router(
     clock: Clock = _system_clock,
     field_values: FieldValues | None = None,
     jobs: LatestJobs | None = None,
+    answers: AnswerViews | None = None,
 ) -> APIRouter:
     """Build the Offer routes around ``service``.
 
@@ -465,6 +494,8 @@ def build_offers_router(
             value is empty.
         jobs: Reads the detail's latest generation job (story 3.7B); without it, ``job`` is
             ``null``.
+        answers: Reads the detail's merged answers and stores Bruno's edits (story 3.8);
+            without it, ``answers`` is ``null`` and the edit routes are absent.
 
     Returns:
         The router. The blocking service calls run in the thread pool.
@@ -498,7 +529,7 @@ def build_offers_router(
         if parsed is None:
             return error_response(OfferInputInvalid("ref", BAD_REF))
         return _guarded(
-            lambda: detail_json(service.get(parsed), scoring, clock, field_values, jobs)
+            lambda: detail_json(service.get(parsed), scoring, clock, field_values, jobs, answers)
         )
 
     @router.put(
@@ -540,6 +571,9 @@ def build_offers_router(
         except ValidationError as err:  # the input is never echoed back
             return error_response(_invalid_body(err))
         return await run_in_threadpool(_hydrate, service, scoring, clock, parsed, body)
+
+    if answers is not None:
+        add_answer_routes(router, answers, parse_ref)
 
     if scoring is not None:
         scorer = scoring

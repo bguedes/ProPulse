@@ -12,7 +12,8 @@ mailbox Watcher (2.3): the read-only IMAP mailbox, the LinkedIn digest parser, t
 stage, whose new Offers join the Scorer's queue, and its schedule; and Bruno's settings and the
 built frontend (2.5); and the cost meter's read (2.7): the ledger, the pricing's cap and the
 gateway meter's refusal record; and the generation jobs (3.7): their store, the runner of their
-stages and the one worker that runs them.
+stages and the one worker that runs them; and the drafted answers (3.8): the answers stage, its
+drafts, and Bruno's edits beside them.
 """
 
 import os
@@ -37,6 +38,9 @@ from propulse.adapters.render.pdf import render_pdf
 from propulse.adapters.scheduler import WatcherScheduler
 from propulse.adapters.store import (
     StoreAdaptations,
+    StoreAnswerDrafts,
+    StoreAnswerEdits,
+    StoreApplications,
     StoreCostLedger,
     StoreCriteria,
     StoreInputs,
@@ -58,6 +62,7 @@ from propulse.config.pricing import Pricing
 from propulse.config.settings import LMSTUDIO_BASE_URL_VAR, OLLAMA_BASE_URL_VAR, Settings
 from propulse.config.watcher import WatcherConfig
 from propulse.domain.cv import CvDocument
+from propulse.domain.jobs import StageName
 from propulse.domain.llm import LlmRole, Provider
 from propulse.domain.offers import Offer
 from propulse.domain.preconditions import (
@@ -67,6 +72,7 @@ from propulse.domain.preconditions import (
     Precondition,
     evaluate,
 )
+from propulse.pipeline.answer_book import AnswerBook
 from propulse.pipeline.cv_import import CvImportStage
 from propulse.pipeline.cv_inputs import CvInputsService
 from propulse.pipeline.field_list import FieldListValues
@@ -74,13 +80,16 @@ from propulse.pipeline.generation import (
     GenerationService,
     GenerationWorker,
     JobRunner,
+    StageRun,
     adapt_stage,
+    answers_stage,
 )
 from propulse.pipeline.manual_offer import ManualOfferService
 from propulse.pipeline.offer_package import OfferPackage
 from propulse.pipeline.offer_scoring import OfferScoring
 from propulse.pipeline.scoring_worker import ScoringWorker
 from propulse.pipeline.stages.adapt import AdaptStage
+from propulse.pipeline.stages.answers import AnswersStage
 from propulse.pipeline.stages.discover import DiscoverStage
 from propulse.pipeline.stages.score import ScoreStage
 from propulse.ports.llm import LLMGateway
@@ -422,6 +431,7 @@ class Services:
         generation: Starts the generation jobs and reads them back (story 3.7).
         generator: The generation worker; started and stopped by the root.
         field_values: Fills an Offer detail's expected field list from the confirmed CV.
+        answers: The drafted answers merged with Bruno's edits, and his edits (story 3.8).
         settings: Bruno's settings, the colour mode among them.
         frontend: The built frontend's directory, served at ``/`` (the first-run panels while
             the gate is red, the dashboard once it is green).
@@ -439,6 +449,7 @@ class Services:
     generation: GenerationService
     generator: GenerationWorker
     field_values: FieldListValues
+    answers: AnswerBook
     settings: SettingsRepository
     frontend: Path | None = field(default_factory=lambda: api_app.FRONTEND_DIST)
     discover: DiscoverStage | None = None
@@ -461,6 +472,7 @@ class Services:
             package=self.package,
             jobs=self.generation,
             latest_jobs=self.generation,
+            answers=self.answers,
             watcher=self.discover,
             settings=self.settings,
             cost=self.cost,
@@ -545,6 +557,7 @@ def wire_services(
     score_budget_s: float,
     adapt_budget_s: float,
     extract_budget_s: float,
+    answer_budget_s: float,
     watcher: WatcherConfig | None = None,
     pricing: Pricing | None = None,
     refusals: RefusalRecord | None = None,
@@ -555,12 +568,13 @@ def wire_services(
         settings: The settings: the inbox, the score threshold, and the data directories.
         sessions: The store's one :class:`StoreSessions`.
         gateway: The LLM gateway.
-        routing: The validated model routing, for the ``SCORER``, ``CV_ADAPTER`` and
-            ``CLAIM_EXTRACTOR`` chains' versions.
+        routing: The validated model routing, for the ``SCORER``, ``CV_ADAPTER``,
+            ``CLAIM_EXTRACTOR`` and ``ANSWER_DRAFTER`` chains' versions.
         cv_budget_s: The budget of one CV import call, in seconds.
         score_budget_s: The budget of one Scorer call, in seconds.
         adapt_budget_s: The budget of one CV adaptation call, in seconds.
         extract_budget_s: The budget of one claim extraction call, in seconds.
+        answer_budget_s: The budget of one answer drafting call, in seconds.
         watcher: The Watcher's settings; without them the app has no Watcher.
         pricing: The loaded pricing, for the cost meter's cap.
         refusals: The gateway meter's refusal record; without it or ``pricing`` the app has
@@ -624,10 +638,23 @@ def wire_services(
         cache_key=adapter.cache_key,
         rejections=rejections,
     )
-    jobs = StoreJobs(sessions)
-    generator = GenerationWorker(
-        JobRunner(jobs, manual.get, {"adapt": adapt_stage(adapter.run)}), jobs
+    drafts = StoreAnswerDrafts(sessions)
+    drafter = AnswersStage(
+        gateway,
+        drafts=drafts,
+        adaptations=adaptations,
+        criteria=criteria,
+        ledger=ledger,
+        adapt_cache_key=adapter.cache_key,
+        call_budget_s=answer_budget_s,
+        chain_version=chain_version(routing, LlmRole.ANSWER_DRAFTER),
     )
+    jobs = StoreJobs(sessions)
+    stages: dict[StageName, StageRun] = {
+        "adapt": adapt_stage(adapter.run),
+        "answers": answers_stage(drafter.run),
+    }
+    generator = GenerationWorker(JobRunner(jobs, manual.get, stages), jobs)
     return Services(
         cv=cv,
         offers=manual,
@@ -638,6 +665,9 @@ def wire_services(
         generation=GenerationService(manual.get, adapter.cache_key, jobs, generator),
         generator=generator,
         field_values=FieldListValues(inputs.current, exported_cv(exporter)),
+        answers=AnswerBook(
+            manual.get, StoreApplications(sessions), drafts, StoreAnswerEdits(sessions), scores
+        ),
         settings=StoreSettings(sessions),
         discover=(
             None

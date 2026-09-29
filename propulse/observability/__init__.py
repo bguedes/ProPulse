@@ -21,6 +21,7 @@ from propulse.observability.envelope import Actor, AuditEntry, Level, format_tim
 from propulse.observability.projection import (
     ask_yes_no,
     render_adapted,
+    render_answers_failed,
     render_claim,
     render_claims,
     render_confirm_result,
@@ -59,6 +60,7 @@ __all__ = [
     "Level",
     "ask_yes_no",
     "render_adapted",
+    "render_answers_failed",
     "configure",
     "describe_error",
     "emit",

@@ -3,7 +3,9 @@
 A :class:`Job` belongs to one Offer and runs the fixed, ordered :data:`STAGES` one at a time.
 Its :class:`JobStatus` is ``queued`` until the worker takes it, ``running`` while a stage runs,
 and ``finished`` once the last stage ran or one did not end ``ok``: its ``result`` and
-``reason`` are then that stage's. At most one job per Offer is ``queued`` or ``running``.
+``reason`` are the CV adaptation's (the first stage's); how a later stage ended is in its
+summary (``answers_result``, ``answers_reason``). At most one job per Offer is ``queued`` or
+``running``.
 
 Each :class:`JobEvent` is one line of the job's progress, append-only, numbered from 1 per job:
 a ``running`` event when a stage starts, ``running`` progress events while it runs, and one
@@ -11,8 +13,9 @@ terminal event (``ok``, ``degraded`` or ``failed``) when it ends. An event's ``a
 short English line naming codes and counts only: never CV text, Offer text, a claim or a
 keyword.
 
-:class:`JobSummary` holds what the last stage's result line needs (whether the result was a
-stored one and its flag counts): counts only, never a text.
+:class:`JobSummary` holds what the result line needs, each stage setting its own counts (whether
+the CV adaptation was a stored one, its flag counts, and the drafted answers' counts): counts
+only, never a text.
 """
 
 from enum import StrEnum
@@ -21,12 +24,12 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
-type StageName = Literal["adapt"]
+type StageName = Literal["adapt", "answers"]
 type EventStatus = Literal["running", "ok", "degraded", "failed"]
 type JobResult = Literal["ok", "degraded", "failed"]
 
-STAGES: Final[tuple[StageName, ...]] = ("adapt",)
-"""The stages every job runs, in order; story 3.8 adds ``answers``."""
+STAGES: Final[tuple[StageName, ...]] = ("adapt", "answers")
+"""The stages every job runs, in order: the CV adaptation, then the drafted answers (3.8)."""
 RUNNING: Final[EventStatus] = "running"
 MAX_ANNOTATION_LENGTH: Final = 2000
 RESUMED_ANNOTATION: Final = "Resumed after a restart"
@@ -54,12 +57,17 @@ IN_FLIGHT: Final = frozenset({JobStatus.QUEUED, JobStatus.RUNNING})
 
 
 class JobSummary(BaseModel):
-    """What the last stage's result line needs: counts and flags only.
+    """What the result line needs: counts and flags only, each stage setting its own.
 
     Attributes:
-        cache_hit: The stage returned a stored result without a model call.
+        cache_hit: The CV adaptation returned a stored result without a model call.
         tone_flags: How many tone violations the adapted CV carries.
         keyword_flags: How many matched keywords its opening lacks.
+        answers: How many open questions got a drafted answer (story 3.8).
+        answer_flags: How many of those answers carry a tone or language flag.
+        answers_result: How the answers stage ended; ``None`` when it did not run. The job's
+            own result stays the CV adaptation's, so a drafting failure never hides the package.
+        answers_reason: Why the answers stage did not end ``ok``; ``None`` otherwise.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -67,6 +75,14 @@ class JobSummary(BaseModel):
     cache_hit: bool = False
     tone_flags: int = Field(default=0, ge=0)
     keyword_flags: int = Field(default=0, ge=0)
+    answers: int = Field(default=0, ge=0)
+    answer_flags: int = Field(default=0, ge=0)
+    answers_result: JobResult | None = None
+    answers_reason: str | None = None
+
+    def merged(self, later: "JobSummary") -> "JobSummary":
+        """This summary with the counts ``later`` sets (its non-default fields) over it."""
+        return self.model_copy(update=later.model_dump(exclude_defaults=True))
 
 
 class NewJobEvent(BaseModel):
@@ -107,9 +123,9 @@ class Job(BaseModel):
         force: Call the models even for inputs already generated.
         resumed: It was requeued after a restart; it runs as asked, ``force`` included.
         status: Where it stands.
-        result: How it ended, once ``finished``: the last stage's status.
+        result: How it ended, once ``finished``: the CV adaptation's status.
         reason: Why it is not ``ok``, once finished; ``None`` when ``ok``.
-        summary: The last stage's counts, once finished.
+        summary: The stages' counts, once finished.
         created_at: When it was created.
         finished_at: When it finished, once it did.
     """

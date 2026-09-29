@@ -36,6 +36,7 @@ from uuid import UUID
 from propulse import observability
 from propulse.api.cli_help import FORMATTER, examples, powershell_note
 from propulse.api.common import COST_CAP_EXCEEDED, INVALID_INPUT
+from propulse.api.jobs import JobView
 from propulse.api.offer_client import (
     OfferApiError,
     OfferClient,
@@ -328,7 +329,19 @@ def _adapt(
         tone_flags=job.summary.tone_flags,
         keyword_flags=job.summary.keyword_flags,
     )
-    return _written(lines) if printed[0] else EXIT_FAILED
+    return _written([*lines, *_answers_lines(job)]) if printed[0] else EXIT_FAILED
+
+
+def _answers_lines(job: JobView) -> list[str]:
+    """The drafting's own line when it did not end ``ok``; nothing when it did or did not run."""
+    summary = job.summary
+    if summary.answers_result is None or summary.answers_result == "ok":
+        return []
+    return [
+        observability.render_answers_failed(
+            job.display_no, summary.answers_result, summary.answers_reason
+        )
+    ]
 
 
 def run_offer(

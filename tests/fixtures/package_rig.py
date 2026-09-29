@@ -12,11 +12,13 @@ from propulse.api.package import page_url
 from propulse.domain.llm import LlmRole
 from propulse.domain.offers import MANUAL_SOURCE, RawOffer
 from propulse.domain.preconditions import CheckOutcome, CheckResult, GateReport, Precondition
+from propulse.pipeline.answer_book import AnswerBook
 from propulse.pipeline.generation import (
     GenerationService,
     GenerationWorker,
     JobRunner,
     adapt_stage,
+    answers_stage,
 )
 from propulse.pipeline.manual_offer import ManualOfferService
 from propulse.pipeline.offer_package import OfferPackage
@@ -29,6 +31,13 @@ from tests.fixtures.adaptation import (
     RoleReply,
     faithful_extractor,
     score_in,
+)
+from tests.fixtures.answers import (
+    MemoryAnswerDrafts,
+    MemoryAnswerEdits,
+    MemoryApplications,
+    build_answers_stage,
+    drafter,
 )
 from tests.fixtures.cv.fakes import MemoryInputs
 from tests.fixtures.jobs import MemoryJobs
@@ -59,7 +68,13 @@ class AdapterGateway(RoleGateway):
     """A gateway whose extractor pairs faithfully; ``script`` scripts the adapter."""
 
     def __init__(self) -> None:
-        super().__init__({LlmRole.CV_ADAPTER: [], LlmRole.CLAIM_EXTRACTOR: [faithful_extractor]})
+        super().__init__(
+            {
+                LlmRole.CV_ADAPTER: [],
+                LlmRole.CLAIM_EXTRACTOR: [faithful_extractor],
+                LlmRole.ANSWER_DRAFTER: [drafter()],
+            }
+        )
 
     def script(self, *replies: RoleReply) -> None:  # type: ignore[override]
         super().script(LlmRole.CV_ADAPTER, *replies)
@@ -99,9 +114,18 @@ class Rig:
             cache_key=stage.cache_key,
             rejections=self.rejections,
         )
+        self.drafts = MemoryAnswerDrafts()
+        self.edits = MemoryAnswerEdits()
+        self.applications = MemoryApplications(self.offers.applications)
+        self.answers = AnswerBook(
+            manual.get, self.applications, self.drafts, self.edits, self.scores
+        )
+        drafting = build_answers_stage(self.gateway, self.adaptations, stage.cache_key, self.drafts)
         self.jobs = MemoryJobs()
+        stages = {"adapt": adapt_stage(stage.run), "answers": answers_stage(drafting.run)}
         self.worker = GenerationWorker(
-            JobRunner(self.jobs, manual.get, {"adapt": adapt_stage(stage.run)}), self.jobs
+            JobRunner(self.jobs, manual.get, stages),  # type: ignore[arg-type]
+            self.jobs,
         )
         self.generation = GenerationService(manual.get, stage.cache_key, self.jobs, self.worker)
         app = create_app(
@@ -110,6 +134,7 @@ class Rig:
             package=self.service,
             jobs=self.generation,
             latest_jobs=self.generation,
+            answers=self.answers,
             ttl=0,
         )
         self.client = TestClient(app, headers=CLI)

@@ -22,6 +22,10 @@ import {
   generationFailed,
   generationNotFollowed,
   generationNotStarted,
+  answersDegraded,
+  answersFailed,
+  draftedAnswers,
+  flaggedAnswers,
   keywordFlags,
   NO_REASON_GIVEN,
   OPEN_PACKAGE,
@@ -111,8 +115,18 @@ function flagsLine(job: JobView): string | null {
   const parts = [
     job.summary.tone_flags > 0 ? toneFlags(job.summary.tone_flags) : null,
     job.summary.keyword_flags > 0 ? keywordFlags(job.summary.keyword_flags) : null,
+    job.summary.answers > 0 ? draftedAnswers(job.summary.answers) : null,
+    job.summary.answer_flags > 0 ? flaggedAnswers(job.summary.answer_flags) : null,
   ].filter((part): part is string => part !== null);
   return parts.length === 0 ? null : parts.join(" · ");
+}
+
+/** Why the answers were not drafted, when the drafting ran and did not end ok; else `null`. */
+function answersNote(job: JobView): string | null {
+  const result = job.summary.answers_result;
+  if (result === undefined || result === null || result === "ok") return null;
+  const reason = job.summary.answers_reason ?? NO_REASON_GIVEN;
+  return result === "degraded" ? answersDegraded(reason) : answersFailed(reason);
 }
 
 /** The one live line of the panel: the latest event while it runs, then how it ended. */
@@ -168,6 +182,7 @@ function EarlierAnnotations({ phase }: { phase: Generating }) {
 function PackageReady({ job, onAgain, busy }: { job: JobView; onAgain: () => void; busy: boolean }) {
   const path = packagePath(job.url);
   const flags = flagsLine(job);
+  const note = answersNote(job);
   return (
     <div data-part="package-ready" className="flex flex-col items-start gap-3">
       {path === null ? (
@@ -180,6 +195,11 @@ function PackageReady({ job, onAgain, busy }: { job: JobView; onAgain: () => voi
       {flags === null ? null : (
         <p data-part="package-flags" className="font-mono text-row-meta text-text-annotation">
           {flags}
+        </p>
+      )}
+      {note === null ? null : (
+        <p data-part="answers-note" className="font-serif text-body-prose text-text-secondary">
+          {note}
         </p>
       )}
       <GhostButton label={GENERATE_AGAIN} onClick={onAgain} disabled={busy} />

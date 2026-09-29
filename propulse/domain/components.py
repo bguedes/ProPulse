@@ -9,10 +9,11 @@ from enum import StrEnum, unique
 
 @unique
 class Component(StrEnum):
-    """Every component allowed to emit: the twelve AD-18 values, and the generation worker.
+    """Every component allowed to emit: the AD-18 values, the generator and the answer drafter.
 
     ``generator`` (story 3.7) tags the generation jobs' own entries (``job.*``); each stage a
-    job runs keeps tagging its entries with its own component.
+    job runs keeps tagging its entries with its own component. ``answer_drafter`` (story 3.8)
+    tags the answers stage's entries and Bruno's answer edits.
     """
 
     WATCHER = "watcher"
@@ -28,3 +29,4 @@ class Component(StrEnum):
     STORE = "store"
     LAUNCHER = "launcher"
     GENERATOR = "generator"
+    ANSWER_DRAFTER = "answer_drafter"

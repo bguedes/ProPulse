@@ -17,11 +17,14 @@ a French summary over English bullets blocks.
 
 import re
 from collections.abc import Iterable
-from typing import Final
+from typing import Final, Literal
 
 from propulse.domain.cv import CvDocument
 from propulse.domain.cv_fidelity import normalise
-from propulse.domain.offers import TargetLanguage
+
+type TargetLanguage = Literal["en", "fr"]
+"""An Offer's ``target_language``, as ``propulse.domain.offers`` names it; not imported from there,
+so the answers domain, which that module imports, can run this check."""
 
 LANGUAGE_VERSION: Final = "language-1"
 """Folded into the adapter's configuration version; bump it when a list or a rule changes."""

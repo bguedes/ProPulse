@@ -109,13 +109,24 @@ def test_the_snapshot_answers_the_job_its_page_and_its_events(rig: Rig) -> None:
         None,
         False,
     )
-    assert data["summary"] == {"cache_hit": False, "tone_flags": 0, "keyword_flags": 0}
+    assert data["summary"] == {
+        "cache_hit": False,
+        "tone_flags": 0,
+        "keyword_flags": 0,
+        "answers": 2,
+        "answer_flags": 0,
+        "answers_result": "ok",
+        "answers_reason": None,
+    }
     assert [event["annotation"] for event in data["events"]] == [
         "Adapting CV for Offer #1",
         "Attempt 1 of 3",
         "CV adapted for Offer #1",
+        "Drafting answers for Offer #1",
+        "Attempt 1 of 3",
+        "Answers drafted for Offer #1",
     ]
-    assert [event["seq"] for event in data["events"]] == [1, 2, 3]
+    assert [event["seq"] for event in data["events"]] == [1, 2, 3, 4, 5, 6]
     assert ADAPTED_MARKER not in response.text
 
 
@@ -209,7 +220,7 @@ def test_a_finished_job_is_replayed_whole_then_the_stream_closes(rig: Rig) -> No
     assert blocks[0] == "retry: 3000"  # first, before any event
     assert blocks[-2:] == ["event: end\ndata: {}", ""]  # then the stream closes
     snapshot = rig.client.get(f"/api/jobs/{job_id}").json()["data"]["events"]
-    assert [seq for seq, _ in events] == [1, 2, 3]
+    assert [seq for seq, _ in events] == [1, 2, 3, 4, 5, 6]
     assert [data for _, data in events] == snapshot  # the stream and the snapshot agree
     assert events[-1][1]["status"] == "ok"
 
@@ -222,7 +233,7 @@ def test_last_event_id_replays_only_the_later_events(rig: Rig) -> None:
 
     _, blocks = _stream(rig, job_id, last="2")
 
-    assert [seq for seq, _ in _events(blocks)] == [3]
+    assert [seq for seq, _ in _events(blocks)] == [3, 4, 5, 6]
 
 
 def test_a_finished_job_with_nothing_left_still_ends_the_stream(rig: Rig) -> None:
@@ -231,7 +242,7 @@ def test_a_finished_job_with_nothing_left_still_ends_the_stream(rig: Rig) -> Non
     job_id = _start(rig)["job_id"]
     rig.drain()
 
-    _, blocks = _stream(rig, job_id, last="3")
+    _, blocks = _stream(rig, job_id, last="6")
 
     assert blocks == ["retry: 3000", "event: end\ndata: {}", ""]
 
@@ -328,6 +339,9 @@ def test_a_queued_job_is_streamed_live_as_the_worker_runs_it(rig: Rig) -> None:
         "Adapting CV for Offer #1",
         "Attempt 1 of 3",
         "CV adapted for Offer #1",
+        "Drafting answers for Offer #1",
+        "Attempt 1 of 3",
+        "Answers drafted for Offer #1",
     ]
     assert rig.jobs.jobs[UUID(job_id)].status is JobStatus.FINISHED
 

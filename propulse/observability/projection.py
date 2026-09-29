@@ -640,6 +640,12 @@ def render_adapted(
     return [f"Offer #{display_no} adapted: {_display(status)}{suffix}", f"open {_display(url)}"]
 
 
+def render_answers_failed(display_no: int, status: str, reason: str | None) -> str:
+    """``Offer #N answers degraded: <reason>``: the drafting's own end, apart from the CV's."""
+    shown = _display(reason) if reason else "check the app's output"
+    return f"Offer #{display_no} answers {_display(status)}: {shown}"
+
+
 def render_job_annotation(annotation: str) -> str:
     """One generation job event's annotation as ``offer adapt`` prints it (story 3.7)."""
     return _display(annotation)

@@ -444,6 +444,9 @@ def test_offer_adapt_prints_the_status_and_the_page_url(
         "Adapting CV for Offer #1",
         "Attempt 1 of 3",
         "CV adapted for Offer #1",
+        "Drafting answers for Offer #1",
+        "Attempt 1 of 3",
+        "Answers drafted for Offer #1",
         "Offer #1 adapted: ok",
         f"open {PAGE_URL}",
     ]
@@ -865,3 +868,22 @@ def test_every_tone_rule_renders_its_label_and_its_escaped_phrase(rule: ToneRule
     assert "<i>x</i>" not in html
     assert set(TONE_LABELS) == set(ToneRule)
     assert str(MAX_MEAN_WORDS) in TONE_LABELS[ToneRule.SENTENCE_LENGTH]
+
+
+def test_offer_adapt_prints_the_answers_apart_when_drafting_did_not_end_ok(
+    rig: Rig, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rig.add()
+    rig.gateway.script(adapted_document())
+    rig.gateway.replies = {
+        **rig.gateway.replies,
+        LlmRole.ANSWER_DRAFTER: [CostCapExceeded(month_to_date=10, projection=5, cap=12)],
+    }
+    capsys.readouterr()
+
+    assert run_offer(_args(["offer", "adapt", "1"]), lambda: _client(rig)) == 0
+
+    lines = _printed(capsys)
+    assert lines[-3:-1] == ["Offer #1 adapted: ok", f"open {PAGE_URL}"]
+    assert lines[-1].startswith("Offer #1 answers degraded: ")
+    assert "cost cap" in lines[-1]

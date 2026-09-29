@@ -3,7 +3,7 @@
  * follows the job's server-sent events (deduplicated by `seq`), reads the job once at the end,
  * and picks a job in flight or finished back up from the Offer detail's `job`.
  */
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -89,6 +89,8 @@ const EVENTS = [
   event(3, "Attempt 2 of 3: tone check failed"),
 ];
 
+const SUMMARY = { cache_hit: false, tone_flags: 0, keyword_flags: 0, answers: 0, answer_flags: 0 };
+
 function view(changes: Partial<JobView> = {}): JobView {
   return {
     job_id: JOB_ID,
@@ -99,7 +101,7 @@ function view(changes: Partial<JobView> = {}): JobView {
     result: "ok",
     reason: null,
     force: false,
-    summary: { cache_hit: false, tone_flags: 0, keyword_flags: 0 },
+    summary: SUMMARY,
     created_at: "2026-09-30T08:00:00.000Z",
     finished_at: "2026-09-30T08:01:00.000Z",
     events: EVENTS,
@@ -203,7 +205,7 @@ describe("the generation panel", () => {
   it("starts on its button, shows static skeletons and one polite line per event, then the package", async () => {
     const api = fakeGeneration();
     api.readAnswer = () =>
-      Promise.resolve(view({ summary: { cache_hit: false, tone_flags: 2, keyword_flags: 1 } }));
+      Promise.resolve(view({ summary: { ...SUMMARY, tone_flags: 2, keyword_flags: 1 } }));
     const stream = await startJob(api);
 
     expect(api.started).toEqual([[5, false]]);
@@ -235,6 +237,45 @@ describe("the generation panel", () => {
     expect(region).toHaveTextContent("2 tone flags · 1 keyword flag");
     expect(within(region).queryByTestId("generation-skeleton")).toBeNull();
     expect(within(region).getByRole("button", { name: "Generate again" })).toBeEnabled();
+  });
+
+  it("shows the drafted and flagged answers beside the CV flags", async () => {
+    const api = fakeGeneration();
+    api.readAnswer = () =>
+      Promise.resolve(
+        view({ summary: { ...SUMMARY, answers: 2, answer_flags: 1, answers_result: "ok" } }),
+      );
+    const stream = await startJob(api);
+
+    stream.end();
+    const region = panel();
+    await within(region).findByRole("link", { name: "Open the package" });
+    expect(region).toHaveTextContent("2 drafted answers · 1 flagged answer");
+    expect(region.querySelector('[data-part="answers-note"]')).toBeNull();
+  });
+
+  it("keeps the package link and notes why the answers were not drafted", async () => {
+    for (const [result, line] of [
+      ["degraded", "Answers not drafted, held back: the cost cap is reached."],
+      ["failed", "Answers not drafted: the drafter is down."],
+    ] as const) {
+      const api = fakeGeneration();
+      const reason = result === "degraded" ? "the cost cap is reached" : "the drafter is down";
+      api.readAnswer = () =>
+        Promise.resolve(
+          view({ summary: { ...SUMMARY, answers_result: result, answers_reason: reason } }),
+        );
+      const stream = await startJob(api);
+
+      stream.end();
+      const region = panel();
+      expect(await within(region).findByRole("link", { name: "Open the package" })).toHaveAttribute(
+        "href",
+        PAGE,
+      );
+      expect(region.querySelector('[data-part="answers-note"]')).toHaveTextContent(line);
+      cleanup();
+    }
   });
 
   it("disables its button while the start is in flight", async () => {
@@ -287,7 +328,7 @@ describe("the generation panel", () => {
   it("shows a job finished ok earlier: the link and its flags, no skeleton, no stream", async () => {
     const api = fakeGeneration();
     api.readAnswer = () =>
-      Promise.resolve(view({ summary: { cache_hit: true, tone_flags: 1, keyword_flags: 0 } }));
+      Promise.resolve(view({ summary: { ...SUMMARY, cache_hit: true, tone_flags: 1 } }));
     renderDetail(hydrated({ job_id: JOB_ID, status: "finished", result: "ok" }), api);
 
     const link = await within(panel()).findByRole("link", { name: "Open the package" });
@@ -490,7 +531,7 @@ describe("the generation panel", () => {
   it("keeps the package when a forced start is refused, the refusal beside it", async () => {
     const api = fakeGeneration();
     api.readAnswer = () =>
-      Promise.resolve(view({ summary: { cache_hit: false, tone_flags: 2, keyword_flags: 0 } }));
+      Promise.resolve(view({ summary: { ...SUMMARY, tone_flags: 2 } }));
     renderDetail(hydrated({ job_id: JOB_ID, status: "finished", result: "ok" }), api);
     await within(panel()).findByRole("link", { name: "Open the package" });
     api.startAnswer = () => Promise.reject(new ApiRequestError("red_gate", "the local model is down"));
@@ -765,8 +806,12 @@ describe("the jobs client", () => {
       { ...view(), status: "lost" },
       { ...view(), result: "maybe" },
       { ...view(), reason: 3 },
-      { ...view(), summary: { cache_hit: false, tone_flags: -1, keyword_flags: 0 } },
-      { ...view(), events: [{ ...EVENTS[0], stage: "answers" }] },
+      { ...view(), summary: { ...SUMMARY, tone_flags: -1 } },
+      { ...view(), events: [{ ...EVENTS[0], stage: "draft" }] },
+      { ...view(), summary: { ...view().summary, answer_flags: -1 } },
+      { ...view(), summary: { ...view().summary, answers: -1 } },
+      { ...view(), summary: { ...view().summary, answers_result: "maybe" } },
+      { ...view(), summary: { ...view().summary, answers_reason: 3 } },
       { ...view(), events: [{ ...EVENTS[0], seq: 0 }] },
       { ...view(), offer_id: 5 },
       { ...view(), display_no: 0 },
@@ -783,6 +828,8 @@ describe("the jobs client", () => {
 
   it("parses stream data into events, or nothing", () => {
     expect(parseJobEvent(JSON.stringify(EVENTS[0]))).toEqual(EVENTS[0]);
+    const drafting = { ...EVENTS[0], stage: "answers" };
+    expect(parseJobEvent(JSON.stringify(drafting))).toEqual(drafting);
     expect(parseJobEvent("{")).toBeNull();
     expect(parseJobEvent(JSON.stringify({ ...EVENTS[0], status: "done" }))).toBeNull();
     expect(parseJobEvent(undefined)).toBeNull();

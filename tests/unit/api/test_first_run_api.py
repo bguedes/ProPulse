@@ -241,6 +241,8 @@ NO_MODEL_ROUTES: Final = frozenset(
         ("GET", "/api/offers/{ref}"),
         ("PUT", "/api/offers/{ref}/dream"),
         ("POST", "/api/offers/{ref}/hydrate"),  # stores pasted text; scoring is queued
+        ("PUT", "/api/offers/{ref}/answers/{field}"),  # stores Bruno's edit of an answer
+        ("DELETE", "/api/offers/{ref}/answers/{field}"),  # clears it
         ("GET", "/api/criteria"),
         ("PUT", "/api/criteria"),
         ("POST", "/api/offers/{ref}/package"),  # exports the stored adaptation

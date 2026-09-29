@@ -409,7 +409,7 @@ def test_0002_downgrades_to_0001_and_upgrades_again(migrated: Engine) -> None:
     assert set(inspect(migrated).get_table_names()) == {"alembic_version"}
     assert _triggers(migrated) == set()
 
-    assert run_migrations(migrated) == ("0001", "0019")
+    assert run_migrations(migrated) == ("0001", "0020")
     assert set(inspect(migrated).get_table_names()) == {
         "alembic_version",
         "audit_log",
@@ -427,6 +427,8 @@ def test_0002_downgrades_to_0001_and_upgrades_again(migrated: Engine) -> None:
         "adaptation_rejections",
         "generation_jobs",
         "job_events",
+        "answer_drafts",
+        "answer_edits",
     }
     assert _triggers(migrated) == ALL_TRIGGERS
 

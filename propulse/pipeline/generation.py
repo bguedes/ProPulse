@@ -6,16 +6,18 @@ and a CV is imported) before any job exists, then returns the Offer's job at onc
 thread that runs jobs one at a time, in queue order; :class:`JobRunner` runs a job's fixed,
 ordered :data:`~propulse.domain.jobs.STAGES` one at a time.
 
-For each stage the runner commits a ``running`` event (``Adapting CV for Offer #12``), the
-stage's progress lines as ``running`` events, then its terminal event (``ok``, ``degraded`` or
-``failed``). The terminal event of the last stage, or of a stage that did not end ``ok``,
-commits together with the job's ``finished`` status, its result and its reason. The runner is
-the only place an exception becomes a :class:`StageResult`: ``failed``, its reason naming the
-exception's type only. Every annotation is clipped to the store's limit. When an event or the
-finish cannot be committed, the runner tries once to finish the job ``failed`` with the error's
-type name; when that fails too, the job stays in flight, and the next request for its Offer
-queues it again. Events are committed before anything can read them, so a stream replays
-exactly what was stored.
+For each stage the runner commits a ``running`` event (``Adapting CV for Offer #12``), the stage's
+progress lines as ``running`` events, then its terminal event (``ok``, ``degraded`` or ``failed``).
+The stages are the CV adaptation, then the drafted answers (story 3.8), which run only once the
+adaptation ended ``ok``. The terminal event of the last stage, or of a stage that did not end
+``ok``, commits together with the job's ``finished`` status, its result and its reason (the CV
+adaptation's: a drafting failure never hides an adapted CV), and the summary each stage that ran set
+its counts in, the answers stage's result and reason included. The runner is the only place an
+exception becomes a :class:`StageResult`: ``failed``, its reason naming the exception's type only.
+Every annotation is clipped to the store's limit. When an event or the finish cannot be committed,
+the runner tries once to finish the job ``failed`` with the error's type name; when that fails too,
+the job stays in flight, and the next request for its Offer queues it again. Events are committed
+before anything can read them, so a stream replays exactly what was stored.
 
 While the gate is red, the worker holds its job, after one ``running`` event ``Waiting for the
 models`` per hold. Once the worker is stopping, the runner finishes no job: a stage cut short
@@ -43,6 +45,7 @@ from pydantic import BaseModel
 
 from propulse import observability
 from propulse.domain.adaptation import Adaptation
+from propulse.domain.answers import AnswerDraft
 from propulse.domain.components import Component
 from propulse.domain.jobs import (
     RESUMED_ANNOTATION,
@@ -77,9 +80,15 @@ QUEUE_POLL_S: Final = 0.5
 GATE_POLL_S: Final = 2.0
 STAGE_LABELS: Final[Mapping[StageName, tuple[str, str, str]]] = {
     "adapt": ("Adapting CV for Offer #{n}", "CV adapted for Offer #{n}", "CV adaptation"),
+    "answers": (
+        "Drafting answers for Offer #{n}",
+        "Answers drafted for Offer #{n}",
+        "Answer drafting",
+    ),
 }
 """Per stage: the line of its start, the line of its ``ok`` end, and its name otherwise."""
 STORED_SUFFIX: Final = " (stored result)"
+NO_QUESTION_LINE: Final = "No open question to answer for Offer #{n}"
 NO_REASON: Final = "check the app's output"
 
 type Find = Callable[[UUID | int], Offer]
@@ -96,15 +105,30 @@ class StageOutcome:
     Attributes:
         result: The stage's result; its artifact is not kept in the job.
         summary: Its counts, for the result line.
+        done_line: The terminal line of an ``ok`` end, when the stage's usual one does not
+            fit (no open question to answer); ``None`` for the usual one.
     """
 
     result: StageResult[BaseModel]
     summary: JobSummary
+    done_line: str | None = None
 
 
 type StageRun = Callable[[Offer, bool, Progress], StageOutcome]
 """Runs one stage on an Offer, forced or not, reporting progress lines; may raise."""
 type AdaptRun = Callable[..., StageResult[Adaptation]]
+type AnswersRun = Callable[..., StageResult[AnswerDraft]]
+
+
+def _plain[T: BaseModel](result: StageResult[T]) -> StageResult[BaseModel]:
+    """``result`` without its artifact, which the job does not keep."""
+    return StageResult[BaseModel](
+        status=result.status,
+        reason=result.reason,
+        run_key=result.run_key,
+        duration_ms=result.duration_ms,
+        cache_hit=result.cache_hit,
+    )
 
 
 def adapt_stage(adapt: AdaptRun) -> StageRun:
@@ -118,14 +142,24 @@ def adapt_stage(adapt: AdaptRun) -> StageRun:
             tone_flags=0 if artifact is None else len(artifact.tone_violations),
             keyword_flags=0 if artifact is None else len(artifact.missing_keywords),
         )
-        plain = StageResult[BaseModel](
-            status=result.status,
-            reason=result.reason,
-            run_key=result.run_key,
-            duration_ms=result.duration_ms,
-            cache_hit=result.cache_hit,
+        return StageOutcome(_plain(result), summary)
+
+    return run
+
+
+def answers_stage(draft: AnswersRun) -> StageRun:
+    """The ``answers`` stage over ``AnswersStage.run(offer, force=, on_progress=)``."""
+
+    def run(offer: Offer, force: bool, progress: Progress) -> StageOutcome:
+        result = draft(offer, force=force, on_progress=progress)
+        artifact = result.artifact
+        summary = JobSummary(
+            answers=0 if artifact is None else len(artifact.answers),
+            answer_flags=0 if artifact is None else artifact.flagged_count,
         )
-        return StageOutcome(plain, summary)
+        none_asked = result.status == "ok" and artifact is None
+        line = NO_QUESTION_LINE.format(n=offer.display_no) if none_asked else None
+        return StageOutcome(_plain(result), summary, line)
 
     return run
 
@@ -146,6 +180,16 @@ def _report(event: str, job_id: UUID | None, error: BaseException) -> None:
         status="failed",
         payload=({} if job_id is None else {"job_id": str(job_id)})
         | observability.describe_error(error),
+    )
+
+
+def _with_result(stage: StageName, outcome: StageOutcome) -> JobSummary:
+    """The stage's counts, plus how it ended when it is the answers stage."""
+    if stage != "answers":
+        return outcome.summary
+    result = outcome.result
+    return outcome.summary.model_copy(
+        update={"answers_result": result.status, "answers_reason": result.reason}
     )
 
 
@@ -191,6 +235,8 @@ class JobRunner:
             job: The job, in flight.
             stopping: Whether the worker is stopping.
         """
+        summary = JobSummary()
+        adapted: StageResult[BaseModel] | None = None
         for index, stage in enumerate(STAGES):
             if stopping():
                 self._interrupted(job, stage)
@@ -211,22 +257,38 @@ class JobRunner:
             if stopping():  # the shutdown may have cut the stage short: no verdict
                 self._interrupted(job, stage)
                 return
+            summary = summary.merged(_with_result(stage, outcome))
+            adapted = outcome.result if adapted is None else adapted
             last = outcome.result.status != "ok" or index == len(STAGES) - 1
-            if not self._end_stage(job, stage, outcome, last=last) or last:
+            ended = self._end_stage(job, stage, outcome, summary, adapted, last=last)
+            if not ended or last:
                 return
 
-    def _end_stage(self, job: Job, stage: StageName, outcome: StageOutcome, *, last: bool) -> bool:
-        """Commit the stage's terminal event, finishing the job when ``last``.
+    def _end_stage(
+        self,
+        job: Job,
+        stage: StageName,
+        outcome: StageOutcome,
+        summary: JobSummary,
+        adapted: StageResult[BaseModel],
+        *,
+        last: bool,
+    ) -> bool:
+        """Commit the stage's terminal event, finishing the job with ``summary`` when ``last``.
+
+        The job's result and reason are the CV adaptation's (``adapted``); how a later stage
+        ended is in ``summary``.
 
         Returns:
             Whether it was committed; when not, the job was finished ``failed`` or left in flight.
         """
         result = outcome.result
         try:
+            line = terminal_line(stage, job.display_no, result)
             event = NewJobEvent(
                 stage=stage,
                 status=result.status,
-                annotation=terminal_line(stage, job.display_no, result),
+                annotation=clip(outcome.done_line) if outcome.done_line else line,
             )
             if not last:
                 self._jobs.append(job.id, event)
@@ -234,14 +296,14 @@ class JobRunner:
             self._jobs.finish(
                 job.id,
                 event,
-                result=result.status,
-                reason=result.reason,
-                summary=outcome.summary,
+                result=adapted.status,
+                reason=adapted.reason,
+                summary=summary,
             )
         except Exception as err:  # the job is finished failed, or left for a requeue
             self._write_failed(job, stage, err)
             return False
-        self._emit_finished(job, stage, result)
+        self._emit_finished(job, stage, adapted)
         return True
 
     def _write_failed(self, job: Job, stage: StageName, error: Exception) -> None:
