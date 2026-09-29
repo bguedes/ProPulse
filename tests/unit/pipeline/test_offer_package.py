@@ -1,4 +1,7 @@
-"""The thin slice's service (story 3.1): adapt, then export and assemble in one call, audited."""
+"""The package service (stories 3.1, 3.4): adapt, then export and assemble in one call.
+
+A rejection is shown by the preview and never exported.
+"""
 
 from collections.abc import Iterator
 from uuid import UUID
@@ -6,17 +9,22 @@ from uuid import UUID
 import pytest
 
 from propulse import observability
+from propulse.domain.claim_diff import ClaimExtraction
 from propulse.domain.components import Component
+from propulse.domain.llm import LlmRole
 from propulse.domain.offers import Offer
 from propulse.pipeline.offer_package import (
     EXPORT_FAILED_EVENT,
     EXPORTED_EVENT,
     VIEWED_EVENT,
     OfferPackage,
+    Package,
+    RejectedPackage,
     _shown,
 )
 from propulse.pipeline.stages.adapt import ADAPTED_EVENT, AdaptStage, cv_hash, load_prompt
 from propulse.ports.errors import (
+    AdaptationRejected,
     AdaptationStale,
     ExportFailed,
     NoCvImported,
@@ -29,10 +37,13 @@ from tests.fixtures.adaptation import (
     HOST_PATH,
     FakeExporter,
     MemoryAdaptations,
+    MemoryRejections,
+    RoleGateway,
     adapted_document,
+    faithful_extractor,
     score_in,
 )
-from tests.fixtures.cv.fakes import FakeGateway, MemoryInputs, RecordingSink
+from tests.fixtures.cv.fakes import MemoryInputs, RecordingSink
 from tests.fixtures.scoring import MemoryLedger, MemoryScores, cv_version, offer
 
 
@@ -49,8 +60,14 @@ class Rig:
 
     def __init__(self, *, fail_export: bool = False) -> None:
         self.offer = offer(description="We build RAG platforms.")
-        self.gateway = FakeGateway(*(adapted_document() for _ in range(3)))
+        self.gateway = RoleGateway(
+            {
+                LlmRole.CV_ADAPTER: [adapted_document() for _ in range(3)],
+                LlmRole.CLAIM_EXTRACTOR: [faithful_extractor],
+            }
+        )
         self.adaptations = MemoryAdaptations()
+        self.rejections = MemoryRejections()
         self.exporter = FakeExporter(fail=fail_export)
         self.scores = MemoryScores()
         self.scores.add(score_in(self.offer.id))
@@ -65,18 +82,26 @@ class Rig:
             inputs=self.inputs,
             scores=self.scores,
             adaptations=self.adaptations,
+            rejections=self.rejections,
             ledger=MemoryLedger(),
             call_budget_s=900.0,
             chain_version=chain,
+            extractor_budget_s=300.0,
+            extractor_chain_version="f" * 16,
             prompt=prompt,
         )
+        self.stage = stage
         return OfferPackage(
             self.find,
             stage.run,
             self.adaptations,
             self.exporter,
             cache_key=stage.cache_key,
+            rejections=self.rejections,
         )
+
+    def adapter_calls(self) -> int:
+        return self.gateway.roles().count(LlmRole.CV_ADAPTER)
 
     def find(self, ref: UUID | int) -> Offer:
         if ref in (self.offer.id, self.offer.display_no):
@@ -205,7 +230,7 @@ def test_an_adaptation_by_another_prompt_or_chain_is_stale(
         rig.service.package(1)
 
     rig.service.adapt(1)
-    assert len(rig.gateway.calls) == 2
+    assert rig.adapter_calls() == 2
     assert rig.service.package(1).adaptation == rig.adaptations.rows[-1]
 
 
@@ -220,7 +245,7 @@ def test_an_adaptation_found_again_under_the_current_key_is_current(sink: Record
     package = rig.service.package(1)
 
     assert package.adaptation == first.artifact
-    assert len(rig.gateway.calls) == 2
+    assert rig.adapter_calls() == 2
 
 
 def test_the_package_needs_a_score_and_a_cv(sink: RecordingSink) -> None:
@@ -282,3 +307,66 @@ def test_the_run_is_rebuilt_from_the_audit_entries_alone(sink: RecordingSink) ->
     assert exported.payload["host_path"] == package.host_path
     assert ADAPTED_MARKER not in sink.dumps()
     assert "alex@example.com" not in sink.dumps()
+
+
+# --------------------------------------------------------------------------- rejections (3.4)
+
+
+def _rejected(rig: Rig, *, force: bool = False) -> None:
+    """Make every attempt of the next run fail the gate: the extractor pairs nothing."""
+    rig.gateway.script(LlmRole.CV_ADAPTER, *(adapted_document() for _ in range(3)))
+    rig.gateway.replies = {**rig.gateway.replies, LlmRole.CLAIM_EXTRACTOR: [ClaimExtraction()]}
+    result = rig.service.adapt(1, force=force)[1]
+    assert result.status == "failed"
+
+
+def test_a_rejection_is_previewed_and_never_exported(
+    sink: RecordingSink, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rig = Rig()
+    rig.gateway.replies = {LlmRole.CV_ADAPTER: [], LlmRole.CLAIM_EXTRACTOR: []}
+    _rejected(rig)
+
+    preview = rig.service.preview(1)
+    with pytest.raises(AdaptationRejected, match="claim check"):
+        rig.service.package(1)
+
+    assert isinstance(preview, RejectedPackage)
+    assert preview.rejection == rig.rejections.rows[-1]
+    assert rig.exporter.exported == []
+    [viewed] = sink.by_event(VIEWED_EVENT)
+    assert (viewed.status, viewed.run_key) == ("rejected", preview.rejection.run_key)
+    assert sink.by_event(EXPORTED_EVENT) == []
+    out = capsys.readouterr().out
+    assert ADAPTED_MARKER not in out and ADAPTED_MARKER not in sink.dumps()
+
+
+def test_the_rejection_message_names_the_page_and_the_retry() -> None:
+    message = str(AdaptationRejected(7))
+
+    assert "/offers/7/package" in message
+    assert "`uv run python -m companion offer adapt 7 --force`" in message
+
+
+def test_a_passed_adaptation_wins_over_a_later_forced_rejection(sink: RecordingSink) -> None:
+    rig = Rig()
+    rig.service.adapt(1)
+    _rejected(rig, force=True)
+
+    preview = rig.service.preview(1)
+    package = rig.service.package(1)
+
+    assert isinstance(preview, Package)
+    assert len(rig.rejections.rows) == 1
+    assert package.adaptation == rig.adaptations.rows[0]
+    assert rig.exporter.exported != []
+
+
+def test_a_rejection_under_another_key_is_not_shown(sink: RecordingSink) -> None:
+    rig = Rig()
+    rig.gateway.replies = {LlmRole.CV_ADAPTER: [], LlmRole.CLAIM_EXTRACTOR: []}
+    _rejected(rig)
+    rig.scores.add(score_in(rig.offer.id, "fr"))
+
+    with pytest.raises(NotAdapted):
+        rig.service.preview(1)

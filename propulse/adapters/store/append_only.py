@@ -10,8 +10,8 @@ The messages carry no SQL and no row data.
 :class:`propulse.ports.errors.InputsAppendOnlyViolation` instead, and ``cost_ledger`` from
 migration ``0005``, whose messages map onto
 :class:`propulse.ports.errors.CostLedgerAppendOnlyViolation`, and ``adaptations`` from
-migration ``0009``, whose messages map onto
-:class:`propulse.ports.errors.AdaptationsAppendOnlyViolation`, and ``watcher_runs`` from
+migration ``0009`` and ``adaptation_rejections`` from migration ``0016``, whose messages map
+onto :class:`propulse.ports.errors.AdaptationsAppendOnlyViolation`, and ``watcher_runs`` from
 migration ``0010``, whose messages map onto
 :class:`propulse.ports.errors.WatcherRunsAppendOnlyViolation`.
 """
@@ -47,6 +47,10 @@ SCORES_REPLACE_REJECTED: Final = "offer_scores is append-only: a run is written 
 ADAPTATIONS_UPDATE_REJECTED: Final = "adaptations is append-only: updates are rejected"
 ADAPTATIONS_DELETE_REJECTED: Final = "adaptations is append-only: deletes are rejected"
 ADAPTATIONS_REPLACE_REJECTED: Final = "adaptations is append-only: a run is written once"
+
+REJECTIONS_UPDATE_REJECTED: Final = "adaptation_rejections is append-only: updates are rejected"
+REJECTIONS_DELETE_REJECTED: Final = "adaptation_rejections is append-only: deletes are rejected"
+REJECTIONS_REPLACE_REJECTED: Final = "adaptation_rejections is append-only: a run is written once"
 
 WATCHER_RUNS_UPDATE_REJECTED: Final = "watcher_runs is append-only: updates are rejected"
 WATCHER_RUNS_DELETE_REJECTED: Final = "watcher_runs is append-only: deletes are rejected"
@@ -90,10 +94,17 @@ SCORING_TRIGGER_MESSAGES: Final = frozenset(
 ``ScoringAppendOnlyViolation``."""
 
 ADAPTATIONS_TRIGGER_MESSAGES: Final = frozenset(
-    {ADAPTATIONS_UPDATE_REJECTED, ADAPTATIONS_DELETE_REJECTED, ADAPTATIONS_REPLACE_REJECTED}
+    {
+        ADAPTATIONS_UPDATE_REJECTED,
+        ADAPTATIONS_DELETE_REJECTED,
+        ADAPTATIONS_REPLACE_REJECTED,
+        REJECTIONS_UPDATE_REJECTED,
+        REJECTIONS_DELETE_REJECTED,
+        REJECTIONS_REPLACE_REJECTED,
+    }
 )
-"""The ``adaptations`` messages (migration ``0009``), mapped onto
-``AdaptationsAppendOnlyViolation``."""
+"""The ``adaptations`` messages (migration ``0009``) and the ``adaptation_rejections`` ones
+(migration ``0016``), mapped onto ``AdaptationsAppendOnlyViolation``."""
 
 WATCHER_RUNS_TRIGGER_MESSAGES: Final = frozenset(
     {WATCHER_RUNS_UPDATE_REJECTED, WATCHER_RUNS_DELETE_REJECTED, WATCHER_RUNS_REPLACE_REJECTED}

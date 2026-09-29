@@ -96,7 +96,7 @@ def test_happy_path_imports_confirms_and_deletes_the_source(
         started = client.post("/api/cv/import")
         assert started.status_code == 200
         data = started.json()["data"]
-        assert data["summary"]["claim_count"] == 8
+        assert data["summary"]["claim_count"] == 15
         assert data["summary"]["experience"][0] == {
             "employer": "Example Corp",
             "role": "Lead Data Architect",
@@ -110,8 +110,8 @@ def test_happy_path_imports_confirms_and_deletes_the_source(
             "status": "created",
             "version": 1,
             "previous_version": None,
-            "claim_count": 8,
-            "claims_added": 8,
+            "claim_count": 15,
+            "claims_added": 15,
             "claims_removed": 0,
             "orphaned_required": [],
             "removed": [name],
@@ -268,7 +268,7 @@ def test_a_new_version_keeps_the_required_flags(data_dir: Path, gateway: FakeGat
         by_text = {claim["text"]: claim for claim in claims}
         assert by_text["Python"]["required"] is True
         assert by_text[kept[0]]["required"] is False
-        assert len(claims) == 7
+        assert len(claims) == 14
         assert _cv_check(client)["resolved"] == "CV version 2 imported"
 
     _run(scenario)
@@ -412,12 +412,12 @@ def test_a_declined_import_keeps_the_file_and_exits_0(
         raw = capsys.readouterr().out
         out = "".join(line for line in raw.splitlines(keepends=True) if not line.startswith("{"))
         assert "  Example Corp | Lead Data Architect | 01/2021 - today" in out
-        assert "claims: 8" in out
+        assert "claims: 15" in out
         assert "source coverage: " in out
         assert "Save this CV? [y/N] " in out
         assert NOT_SAVED in out
         [declined] = [event for event in _events(raw) if event["event"] == "cv.import_declined"]
-        assert declined["payload"] == {"claim_count": 8}
+        assert declined["payload"] == {"claim_count": 15}
         client = TestClient(app)
         assert client.get("/api/cv/claims").json()["error"]["code"] == "no_cv_imported"
 
@@ -438,8 +438,8 @@ def test_an_accepted_import_is_saved(
         capsys.readouterr()
         assert _cli(app, argv, monkeypatch, answer) == 0
         out = _out(capsys)
-        assert "saved: CV version 1, 8 claims" in out
-        assert "previous version: none; claims added: 8, removed: 0" in out
+        assert "saved: CV version 1, 15 claims" in out
+        assert "previous version: none; claims added: 15, removed: 0" in out
         assert "deleted from the inbox: cv.docx" in out
         assert ("Save this CV?" in out) is (answer != "")
 
@@ -458,7 +458,7 @@ def test_claims_and_flags_through_the_cli(
         capsys.readouterr()
         assert _cli(app, ["claims"], monkeypatch) == 0
         lines = _out(capsys).splitlines()
-        assert lines[-1] == "8 claims"
+        assert lines[-1] == "15 claims"
         fingerprint, kind, flag, *text = lines[0].split(" ")
         assert (kind, flag) == ("bullet", "-")
         assert " ".join(text) == "Designed a retrieval platform serving 40 teams."

@@ -1,4 +1,4 @@
-"""The thin slice's surfaces (story 3.1): the adapt route, the package route, the page, the CLI."""
+"""The adaptation's surfaces (stories 3.1, 3.4): the adapt and package routes, the page, the CLI."""
 
 import argparse
 import base64
@@ -14,28 +14,39 @@ from fastapi.testclient import TestClient
 from propulse import observability
 from propulse.api.app import create_app
 from propulse.api.offer_cli import adapt_timeout, add_offer_parser, run_offer
-from propulse.api.offer_client import Adapted, OfferClient, adapt_read_timeout
-from propulse.api.package import ADAPT_DEGRADED_MESSAGE, ADAPT_FAILED_MESSAGE
-from propulse.api.package_page import CHECK_NOTE, CONTENT_SECURITY_POLICY, SCRIPT, STYLE
+from propulse.api.offer_client import ADAPT_ATTEMPTS, Adapted, OfferClient, adapt_read_timeout
+from propulse.api.package import ADAPT_DEGRADED_MESSAGE, ADAPT_FAILED_MESSAGE, page_url
+from propulse.api.package_page import (
+    COMMAND_SCRIPT,
+    CONTENT_SECURITY_POLICY,
+    PASSED_NOTE,
+    SCRIPT,
+    STYLE,
+)
 from propulse.config.models import ImportBudgetError, call_budget, load_model_config
 from propulse.domain.adaptation import Adaptation
+from propulse.domain.claim_diff import ClaimExtraction
 from propulse.domain.llm import LlmRole
 from propulse.domain.offers import MANUAL_SOURCE, Offer, RawOffer
 from propulse.domain.preconditions import CheckOutcome, CheckResult, GateReport, Precondition
 from propulse.pipeline.manual_offer import ManualOfferService
 from propulse.pipeline.offer_package import OfferPackage, Package
 from propulse.pipeline.results import StageResult, StageStatus
-from propulse.pipeline.stages.adapt import AdaptStage
+from propulse.pipeline.stages.adapt import MAX_ATTEMPTS, AdaptStage
 from propulse.ports.errors import CostCapExceeded, LlmUnavailable
 from tests.fixtures.adaptation import (
     ADAPTED_MARKER,
     HOST_PATH,
     FakeExporter,
     MemoryAdaptations,
+    MemoryRejections,
+    RoleGateway,
+    RoleReply,
     adapted_document,
+    faithful_extractor,
     score_in,
 )
-from tests.fixtures.cv.fakes import FakeGateway, MemoryInputs, RecordingSink
+from tests.fixtures.cv.fakes import MemoryInputs, RecordingSink
 from tests.fixtures.offers import MemoryOffers
 from tests.fixtures.scoring import MemoryLedger, MemoryScores, cv_version, offer
 
@@ -61,25 +72,40 @@ EXTERNAL = re.compile(r"""(?:(?<![-\w])(?:src|href)=|@import|url\(|//[a-z])""", 
 """An attribute loading a resource, a CSS import or URL, or a protocol-relative/absolute URL."""
 
 
+class AdapterGateway(RoleGateway):
+    """A gateway whose extractor pairs faithfully; ``script`` scripts the adapter."""
+
+    def __init__(self) -> None:
+        super().__init__({LlmRole.CV_ADAPTER: [], LlmRole.CLAIM_EXTRACTOR: [faithful_extractor]})
+
+    def script(self, *replies: RoleReply) -> None:  # type: ignore[override]
+        super().script(LlmRole.CV_ADAPTER, *replies)
+
+
 class Rig:
     """The routes on the real service and stage, over in-memory stores and a fake exporter."""
 
     def __init__(self, *, gate: GateReport = GREEN) -> None:
-        self.gateway = FakeGateway()
+        self.gateway = AdapterGateway()
         self.offers = MemoryOffers()
         self.scores = MemoryScores()
         self.inputs = MemoryInputs()
         self.inputs.versions = [cv_version()]
         self.adaptations = MemoryAdaptations()
+        self.rejections = MemoryRejections()
         self.exporter = FakeExporter()
         stage = AdaptStage(
             self.gateway,
             inputs=self.inputs,
             scores=self.scores,
             adaptations=self.adaptations,
+            rejections=self.rejections,
             ledger=MemoryLedger(),
             call_budget_s=900.0,
             chain_version="f" * 16,
+            extractor_budget_s=300.0,
+            extractor_chain_version="a" * 16,
+            page_url=page_url,
         )
         manual = ManualOfferService(self.offers)
         self.service = OfferPackage(
@@ -88,6 +114,7 @@ class Rig:
             self.adaptations,
             self.exporter,
             cache_key=stage.cache_key,
+            rejections=self.rejections,
         )
         app = create_app(lambda: gate, offers=manual, package=self.service, ttl=0)
         self.client = TestClient(app, headers=CLI)
@@ -146,7 +173,7 @@ def test_adapt_answers_the_run_and_the_page_url(rig: Rig) -> None:
     assert re.fullmatch(r"[0-9a-f]{16}", data["run_key"])
     assert again.json()["data"]["cache_hit"] is True
     assert forced.json()["data"]["run_key"] != data["run_key"]
-    assert len(rig.gateway.calls) == 2
+    assert rig.gateway.roles().count(LlmRole.CV_ADAPTER) == 2
     assert rig.adaptations.rows[0].target_language == "fr"
     assert ADAPTED_MARKER not in first.text
 
@@ -426,8 +453,8 @@ def test_the_page_shows_the_block_and_writes_nothing(rig: Rig, sink: RecordingSi
     assert 'data-src="/api/offers/1/package"' in html
     assert rig.adaptations.rows[-1].created_at.startswith("2026-09-24T00:00")  # UTC
     assert "Adapted CV in French (fr), adapted 24 September 2026, 02:00 (Paris time)" in html
-    assert CHECK_NOTE in html
-    assert "check it before uploading it" in CHECK_NOTE and "no fidelity check" in CHECK_NOTE
+    assert PASSED_NOTE in html
+    assert "claim check passed" in PASSED_NOTE and "no fidelity check" not in html
 
 
 def test_the_copy_script_writes_inside_the_click_and_reads_errors_safely() -> None:
@@ -522,13 +549,18 @@ def test_offer_adapt_with_a_bad_routing_file_names_it(
     assert "models.toml" in capsys.readouterr().err
 
 
-def test_the_adapt_timeout_follows_the_cv_adapter_row() -> None:
-    budget = call_budget(load_model_config(), LlmRole.CV_ADAPTER)
+def test_the_adapt_timeout_follows_the_adapter_and_extractor_rows() -> None:
+    config = load_model_config()
+    adapter = call_budget(config, LlmRole.CV_ADAPTER)
+    extractor = call_budget(config, LlmRole.CLAIM_EXTRACTOR)
 
-    assert adapt_timeout() == 2 * budget + 60  # one run may wait behind another's call
-    assert adapt_read_timeout(10**9) == 6 * 60 * 60.0
-    with pytest.raises(ImportBudgetError, match="CV_ADAPTER"):
-        adapt_read_timeout(float("nan"))
+    # three attempts of both calls, for this run and the one it may wait behind
+    assert adapt_timeout() == min(3 * (adapter + extractor) * 2 + 60, 6 * 60 * 60.0)
+    assert ADAPT_ATTEMPTS == MAX_ATTEMPTS  # the client mirrors the stage it waits on
+    assert adapt_read_timeout(10, 5) == 3 * 15 * 2 + 60
+    assert adapt_read_timeout(10**9, 1) == 6 * 60 * 60.0
+    with pytest.raises(ImportBudgetError, match="CLAIM_EXTRACTOR"):
+        adapt_read_timeout(float("nan"), 1)
 
 
 class RecordingClient(OfferClient):
@@ -552,3 +584,74 @@ def test_offer_adapt_passes_the_cv_adapter_timeout_to_the_client(rig: Rig) -> No
     assert run_offer(_args(["offer", "adapt", "1"]), client) == 0
 
     assert RecordingClient.timeouts == [adapt_timeout()]
+
+
+# --------------------------------------------------------------------------- rejections (3.4)
+
+HOSTILE = "<script>alert('invented')</script> & led 12 people"
+
+
+def _rejected(rig: Rig) -> Any:  # noqa: ANN401 - an httpx response
+    """Adapt Offer 1 so that every attempt fails the claim check; answer the adapt response."""
+    rig.add()
+    doc = adapted_document()
+    first, *rest = doc.experience
+    hostile = first.model_copy(update={"bullets": (*first.bullets, HOSTILE)})
+    invented = doc.model_copy(update={"experience": (hostile,)})  # the second position dropped
+    rig.gateway.script(invented)
+    rig.gateway.replies = {**rig.gateway.replies, LlmRole.CLAIM_EXTRACTOR: [ClaimExtraction()]}
+    return rig.client.post("/api/offers/1/adapt")
+
+
+def test_a_rejected_adaptation_answers_a_failure_naming_the_page(
+    rig: Rig, capsys: pytest.CaptureFixture[str]
+) -> None:
+    response = _rejected(rig)
+
+    status, code, message = _error(response)
+    assert (status, code) == (503, "adapt_failed")
+    assert PAGE_URL in message and "claim check" in message
+    assert "invented" not in message and ADAPTED_MARKER not in message
+    assert len(rig.rejections.rows) == 1 and rig.adaptations.rows == []
+    out = capsys.readouterr().out
+    assert "invented" not in out and ADAPTED_MARKER not in out
+
+
+def test_a_rejection_is_never_exported(rig: Rig) -> None:
+    _rejected(rig)
+
+    response = _post_package(rig)
+
+    status, code, message = _error(response)
+    assert (status, code) == (409, "claim_check_failed")
+    assert "/offers/1/package" in message and "--force" in message
+    assert rig.exporter.exported == []
+
+
+def test_the_page_shows_the_rejection_without_a_package_copy_button(
+    rig: Rig, sink: RecordingSink
+) -> None:
+    _rejected(rig)
+
+    response = rig.client.get("/offers/1/package")
+
+    html = response.text
+    assert response.status_code == 200
+    assert 'role="alert"' in html
+    assert (
+        "<code>&lt;script&gt;alert(&#x27;invented&#x27;)&lt;/script&gt; &amp; led 12 people</code>"
+        in html
+    )
+    assert "<script>alert(" not in html
+    assert "Required claims left out" in html and "Sample GmbH" in html  # the dropped position
+    ungated = html[html.index('<pre id="ungated">') :]
+    assert "Not exported" in html and ADAPTED_MARKER in ungated and "Alex Example" in ungated
+    assert '<pre id="command">uv run python -m companion offer adapt 1 --force</pre>' in html
+    assert 'id="copy-command"' in html
+    assert 'id="copy"' not in html and "data-src" not in html and 'id="block"' not in html
+    assert f"<script>{COMMAND_SCRIPT}</script>" in html and html.count("<script") == 1
+    assert _source_hash(COMMAND_SCRIPT) in response.headers["content-security-policy"]
+    assert "fetch(" not in COMMAND_SCRIPT
+    assert EXTERNAL.search(html) is None
+    assert rig.exporter.exported == []
+    assert sink.by_event("offer.package_viewed")[0].status == "rejected"

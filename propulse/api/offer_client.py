@@ -32,7 +32,11 @@ SCORE_MARGIN_SECONDS: Final = 60.0
 """What scoring may need beyond one gateway call: waiting for the worker's current Offer."""
 MAX_SCORE_READ_TIMEOUT_SECONDS: Final = 6 * 60 * 60.0
 ADAPT_MARGIN_SECONDS: Final = 60.0
-"""What adapting may need beyond its two gateway calls: the stores."""
+"""What adapting may need beyond its gateway calls: the stores and the comparator."""
+ADAPT_ATTEMPTS: Final = 3
+"""The adaptation stage's attempts per run (``propulse.pipeline.stages.adapt.MAX_ATTEMPTS``)."""
+ADAPT_RUNS: Final = 2
+"""A request's own run, and the one it may wait behind."""
 MAX_ADAPT_READ_TIMEOUT_SECONDS: Final = 6 * 60 * 60.0
 _UNREACHABLE_MESSAGE: Final = (
     f"ProPulse did not answer on {APP_URL}: start it with `uv run python -m companion start`"
@@ -60,23 +64,26 @@ def score_read_timeout(call_budget_s: float) -> float:
     return min(timeout, MAX_SCORE_READ_TIMEOUT_SECONDS)
 
 
-def adapt_read_timeout(call_budget_s: float) -> float:
-    """The read timeout of ``POST .../adapt``: two ``CV_ADAPTER`` gateway calls, plus a margin.
+def adapt_read_timeout(adapter_budget_s: float, extractor_budget_s: float) -> float:
+    """The read timeout of ``POST .../adapt``: every attempt of two runs, plus a margin.
 
-    The stage runs one adaptation at a time, so a request may wait behind another one's call
-    before making its own.
+    One run makes up to three attempts, each a ``CV_ADAPTER`` call then a ``CLAIM_EXTRACTOR``
+    call, and the stage runs one adaptation at a time, so a request may wait behind another
+    one's run before making its own.
 
     Returns:
-        ``2 × call_budget_s + 60``, in seconds, at most six hours.
+        ``3 × (adapter_budget_s + extractor_budget_s) × 2 + 60``, in seconds, at most six
+        hours.
 
     Raises:
         ImportBudgetError: The timeout is not a positive finite number.
     """
-    timeout = 2 * call_budget_s + ADAPT_MARGIN_SECONDS
+    per_run = ADAPT_ATTEMPTS * (adapter_budget_s + extractor_budget_s)
+    timeout = ADAPT_RUNS * per_run + ADAPT_MARGIN_SECONDS
     if not (math.isfinite(timeout) and timeout > 0):
         raise ImportBudgetError(
             "the adaptation read timeout is not a positive finite number of seconds: lower "
-            "timeout_s or max_retries for CV_ADAPTER in models.toml"
+            "timeout_s or max_retries for CV_ADAPTER or CLAIM_EXTRACTOR in models.toml"
         )
     return min(timeout, MAX_ADAPT_READ_TIMEOUT_SECONDS)
 

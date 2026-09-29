@@ -1,25 +1,34 @@
-"""The CV adaptation stage of the thin slice (story 3.1): one Offer, one CV, one prompt.
+"""The CV adaptation stage: one Offer, one CV, gated by the claim check (stories 3.1 and 3.4).
 
 The model, through the gateway under role ``CV_ADAPTER``, rewrites Bruno's current CV in the
 Offer's ``target_language``, reordered and rephrased toward the Offer, inventing nothing; the
-source header is put back verbatim. Each run is addressed by its run key (AD-8): an ``ok``
-result already stored under the same key is returned without a model call, and a zero-cost
-cache hit is recorded, unless the caller forces a new run.
+source header is put back verbatim. Then the ``CLAIM_EXTRACTOR`` role pairs every
+claim-bearing item of that output with the canonical claims it restates (schema-constrained,
+extraction only), and the pure comparator :func:`propulse.domain.claim_diff.diff` checks the
+pairing in both directions. A pass is stored as the adaptation. A failure is retried, the
+adapter being told which items were rejected, up to :data:`MAX_ATTEMPTS` attempts; after the
+last one the ungated CV and its findings are stored as a rejection, which is never exported,
+and the result is ``failed``, its reason naming the package page that quotes the claims.
+
+Each run is addressed by its run key (AD-8): an ``ok`` result already stored under the same
+key is returned without a model call, and a zero-cost cache hit is recorded, unless the caller
+forces a new run. The configuration version folds in both prompts, both roles' chains and the
+comparator's version.
 
 Preconditions raise before any call, each after an ``offer.adapt_skipped`` entry:
 :class:`OfferNotHydrated` without the Offer's full text, :class:`OfferNotScored` without a
 Score (so without ``target_language``), :class:`NoCvImported` without a CV. Everything after
-them returns a :class:`StageResult`: ``degraded`` when the cost cap refused the call,
-``failed`` when the model or the store did. Entries carry run keys and hashes only; the CV
-never reaches an entry or stdout.
-
-This slice is replaced by story 3.6, which adds the claim, tone and language gates.
+them returns a :class:`StageResult`: ``degraded`` when the cost cap refused a call, ``failed``
+when a model or the store did (no rejection is then stored) or when every attempt failed the
+gate. Entries carry run keys, hashes, counts and verdict codes only; the CV never reaches an
+entry or stdout.
 """
 
 import json
 import threading
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 from uuid import UUID
@@ -29,9 +38,23 @@ from propulse.domain.adaptation import (
     Adaptation,
     AdaptInputs,
     NewAdaptation,
+    NewRejection,
     is_hydrated,
     keep_header,
     run_key,
+)
+from propulse.domain.claim_diff import (
+    COMPARATOR_VERSION,
+    ClaimDiff,
+    ClaimExtraction,
+    diff,
+    numbered_items,
+)
+from propulse.domain.claims import (
+    ClaimSet,
+    derive_claims,
+    position_employers,
+    required_fingerprints,
 )
 from propulse.domain.components import Component
 from propulse.domain.cv import CvDocument
@@ -40,9 +63,9 @@ from propulse.domain.ids import uuid7
 from propulse.domain.inputs import InputVersion
 from propulse.domain.llm import ChatMessage, LlmRole
 from propulse.domain.offers import Offer
-from propulse.domain.run_keys import config_version, forced_run_key
+from propulse.domain.run_keys import KEY_SEPARATOR, forced_run_key
 from propulse.pipeline.results import StageResult
-from propulse.ports.adaptation import AdaptationRepository
+from propulse.ports.adaptation import AdaptationRepository, RejectionRepository
 from propulse.ports.cost import CostLedger
 from propulse.ports.errors import (
     AdaptationError,
@@ -57,12 +80,19 @@ from propulse.ports.inputs import InputsRepository
 from propulse.ports.llm import LLMGateway
 from propulse.ports.scoring import ScoreRepository
 
-PROMPT_PATH: Final = Path(__file__).resolve().parents[1] / "prompts" / "adapt.md"
+PROMPTS: Final = Path(__file__).resolve().parents[1] / "prompts"
+PROMPT_PATH: Final = PROMPTS / "adapt.md"
+EXTRACT_PROMPT_PATH: Final = PROMPTS / "extract_claims.md"
 ROLE: Final = LlmRole.CV_ADAPTER
+EXTRACTOR_ROLE: Final = LlmRole.CLAIM_EXTRACTOR
+MAX_ATTEMPTS: Final = 3
 ADAPTED_EVENT: Final = "offer.adapted"
 FAILED_EVENT: Final = "offer.adapt_failed"
 SKIPPED_EVENT: Final = "offer.adapt_skipped"
+CHECK_FAILED_EVENT: Final = "offer.claim_check_failed"
+REJECTED_EVENT: Final = "offer.adapt_rejected"
 STATUS_CACHE_HIT: Final = "cache_hit"
+STATUS_REJECTED: Final = "rejected"
 NO_CV: Final = "no CV is imported yet: run `uv run python -m companion cv import`"
 STORE_FAILED: Final = "the adaptation could not be read or written: check the app's output"
 SKIP_CODES: Final[dict[type[Exception], str]] = {
@@ -74,9 +104,20 @@ _MS_PER_S: Final = 1000
 OFFER_TAG: Final = "offer"
 LANGUAGE_TAG: Final = "target_language"
 CV_TAG: Final = "cv"
+ITEMS_TAG: Final = "items"
+CANONICAL_TAG: Final = "canonical"
+REJECTED_TAG: Final = "rejected"
+FEEDBACK_INTRO: Final = (
+    "Your adapted CV failed the claim check. The `<rejected>` block lists, as JSON, each item "
+    "that restates no fact of the CV (`fabrications`, with the reason) and each fact you must "
+    "keep but dropped (`dropped`). Answer with the whole adapted CV again, following every rule: "
+    "remove or correct each fabricated item, keep each dropped fact, and state numbers exactly "
+    "as the CV does."
+)
 _ESCAPED_LT: Final = "\\u003c"
 
 type Adapted = StageResult[Adaptation]
+type PageUrl = Callable[[int], str]
 
 
 def _json_block(value: object) -> str:
@@ -84,8 +125,12 @@ def _json_block(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True).replace("<", _ESCAPED_LT)
 
 
+def _blocks(*blocks: tuple[str, str]) -> str:
+    return "\n".join(f"<{tag}>\n{body}\n</{tag}>" for tag, body in blocks)
+
+
 def load_prompt(path: Path = PROMPT_PATH) -> str:
-    """Read the versioned prompt file."""
+    """Read a versioned prompt file; the adapter's by default."""
     return path.read_text(encoding="utf-8")
 
 
@@ -93,9 +138,41 @@ def _new_nonce() -> str:
     return str(uuid7())
 
 
+def _relative_page(display_no: int) -> str:
+    return f"/offers/{display_no}/package"
+
+
 def cv_hash(document: CvDocument) -> str:
     """The short hash of a CV's canonical JSON: what entries carry instead of the CV."""
     return short_hash(document.model_dump_json())
+
+
+def rejected_reason(display_no: int, page: str, *, earlier_pass: bool = False) -> str:
+    """The reason of a run whose every attempt failed the gate: it names the page, no claim.
+
+    Args:
+        display_no: The Offer's number.
+        page: Its package page.
+        earlier_pass: A passed adaptation already exists under the same key (a forced rerun):
+            it stays current, and the page shows it rather than the rejection.
+    """
+    if earlier_pass:
+        return (
+            f"Offer #{display_no}'s forced rerun failed the claim check {MAX_ATTEMPTS} times "
+            f"and was not stored for export; the earlier passed adaptation stays current: {page}"
+        )
+    return (
+        f"Offer #{display_no}'s adapted CV failed the claim check {MAX_ATTEMPTS} times and "
+        f"cannot be exported: the rejected claims are quoted at {page}"
+    )
+
+
+@dataclass(frozen=True)
+class _Gated:
+    """One attempt's output, its header restored, and the comparator's verdict on it."""
+
+    output: CvDocument
+    verdict: ClaimDiff
 
 
 class AdaptStage:
@@ -108,10 +185,15 @@ class AdaptStage:
         inputs: InputsRepository,
         scores: ScoreRepository,
         adaptations: AdaptationRepository,
+        rejections: RejectionRepository,
         ledger: CostLedger,
         call_budget_s: float,
         chain_version: str,
+        extractor_budget_s: float,
+        extractor_chain_version: str,
         prompt: str | None = None,
+        extract_prompt: str | None = None,
+        page_url: PageUrl = _relative_page,
         clock: Callable[[], float] = time.monotonic,
         nonce: Callable[[], str] = _new_nonce,
     ) -> None:
@@ -119,14 +201,19 @@ class AdaptStage:
 
         Args:
             gateway: The one door to the models.
-            inputs: The versioned CV inputs.
+            inputs: The versioned CV inputs and the claims' ``required`` flags.
             scores: The Scores, for each Offer's ``target_language``.
-            adaptations: The append-only adaptations.
+            adaptations: The append-only adaptations, gated.
+            rejections: The append-only rejections, never exported.
             ledger: The cost ledger, for cache hits.
-            call_budget_s: The budget of the gateway call, in seconds, from the CV_ADAPTER
-                chain.
+            call_budget_s: The budget of one CV_ADAPTER call, in seconds.
             chain_version: The short hash of the CV_ADAPTER chain's rows.
-            prompt: The system prompt; ``pipeline/prompts/adapt.md`` by default.
+            extractor_budget_s: The budget of one CLAIM_EXTRACTOR call, in seconds.
+            extractor_chain_version: The short hash of the CLAIM_EXTRACTOR chain's rows.
+            prompt: The adapter's system prompt; ``pipeline/prompts/adapt.md`` by default.
+            extract_prompt: The extractor's system prompt;
+                ``pipeline/prompts/extract_claims.md`` by default.
+            page_url: The package page of an Offer number, named by a rejection's reason.
             clock: A monotonic clock in seconds, for the duration.
             nonce: A fresh string per forced run, so a forced run key is new.
         """
@@ -134,22 +221,38 @@ class AdaptStage:
         self._inputs = inputs
         self._scores = scores
         self._adaptations = adaptations
+        self._rejections = rejections
         self._ledger = ledger
         self._budget = call_budget_s
+        self._extractor_budget = extractor_budget_s
         self._prompt = load_prompt() if prompt is None else prompt
-        self._config = config_version(short_hash(self._prompt), chain_version)
+        self._extract_prompt = (
+            load_prompt(EXTRACT_PROMPT_PATH) if extract_prompt is None else extract_prompt
+        )
+        self._config = short_hash(
+            KEY_SEPARATOR.join(
+                (
+                    short_hash(self._prompt),
+                    chain_version,
+                    short_hash(self._extract_prompt),
+                    extractor_chain_version,
+                    COMPARATOR_VERSION,
+                )
+            )
+        )
+        self._page_url = page_url
         self._clock = clock
         self._nonce = nonce
         self._lock = threading.Lock()
 
     @property
     def prompt_version(self) -> str:
-        """The short hash of the prompt text."""
+        """The short hash of the adapter's prompt text."""
         return short_hash(self._prompt)
 
     @property
     def config_version(self) -> str:
-        """The short hash of the prompt version and the CV_ADAPTER chain's rows."""
+        """The short hash of both prompts, both chains and the comparator's version."""
         return self._config
 
     def run(self, offer: Offer, *, force: bool = False) -> Adapted:
@@ -160,14 +263,15 @@ class AdaptStage:
             force: Call the model even when these inputs were already adapted.
 
         Returns:
-            ``ok`` with the adaptation; ``degraded`` when the cost cap refused the call;
-            ``failed`` when the model or the store failed. Nothing is then stored.
+            ``ok`` with the gated adaptation; ``degraded`` when the cost cap refused a call;
+            ``failed`` when a model or the store failed, nothing being stored, or when every
+            attempt failed the claim gate, a rejection being stored.
 
         Raises:
             OfferNotHydrated: The Offer's full text is missing; nothing was called.
             OfferNotScored: The Offer has no Score; nothing was called.
             NoCvImported: No CV is imported; nothing was called.
-            StoreError: The Score or the CV could not be read.
+            StoreError: The Score, the CV or the claims' flags could not be read.
         """
         with self._lock:
             try:
@@ -190,14 +294,15 @@ class AdaptStage:
     def cache_key(self, offer: Offer) -> str:
         """The run key a run on ``offer`` would use now, before any force; nothing is called.
 
-        It follows the Offer's text, its ``target_language``, the current CV and this stage's
-        prompt and CV_ADAPTER chain, so an adaptation stored under another key is stale.
+        It follows the Offer's text, its ``target_language``, the current CV, the required
+        claims, both prompts, both chains and the comparator, so an adaptation stored under
+        another key is stale.
 
         Raises:
             OfferNotHydrated: The Offer's full text is missing.
             OfferNotScored: The Offer has no Score.
             NoCvImported: No CV is imported.
-            StoreError: The Score or the CV could not be read.
+            StoreError: The Score, the CV or the claims' flags could not be read.
         """
         return self._key(offer.id, self._inputs_of(offer).input_hash())
 
@@ -214,7 +319,10 @@ class AdaptStage:
         cv: InputVersion | None = self._inputs.current()
         if cv is None:
             raise NoCvImported(NO_CV)
-        return AdaptInputs.of(offer, target_language=score.target_language, cv=cv)
+        required = required_fingerprints(cv.claim_set, self._inputs.requirements())
+        return AdaptInputs.of(
+            offer, target_language=score.target_language, cv=cv, required_claims=required
+        )
 
     def _run(self, offer: Offer, inputs: AdaptInputs, *, force: bool) -> Adapted:
         started = self._clock()
@@ -223,30 +331,16 @@ class AdaptStage:
         try:
             cached = self._adaptations.latest_cached(key)
             if cached is not None and not force:
-                self._ledger.record_cache_hit(ROLE.value, key, cached.run_key)
-                self._emit_adapted(cached, key, digest, started, cache_hit=True)
-                return StageResult(
-                    status="ok",
-                    run_key=key,
-                    duration_ms=self._elapsed_ms(started),
-                    artifact=cached,
-                    cache_hit=True,
+                return self._cache_hit(cached, key, digest, started)
+            ran_before = cached is not None or self._rejections.latest_cached(key) is not None
+            this_run = forced_run_key(key, self._nonce()) if ran_before else key
+            gated = self._attempts(offer, inputs, this_run, digest)
+            if not gated.verdict.passed:
+                self._rejections.add(self._rejection(offer, inputs, gated, this_run, key))
+                return self._rejected(
+                    offer, gated, this_run, digest, started, earlier_pass=cached is not None
                 )
-            this_run = key if cached is None else forced_run_key(key, self._nonce())
-            output = self._gateway.complete(
-                ROLE, self._messages(inputs), CvDocument, self._budget, run_key=this_run
-            )
-            stored = self._adaptations.add(
-                NewAdaptation(
-                    run_key=this_run,
-                    cache_key=key,
-                    offer_id=offer.id,
-                    cv_document=keep_header(output, inputs.cv_document),
-                    target_language=inputs.target_language,
-                    cv_version=inputs.cv_version,
-                    prompt_version=self.prompt_version,
-                )
-            )
+            stored = self._adaptations.add(self._adaptation(offer, inputs, gated, this_run, key))
         except CostCapExceeded as err:
             return self._failed(offer, key, digest, started, "degraded", str(err), err)
         except LlmError as err:
@@ -261,6 +355,90 @@ class AdaptStage:
             artifact=stored,
         )
 
+    def _cache_hit(self, cached: Adaptation, key: str, digest: str, started: float) -> Adapted:
+        self._ledger.record_cache_hit(ROLE.value, key, cached.run_key)
+        self._emit_adapted(cached, key, digest, started, cache_hit=True)
+        return StageResult(
+            status="ok",
+            run_key=key,
+            duration_ms=self._elapsed_ms(started),
+            artifact=cached,
+            cache_hit=True,
+        )
+
+    def _attempts(self, offer: Offer, inputs: AdaptInputs, this_run: str, digest: str) -> _Gated:
+        """Adapt and gate up to :data:`MAX_ATTEMPTS` times; the first pass, else the last.
+
+        Raises:
+            CostCapExceeded: The cost cap refused a call.
+            LlmError: A model call failed.
+        """
+        messages = self._messages(inputs)
+        attempt = 1
+        while True:
+            gated = self._attempt(inputs, messages, this_run)
+            if gated.verdict.passed:
+                return gated
+            self._emit_check_failed(offer, gated, this_run, digest, attempt)
+            if attempt >= MAX_ATTEMPTS:
+                return gated
+            messages = [*messages, *self._feedback(gated)]
+            attempt += 1
+
+    def _attempt(self, inputs: AdaptInputs, messages: list[ChatMessage], this_run: str) -> _Gated:
+        """One adapter call, one extractor call, and the comparator's verdict.
+
+        Raises:
+            CostCapExceeded: The cost cap refused a call.
+            LlmError: A model call failed.
+        """
+        output = self._gateway.complete(ROLE, messages, CvDocument, self._budget, run_key=this_run)
+        restored = keep_header(output, inputs.cv_document)
+        canonical = derive_claims(inputs.cv_document)
+        extraction = self._gateway.complete(
+            EXTRACTOR_ROLE,
+            self._extract_messages(canonical, restored),
+            ClaimExtraction,
+            self._extractor_budget,
+            run_key=this_run,
+        )
+        verdict = diff(
+            canonical,
+            inputs.required_claims,
+            restored,
+            extraction,
+            employers=position_employers(inputs.cv_document),
+        )
+        return _Gated(restored, verdict)
+
+    def _adaptation(
+        self, offer: Offer, inputs: AdaptInputs, gated: _Gated, this_run: str, key: str
+    ) -> NewAdaptation:
+        return NewAdaptation(
+            run_key=this_run,
+            cache_key=key,
+            offer_id=offer.id,
+            cv_document=gated.output,
+            target_language=inputs.target_language,
+            cv_version=inputs.cv_version,
+            prompt_version=self.prompt_version,
+        )
+
+    def _rejection(
+        self, offer: Offer, inputs: AdaptInputs, gated: _Gated, this_run: str, key: str
+    ) -> NewRejection:
+        return NewRejection(
+            run_key=this_run,
+            cache_key=key,
+            offer_id=offer.id,
+            cv_document=gated.output,
+            findings=gated.verdict.fabrications,
+            drops=gated.verdict.drops,
+            target_language=inputs.target_language,
+            cv_version=inputs.cv_version,
+            prompt_version=self.prompt_version,
+        )
+
     def _messages(self, inputs: AdaptInputs) -> list[ChatMessage]:
         """The system prompt, then one user turn of three delimited blocks.
 
@@ -272,16 +450,105 @@ class AdaptStage:
             "company": inputs.company,
             "description": inputs.description,
         }
-        blocks = (
+        content = _blocks(
             (OFFER_TAG, _json_block(offer)),
             (LANGUAGE_TAG, inputs.target_language),
             (CV_TAG, _json_block(inputs.cv_document.model_dump(mode="json"))),
         )
-        content = "\n".join(f"<{tag}>\n{body}\n</{tag}>" for tag, body in blocks)
         return [
             ChatMessage(role="system", content=self._prompt),
             ChatMessage(role="user", content=content),
         ]
+
+    def _feedback(self, gated: _Gated) -> list[ChatMessage]:
+        """The adapter's rejected answer, then a user turn naming each rejected item."""
+        rejected = {
+            "fabrications": [
+                {"kind": finding.kind.value, "text": finding.text, "reason": finding.reason}
+                for finding in gated.verdict.fabrications
+            ],
+            "dropped": [
+                {"kind": claim.kind.value, "text": claim.text} for claim in gated.verdict.drops
+            ],
+        }
+        return [
+            ChatMessage(role="assistant", content=gated.output.model_dump_json()),
+            ChatMessage(
+                role="user",
+                content=f"{FEEDBACK_INTRO}\n{_blocks((REJECTED_TAG, _json_block(rejected)))}",
+            ),
+        ]
+
+    def _extract_messages(self, canonical: ClaimSet, output: CvDocument) -> list[ChatMessage]:
+        """The extractor's system prompt, then the canonical claims and the numbered items."""
+        items = numbered_items(output)
+        claims = [
+            {"fingerprint": claim.fingerprint, "kind": claim.kind.value, "text": claim.text}
+            for claim in canonical.claims
+        ]
+        content = _blocks(
+            (CANONICAL_TAG, _json_block(claims)),
+            (ITEMS_TAG, _json_block([item.model_dump(mode="json") for item in items])),
+        )
+        return [
+            ChatMessage(role="system", content=self._extract_prompt),
+            ChatMessage(role="user", content=content),
+        ]
+
+    def _verdict_payload(self, verdict: ClaimDiff) -> dict[str, int | tuple[str, ...]]:
+        """Counts, verdict codes and the dropped fingerprints; never a claim's text."""
+        return {
+            "fabrications": len(verdict.fabrications),
+            "drops": len(verdict.drops),
+            **verdict.reason_counts(),
+            "dropped_fingerprints": tuple(claim.fingerprint for claim in verdict.drops),
+        }
+
+    def _emit_check_failed(
+        self, offer: Offer, gated: _Gated, this_run: str, digest: str, attempt: int
+    ) -> None:
+        observability.emit(
+            CHECK_FAILED_EVENT,
+            component=Component.CV_ADAPTER,
+            level="warning",
+            offer_id=offer.id,
+            run_key=this_run,
+            input_hash=digest,
+            output_hash=cv_hash(gated.output),
+            status="failed",
+            payload={"attempt": attempt, **self._verdict_payload(gated.verdict)},
+        )
+
+    def _rejected(
+        self,
+        offer: Offer,
+        gated: _Gated,
+        this_run: str,
+        digest: str,
+        started: float,
+        *,
+        earlier_pass: bool,
+    ) -> Adapted:
+        observability.emit(
+            REJECTED_EVENT,
+            component=Component.CV_ADAPTER,
+            level="error",
+            offer_id=offer.id,
+            run_key=this_run,
+            input_hash=digest,
+            output_hash=cv_hash(gated.output),
+            status=STATUS_REJECTED,
+            duration_ms=self._elapsed_ms(started),
+            payload={"attempts": MAX_ATTEMPTS, **self._verdict_payload(gated.verdict)},
+        )
+        return StageResult(
+            status="failed",
+            reason=rejected_reason(
+                offer.display_no, self._page_url(offer.display_no), earlier_pass=earlier_pass
+            ),
+            run_key=this_run,
+            duration_ms=self._elapsed_ms(started),
+        )
 
     def _emit_adapted(
         self, adaptation: Adaptation, key: str, digest: str, started: float, *, cache_hit: bool

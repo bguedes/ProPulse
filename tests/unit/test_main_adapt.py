@@ -23,7 +23,7 @@ from propulse.api.offer_client import OfferClient
 from propulse.config.models import call_budget, load_model_config
 from propulse.domain.llm import ChatMessage, LlmRole
 from propulse.domain.scoring import ScorerOutput
-from tests.fixtures.adaptation import ADAPTED_MARKER, adapted_document
+from tests.fixtures.adaptation import ADAPTED_MARKER, adapted_document, faithful_extractor
 from tests.fixtures.boot import CLI_HEADERS, BodyServe, Probe, green_gate_env
 from tests.fixtures.cv.fakes import DOCX_FIXTURE, NoRefusals
 from tests.fixtures.cv.persona import faithful_document
@@ -54,6 +54,8 @@ class Gateway:
         self.budgets[role] = timeout_s
         if role is LlmRole.CV_IMPORTER:
             return schema.model_validate(faithful_document().model_dump())
+        if role is LlmRole.CLAIM_EXTRACTOR:
+            return schema.model_validate(faithful_extractor(messages).model_dump())
         if role is LlmRole.CV_ADAPTER:
             content = messages[-1].content
             start = content.index("<target_language>") + len("<target_language>")
@@ -143,6 +145,9 @@ def test_one_offer_one_cv_one_pasteable_block(
     assert gateway.languages == ["fr"]
     assert gateway.budgets[LlmRole.CV_ADAPTER] == call_budget(
         load_model_config(), LlmRole.CV_ADAPTER
+    )
+    assert gateway.budgets[LlmRole.CLAIM_EXTRACTOR] == call_budget(
+        load_model_config(), LlmRole.CLAIM_EXTRACTOR
     )
     out = seen["printed"] + capsys.readouterr().out
     assert ADAPTED_MARKER not in out

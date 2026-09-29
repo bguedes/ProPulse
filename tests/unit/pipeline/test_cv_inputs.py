@@ -102,7 +102,7 @@ def test_an_import_holds_a_draft_and_persists_nothing(tmp_path: Path) -> None:
     started = harness.service.start_import()
 
     assert started.draft_id.version == 7
-    assert started.summary.claim_count == 8
+    assert started.summary.claim_count == 15
     assert [line.employer for line in started.summary.experience] == ["Example Corp", "Sample GmbH"]
     assert harness.repository.versions == []
     assert harness.cv.is_file()
@@ -116,10 +116,10 @@ def test_confirm_persists_then_deletes_the_source_and_voice_files(
 
     result = harness.service.confirm(draft_id)
 
-    assert (result.status, result.version, result.claim_count) == ("created", 1, 8)
+    assert (result.status, result.version, result.claim_count) == ("created", 1, 15)
     assert result.source_deleted
     assert result.removed == ("cv.docx", "voice/a.txt")
-    assert (result.previous_version, result.claims_added, result.claims_removed) == (None, 8, 0)
+    assert (result.previous_version, result.claims_added, result.claims_removed) == (None, 15, 0)
     assert not harness.cv.exists()
     assert not harness.voice[0].exists()
     [stored] = harness.repository.versions
@@ -129,8 +129,8 @@ def test_confirm_persists_then_deletes_the_source_and_voice_files(
     assert confirmed.component.value == "cv_adapter"
     assert confirmed.payload == {
         "version": 1,
-        "claim_count": 8,
-        "claims_added": 8,
+        "claim_count": 15,
+        "claims_added": 15,
         "claims_removed": 0,
         "orphaned_required_count": 0,
         "removed_count": 2,
@@ -237,6 +237,29 @@ def test_a_flag_is_set_by_fingerprint_and_audited(tmp_path: Path, sink: Recordin
     assert target.text not in sink.dumps()
 
 
+def test_positions_education_and_languages_are_required_until_unmarked(
+    tmp_path: Path, sink: RecordingSink
+) -> None:
+    harness = Harness(tmp_path)
+    harness.service.confirm(harness.start())
+    by_kind = {(claim.kind, claim.required) for claim in harness.service.claims()}
+    position = next(claim for claim in harness.service.claims() if claim.kind == "position")
+
+    harness.service.set_required(position.fingerprint, False)
+
+    assert by_kind == {
+        ("bullet", False),
+        ("technology", False),
+        ("certification", False),
+        ("summary", False),
+        ("position", True),
+        ("education", True),
+        ("language", True),
+    }
+    flags = {claim.fingerprint: claim.required for claim in harness.service.claims()}
+    assert flags[position.fingerprint] is False
+
+
 def test_an_unknown_fingerprint_is_not_found(tmp_path: Path) -> None:
     harness = Harness(tmp_path)
     harness.service.confirm(harness.start())
@@ -305,7 +328,7 @@ def test_a_declined_draft_is_discarded_and_audited(tmp_path: Path, sink: Recordi
     with pytest.raises(DraftNotFound):
         harness.service.discard_draft(draft_id)
     [declined] = sink.by_event(DECLINED_EVENT)
-    assert (declined.actor, declined.payload) == ("bruno", {"claim_count": 8})
+    assert (declined.actor, declined.payload) == ("bruno", {"claim_count": 15})
     assert harness.cv.is_file()
     assert harness.repository.versions == []
 

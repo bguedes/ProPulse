@@ -39,6 +39,7 @@ from propulse.adapters.store import (
     StoreCriteria,
     StoreInputs,
     StoreOffers,
+    StoreRejections,
     StoreScores,
     StoreSessions,
     StoreSettings,
@@ -47,6 +48,7 @@ from propulse.adapters.store import (
 from propulse.api import app as api_app
 from propulse.api.cost import CostSource, RefusalRecord
 from propulse.api.gate import FirstRunSource, ServeMode
+from propulse.api.package import page_url
 from propulse.config.hosted import HasKey, hosted_routes, key_presence, missing_keys
 from propulse.config.models import ModelConfig, chain_version
 from propulse.config.pricing import Pricing
@@ -519,6 +521,7 @@ def wire_services(
     cv_budget_s: float,
     score_budget_s: float,
     adapt_budget_s: float,
+    extract_budget_s: float,
     watcher: WatcherConfig | None = None,
     pricing: Pricing | None = None,
     refusals: RefusalRecord | None = None,
@@ -529,11 +532,12 @@ def wire_services(
         settings: The settings: the inbox, the score threshold, and the data directories.
         sessions: The store's one :class:`StoreSessions`.
         gateway: The LLM gateway.
-        routing: The validated model routing, for the ``SCORER`` and ``CV_ADAPTER`` chains'
-            versions.
+        routing: The validated model routing, for the ``SCORER``, ``CV_ADAPTER`` and
+            ``CLAIM_EXTRACTOR`` chains' versions.
         cv_budget_s: The budget of one CV import call, in seconds.
         score_budget_s: The budget of one Scorer call, in seconds.
         adapt_budget_s: The budget of one CV adaptation call, in seconds.
+        extract_budget_s: The budget of one claim extraction call, in seconds.
         watcher: The Watcher's settings; without them the app has no Watcher.
         pricing: The loaded pricing, for the cost meter's cap.
         refusals: The gateway meter's refusal record; without it or ``pricing`` the app has
@@ -546,6 +550,7 @@ def wire_services(
     inbox = Inbox(settings)
     offers, scores, criteria = StoreOffers(sessions), StoreScores(sessions), StoreCriteria(sessions)
     ledger, adaptations = StoreCostLedger(sessions), StoreAdaptations(sessions)
+    rejections = StoreRejections(sessions)
     stage = ScoreStage(
         gateway,
         criteria=criteria,
@@ -578,14 +583,23 @@ def wire_services(
         inputs=inputs,
         scores=scores,
         adaptations=adaptations,
+        rejections=rejections,
         ledger=ledger,
         call_budget_s=adapt_budget_s,
         chain_version=chain_version(routing, LlmRole.CV_ADAPTER),
+        extractor_budget_s=extract_budget_s,
+        extractor_chain_version=chain_version(routing, LlmRole.CLAIM_EXTRACTOR),
+        page_url=page_url,
     )
     manual = ManualOfferService(offers, on_created=worker.enqueue, on_hydrated=worker.enqueue)
     exporter = FileExporter(settings, render_docx)
     package = OfferPackage(
-        manual.get, adapter.run, adaptations, exporter, cache_key=adapter.cache_key
+        manual.get,
+        adapter.run,
+        adaptations,
+        exporter,
+        cache_key=adapter.cache_key,
+        rejections=rejections,
     )
     return Services(
         cv=cv,

@@ -158,7 +158,7 @@ def test_the_0009_downgrade_drops_an_empty_table(migrated: Engine) -> None:
         command.downgrade(migration_config(connection), "0008")
 
     assert "adaptations" not in inspect(migrated).get_table_names()
-    assert run_migrations(migrated) == ("0008", "0015")
+    assert run_migrations(migrated) == ("0008", "0016")
 
 
 @pytest.mark.parametrize("call", ["add", "current", "cached"])

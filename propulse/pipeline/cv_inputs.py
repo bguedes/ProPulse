@@ -226,6 +226,9 @@ class CvInputsService:
     def claims(self) -> list[ClaimStatus]:
         """The current version's claims with their ``required`` flags.
 
+        A claim Bruno never flagged takes its kind's default: positions, education entries and
+        languages are required, the other kinds are not (story 3.4).
+
         Raises:
             NoCvImported: No version exists.
         """

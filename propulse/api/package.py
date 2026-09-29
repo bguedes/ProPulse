@@ -5,18 +5,23 @@
   "cache_hit", "run_key", "display_no", "url"}``, ``url`` being the package page. It requires
   ``X-ProPulse-Client: cli``, like every state-changing route;
 - ``POST /api/offers/{ref}/package`` exports the Offer's current adaptation to ``.docx`` and
-  returns ``{"block", "host_path"}``: the file and the block come from one call. It requires
+  returns ``{"block", "host_path"}``: the file and the block come from one call. A rejection
+  (story 3.4) is never exported: it answers ``claim_check_failed``. It requires
   ``X-ProPulse-Client: page`` (the package page's Copy button) or ``cli``, and refuses a
   ``Sec-Fetch-Site`` other than ``same-origin``, so another site cannot trigger an export;
 - ``GET /offers/{ref}/package`` is the package page of :mod:`propulse.api.package_page`. It
-  shows the block and where the file goes, and writes nothing.
+  shows the block and where the file goes, or the rejection and its quoted claims, and writes
+  nothing.
 
 The work is done by a :class:`PackageService` the composition root injects. Errors use the
-envelope: ``offer_not_hydrated``, ``offer_not_scored``, ``no_cv_imported``, ``not_adapted``
-and ``adaptation_stale`` (409, each naming its remedy), ``cost_cap_exceeded`` and
-``adapt_failed`` (503), ``export_failed`` (500), then those of :mod:`propulse.api.offers`. A
-500 the service did not already record is recorded as ``api.request_failed`` (its error type
-only). The page shows the same errors inline, with the same HTTP status.
+envelope: ``offer_not_hydrated``, ``offer_not_scored``, ``no_cv_imported``, ``not_adapted``,
+``adaptation_stale`` and ``claim_check_failed`` (409, each naming its remedy),
+``cost_cap_exceeded`` and ``adapt_failed`` (503, a claim check that failed every attempt
+naming the page that quotes the claims), ``export_failed`` (500), then those of
+:mod:`propulse.api.offers`. A 500 the service did not already record is recorded as
+``api.request_failed`` (its error type only). The page shows the same errors inline, with the
+same HTTP status, except a rejection: the page's rejection view answers 200, while
+``POST .../package`` answers it 409 ``claim_check_failed``.
 """
 
 from typing import Final, Protocol
@@ -44,14 +49,16 @@ from propulse.api.offers import BAD_FLAG, BAD_REF, parse_flag, parse_ref
 from propulse.api.package_page import (
     PAGE_HEADERS,
     render_package_page,
+    render_rejection_page,
     render_unavailable_page,
 )
 from propulse.api.server import APP_URL
 from propulse.domain.adaptation import Adaptation
 from propulse.domain.offers import Offer
-from propulse.pipeline.offer_package import Package
+from propulse.pipeline.offer_package import Package, RejectedPackage
 from propulse.pipeline.results import StageResult
 from propulse.ports.errors import (
+    AdaptationRejected,
     AdaptationStale,
     ExportFailed,
     NotAdapted,
@@ -67,6 +74,7 @@ ADAPT_FAILED: Final = "adapt_failed"
 EXPORT_FAILED: Final = "export_failed"
 NOT_ADAPTED: Final = "not_adapted"
 ADAPTATION_STALE: Final = "adaptation_stale"
+CLAIM_CHECK_FAILED: Final = "claim_check_failed"
 _EXPORT_MESSAGE: Final = "the adapted CV could not be exported: check the app's output"
 ADAPT_DEGRADED_MESSAGE: Final = (
     "the adaptation was not run: the cost cap refused it; check the app's output, then run "
@@ -85,6 +93,7 @@ ERRORS: Final[ErrorTable] = (
     (OfferNotScored, "offer_not_scored", HTTP_CONFLICT),
     (NotAdapted, NOT_ADAPTED, HTTP_CONFLICT),
     (AdaptationStale, ADAPTATION_STALE, HTTP_CONFLICT),
+    (AdaptationRejected, CLAIM_CHECK_FAILED, HTTP_CONFLICT),
 )
 
 
@@ -101,8 +110,8 @@ class PackageService(Protocol):
         """Export the Offer's current adaptation and assemble its block."""
         ...
 
-    def preview(self, ref: UUID | int) -> Package:
-        """The block of the current adaptation; nothing is written."""
+    def preview(self, ref: UUID | int) -> Package | RejectedPackage:
+        """The block of the current adaptation, or its rejection; nothing is written."""
         ...
 
 
@@ -179,6 +188,9 @@ def _page(service: PackageService, ref: str) -> HTMLResponse:
         code, message, status = classify_error(err)
         html = render_unavailable_page(code, message)
         return HTMLResponse(html, status_code=status, headers=PAGE_HEADERS)
+    if isinstance(package, RejectedPackage):
+        html = render_rejection_page(package.offer, package.rejection)
+        return HTMLResponse(html, headers=PAGE_HEADERS)
     html = render_package_page(
         package.offer, package.adaptation, package.block.text(), package.host_path
     )

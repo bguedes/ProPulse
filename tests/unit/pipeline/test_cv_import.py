@@ -66,7 +66,7 @@ def test_a_faithful_document_becomes_a_draft(
     draft = _stage(gateway).run(fixture)
 
     assert draft.document == faithful_document()
-    assert len(draft.claims.claims) == 8
+    assert len(draft.claims.claims) == 15
     assert draft.profile.skills[0] == "Python"
     assert draft.source_hash == source_hash(cv_import.short_hash(extract_text(fixture)), ())
     assert draft.summary().source_coverage_percent == draft.coverage.percent >= 80
@@ -78,7 +78,7 @@ def test_a_faithful_document_becomes_a_draft(
     [drafted] = sink.by_event(DRAFTED_EVENT)
     assert drafted.component.value == "cv_adapter"
     assert drafted.input_hash == draft.source_hash
-    assert drafted.payload["claim_count"] == 8
+    assert drafted.payload["claim_count"] == 15
     out = capsys.readouterr().out
     assert "Example Corp" not in out and "Alex" not in out
     assert "Example Corp" not in sink.dumps()

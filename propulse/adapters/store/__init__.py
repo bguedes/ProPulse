@@ -1,13 +1,18 @@
 """Store adapter: engine, migrations, sessions, audit, retention, inputs, cost, Offers, Scores.
 
-It also holds the adaptations of story 3.1, the Watcher runs of story 2.3 and Bruno's settings
-of story 2.5.
+It also holds the adaptations of story 3.1 and their rejections of story 3.4, the Watcher runs
+of story 2.3 and Bruno's settings of story 2.5.
 
 Imported only by ``propulse.main``. The database key arrives through the environment, so
 this package never imports ``keyring``, ``playwright``, ``companion``, LangGraph or LangChain.
 """
 
-from propulse.adapters.store.adaptations import AdaptationRow, StoreAdaptations
+from propulse.adapters.store.adaptations import (
+    AdaptationRow,
+    RejectionRow,
+    StoreAdaptations,
+    StoreRejections,
+)
 from propulse.adapters.store.audit_log import (
     AuditArchiveRow,
     AuditLogRow,
@@ -38,6 +43,7 @@ __all__ = [
     "InputVersionRow",
     "OfferRow",
     "OfferScoreRow",
+    "RejectionRow",
     "SchemaState",
     "SettingRow",
     "SqlAlchemyUnitOfWork",
@@ -48,6 +54,7 @@ __all__ = [
     "StoreCriteria",
     "StoreInputs",
     "StoreOffers",
+    "StoreRejections",
     "StoreScores",
     "StoreSessions",
     "StoreSettings",

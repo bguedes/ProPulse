@@ -3,7 +3,8 @@
 :class:`StoreInputs` implements :class:`propulse.ports.inputs.InputsRepository` on the domain
 unit of work. Versions are append-only (migration ``0004`` triggers); the next number is read
 and the row inserted in one transaction, and a confirm whose source hash equals the current
-version's adds nothing. The ``required`` flags are keyed by claim fingerprint.
+version's adds nothing. The ``required`` flags are keyed by claim fingerprint. A version's claim
+set is derived from its CV on every read.
 """
 
 from collections.abc import Callable
@@ -18,7 +19,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from propulse.adapters.store.audit_log import StoreBase
 from propulse.adapters.store.sessions import StoreSessions
-from propulse.domain.claims import ClaimSet
+from propulse.domain.claims import derive_claims
 from propulse.domain.cv import CvDocument
 from propulse.domain.ids import uuid7
 from propulse.domain.inputs import AddOutcome, InputVersion, NewInputVersion
@@ -70,16 +71,21 @@ _VOICE: Final = TypeAdapter(tuple[str, ...])
 def to_version(row: InputVersionRow) -> InputVersion:
     """Rebuild the stored version from ``row``.
 
+    The claim set is derived again from the stored CV rather than read from ``claim_set``, so
+    a version imported before a claim kind existed gets it too (story 3.4); the column is still
+    written.
+
     Raises:
         StoreError: The row does not hold a valid version. The message names no content.
     """
     try:
+        cv_document = CvDocument.model_validate_json(row.cv_document)
         return InputVersion(
             version=row.version,
             imported_at=row.imported_at,
             source_hash=row.source_hash,
-            cv_document=CvDocument.model_validate_json(row.cv_document),
-            claim_set=ClaimSet.model_validate_json(row.claim_set),
+            cv_document=cv_document,
+            claim_set=derive_claims(cv_document),
             profile=Profile.model_validate_json(row.profile),
             voice_samples=_VOICE.validate_json(row.voice_samples),
         )

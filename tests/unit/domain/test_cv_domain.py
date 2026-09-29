@@ -3,7 +3,13 @@
 import pytest
 from pydantic import ValidationError
 
-from propulse.domain.claims import ClaimKind, derive_claims, fingerprint, with_requirements
+from propulse.domain.claims import (
+    DEFAULT_REQUIRED_KINDS,
+    ClaimKind,
+    derive_claims,
+    fingerprint,
+    with_requirements,
+)
 from propulse.domain.cv import (
     CredentialEntry,
     CvDocument,
@@ -141,12 +147,12 @@ def test_the_document_is_frozen() -> None:
 # --------------------------------------------------------------------------- claims
 
 
-def test_claims_are_one_per_bullet_technology_and_certification() -> None:
+def test_claims_are_one_per_bullet_technology_and_certification_then_the_new_kinds() -> None:
     claims = derive_claims(faithful_document()).claims
 
     kinds = [claim.kind for claim in claims]
     texts = [claim.text for claim in claims]
-    assert texts == [
+    assert texts[:8] == [
         "Designed a retrieval platform serving 40 teams.",
         "Cut batch costs by 30% through workload consolidation.",
         "Python",
@@ -159,6 +165,8 @@ def test_claims_are_one_per_bullet_technology_and_certification() -> None:
     assert kinds.count(ClaimKind.BULLET) == 3
     assert kinds.count(ClaimKind.TECHNOLOGY) == 4
     assert kinds.count(ClaimKind.CERTIFICATION) == 1
+    assert (kinds.count(ClaimKind.SUMMARY), kinds.count(ClaimKind.POSITION)) == (2, 2)
+    assert (kinds.count(ClaimKind.EDUCATION), kinds.count(ClaimKind.LANGUAGE)) == (1, 2)
 
 
 def test_a_fingerprint_is_the_short_hash_of_the_normalised_text() -> None:
@@ -176,7 +184,10 @@ def test_claims_are_deterministic() -> None:
 def test_empty_texts_yield_no_claim() -> None:
     doc = _doc(technologies=("", " "), bullets=())
 
-    assert [claim.text for claim in derive_claims(doc).claims] == ["Certified Cloud Architect"]
+    assert [claim.text for claim in derive_claims(doc).claims] == [
+        "Certified Cloud Architect",
+        "Lead Data Architect — Example Corp (01/2021 - today)",
+    ]
 
 
 def test_required_flags_are_resolved_by_fingerprint() -> None:
@@ -185,7 +196,9 @@ def test_required_flags_are_resolved_by_fingerprint() -> None:
 
     statuses = with_requirements(claims, {first: True, "unknown": True})
 
-    assert [status.required for status in statuses] == [True] + [False] * (len(statuses) - 1)
+    defaults = [status.kind in DEFAULT_REQUIRED_KINDS for status in statuses[1:]]
+    assert [status.required for status in statuses] == [True, *defaults]
+    assert any(defaults) and not all(defaults)
 
 
 # --------------------------------------------------------------------------- profile and summary

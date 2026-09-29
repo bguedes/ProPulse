@@ -14,8 +14,14 @@ adaptation of an older CV, in another language, of text pasted since, or made by
 prompt or chain is stale and never packaged. Changing ``adapt.md`` therefore makes every
 existing adaptation stale until ``offer adapt`` runs again.
 
+Only gated adaptations are packaged (story 3.4). When no adaptation is stored under that key but
+a rejection is, :meth:`OfferPackage.package` refuses with :class:`AdaptationRejected`, and
+:meth:`OfferPackage.preview` returns the rejection, for the page to quote its claims. A passed
+adaptation under the key always wins over a rejection, a later forced one included.
+
 Entries: ``offer.exported`` (the file's hash and host path), ``offer.export_failed``, and
-``offer.package_viewed`` when Bruno opens the package page. None carries the block or the CV.
+``offer.package_viewed`` when Bruno opens the package page (``rejected`` when it shows a
+rejection). None carries the block, the CV or a claim.
 """
 
 from collections.abc import Callable
@@ -24,19 +30,20 @@ from typing import Final
 from uuid import UUID
 
 from propulse import observability
-from propulse.domain.adaptation import Adaptation
+from propulse.domain.adaptation import Adaptation, Rejection
 from propulse.domain.components import Component
 from propulse.domain.export import ClipboardBlock
 from propulse.domain.offers import Offer
 from propulse.pipeline.results import StageResult
 from propulse.pipeline.stages.adapt import cv_hash
-from propulse.ports.adaptation import AdaptationRepository
-from propulse.ports.errors import AdaptationStale, ExportFailed, NotAdapted
+from propulse.ports.adaptation import AdaptationRepository, RejectionRepository
+from propulse.ports.errors import AdaptationRejected, AdaptationStale, ExportFailed, NotAdapted
 from propulse.ports.export import CvExporter
 
 EXPORTED_EVENT: Final = "offer.exported"
 EXPORT_FAILED_EVENT: Final = "offer.export_failed"
 VIEWED_EVENT: Final = "offer.package_viewed"
+STATUS_REJECTED: Final = "rejected"
 MAX_PAYLOAD_TEXT: Final = 200
 ELLIPSIS: Final = "…"
 
@@ -71,6 +78,19 @@ class Package:
     file_hash: str | None = None
 
 
+@dataclass(frozen=True)
+class RejectedPackage:
+    """An Offer whose adaptation of the current inputs failed the claim check.
+
+    Attributes:
+        offer: The Offer.
+        rejection: The rejection: the ungated CV, its findings and its drops.
+    """
+
+    offer: Offer
+    rejection: Rejection
+
+
 class OfferPackage:
     """Adapts an Offer's CV on demand and packages the current adaptation."""
 
@@ -82,6 +102,7 @@ class OfferPackage:
         exporter: CvExporter,
         *,
         cache_key: CacheKey,
+        rejections: RejectionRepository,
     ) -> None:
         """Wire the service.
 
@@ -92,12 +113,14 @@ class OfferPackage:
             exporter: Writes the adapted CV to its file.
             cache_key: The stage's ``cache_key(offer)``: the run key an adaptation of the
                 Offer would use now; raises the stage's precondition errors.
+            rejections: The stored rejections, shown, never exported.
         """
         self._find = find
         self._adapt = adapt
         self._adaptations = adaptations
         self._exporter = exporter
         self._cache_key = cache_key
+        self._rejections = rejections
 
     def adapt(
         self, ref: UUID | int, *, force: bool = False
@@ -114,8 +137,8 @@ class OfferPackage:
         offer = self._find(ref)
         return offer, self._adapt(offer, force=force)
 
-    def _current(self, ref: UUID | int) -> tuple[Offer, Adaptation]:
-        """The Offer and its adaptation of the current inputs, prompt and chain.
+    def _outcome(self, ref: UUID | int) -> tuple[Offer, Adaptation | Rejection]:
+        """The Offer and its outcome under the current key: the adaptation, else a rejection.
 
         Raises:
             OfferNotFound: No Offer matches ``ref``.
@@ -128,22 +151,51 @@ class OfferPackage:
             StoreError: The store could not be read.
         """
         offer = self._find(ref)
-        found = self._adaptations.latest_cached(self._cache_key(offer))
+        key = self._cache_key(offer)
+        found = self._adaptations.latest_cached(key)
         if found is not None:
             return offer, found
+        rejected = self._rejections.latest_cached(key)
+        if rejected is not None:
+            return offer, rejected
         if self._adaptations.current(offer.id) is None:
             raise NotAdapted(offer.display_no)
         raise AdaptationStale(offer.display_no)
 
-    def preview(self, ref: UUID | int) -> Package:
+    def _current(self, ref: UUID | int) -> tuple[Offer, Adaptation]:
+        """The Offer and its gated adaptation of the current inputs, prompt and chain.
+
+        Raises:
+            Whatever :meth:`_outcome` raises.
+            AdaptationRejected: The outcome under the current key is a rejection.
+        """
+        offer, outcome = self._outcome(ref)
+        if isinstance(outcome, Rejection):
+            raise AdaptationRejected(offer.display_no)
+        return offer, outcome
+
+    def preview(self, ref: UUID | int) -> Package | RejectedPackage:
         """The block of the current adaptation, naming where its file goes; nothing is written.
 
+        A rejection is returned as it is, for the page to show; it has no block.
         Recorded as Bruno opening the package page.
 
         Raises:
-            Whatever :meth:`_current` raises.
+            Whatever :meth:`_outcome` raises.
         """
-        offer, adaptation = self._current(ref)
+        offer, outcome = self._outcome(ref)
+        if isinstance(outcome, Rejection):
+            observability.emit(
+                VIEWED_EVENT,
+                component=Component.API,
+                actor="bruno",
+                offer_id=offer.id,
+                run_key=outcome.run_key,
+                input_hash=cv_hash(outcome.cv_document),
+                status=STATUS_REJECTED,
+            )
+            return RejectedPackage(offer, outcome)
+        adaptation = outcome
         host = self._exporter.host_path(offer.id, adaptation.cv_document)
         observability.emit(
             VIEWED_EVENT,

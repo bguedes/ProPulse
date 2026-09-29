@@ -1,8 +1,12 @@
-"""The adaptations store: ``adaptations`` (story 3.1).
+"""The adaptations store: ``adaptations`` (story 3.1) and ``adaptation_rejections`` (3.4).
 
 :class:`StoreAdaptations` implements :class:`propulse.ports.adaptation.AdaptationRepository` on
 the domain unit of work. Rows are append-only (migration ``0009`` triggers), one per adaptation
 run. An Offer's latest row, by creation time then id, is its current adaptation.
+
+:class:`StoreRejections` implements :class:`propulse.ports.adaptation.RejectionRepository`: one
+append-only row (migration ``0016`` triggers) per run whose every attempt failed the claim
+gate. Nothing that exports reads it.
 """
 
 from collections.abc import Callable
@@ -10,18 +14,20 @@ from datetime import UTC, datetime
 from typing import Final
 from uuid import UUID
 
-from pydantic import ValidationError
+from pydantic import BaseModel, TypeAdapter, ValidationError
 from sqlalchemy import ForeignKey, Integer, Select, Text, select
 from sqlalchemy.exc import OperationalError, SQLAlchemyError
 from sqlalchemy.orm import Mapped, mapped_column
 
 from propulse.adapters.store.audit_log import StoreBase
 from propulse.adapters.store.sessions import StoreSessions
-from propulse.domain.adaptation import Adaptation, NewAdaptation
+from propulse.domain.adaptation import Adaptation, NewAdaptation, NewRejection, Rejection
+from propulse.domain.claim_diff import Finding
+from propulse.domain.claims import Claim
 from propulse.domain.cv import CvDocument
 from propulse.domain.ids import uuid7
 from propulse.observability import format_timestamp
-from propulse.ports.adaptation import AdaptationRepository
+from propulse.ports.adaptation import AdaptationRepository, RejectionRepository
 from propulse.ports.errors import StoreError, StoreUnavailable
 
 type Clock = Callable[[], datetime]
@@ -29,6 +35,11 @@ type Clock = Callable[[], datetime]
 _READ_FAILED: Final = "the store failed to read the adaptations"
 _WRITE_FAILED: Final = "the store failed to write the adaptation"
 _ROW_INVALID: Final = "an adaptations row could not be read back"
+_REJECTIONS_READ_FAILED: Final = "the store failed to read the adaptation rejections"
+_REJECTION_WRITE_FAILED: Final = "the store failed to write the adaptation rejection"
+_REJECTION_INVALID: Final = "an adaptation_rejections row could not be read back"
+_FINDINGS: Final = TypeAdapter(tuple[Finding, ...])
+_DROPS: Final = TypeAdapter(tuple[Claim, ...])
 
 
 class AdaptationRow(StoreBase):
@@ -41,6 +52,24 @@ class AdaptationRow(StoreBase):
     run_key: Mapped[str] = mapped_column(Text, unique=True)
     cache_key: Mapped[str] = mapped_column(Text)
     cv_document: Mapped[str] = mapped_column(Text)
+    target_language: Mapped[str] = mapped_column(Text)
+    cv_version: Mapped[int] = mapped_column(Integer)
+    prompt_version: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[str] = mapped_column(Text)
+
+
+class RejectionRow(StoreBase):
+    """One ``adaptation_rejections`` row; the documents are JSON text."""
+
+    __tablename__ = "adaptation_rejections"
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    offer_id: Mapped[str] = mapped_column(Text, ForeignKey("offers.id"))
+    run_key: Mapped[str] = mapped_column(Text, unique=True)
+    cache_key: Mapped[str] = mapped_column(Text)
+    cv_document: Mapped[str] = mapped_column(Text)
+    findings: Mapped[str] = mapped_column(Text)
+    drops: Mapped[str] = mapped_column(Text)
     target_language: Mapped[str] = mapped_column(Text)
     cv_version: Mapped[int] = mapped_column(Integer)
     prompt_version: Mapped[str] = mapped_column(Text)
@@ -142,5 +171,101 @@ class StoreAdaptations:
             raise StoreError(_READ_FAILED) from err
 
 
-# mypy --strict checks here that the store satisfies the port.
+def to_rejection(row: RejectionRow) -> Rejection:
+    """Rebuild the stored rejection from ``row``.
+
+    Raises:
+        StoreError: The row does not hold a valid rejection. The message names no content.
+    """
+    try:
+        return Rejection(
+            run_key=row.run_key,
+            cache_key=row.cache_key,
+            offer_id=UUID(row.offer_id),
+            cv_document=CvDocument.model_validate_json(row.cv_document),
+            findings=_FINDINGS.validate_json(row.findings),
+            drops=_DROPS.validate_json(row.drops),
+            target_language=row.target_language,  # validated by the model
+            cv_version=row.cv_version,
+            prompt_version=row.prompt_version,
+            created_at=row.created_at,
+        )
+    except (ValidationError, ValueError) as err:
+        raise StoreError(_REJECTION_INVALID) from err
+
+
+def _json_list(items: tuple[BaseModel, ...]) -> str:
+    return "[" + ",".join(item.model_dump_json() for item in items) + "]"
+
+
+class StoreRejections:
+    """Appends rejected adaptation runs and reads the latest under a cache key."""
+
+    def __init__(self, sessions: StoreSessions, *, clock: Clock = _system_clock) -> None:
+        """Bind the repository to the store's sessions.
+
+        Args:
+            sessions: The :class:`StoreSessions` whose unit of work reads and writes.
+            clock: Returns the current UTC time, for ``created_at``.
+        """
+        self._sessions = sessions
+        self._clock = clock
+
+    def add(self, rejection: NewRejection) -> Rejection:
+        """Append ``rejection``, dated now.
+
+        Raises:
+            StoreUnavailable: The database could not be written.
+            StoreError: Any other failure, a run key already stored included; nothing was
+                written.
+        """
+        row = RejectionRow(
+            id=str(uuid7()),
+            offer_id=str(rejection.offer_id),
+            run_key=rejection.run_key,
+            cache_key=rejection.cache_key,
+            cv_document=rejection.cv_document.model_dump_json(),
+            findings=_json_list(rejection.findings),
+            drops=_json_list(rejection.drops),
+            target_language=rejection.target_language,
+            cv_version=rejection.cv_version,
+            prompt_version=rejection.prompt_version,
+            created_at=format_timestamp(self._clock()),
+        )
+        try:
+            with self._sessions.unit_of_work() as uow:
+                uow.session.add(row)
+                uow.session.flush()
+                stored = to_rejection(row)
+                uow.commit()
+                return stored
+        except StoreError:
+            raise
+        except OperationalError as err:
+            raise StoreUnavailable(_REJECTION_WRITE_FAILED) from err
+        except SQLAlchemyError as err:
+            raise StoreError(_REJECTION_WRITE_FAILED) from err
+
+    def latest_cached(self, cache_key: str) -> Rejection | None:
+        """The latest rejection whose cache key is ``cache_key``, or ``None``."""
+        newest = (
+            select(RejectionRow)
+            .where(RejectionRow.cache_key == cache_key)
+            .order_by(RejectionRow.created_at.desc(), RejectionRow.id.desc())
+            .limit(1)
+        )
+        try:
+            with self._sessions.unit_of_work() as uow:
+                row = uow.session.scalars(newest).first()
+                return None if row is None else to_rejection(row)
+        except StoreError:
+            raise
+        except OperationalError as err:
+            raise StoreUnavailable(_REJECTIONS_READ_FAILED) from err
+        except SQLAlchemyError as err:
+            raise StoreError(_REJECTIONS_READ_FAILED) from err
+
+
+# mypy --strict checks here that the stores satisfy the ports.
 _ADAPTATIONS_PORT: Final[type[AdaptationRepository]] = StoreAdaptations
+_REJECTIONS_PORT: Final[type[RejectionRepository]] = StoreRejections

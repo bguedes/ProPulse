@@ -184,11 +184,11 @@ def _raise_append_only_violation(context: ExceptionContext) -> None:
 
     Only the append-only trigger messages of ``audit_log``, ``audit_archive``,
     ``input_versions``, ``cost_ledger``, ``criteria_versions``, ``offer_scores``,
-    ``adaptations`` and ``watcher_runs`` are recognised; every other error passes through
-    untouched. The raised error carries the trigger's message, which holds no SQL and no row
-    data. SQLAlchemy builds its SQL-bearing wrapper before calling this listener, but does not
-    chain it to the raised error: the chain holds only the bare driver error, whose text is that
-    same trigger message.
+    ``adaptations``, ``adaptation_rejections`` and ``watcher_runs`` are recognised; every other
+    error passes through untouched. The raised error carries the trigger's message, which holds
+    no SQL and no row data. SQLAlchemy builds its SQL-bearing wrapper before calling this
+    listener, but does not chain it to the raised error: the chain holds only the bare driver
+    error, whose text is that same trigger message.
 
     Raises:
         AuditAppendOnlyViolation: An audit table's append-only trigger aborted the statement.
@@ -196,7 +196,8 @@ def _raise_append_only_violation(context: ExceptionContext) -> None:
         CostLedgerAppendOnlyViolation: The ``cost_ledger`` trigger aborted the statement.
         ScoringAppendOnlyViolation: A ``criteria_versions`` or ``offer_scores`` trigger aborted
             the statement.
-        AdaptationsAppendOnlyViolation: An ``adaptations`` trigger aborted the statement.
+        AdaptationsAppendOnlyViolation: An ``adaptations`` or ``adaptation_rejections``
+            trigger aborted the statement.
         WatcherRunsAppendOnlyViolation: A ``watcher_runs`` trigger aborted the statement.
     """
     original = context.original_exception

@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from propulse.adapters.store import InputVersionRow, StoreInputs, StoreSessions, run_migrations
 from propulse.adapters.store.append_only import INPUTS_TRIGGER_MESSAGES
 from propulse.adapters.store.migrate import migration_config
-from propulse.domain.claims import derive_claims
+from propulse.domain.claims import ClaimKind, ClaimSet, derive_claims
 from propulse.domain.cv import CvDocument, ExperienceEntry
 from propulse.domain.inputs import NewInputVersion
 from propulse.domain.profile import derive_profile
@@ -181,7 +181,7 @@ def test_the_0004_downgrade_refuses_while_a_version_exists(
     with pytest.raises(RuntimeError, match="refusing to drop"), migrated.begin() as connection:
         command.downgrade(migration_config(connection), "0003")
 
-    assert _revision(migrated) == "0015"
+    assert _revision(migrated) == "0016"
     assert inputs.get(1) == stored
 
 
@@ -253,3 +253,21 @@ def test_concurrent_first_flags_do_not_race(inputs: StoreInputs) -> None:
 
     assert errors == []
     assert set(inputs.requirements()) == {fingerprint}
+
+
+def test_an_old_version_reads_back_with_the_new_claim_kinds(inputs: StoreInputs) -> None:
+    """A version stored before story 3.4 held only bullets, technologies and certifications."""
+    full = derive_claims(faithful_document())
+    old_kinds = {ClaimKind.BULLET, ClaimKind.TECHNOLOGY, ClaimKind.CERTIFICATION}
+    old = ClaimSet(claims=tuple(claim for claim in full.claims if claim.kind in old_kinds))
+    inputs.add_version(_new().model_copy(update={"claim_set": old}))
+
+    current = inputs.current()
+
+    assert current is not None
+    assert current.claim_set == full
+    assert {claim.kind for claim in current.claim_set.claims} == set(ClaimKind)
+    old_fingerprints = [claim.fingerprint for claim in old.claims]
+    assert [claim.fingerprint for claim in current.claim_set.claims][: len(old.claims)] == (
+        old_fingerprints
+    )

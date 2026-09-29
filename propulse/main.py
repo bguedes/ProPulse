@@ -364,6 +364,7 @@ def _serve(
             cv_import_budget(model_config),
             call_budget(model_config, LlmRole.SCORER),
             call_budget(model_config, LlmRole.CV_ADAPTER),
+            call_budget(model_config, LlmRole.CLAIM_EXTRACTOR),
         )
     except ImportBudgetError as err:  # it names the row only
         return _refuse(str(err), EXIT_MODEL_CONFIG_INVALID)
@@ -406,6 +407,7 @@ def _serve(
                     cv_budget_s=budgets[0],
                     score_budget_s=budgets[1],
                     adapt_budget_s=budgets[2],
+                    extract_budget_s=budgets[3],
                     watcher=watcher,
                     pricing=pricing,
                     refusals=gateway.meter,

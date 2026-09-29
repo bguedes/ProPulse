@@ -247,14 +247,16 @@ def score_timeout(
 def adapt_timeout(
     models_path: Path = DEFAULT_MODELS_PATH, providers_path: Path = DEFAULT_PROVIDERS_PATH
 ) -> float:
-    """The read timeout of ``offer adapt``, from the ``CV_ADAPTER`` chain the app also reads.
+    """The read timeout of ``offer adapt``, from the adapter and the claim extractor chains.
 
     Raises:
         ModelConfigError: The routing file is not valid.
         ImportBudgetError: The budget or the timeout is not a positive finite number.
     """
     routing = load_model_config(models_path, load_endpoints(providers_path))
-    return adapt_read_timeout(call_budget(routing, LlmRole.CV_ADAPTER))
+    return adapt_read_timeout(
+        call_budget(routing, LlmRole.CV_ADAPTER), call_budget(routing, LlmRole.CLAIM_EXTRACTOR)
+    )
 
 
 def _score(

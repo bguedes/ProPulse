@@ -1,8 +1,8 @@
 """The package page of the thin slice (story 3.1): a server-rendered Python string, like the gate.
 
 Rendering the page writes nothing. It shows the clipboard block in a ``<pre>``, the adaptation's
-language and date (Paris time, as ``28 September 2026, 14:05``), a reminder to open and check
-the file before uploading it, and a **Copy** button. The button sends
+language and date (Paris time, as ``28 September 2026, 14:05``), that the claim check passed
+with a reminder to open the file before uploading it, and a **Copy** button. The button sends
 ``POST /api/offers/{ref}/package`` with ``X-ProPulse-Client: page``, which exports the file and
 answers the block, so the file and the text describe the same adaptation. The browser owns the
 clipboard (AD-15): with ``ClipboardItem``, the write starts inside the click and receives the
@@ -11,10 +11,15 @@ without it, the page falls back to fetching, then ``writeText``. On success the 
 ``Copied to clipboard. CV exported to <path>``; on failure, a JSON error or a reply that is not
 JSON (the gate's page, for instance), it shows a readable error inline.
 
+When the Offer's adaptation failed the claim check (story 3.4), the page shows the rejection
+instead: a ``role="alert"`` banner, each rejected claim quoted in ``<code>``, each dropped claim
+listed, the ungated CV as plain text in a ``<pre>`` under **Not exported**, and the exact command
+that retries, with a button that copies that command. There is no package Copy button: a
+rejection is never exported.
+
 Every value that reaches the page is HTML-escaped. The page loads no external asset and makes
-no other network call: its one style and its one script are inline, and the
-``Content-Security-Policy`` header allows exactly those two, by hash, plus same-origin
-``fetch``.
+no other network call: its one style and its scripts are inline, and the
+``Content-Security-Policy`` header allows exactly those, by hash, plus same-origin ``fetch``.
 """
 
 import base64
@@ -24,7 +29,10 @@ from html import escape
 from typing import Final
 from zoneinfo import ZoneInfo
 
-from propulse.domain.adaptation import Adaptation
+from propulse.domain.adaptation import Adaptation, Rejection
+from propulse.domain.claim_diff import FabricationReason
+from propulse.domain.claims import PART_SEPARATOR
+from propulse.domain.cv import CvDocument
 from propulse.domain.offers import Offer
 
 API_PACKAGE_PATH: Final = "/api/offers/{ref}/package"
@@ -32,10 +40,30 @@ COPY_LABEL: Final = "Copy"
 UNAVAILABLE_TITLE: Final = "The package is not available"
 COPIED_PREFIX: Final = "Copied to clipboard. CV exported to "
 COPY_FAILED_PREFIX: Final = "Copy failed: "
-CHECK_NOTE: Final = (
-    "Open the file and check it before uploading it: no fidelity check has run on this "
-    "adapted CV yet."
+PASSED_NOTE: Final = (
+    "The claim check passed: every claim of this adapted CV restates your CV. Open the file "
+    "before uploading it all the same."
 )
+REJECTED_TITLE: Final = "Offer #{display_no}: the adapted CV failed the claim check"
+REJECTED_BANNER: Final = (
+    "The adapted CV failed the claim check on every attempt, so it cannot be exported or "
+    "copied. The claims below are why."
+)
+FABRICATIONS_HEADING: Final = "Claims your CV does not support"
+DROPS_HEADING: Final = "Required claims left out"
+UNGATED_HEADING: Final = "Not exported"
+UNGATED_NOTE: Final = "The last attempt, as the model wrote it. It never leaves this page."
+RETRY_HEADING: Final = "Retry"
+RETRY_NOTE: Final = "Run this command to adapt the CV again:"
+RETRY_COMMAND: Final = "uv run python -m companion offer adapt {display_no} --force"
+COPY_COMMAND_LABEL: Final = "Copy command"
+COMMAND_COPIED: Final = "Command copied."
+REASON_LABELS: Final[dict[FabricationReason, str]] = {
+    "not_extracted": "not paired with any claim of your CV",
+    "no_source": "restates no claim of your CV",
+    "unknown_source": "paired with a claim your CV does not have",
+    "numbers_differ": "its numbers differ from your CV's",
+}
 LANGUAGE_NAMES: Final = {"en": "English", "fr": "French"}
 PAGE_TIMEZONE: Final = ZoneInfo("Europe/Paris")
 MONTHS: Final = (
@@ -59,6 +87,7 @@ STYLE: Final = (
     "pre{border:1px solid #ccc;padding:1rem;white-space:pre-wrap;overflow-wrap:anywhere}"
     "button{font:inherit;padding:.5rem 1.25rem;cursor:pointer}"
     ".error{color:#b00020}.check{font-weight:600}"
+    ".alert{border:2px solid #b00020;padding:1rem}"
     "@media (prefers-color-scheme:dark){body{color:#eee;background:#161616}"
     "pre{border-color:#444}.error{color:#ff6b6b}}"
 )
@@ -89,6 +118,19 @@ SCRIPT: Final = (
 )
 
 
+COMMAND_SCRIPT: Final = (
+    "(function(){"
+    'var b=document.getElementById("copy-command"),s=document.getElementById("status");'
+    'b.addEventListener("click",function(){var c=navigator.clipboard;s.className="";'
+    'if(!c){s.className="error";s.textContent="' + COPY_FAILED_PREFIX + "this browser does "
+    'not offer the clipboard here";return;}'
+    'c.writeText(document.getElementById("command").textContent).then(function(){'
+    's.textContent="' + COMMAND_COPIED + '";},function(err){s.className="error";'
+    's.textContent="' + COPY_FAILED_PREFIX + '"+(err&&err.message?err.message:String(err));});});'
+    "})();"
+)
+
+
 def _source_hash(source: str) -> str:
     digest = hashlib.sha256(source.encode("utf-8")).digest()
     return f"'sha256-{base64.b64encode(digest).decode('ascii')}'"
@@ -97,7 +139,7 @@ def _source_hash(source: str) -> str:
 CONTENT_SECURITY_POLICY: Final = (
     "default-src 'none'; "
     f"style-src {_source_hash(STYLE)}; "
-    f"script-src {_source_hash(SCRIPT)}; "
+    f"script-src {_source_hash(SCRIPT)} {_source_hash(COMMAND_SCRIPT)}; "
     "connect-src 'self'; "
     "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 )
@@ -125,8 +167,9 @@ def readable_time(timestamp: str) -> str:
     return f"{local.day} {MONTHS[local.month - 1]} {local.year}, {local:%H:%M}"
 
 
-def _document(title: str, body: str, *, script: bool) -> str:
-    tail = f"<script>{SCRIPT}</script>" if script else ""
+def _document(title: str, body: str, *, script: bool = False, extra: str = "") -> str:
+    source = SCRIPT if script else extra
+    tail = f"<script>{source}</script>" if source else ""
     return (
         "<!DOCTYPE html>\n"
         '<html lang="en"><head><meta charset="utf-8">'
@@ -157,7 +200,7 @@ def render_package_page(offer: Offer, adaptation: Adaptation, block: str, host_p
         f"adapted {escape(readable_time(adaptation.created_at))} (Paris time); "
         "Copy exports it to "
         f"<code>{escape(host_path)}</code></p>"
-        f'<p class="check">{escape(CHECK_NOTE)}</p>'
+        f'<p class="check">{escape(PASSED_NOTE)}</p>'
         f'<pre id="block">{escape(block)}</pre>'
         f'<button id="copy" type="button" data-src="{escape(source)}">{COPY_LABEL}</button>'
         '<p id="status" role="status" aria-live="polite"></p>'
@@ -169,3 +212,78 @@ def render_unavailable_page(code: str, message: str) -> str:
     """Render the inline error shown instead of a package: its code and message, no script."""
     body = f'<p class="error" role="alert">{escape(code)}: {escape(message)}</p>'
     return _document(UNAVAILABLE_TITLE, body, script=False)
+
+
+def cv_text(document: CvDocument) -> str:
+    """``document`` as plain text, section by section, for reading on the page."""
+    header = document.header
+    lines = [
+        part
+        for part in (header.name, header.headline, header.location_text, *header.contacts)
+        if part
+    ]
+    if document.summary:
+        lines += ["", *document.summary]
+    for item in document.experience:
+        position = PART_SEPARATOR.join(part for part in (item.role, item.employer) if part)
+        lines += ["", f"{position} ({item.period_text})" if item.period_text else position]
+        lines += [f"- {bullet}" for bullet in item.bullets]
+        if item.technologies:
+            lines.append(", ".join(item.technologies))
+    for credential in (*document.education, *document.certifications):
+        parts = (credential.title, credential.issuer, credential.period_text)
+        lines += ["", PART_SEPARATOR.join(part for part in parts if part)]
+    if document.languages:
+        lines.append("")
+        lines += [
+            f"{language.name} ({language.level})" if language.level else language.name
+            for language in document.languages
+        ]
+    return "\n".join(lines)
+
+
+def _rejection_lists(rejection: Rejection) -> str:
+    """The quoted fabrications, then the dropped claims; a section only when it has items."""
+    parts: list[str] = []
+    if rejection.findings:
+        items = "".join(
+            f"<li><code>{escape(finding.text)}</code> ({escape(finding.kind.value)}: "
+            f"{escape(REASON_LABELS[finding.reason])})</li>"
+            for finding in rejection.findings
+        )
+        parts.append(f"<h2>{escape(FABRICATIONS_HEADING)}</h2><ul>{items}</ul>")
+    if rejection.drops:
+        items = "".join(
+            f"<li><code>{escape(claim.text)}</code> ({escape(claim.kind.value)})</li>"
+            for claim in rejection.drops
+        )
+        parts.append(f"<h2>{escape(DROPS_HEADING)}</h2><ul>{items}</ul>")
+    return "".join(parts)
+
+
+def render_rejection_page(offer: Offer, rejection: Rejection) -> str:
+    """Render the rejection of ``offer``'s adaptation: why, the ungated CV, and the retry.
+
+    Nothing is written, and nothing on the page exports or copies the CV.
+
+    Args:
+        offer: The Offer.
+        rejection: The stored rejection.
+
+    Returns:
+        A complete HTML document.
+    """
+    title = REJECTED_TITLE.format(display_no=offer.display_no)
+    command = RETRY_COMMAND.format(display_no=offer.display_no)
+    body = (
+        f"<p>{escape(offer.title)} at {escape(offer.company)}</p>"
+        f'<div class="alert" role="alert"><p>{escape(REJECTED_BANNER)}</p>'
+        f"{_rejection_lists(rejection)}</div>"
+        f"<h2>{escape(RETRY_HEADING)}</h2><p>{escape(RETRY_NOTE)}</p>"
+        f'<pre id="command">{escape(command)}</pre>'
+        f'<button id="copy-command" type="button">{escape(COPY_COMMAND_LABEL)}</button>'
+        '<p id="status" role="status" aria-live="polite"></p>'
+        f"<h2>{escape(UNGATED_HEADING)}</h2><p>{escape(UNGATED_NOTE)}</p>"
+        f'<pre id="ungated">{escape(cv_text(rejection.cv_document))}</pre>'
+    )
+    return _document(title, body, extra=COMMAND_SCRIPT)
