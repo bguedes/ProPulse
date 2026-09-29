@@ -14,7 +14,12 @@ from fastapi.testclient import TestClient
 from propulse import observability
 from propulse.api.app import create_app
 from propulse.api.offer_cli import adapt_timeout, add_offer_parser, run_offer
-from propulse.api.offer_client import ADAPT_ATTEMPTS, Adapted, OfferClient, adapt_read_timeout
+from propulse.api.offer_client import (
+    ADAPT_ATTEMPTS,
+    OfferApiError,
+    OfferClient,
+    adapt_read_timeout,
+)
 from propulse.api.package import ADAPT_DEGRADED_MESSAGE, ADAPT_FAILED_MESSAGE
 from propulse.api.package_page import (
     COMMAND_SCRIPT,
@@ -415,7 +420,7 @@ def _args(argv: list[str]) -> argparse.Namespace:
 
 
 def _client(rig: Rig) -> OfferClient:
-    return OfferClient(TestClient(rig.client.app, headers=CLI))
+    return rig.cli()
 
 
 def _printed(capsys: pytest.CaptureFixture[str]) -> list[str]:
@@ -434,7 +439,15 @@ def test_offer_adapt_prints_the_status_and_the_page_url(
     assert run_offer(_args(["offer", "adapt", "1"]), lambda: _client(rig)) == 0
     again = capsys.readouterr().out
 
-    assert first == ["Offer #1 adapted: ok", f"open {PAGE_URL}"]
+    assert re.fullmatch(r"job [0-9a-f-]{36} started", first[0])
+    assert first[1:] == [
+        "Adapting CV for Offer #1",
+        "Attempt 1 of 3",
+        "CV adapted for Offer #1",
+        "Offer #1 adapted: ok",
+        f"open {PAGE_URL}",
+    ]
+    assert "CV adapted for Offer #1 (stored result)" in again
     assert "Offer #1 adapted: ok (stored result)" in again
     assert ADAPTED_MARKER not in again and "--- Name ---" not in again
     assert rig.gateway.calls[0][3] == 900.0  # the stage's own budget reaches the gateway
@@ -456,6 +469,8 @@ def test_offer_adapt_with_a_bad_routing_file_names_it(
     capsys: pytest.CaptureFixture[str],
     tmp_path: Any,  # noqa: ANN401
 ) -> None:
+    # The routing file sets how long the command follows the job; no job is started.
+    rig.add()
     broken = tmp_path / "models.toml"
     broken.write_text("not toml [", encoding="utf-8")
 
@@ -463,6 +478,116 @@ def test_offer_adapt_with_a_bad_routing_file_names_it(
 
     assert code == 1
     assert "models.toml" in capsys.readouterr().err
+    assert rig.jobs.jobs == {}
+
+
+def _hint(job_id: object) -> str:
+    return (
+        f"job {job_id} keeps running in the app: run "
+        "`uv run python -m companion offer adapt 1` to follow it again"
+    )
+
+
+def test_offer_adapt_stops_following_at_the_deadline_and_says_the_job_runs_on(
+    rig: Rig, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rig.add()
+    times = iter([0.0, adapt_timeout() + 1])
+
+    def client() -> OfferClient:
+        app = TestClient(rig.client.app, headers=CLI)
+        return OfferClient(app, pause=lambda seconds: None, clock=lambda: next(times))
+
+    code = run_offer(_args(["offer", "adapt", "1"]), client)
+
+    [job_id] = list(rig.jobs.jobs)
+    err = capsys.readouterr().err
+    assert code == 1
+    assert err.startswith("follow_timeout: ")
+    assert _hint(job_id) in err
+    assert rig.jobs.jobs[job_id].in_flight  # the job itself is untouched
+
+
+def test_offer_adapt_on_ctrl_c_says_the_job_runs_on(
+    rig: Rig, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rig.add()
+
+    def interrupt(seconds: float) -> None:
+        raise KeyboardInterrupt
+
+    def client() -> OfferClient:
+        return OfferClient(TestClient(rig.client.app, headers=CLI), pause=interrupt)
+
+    code = run_offer(_args(["offer", "adapt", "1"]), client)
+
+    [job_id] = list(rig.jobs.jobs)
+    assert code == 1
+    assert capsys.readouterr().err.strip() == _hint(job_id)
+
+
+class FlakyJobReads(OfferClient):
+    """Its first ``failures`` job reads fail with ``code``."""
+
+    failures = 0
+    code = "app_timeout"
+
+    def job(self, job_id: UUID) -> Any:  # noqa: ANN401 - a JobView
+        if FlakyJobReads.failures > 0:
+            FlakyJobReads.failures -= 1
+            raise OfferApiError(FlakyJobReads.code, "no answer")
+        return super().job(job_id)
+
+
+@pytest.mark.parametrize("code", ["app_timeout", "app_unreachable"])
+def test_offer_adapt_retries_a_failed_read_three_times(
+    rig: Rig, capsys: pytest.CaptureFixture[str], code: str
+) -> None:
+    rig.add()
+    rig.gateway.script(adapted_document())
+    FlakyJobReads.failures, FlakyJobReads.code = 3, code
+
+    def client() -> OfferClient:
+        return FlakyJobReads(TestClient(rig.client.app, headers=CLI), pause=rig.drain)
+
+    assert run_offer(_args(["offer", "adapt", "1"]), client) == 0
+    assert _printed(capsys)[-2] == "Offer #1 adapted: ok"
+
+
+@pytest.mark.parametrize(("code", "failures"), [("app_timeout", 4), ("bad_response", 1)])
+def test_offer_adapt_gives_up_a_lost_follow_with_the_hint(
+    rig: Rig, capsys: pytest.CaptureFixture[str], code: str, failures: int
+) -> None:
+    rig.add()
+    FlakyJobReads.failures, FlakyJobReads.code = failures, code
+
+    def client() -> OfferClient:
+        return FlakyJobReads(TestClient(rig.client.app, headers=CLI), pause=lambda s: None)
+
+    assert run_offer(_args(["offer", "adapt", "1"]), client) == 1
+
+    [job_id] = list(rig.jobs.jobs)
+    err = capsys.readouterr().err
+    assert err.startswith(f"{code}: no answer; ") and _hint(job_id) in err
+    assert FlakyJobReads.failures == 0
+
+
+def test_offer_adapt_joins_the_job_in_flight_and_says_force_was_not_applied(
+    rig: Rig, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rig.add()
+    rig.gateway.script(adapted_document())
+    first = rig.client.post("/api/offers/1/generate").json()["data"]
+    capsys.readouterr()
+
+    assert run_offer(_args(["offer", "adapt", "1", "--force"]), lambda: _client(rig)) == 0
+
+    printed = _printed(capsys)
+    assert printed[:2] == [
+        f"job {first['job_id']} joined",
+        "the job running for Offer #1 is not forced: run "
+        "`uv run python -m companion offer adapt 1 --force` once it finishes",
+    ]
 
 
 def test_the_adapt_timeout_follows_the_adapter_and_extractor_rows() -> None:
@@ -480,26 +605,67 @@ def test_the_adapt_timeout_follows_the_adapter_and_extractor_rows() -> None:
 
 
 class RecordingClient(OfferClient):
-    """Records the read timeout ``adapt`` is given."""
+    """Records each request's method, path and read timeout (``None``: the client's own)."""
 
-    timeouts: ClassVar[list[float]] = []
+    requests: ClassVar[list[tuple[str, str, float | None]]] = []
 
-    def adapt(
-        self, ref: UUID | int, *, force: bool = False, read_timeout_s: float = 0.0
-    ) -> Adapted:
-        RecordingClient.timeouts.append(read_timeout_s)
-        return super().adapt(ref, force=force, read_timeout_s=read_timeout_s)
+    def _envelope(
+        self,
+        method: str,
+        path: str,
+        *,
+        body: dict[str, Any] | None = None,
+        read_timeout_s: float | None = None,
+    ) -> tuple[object, object]:
+        RecordingClient.requests.append((method, path, read_timeout_s))
+        return super()._envelope(method, path, body=body, read_timeout_s=read_timeout_s)
 
 
-def test_offer_adapt_passes_the_cv_adapter_timeout_to_the_client(rig: Rig) -> None:
+def test_offer_adapt_starts_a_job_and_follows_it_with_the_normal_timeout(rig: Rig) -> None:
     rig.add()
     rig.gateway.script(adapted_document())
-    RecordingClient.timeouts = []
+    RecordingClient.requests = []
 
-    client = lambda: RecordingClient(TestClient(rig.client.app, headers=CLI))  # noqa: E731
-    assert run_offer(_args(["offer", "adapt", "1"]), client) == 0
+    def client() -> OfferClient:
+        return RecordingClient(TestClient(rig.client.app, headers=CLI), pause=rig.drain)
 
-    assert RecordingClient.timeouts == [adapt_timeout()]
+    assert run_offer(_args(["offer", "adapt", "1", "--force"]), client) == 0
+
+    [job_id] = list(rig.jobs.jobs)
+    assert RecordingClient.requests == [
+        ("POST", "/api/offers/1/generate?force=true", None),
+        ("GET", f"/api/jobs/{job_id}", None),
+        ("GET", f"/api/jobs/{job_id}", None),
+    ]
+    assert rig.jobs.jobs[job_id].force
+
+
+def test_offer_adapt_names_a_failed_job_on_stderr(
+    rig: Rig, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rig.add()
+    rig.gateway.script(LlmUnavailable("no server answered for CV_ADAPTER"))
+    capsys.readouterr()
+
+    code = run_offer(_args(["offer", "adapt", "1"]), lambda: _client(rig))
+
+    captured = capsys.readouterr()
+    assert code == 1
+    assert captured.err.startswith("adapt_failed: no server answered for CV_ADAPTER")
+    assert "CV adaptation failed: no server answered for CV_ADAPTER" in captured.out
+
+
+def test_offer_adapt_names_a_cap_refusal_on_stderr(
+    rig: Rig, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rig.add()
+    rig.gateway.script(CostCapExceeded(month_to_date=10, projection=5, cap=12))
+    capsys.readouterr()
+
+    code = run_offer(_args(["offer", "adapt", "1"]), lambda: _client(rig))
+
+    assert code == 1
+    assert capsys.readouterr().err.startswith("cost_cap_exceeded: ")
 
 
 # --------------------------------------------------------------------------- rejections (3.4)
@@ -665,7 +831,7 @@ def test_offer_adapt_names_the_tone_flags(rig: Rig, capsys: pytest.CaptureFixtur
 
     assert run_offer(_args(["offer", "adapt", "1", "--force"]), lambda: _client(rig)) == 0
 
-    assert _printed(capsys)[0] == "Offer #1 adapted: ok (tone flags: 2)"
+    assert _printed(capsys)[-2] == "Offer #1 adapted: ok (tone flags: 2)"
 
 
 def test_the_adapt_route_carries_the_count_of_a_flagged_run(rig: Rig) -> None:

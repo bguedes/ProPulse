@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from propulse.api import app as app_module
-from propulse.composition import scorer_ready, watcher_ready
+from propulse.composition import generator_ready, scorer_ready, watcher_ready
 from propulse.config.models import ModelConfig, ModelRow
 from propulse.config.settings import Settings
 from propulse.domain.llm import Provider
@@ -102,6 +102,21 @@ def test_the_watcher_waits_for_the_keychain_alone(
     outcomes: tuple[CheckOutcome, ...], ready: bool
 ) -> None:
     assert watcher_ready(_gate(*outcomes))() is ready
+
+
+@pytest.mark.parametrize(
+    ("outcomes", "ready"),
+    [
+        ((PASS, PASS, PASS), True),
+        ((FAIL, PASS, PASS), False),
+        ((PASS, FAIL, PASS), False),
+        ((PASS, PASS, FAIL), False),
+    ],
+)
+def test_the_generator_waits_for_every_check(
+    outcomes: tuple[CheckOutcome, ...], ready: bool
+) -> None:
+    assert generator_ready(_gate(*outcomes))() is ready
 
 
 @pytest.mark.parametrize("fallback", [None, HOSTED_ROW])

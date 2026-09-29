@@ -6,6 +6,7 @@ answers by role: the persona's CV for the import, a Score for the Scorer, and an
 """
 
 import io
+import re
 import shutil
 import time
 from collections.abc import Sequence
@@ -128,7 +129,14 @@ def test_one_offer_one_cv_one_pasteable_block(
     assert entry.main(BodyServe(body), probe=Probe()) == entry.EXIT_OK
 
     lines = [line for line in seen["printed"].splitlines() if not line.startswith("{")]
-    assert lines == ["Offer #1 adapted: ok", "open http://127.0.0.1:8000/offers/1/package"]
+    assert re.fullmatch(r"job [0-9a-f-]{36} started", lines[0])
+    assert lines[1:] == [
+        "Adapting CV for Offer #1",
+        "Attempt 1 of 3",
+        "CV adapted for Offer #1",
+        "Offer #1 adapted: ok",
+        "open http://127.0.0.1:8000/offers/1/package",
+    ]
     written = data_dir / "offers" / seen["offer_id"] / "Alex Example - CV.docx"
     host = f"{HOST_DIR}\\offers\\{seen['offer_id']}\\Alex Example - CV.docx"
     assert written.is_file()
@@ -153,3 +161,17 @@ def test_one_offer_one_cv_one_pasteable_block(
     assert ADAPTED_MARKER not in out
     assert "alex@example.com" not in out
     assert "PROPULSE-OFFER-3-1" not in out
+
+
+def test_one_failing_stop_does_not_skip_the_others(capsys: pytest.CaptureFixture[str]) -> None:
+    ran: list[str] = []
+
+    def broken() -> None:
+        raise RuntimeError("secret detail")
+
+    for stop in (broken, lambda: ran.append("next")):
+        entry._stop_quietly(stop)
+
+    assert ran == ["next"]
+    out = capsys.readouterr().out
+    assert "app.stop_failed" in out and "RuntimeError" in out and "secret" not in out

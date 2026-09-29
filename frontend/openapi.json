@@ -920,6 +920,219 @@
         }
       }
     },
+    "/api/offers/{ref}/generate": {
+      "post": {
+        "summary": "Generate",
+        "operationId": "generate_api_offers__ref__generate_post",
+        "parameters": [
+          {
+            "name": "ref",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Ref"
+            }
+          },
+          {
+            "name": "force",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Force"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobStartedEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        }
+      }
+    },
+    "/api/jobs/{job_id}": {
+      "get": {
+        "summary": "Get Job",
+        "operationId": "get_job_api_jobs__job_id__get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        }
+      }
+    },
+    "/api/jobs/{job_id}/events": {
+      "get": {
+        "summary": "Stream Events",
+        "operationId": "stream_events_api_jobs__job_id__events_get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Server-sent events. First `retry: 3000`; then one message per job event, `id:` its seq and `data:` the event as one line of JobEvent JSON; `: heartbeat` comments while quiet; after the job's final event, `event: end` with `data: {}`, then the stream closes.",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        }
+      }
+    },
     "/api/watcher/run": {
       "post": {
         "summary": "Run Now",
@@ -1717,6 +1930,15 @@
         "title": "ErrorEnvelope",
         "description": "The envelope of a refused or failed request."
       },
+      "EventStatus": {
+        "type": "string",
+        "enum": [
+          "running",
+          "ok",
+          "degraded",
+          "failed"
+        ]
+      },
       "ExpectedField": {
         "properties": {
           "label": {
@@ -2041,6 +2263,296 @@
           "driven",
           "pasted"
         ]
+      },
+      "JobEnvelope": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "title": "Ok"
+          },
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/JobView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "error": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ApiError"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "meta": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ok",
+          "data",
+          "error",
+          "meta"
+        ],
+        "title": "JobEnvelope",
+        "description": "The envelope of ``GET /api/jobs/{id}``."
+      },
+      "JobEvent": {
+        "properties": {
+          "stage": {
+            "$ref": "#/components/schemas/StageName"
+          },
+          "status": {
+            "$ref": "#/components/schemas/EventStatus"
+          },
+          "annotation": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Annotation"
+          },
+          "seq": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Seq"
+          },
+          "at": {
+            "type": "string",
+            "title": "At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "stage",
+          "status",
+          "annotation",
+          "seq",
+          "at"
+        ],
+        "title": "JobEvent",
+        "description": "A stored event.\n\nAttributes:\n    seq: Its number in the job, from 1.\n    at: When it was stored; UTC ISO-8601 with a trailing ``Z``."
+      },
+      "JobResult": {
+        "type": "string",
+        "enum": [
+          "ok",
+          "degraded",
+          "failed"
+        ]
+      },
+      "JobStarted": {
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Job Id"
+          },
+          "created": {
+            "type": "boolean",
+            "title": "Created"
+          },
+          "display_no": {
+            "type": "integer",
+            "title": "Display No"
+          },
+          "force_ignored": {
+            "type": "boolean",
+            "title": "Force Ignored",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "job_id",
+          "created",
+          "display_no"
+        ],
+        "title": "JobStarted",
+        "description": "What starting a job answers.\n\nAttributes:\n    job_id: The job's id: the new one, or the one already in flight for the Offer.\n    created: Whether this request created it.\n    display_no: The Offer's number.\n    force_ignored: ``force`` was asked, but the job already in flight it joined is not\n        forced."
+      },
+      "JobStartedEnvelope": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "title": "Ok"
+          },
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/JobStarted"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "error": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ApiError"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "meta": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ok",
+          "data",
+          "error",
+          "meta"
+        ],
+        "title": "JobStartedEnvelope",
+        "description": "The envelope of ``POST /api/offers/{ref}/generate``."
+      },
+      "JobStatus": {
+        "type": "string",
+        "enum": [
+          "queued",
+          "running",
+          "finished"
+        ],
+        "title": "JobStatus",
+        "description": "Where a job stands."
+      },
+      "JobSummary": {
+        "properties": {
+          "cache_hit": {
+            "type": "boolean",
+            "title": "Cache Hit",
+            "default": false
+          },
+          "tone_flags": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Tone Flags",
+            "default": 0
+          },
+          "keyword_flags": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Keyword Flags",
+            "default": 0
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "JobSummary",
+        "description": "What the last stage's result line needs: counts and flags only.\n\nAttributes:\n    cache_hit: The stage returned a stored result without a model call.\n    tone_flags: How many tone violations the adapted CV carries.\n    keyword_flags: How many matched keywords its opening lacks."
+      },
+      "JobView": {
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Job Id"
+          },
+          "offer_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Offer Id"
+          },
+          "display_no": {
+            "type": "integer",
+            "title": "Display No"
+          },
+          "url": {
+            "type": "string",
+            "title": "Url"
+          },
+          "status": {
+            "$ref": "#/components/schemas/JobStatus"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/JobResult"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "force": {
+            "type": "boolean",
+            "title": "Force"
+          },
+          "summary": {
+            "$ref": "#/components/schemas/JobSummary"
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          },
+          "events": {
+            "items": {
+              "$ref": "#/components/schemas/JobEvent"
+            },
+            "type": "array",
+            "title": "Events"
+          }
+        },
+        "type": "object",
+        "required": [
+          "job_id",
+          "offer_id",
+          "display_no",
+          "url",
+          "status",
+          "result",
+          "reason",
+          "force",
+          "summary",
+          "created_at",
+          "finished_at",
+          "events"
+        ],
+        "title": "JobView",
+        "description": "A job as ``GET /api/jobs/{id}`` answers it: its fields, its page and its events.\n\nAttributes:\n    job_id: The job's id.\n    offer_id: The Offer it generates for.\n    display_no: That Offer's number.\n    url: The Offer's package page.\n    status: ``queued``, ``running`` or ``finished``.\n    result: How it ended, once finished: ``ok``, ``degraded`` or ``failed``.\n    reason: Why it is not ``ok``, once finished.\n    force: Whether it was asked to call the models even for inputs already generated.\n    summary: The last stage's counts, once finished.\n    created_at: When it was created.\n    finished_at: When it finished.\n    events: Every event it has, by ``seq``."
       },
       "JsonValue": {},
       "KeptFile": {
@@ -2683,6 +3195,10 @@
           "degraded",
           "format_changed"
         ]
+      },
+      "StageName": {
+        "type": "string",
+        "const": "adapt"
       },
       "TargetLanguage": {
         "type": "string",

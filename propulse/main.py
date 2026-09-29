@@ -127,6 +127,7 @@ from propulse.composition import (  # noqa: F401 - the gate names are re-exporte
     Services,
     build_gate,
     check_local_servers,
+    generator_ready,
     keychain_check,
     missing_key_lines,
     scorer_ready,
@@ -219,6 +220,7 @@ GATE_EVENT: Final = "app.gate_evaluated"
 SINCE_BEFORE_UNTIL_USAGE: Final = "--since must come before --until"
 INVALID_CRITERIA: Final = "the audit filters are not valid"
 COMPACTION_FAILED_EVENT: Final = "store.audit_compaction_failed"
+STOP_FAILED_EVENT: Final = "app.stop_failed"
 
 type Serve = Callable[[FastAPI], None]
 
@@ -427,18 +429,34 @@ def _serve(
                 )
                 stops = []
                 try:
+                    services.generator.start(generator_ready(cached))  # resumes unfinished jobs
                     stops.append(services.start_watcher(watcher_ready(cached)))
                     return _start_app(cached, serve, services)
                 finally:
-                    for stop in stops:  # the Watcher first: it may still be adding Offers
-                        stop()
-                    services.worker.stop()
+                    # The Watcher first: it may still be adding Offers. One failing stop must
+                    # not skip the others.
+                    for stop in (*stops, services.generator.stop, services.worker.stop):
+                        _stop_quietly(stop)
             finally:
                 gateway.close()
     finally:
         observability.configure(None)
         engine.dispose()
     return _serve_error_mode(settings, KEY_REJECTED_REMEDY, serve, probe, model_config)
+
+
+def _stop_quietly(stop: Callable[[], None]) -> None:
+    """Run one background job's stop; a failure is recorded, never raised."""
+    try:
+        stop()
+    except Exception as err:  # the other stops must still run
+        observability.emit(
+            STOP_FAILED_EVENT,
+            component=Component.LAUNCHER,
+            level="error",
+            status="failed",
+            payload=observability.describe_error(err),
+        )
 
 
 def _compact(sessions: StoreSessions) -> bool:

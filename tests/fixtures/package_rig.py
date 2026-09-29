@@ -1,12 +1,23 @@
-"""The adaptation routes on the real service and stage, over in-memory stores."""
+"""The adaptation and generation routes on the real services and stage, over in-memory stores.
+
+The generation worker is not started: :meth:`Rig.drain` runs the queued jobs in the test's
+thread, and :meth:`Rig.cli` is a client whose every pause between two reads of a job drains.
+"""
 
 from fastapi.testclient import TestClient
 
 from propulse.api.app import create_app
+from propulse.api.offer_client import OfferClient
 from propulse.api.package import page_url
 from propulse.domain.llm import LlmRole
 from propulse.domain.offers import MANUAL_SOURCE, RawOffer
 from propulse.domain.preconditions import CheckOutcome, CheckResult, GateReport, Precondition
+from propulse.pipeline.generation import (
+    GenerationService,
+    GenerationWorker,
+    JobRunner,
+    adapt_stage,
+)
 from propulse.pipeline.manual_offer import ManualOfferService
 from propulse.pipeline.offer_package import OfferPackage
 from propulse.pipeline.stages.adapt import AdaptStage
@@ -20,6 +31,7 @@ from tests.fixtures.adaptation import (
     score_in,
 )
 from tests.fixtures.cv.fakes import MemoryInputs
+from tests.fixtures.jobs import MemoryJobs
 from tests.fixtures.offers import MemoryOffers
 from tests.fixtures.scoring import MemoryLedger, MemoryScores, cv_version
 
@@ -87,8 +99,23 @@ class Rig:
             cache_key=stage.cache_key,
             rejections=self.rejections,
         )
-        app = create_app(lambda: gate, offers=manual, package=self.service, ttl=0)
+        self.jobs = MemoryJobs()
+        self.worker = GenerationWorker(
+            JobRunner(self.jobs, manual.get, {"adapt": adapt_stage(stage.run)}), self.jobs
+        )
+        self.generation = GenerationService(manual.get, stage.cache_key, self.jobs, self.worker)
+        app = create_app(
+            lambda: gate, offers=manual, package=self.service, jobs=self.generation, ttl=0
+        )
         self.client = TestClient(app, headers=CLI)
+
+    def drain(self, seconds: float = 0.0) -> None:
+        """Run every queued job now, in this thread; a pause of the CLI's follow loop."""
+        self.worker.run_pending()
+
+    def cli(self) -> OfferClient:
+        """The CLI's client on this app, whose pauses run the queued jobs."""
+        return OfferClient(TestClient(self.client.app, headers=CLI), pause=self.drain)
 
     def add(
         self,

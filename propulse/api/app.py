@@ -15,7 +15,9 @@ are injected by the composition root, so this ring never imports an adapter.
 In normal mode (story 2.8), ``GET /`` and ``/assets`` serve the built frontend whether the gate
 is green or red, so the shell renders the first-run panels from ``GET /api/gate``. While red,
 only the routes that call a model are refused, with 503 ``preconditions_failed``: exactly
-``POST /api/offers/{ref}/score`` and ``POST /api/offers/{ref}/adapt``. Every other route answers
+``POST /api/offers/{ref}/score``, ``POST /api/offers/{ref}/adapt`` and
+``POST /api/offers/{ref}/generate`` (story 3.7, whose job endpoints of :mod:`propulse.api.jobs`
+are otherwise read as usual). Every other route answers
 as usual, so a dashboard already onboarded stays browsable while the local model is down; the
 CV import stays open too (a down model fails the import itself). ``/api/health`` keeps
 answering 503 while red.
@@ -52,6 +54,7 @@ from propulse.api.criteria import CriteriaService, build_criteria_router
 from propulse.api.cv import CvService, build_cv_router
 from propulse.api.gate import FirstRunSource, GateEnvelope, ServeMode, gate_data
 from propulse.api.gate_page import render_gate_page
+from propulse.api.jobs import JobService, build_jobs_router
 from propulse.api.offers import (
     FieldValues,
     OfferScoringService,
@@ -75,7 +78,7 @@ GATE_PATH: Final = "/api/gate"
 HEALTH_PATH: Final = "/api/health"
 UNGUARDED: Final = frozenset({PAGE_PATH, GATE_PATH, HEALTH_PATH})
 OFFERS_PREFIX: Final = "/api/offers/"
-MODEL_ACTIONS: Final = frozenset({"score", "adapt"})
+MODEL_ACTIONS: Final = frozenset({"score", "adapt", "generate"})
 """The Offer actions that call a model: refused in normal mode while the gate is red."""
 MODEL_METHOD: Final = "POST"
 GATE_TTL_SECONDS: Final = 2.0
@@ -114,7 +117,7 @@ def report_data(report: GateReport) -> dict[str, Any]:
 def model_route(method: str, path: str) -> bool:
     """Whether ``method`` and ``path`` name a route that calls a model (normal mode, red gate).
 
-    Exactly ``POST /api/offers/{ref}/score`` and ``POST /api/offers/{ref}/adapt``; ``path`` is
+    Exactly ``POST /api/offers/{ref}/score``, ``.../adapt`` and ``.../generate``; ``path`` is
     already normalised.
     """
     if method.upper() != MODEL_METHOD or not path.startswith(OFFERS_PREFIX):
@@ -188,6 +191,7 @@ def create_app(
     field_values: FieldValues | None = None,
     criteria: CriteriaService | None = None,
     package: PackageService | None = None,
+    jobs: JobService | None = None,
     watcher: WatcherService | None = None,
     settings: SettingsRepository | None = None,
     cost: CostSource | None = None,
@@ -213,6 +217,8 @@ def create_app(
             mode.
         package: The thin slice's service (story 3.1), whose routes and package page then sit
             behind the guard; none in error mode.
+        jobs: The generation jobs (story 3.7), whose routes then sit behind the guard; none
+            in error mode.
         watcher: The mailbox Watcher (story 2.3), whose routes then sit behind the guard;
             none in error mode.
         settings: Bruno's settings (story 2.5), whose routes then sit behind the guard; none
@@ -283,6 +289,8 @@ def create_app(
         app.include_router(build_criteria_router(criteria))
     if package is not None:
         app.include_router(build_package_router(package))
+    if jobs is not None:
+        app.include_router(build_jobs_router(jobs))
     if watcher is not None:
         app.include_router(build_watcher_router(watcher))
     if settings is not None:

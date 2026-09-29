@@ -14,9 +14,16 @@ every Offer) with each Score, its band and the aging flag, all computed by the s
 rationale is not printed.
 ``score``'s read timeout follows the ``SCORER`` row of ``models.toml``.
 
-``adapt`` adapts the current CV to the Offer (story 3.1), then prints the status and the URL of
-the package page, where the browser copies the block: the command never touches the clipboard
-and never prints the CV or the block. Its read timeout follows the ``CV_ADAPTER`` row.
+``adapt`` adapts the current CV to the Offer (story 3.1) as a generation job (story 3.7): it
+starts the job (or joins the one in flight, saying so, and saying when ``--force`` could not
+apply to it), prints ``job <id> started`` or ``joined``, then each progress line the job records
+as it is read (the snapshot is read every second, each request with the normal read timeout),
+then the status and the URL of the package page, where the browser copies the block: the
+command never touches the clipboard and never prints the CV or the block. It follows the job
+for as long as the ``CV_ADAPTER`` and ``CLAIM_EXTRACTOR`` rows allow an adaptation to take; on
+Ctrl+C, past that deadline, or when the app stops answering, it says that the job keeps running
+in the app and that ``offer adapt N`` follows it again. A job that ends ``degraded`` or
+``failed`` is named on stderr, as ``cost_cap_exceeded`` or ``adapt_failed`` with its reason.
 """
 
 import argparse
@@ -28,7 +35,7 @@ from uuid import UUID
 
 from propulse import observability
 from propulse.api.cli_help import FORMATTER, examples, powershell_note
-from propulse.api.common import INVALID_INPUT
+from propulse.api.common import COST_CAP_EXCEEDED, INVALID_INPUT
 from propulse.api.offer_client import (
     OfferApiError,
     OfferClient,
@@ -36,6 +43,7 @@ from propulse.api.offer_client import (
     score_read_timeout,
 )
 from propulse.api.offers import parse_ref
+from propulse.api.package import ADAPT_DEGRADED_MESSAGE, ADAPT_FAILED, ADAPT_FAILED_MESSAGE
 from propulse.config.models import (
     DEFAULT_MODELS_PATH,
     ImportBudgetError,
@@ -44,6 +52,7 @@ from propulse.config.models import (
     load_model_config,
 )
 from propulse.config.providers import DEFAULT_PROVIDERS_PATH, load_endpoints
+from propulse.domain.jobs import JobEvent
 from propulse.domain.llm import LlmRole
 from propulse.pipeline.manual_offer import MAX_TEXT_LENGTH
 
@@ -270,24 +279,56 @@ def _score(
     return _written([observability.render_scored(offer, cache_hit=cache_hit)])
 
 
+def _still_running(job_id: UUID, display_no: int) -> str:
+    """The hint for a job no longer followed: it runs on, and the command follows it again."""
+    return (
+        f"job {job_id} keeps running in the app: run "
+        f"`uv run python -m companion offer adapt {display_no}` to follow it again"
+    )
+
+
 def _adapt(
     client: OfferClient, args: argparse.Namespace, models_path: Path, providers_path: Path
 ) -> int:
+    """Start the Offer's generation job, print each event's line, then the result line."""
     try:
-        timeout = adapt_timeout(models_path, providers_path)
+        deadline = adapt_timeout(models_path, providers_path)
     except (ModelConfigError, ImportBudgetError) as err:  # each names a file, role or key
         return _refused(str(err), EXIT_FAILED)
-    adapted = client.adapt(args.ref, force=args.force, read_timeout_s=timeout)
-    return _written(
-        observability.render_adapted(
-            adapted.display_no,
-            adapted.status,
-            adapted.url,
-            cache_hit=adapted.cache_hit,
-            tone_flags=adapted.tone_flags,
-            keyword_flags=adapted.keyword_flags,
+    started = client.generate(args.ref, force=args.force)
+    opening = [f"job {started.job_id} {'started' if started.created else 'joined'}"]
+    if started.force_ignored:
+        opening.append(
+            f"the job running for Offer #{started.display_no} is not forced: run "
+            f"`uv run python -m companion offer adapt {started.display_no} --force` once it "
+            "finishes"
         )
+    printed = [observability.write_offer_lines(opening)]
+
+    def show(event: JobEvent) -> None:
+        line = observability.render_job_annotation(event.annotation)
+        printed[0] = observability.write_offer_lines([line]) and printed[0]
+
+    try:
+        job = client.follow(started.job_id, show, deadline_s=deadline)
+    except KeyboardInterrupt:
+        return _refused(_still_running(started.job_id, started.display_no), EXIT_FAILED)
+    except OfferApiError as err:
+        hint = _still_running(started.job_id, started.display_no)
+        return _refused(f"{err.code}: {err.message}; {hint}", EXIT_FAILED)
+    if job.result == "degraded":
+        return _refused(f"{COST_CAP_EXCEEDED}: {job.reason or ADAPT_DEGRADED_MESSAGE}", EXIT_FAILED)
+    if job.result != "ok":
+        return _refused(f"{ADAPT_FAILED}: {job.reason or ADAPT_FAILED_MESSAGE}", EXIT_FAILED)
+    lines = observability.render_adapted(
+        job.display_no,
+        job.result,
+        job.url,
+        cache_hit=job.summary.cache_hit,
+        tone_flags=job.summary.tone_flags,
+        keyword_flags=job.summary.keyword_flags,
     )
+    return _written(lines) if printed[0] else EXIT_FAILED
 
 
 def run_offer(
@@ -304,8 +345,8 @@ def run_offer(
         args: The parsed arguments: ``offer_command``, then its own.
         client_factory: Builds the client of the running app.
         read: Reads at most N bytes of stdin; for ``offer add`` and ``offer hydrate`` only.
-        models_path: The model routing file the read timeouts of ``offer score`` and ``offer
-            adapt`` are derived from.
+        models_path: The model routing file the read timeout of ``offer score`` and the
+            deadline of ``offer adapt`` are derived from.
         providers_path: The hosted endpoints file that routing may name.
 
     Returns:

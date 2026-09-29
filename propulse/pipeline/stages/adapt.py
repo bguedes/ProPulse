@@ -36,6 +36,10 @@ them returns a :class:`StageResult`: ``degraded`` when the cost cap refused a ca
 when a model or the store did (no rejection is then stored) or when every attempt failed the
 gate. Entries carry run keys, hashes, counts and verdict, rule or language codes only; the CV,
 a banned phrase and a keyword never reach an entry or stdout.
+
+A caller may follow a run (story 3.7): ``on_progress`` receives one short English line when each
+attempt starts (``Attempt 2 of 3``) and one per gate an attempt failed (``Attempt 2 of 3: tone
+check failed``). The lines name attempt numbers and gate codes only, never a text.
 """
 
 import json
@@ -159,6 +163,7 @@ _ESCAPED_LT: Final = "\\u003c"
 
 type Adapted = StageResult[Adaptation]
 type PageUrl = Callable[[int], str]
+type Progress = Callable[[str], None]
 
 
 def _json_block(value: object) -> str:
@@ -177,6 +182,26 @@ def load_prompt(path: Path = PROMPT_PATH) -> str:
 
 def _new_nonce() -> str:
     return str(uuid7())
+
+
+def _no_progress(line: str) -> None:
+    return None
+
+
+def attempt_line(attempt: int) -> str:
+    """``Attempt n of 3``: the progress line of an attempt starting."""
+    return f"Attempt {attempt} of {MAX_ATTEMPTS}"
+
+
+def gate_failed_lines(gated: GatedAttempt, attempt: int) -> tuple[str, ...]:
+    """One ``Attempt n of 3: <gate> check failed`` line per gate the attempt failed; codes only."""
+    failed = (
+        ("claim", not gated.verdict.passed),
+        ("language", gated.detected is not None),
+        ("tone", not gated.tone.passed),
+        ("keyword", bool(gated.missing)),
+    )
+    return tuple(f"{attempt_line(attempt)}: {gate} check failed" for gate, hit in failed if hit)
 
 
 def _relative_page(display_no: int) -> str:
@@ -271,12 +296,16 @@ class AdaptStage:
         """The short hash of both prompts, both chains, the comparator and the three gates."""
         return self._config
 
-    def run(self, offer: Offer, *, force: bool = False) -> Adapted:
+    def run(
+        self, offer: Offer, *, force: bool = False, on_progress: Progress | None = None
+    ) -> Adapted:
         """Adapt the current CV to ``offer``; one run at a time in this process.
 
         Args:
             offer: The Offer.
             force: Call the model even when these inputs were already adapted.
+            on_progress: Receives one line per attempt started and per gate an attempt
+                failed; attempt numbers and gate codes only.
 
         Returns:
             ``ok`` with the gated adaptation, carrying its tone violations when no attempt
@@ -306,7 +335,8 @@ class AdaptStage:
                     payload=observability.describe_error(err),
                 )
                 raise
-            return self._run(offer, inputs, force=force)
+            progress = _no_progress if on_progress is None else on_progress
+            return self._run(offer, inputs, force=force, progress=progress)
 
     def cache_key(self, offer: Offer) -> str:
         """The run key a run on ``offer`` would use now, before any force; nothing is called.
@@ -346,7 +376,9 @@ class AdaptStage:
             keywords=required_keywords(score.matched, cv.cv_document, score.target_language),
         )
 
-    def _run(self, offer: Offer, inputs: AdaptInputs, *, force: bool) -> Adapted:
+    def _run(
+        self, offer: Offer, inputs: AdaptInputs, *, force: bool, progress: Progress
+    ) -> Adapted:
         started = self._clock()
         digest = inputs.input_hash()
         key = self._key(offer.id, digest)
@@ -357,7 +389,7 @@ class AdaptStage:
                 return self._cache_hit(cached, key, digest, started)
             ran_before = cached is not None or self._rejections.latest_cached(key) is not None
             this_run = forced_run_key(key, self._nonce()) if ran_before else key
-            gated = self._attempts(offer, inputs, this_run, digest)
+            gated = self._attempts(offer, inputs, this_run, digest, progress)
             if not gated.usable:
                 self._rejections.add(self._rejection(offer, inputs, gated, this_run, key))
                 return self._rejected(
@@ -392,7 +424,7 @@ class AdaptStage:
         )
 
     def _attempts(
-        self, offer: Offer, inputs: AdaptInputs, this_run: str, digest: str
+        self, offer: Offer, inputs: AdaptInputs, this_run: str, digest: str, progress: Progress
     ) -> GatedAttempt:
         """Adapt and gate up to :data:`MAX_ATTEMPTS` times.
 
@@ -410,6 +442,7 @@ class AdaptStage:
         usable: GatedAttempt | None = None
         attempt = 1
         while True:
+            progress(attempt_line(attempt))
             try:
                 gated = self._attempt(inputs, messages, this_run)
             except (CostCapExceeded, LlmError) as err:
@@ -422,6 +455,8 @@ class AdaptStage:
             if gated.usable and (usable is None or gated.flag_count < usable.flag_count):
                 usable = gated
             self._emit_gate_failures(offer, gated, this_run, digest, attempt)
+            for line in gate_failed_lines(gated, attempt):
+                progress(line)
             if attempt >= MAX_ATTEMPTS:
                 return gated if usable is None else usable
             messages = [*messages, *self._feedback(gated, inputs.target_language)]

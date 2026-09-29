@@ -295,6 +295,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/offers/{ref}/generate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Generate */
+        post: operations["generate_api_offers__ref__generate_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/jobs/{job_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Job */
+        get: operations["get_job_api_jobs__job_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/jobs/{job_id}/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Stream Events */
+        get: operations["stream_events_api_jobs__job_id__events_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/watcher/run": {
         parameters: {
             query?: never;
@@ -687,6 +738,8 @@ export interface components {
                 [key: string]: components["schemas"]["JsonValue"];
             };
         };
+        /** @enum {string} */
+        EventStatus: "running" | "ok" | "degraded" | "failed";
         /**
          * ExpectedField
          * @description One field the form is expected to ask for.
@@ -834,6 +887,160 @@ export interface components {
         };
         /** @enum {string} */
         Hydration: "snippet_only" | "driven" | "pasted";
+        /**
+         * JobEnvelope
+         * @description The envelope of ``GET /api/jobs/{id}``.
+         */
+        JobEnvelope: {
+            /** Ok */
+            ok: boolean;
+            data: components["schemas"]["JobView"] | null;
+            error: components["schemas"]["ApiError"] | null;
+            /** Meta */
+            meta: {
+                [key: string]: components["schemas"]["JsonValue"];
+            };
+        };
+        /**
+         * JobEvent
+         * @description A stored event.
+         *
+         *     Attributes:
+         *         seq: Its number in the job, from 1.
+         *         at: When it was stored; UTC ISO-8601 with a trailing ``Z``.
+         */
+        JobEvent: {
+            stage: components["schemas"]["StageName"];
+            status: components["schemas"]["EventStatus"];
+            /** Annotation */
+            annotation: string;
+            /** Seq */
+            seq: number;
+            /** At */
+            at: string;
+        };
+        /** @enum {string} */
+        JobResult: "ok" | "degraded" | "failed";
+        /**
+         * JobStarted
+         * @description What starting a job answers.
+         *
+         *     Attributes:
+         *         job_id: The job's id: the new one, or the one already in flight for the Offer.
+         *         created: Whether this request created it.
+         *         display_no: The Offer's number.
+         *         force_ignored: ``force`` was asked, but the job already in flight it joined is not
+         *             forced.
+         */
+        JobStarted: {
+            /**
+             * Job Id
+             * Format: uuid
+             */
+            job_id: string;
+            /** Created */
+            created: boolean;
+            /** Display No */
+            display_no: number;
+            /**
+             * Force Ignored
+             * @default false
+             */
+            force_ignored: boolean;
+        };
+        /**
+         * JobStartedEnvelope
+         * @description The envelope of ``POST /api/offers/{ref}/generate``.
+         */
+        JobStartedEnvelope: {
+            /** Ok */
+            ok: boolean;
+            data: components["schemas"]["JobStarted"] | null;
+            error: components["schemas"]["ApiError"] | null;
+            /** Meta */
+            meta: {
+                [key: string]: components["schemas"]["JsonValue"];
+            };
+        };
+        /**
+         * JobStatus
+         * @description Where a job stands.
+         * @enum {string}
+         */
+        JobStatus: "queued" | "running" | "finished";
+        /**
+         * JobSummary
+         * @description What the last stage's result line needs: counts and flags only.
+         *
+         *     Attributes:
+         *         cache_hit: The stage returned a stored result without a model call.
+         *         tone_flags: How many tone violations the adapted CV carries.
+         *         keyword_flags: How many matched keywords its opening lacks.
+         */
+        JobSummary: {
+            /**
+             * Cache Hit
+             * @default false
+             */
+            cache_hit: boolean;
+            /**
+             * Tone Flags
+             * @default 0
+             */
+            tone_flags: number;
+            /**
+             * Keyword Flags
+             * @default 0
+             */
+            keyword_flags: number;
+        };
+        /**
+         * JobView
+         * @description A job as ``GET /api/jobs/{id}`` answers it: its fields, its page and its events.
+         *
+         *     Attributes:
+         *         job_id: The job's id.
+         *         offer_id: The Offer it generates for.
+         *         display_no: That Offer's number.
+         *         url: The Offer's package page.
+         *         status: ``queued``, ``running`` or ``finished``.
+         *         result: How it ended, once finished: ``ok``, ``degraded`` or ``failed``.
+         *         reason: Why it is not ``ok``, once finished.
+         *         force: Whether it was asked to call the models even for inputs already generated.
+         *         summary: The last stage's counts, once finished.
+         *         created_at: When it was created.
+         *         finished_at: When it finished.
+         *         events: Every event it has, by ``seq``.
+         */
+        JobView: {
+            /**
+             * Job Id
+             * Format: uuid
+             */
+            job_id: string;
+            /**
+             * Offer Id
+             * Format: uuid
+             */
+            offer_id: string;
+            /** Display No */
+            display_no: number;
+            /** Url */
+            url: string;
+            status: components["schemas"]["JobStatus"];
+            result: components["schemas"]["JobResult"] | null;
+            /** Reason */
+            reason: string | null;
+            /** Force */
+            force: boolean;
+            summary: components["schemas"]["JobSummary"];
+            /** Created At */
+            created_at: string;
+            /** Finished At */
+            finished_at: string | null;
+            /** Events */
+            events: components["schemas"]["JobEvent"][];
+        };
         JsonValue: unknown;
         /**
          * KeptFile
@@ -1065,6 +1272,8 @@ export interface components {
         ScoreBand: "high" | "mid" | "low";
         /** @enum {string} */
         SourceState: "never_run" | "ok" | "unconfigured" | "degraded" | "format_changed";
+        /** @constant */
+        StageName: "adapt";
         /** @enum {string} */
         TargetLanguage: "en" | "fr";
         /** @enum {string} */
@@ -2023,6 +2232,173 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    generate_api_offers__ref__generate_post: {
+        parameters: {
+            query?: {
+                force?: string | null;
+            };
+            header?: never;
+            path: {
+                ref: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobStartedEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_job_api_jobs__job_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    stream_events_api_jobs__job_id__events_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Server-sent events. First `retry: 3000`; then one message per job event, `id:` its seq and `data:` the event as one line of JobEvent JSON; `: heartbeat` comments while quiet; after the job's final event, `event: end` with `data: {}`, then the stream closes. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": string;
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
         };

@@ -13,7 +13,8 @@ migration ``0005``, whose messages map onto
 migration ``0009`` and ``adaptation_rejections`` from migration ``0016``, whose messages map
 onto :class:`propulse.ports.errors.AdaptationsAppendOnlyViolation`, and ``watcher_runs`` from
 migration ``0010``, whose messages map onto
-:class:`propulse.ports.errors.WatcherRunsAppendOnlyViolation`.
+:class:`propulse.ports.errors.WatcherRunsAppendOnlyViolation`, and ``job_events`` from migration
+``0019``, whose messages map onto :class:`propulse.ports.errors.JobEventsAppendOnlyViolation`.
 """
 
 from typing import Final
@@ -55,6 +56,10 @@ REJECTIONS_REPLACE_REJECTED: Final = "adaptation_rejections is append-only: a ru
 WATCHER_RUNS_UPDATE_REJECTED: Final = "watcher_runs is append-only: updates are rejected"
 WATCHER_RUNS_DELETE_REJECTED: Final = "watcher_runs is append-only: deletes are rejected"
 WATCHER_RUNS_REPLACE_REJECTED: Final = "watcher_runs is append-only: a run is written once"
+
+JOB_EVENTS_UPDATE_REJECTED: Final = "job_events is append-only: updates are rejected"
+JOB_EVENTS_DELETE_REJECTED: Final = "job_events is append-only: deletes are rejected"
+JOB_EVENTS_REPLACE_REJECTED: Final = "job_events is append-only: an event is written once"
 
 TRIGGER_MESSAGES: Final = frozenset(
     {
@@ -111,6 +116,12 @@ WATCHER_RUNS_TRIGGER_MESSAGES: Final = frozenset(
 )
 """The ``watcher_runs`` messages (migration ``0010``), mapped onto
 ``WatcherRunsAppendOnlyViolation``."""
+
+JOB_EVENTS_TRIGGER_MESSAGES: Final = frozenset(
+    {JOB_EVENTS_UPDATE_REJECTED, JOB_EVENTS_DELETE_REJECTED, JOB_EVENTS_REPLACE_REJECTED}
+)
+"""The ``job_events`` messages (migration ``0019``), mapped onto
+``JobEventsAppendOnlyViolation``."""
 
 RETENTION_CUTOFF_SQL: Final = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-90 days')"
 """The rolling 90-day cutoff, computed by SQLite itself.

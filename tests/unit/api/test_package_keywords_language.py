@@ -10,7 +10,6 @@ from fastapi.testclient import TestClient
 
 from propulse import observability
 from propulse.api.offer_cli import add_offer_parser, run_offer
-from propulse.api.offer_client import OfferClient
 from propulse.api.package_page import (
     BOTH_REJECTED_TITLE,
     KEYWORDS_HEADING,
@@ -30,7 +29,7 @@ from propulse.observability import render_adapted
 from propulse.pipeline.stages.adapt import MAX_ATTEMPTS
 from tests.fixtures.adaptation import ADAPTED_MARKER, adapted_document
 from tests.fixtures.cv.fakes import RecordingSink
-from tests.fixtures.package_rig import CLI, Rig
+from tests.fixtures.package_rig import Rig
 from tests.fixtures.scoring import offer
 
 DEEP = "PostgreSQL"  # in the persona's first position, which _deep() moves down
@@ -178,10 +177,9 @@ def test_offer_adapt_names_both_flag_counts(rig: Rig, capsys: pytest.CaptureFixt
     _keyword_flagged(rig, *[_dirty()] * MAX_ATTEMPTS)
     capsys.readouterr()
 
-    client = lambda: OfferClient(TestClient(rig.client.app, headers=CLI))  # noqa: E731
-    assert run_offer(_args(["offer", "adapt", "1", "--force"]), client) == 0
+    assert run_offer(_args(["offer", "adapt", "1", "--force"]), rig.cli) == 0
 
-    assert _printed(capsys)[0] == "Offer #1 adapted: ok (tone flags: 1, missing keywords: 1)"
+    assert _printed(capsys)[-2] == "Offer #1 adapted: ok (tone flags: 1, missing keywords: 1)"
 
 
 @pytest.mark.parametrize(

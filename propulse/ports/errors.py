@@ -300,6 +300,22 @@ class WatcherRunsAppendOnlyViolation(StoreError):  # noqa: N818 - named like its
     """The database refused to change or delete a ``watcher_runs`` row."""
 
 
+class JobEventsAppendOnlyViolation(StoreError):  # noqa: N818 - named like its siblings
+    """The database refused to change or delete a ``job_events`` row (story 3.7)."""
+
+
+class JobError(Exception):
+    """Base error for the generation jobs (story 3.7)."""
+
+
+class JobNotFound(JobError):  # noqa: N818 - named like OfferNotFound
+    """No generation job has this id."""
+
+    def __init__(self) -> None:
+        """Build the error; the message names no id."""
+        super().__init__("no generation job has this id")
+
+
 class MailboxError(Exception):
     """Base error of the job-alert mailbox (story 2.3).
 

@@ -23,6 +23,7 @@ from propulse.adapters.store.append_only import (
     ADAPTATIONS_TRIGGER_MESSAGES,
     COST_TRIGGER_MESSAGES,
     INPUTS_TRIGGER_MESSAGES,
+    JOB_EVENTS_TRIGGER_MESSAGES,
     SCORING_TRIGGER_MESSAGES,
     TRIGGER_MESSAGES,
     WATCHER_RUNS_TRIGGER_MESSAGES,
@@ -32,6 +33,7 @@ from propulse.ports.errors import (
     AuditAppendOnlyViolation,
     CostLedgerAppendOnlyViolation,
     InputsAppendOnlyViolation,
+    JobEventsAppendOnlyViolation,
     ScoringAppendOnlyViolation,
     StoreKeyRejected,
     StoreUnavailable,
@@ -184,11 +186,11 @@ def _raise_append_only_violation(context: ExceptionContext) -> None:
 
     Only the append-only trigger messages of ``audit_log``, ``audit_archive``,
     ``input_versions``, ``cost_ledger``, ``criteria_versions``, ``offer_scores``,
-    ``adaptations``, ``adaptation_rejections`` and ``watcher_runs`` are recognised; every other
-    error passes through untouched. The raised error carries the trigger's message, which holds
-    no SQL and no row data. SQLAlchemy builds its SQL-bearing wrapper before calling this
-    listener, but does not chain it to the raised error: the chain holds only the bare driver
-    error, whose text is that same trigger message.
+    ``adaptations``, ``adaptation_rejections``, ``watcher_runs`` and ``job_events`` are
+    recognised; every other error passes through untouched. The raised error carries the
+    trigger's message, which holds no SQL and no row data. SQLAlchemy builds its SQL-bearing
+    wrapper before calling this listener, but does not chain it to the raised error: the chain
+    holds only the bare driver error, whose text is that same trigger message.
 
     Raises:
         AuditAppendOnlyViolation: An audit table's append-only trigger aborted the statement.
@@ -199,6 +201,7 @@ def _raise_append_only_violation(context: ExceptionContext) -> None:
         AdaptationsAppendOnlyViolation: An ``adaptations`` or ``adaptation_rejections``
             trigger aborted the statement.
         WatcherRunsAppendOnlyViolation: A ``watcher_runs`` trigger aborted the statement.
+        JobEventsAppendOnlyViolation: A ``job_events`` trigger aborted the statement.
     """
     original = context.original_exception
     if isinstance(original, sqlcipher3.dbapi2.IntegrityError):
@@ -215,6 +218,8 @@ def _raise_append_only_violation(context: ExceptionContext) -> None:
             raise AdaptationsAppendOnlyViolation(message)
         if message in WATCHER_RUNS_TRIGGER_MESSAGES:
             raise WatcherRunsAppendOnlyViolation(message)
+        if message in JOB_EVENTS_TRIGGER_MESSAGES:
+            raise JobEventsAppendOnlyViolation(message)
 
 
 def build_engine(

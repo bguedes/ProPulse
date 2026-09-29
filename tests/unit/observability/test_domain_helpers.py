@@ -23,6 +23,7 @@ AD18_COMPONENTS = {
     "api",
     "store",
     "launcher",
+    "generator",  # story 3.7: the generation jobs' own entries
 }
 FIXED_MS = 1_790_000_000_123
 MAX_48_BITS = (1 << 48) - 1
@@ -34,7 +35,7 @@ def _ms_of(value: uuid.UUID) -> int:
 
 def test_component_holds_exactly_the_ad18_values() -> None:
     assert {member.value for member in Component} == AD18_COMPONENTS
-    assert len(Component) == 12
+    assert len(Component) == 13
     assert Component("store") is Component.STORE
 
 

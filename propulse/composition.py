@@ -11,7 +11,8 @@ slice (3.1): the CV adaptation stage, the ``.docx`` export and the clipboard blo
 mailbox Watcher (2.3): the read-only IMAP mailbox, the LinkedIn digest parser, the discover
 stage, whose new Offers join the Scorer's queue, and its schedule; and Bruno's settings and the
 built frontend (2.5); and the cost meter's read (2.7): the ledger, the pricing's cap and the
-gateway meter's refusal record.
+gateway meter's refusal record; and the generation jobs (3.7): their store, the runner of their
+stages and the one worker that runs them.
 """
 
 import os
@@ -39,6 +40,7 @@ from propulse.adapters.store import (
     StoreCostLedger,
     StoreCriteria,
     StoreInputs,
+    StoreJobs,
     StoreOffers,
     StoreRejections,
     StoreScores,
@@ -68,6 +70,12 @@ from propulse.domain.preconditions import (
 from propulse.pipeline.cv_import import CvImportStage
 from propulse.pipeline.cv_inputs import CvInputsService
 from propulse.pipeline.field_list import FieldListValues
+from propulse.pipeline.generation import (
+    GenerationService,
+    GenerationWorker,
+    JobRunner,
+    adapt_stage,
+)
 from propulse.pipeline.manual_offer import ManualOfferService
 from propulse.pipeline.offer_package import OfferPackage
 from propulse.pipeline.offer_scoring import OfferScoring
@@ -353,6 +361,14 @@ def watcher_ready(gate: Gate) -> Ready:
     return lambda: gate().passed(Precondition.KEYCHAIN)
 
 
+def generator_ready(gate: Gate) -> Ready:
+    """The generation worker's readiness: the whole gate, as ``POST .../generate`` requires.
+
+    A job resumed at boot while a check fails waits for it instead of failing its stage.
+    """
+    return lambda: gate().green
+
+
 def scorer_ready(
     gate: Gate,
     settings: Settings,
@@ -403,6 +419,8 @@ class Services:
         worker: The background Scorer; started and stopped by the root.
         cv_version: The latest imported CV version, for the gate.
         package: The CV adaptation, its export and its clipboard block.
+        generation: Starts the generation jobs and reads them back (story 3.7).
+        generator: The generation worker; started and stopped by the root.
         field_values: Fills an Offer detail's expected field list from the confirmed CV.
         settings: Bruno's settings, the colour mode among them.
         frontend: The built frontend's directory, served at ``/`` (the first-run panels while
@@ -418,6 +436,8 @@ class Services:
     worker: ScoringWorker
     cv_version: CvVersion
     package: OfferPackage
+    generation: GenerationService
+    generator: GenerationWorker
     field_values: FieldListValues
     settings: SettingsRepository
     frontend: Path | None = field(default_factory=lambda: api_app.FRONTEND_DIST)
@@ -439,6 +459,7 @@ class Services:
             field_values=self.field_values,
             criteria=self.scoring,
             package=self.package,
+            jobs=self.generation,
             watcher=self.discover,
             settings=self.settings,
             cost=self.cost,
@@ -545,7 +566,7 @@ def wire_services(
             no cost meter.
 
     Returns:
-        The services; neither the worker nor the Watcher's schedule is started.
+        The services; neither worker nor the Watcher's schedule is started.
     """
     inputs = StoreInputs(sessions)
     inbox = Inbox(settings)
@@ -602,6 +623,10 @@ def wire_services(
         cache_key=adapter.cache_key,
         rejections=rejections,
     )
+    jobs = StoreJobs(sessions)
+    generator = GenerationWorker(
+        JobRunner(jobs, manual.get, {"adapt": adapt_stage(adapter.run)}), jobs
+    )
     return Services(
         cv=cv,
         offers=manual,
@@ -609,6 +634,8 @@ def wire_services(
         worker=worker,
         cv_version=inputs.current_version,
         package=package,
+        generation=GenerationService(manual.get, adapter.cache_key, jobs, generator),
+        generator=generator,
         field_values=FieldListValues(inputs.current, exported_cv(exporter)),
         settings=StoreSettings(sessions),
         discover=(

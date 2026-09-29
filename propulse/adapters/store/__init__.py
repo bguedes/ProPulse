@@ -1,7 +1,7 @@
 """Store adapter: engine, migrations, sessions, audit, retention, inputs, cost, Offers, Scores.
 
 It also holds the adaptations of story 3.1 and their rejections of story 3.4, the Watcher runs
-of story 2.3 and Bruno's settings of story 2.5.
+of story 2.3, Bruno's settings of story 2.5 and the generation jobs of story 3.7.
 
 Imported only by ``propulse.main``. The database key arrives through the environment, so
 this package never imports ``keyring``, ``playwright``, ``companion``, LangGraph or LangChain.
@@ -23,6 +23,7 @@ from propulse.adapters.store.cost_ledger import CostLedgerRow, StoreCostLedger
 from propulse.adapters.store.criteria import CriteriaVersionRow, StoreCriteria
 from propulse.adapters.store.engine import build_engine
 from propulse.adapters.store.inputs import ClaimRequirementRow, InputVersionRow, StoreInputs
+from propulse.adapters.store.jobs import JobEventRow, JobRow, StoreJobs
 from propulse.adapters.store.migrate import SchemaState, run_migrations, schema_state
 from propulse.adapters.store.offers import OfferRow, StoreOffers
 from propulse.adapters.store.retention import Compaction, compact_audit_log
@@ -41,6 +42,8 @@ __all__ = [
     "CostLedgerRow",
     "CriteriaVersionRow",
     "InputVersionRow",
+    "JobEventRow",
+    "JobRow",
     "OfferRow",
     "OfferScoreRow",
     "RejectionRow",
@@ -53,6 +56,7 @@ __all__ = [
     "StoreCostLedger",
     "StoreCriteria",
     "StoreInputs",
+    "StoreJobs",
     "StoreOffers",
     "StoreRejections",
     "StoreScores",

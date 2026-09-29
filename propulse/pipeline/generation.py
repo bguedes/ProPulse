@@ -1,0 +1,568 @@
+"""Generation is a job (story 3.7): started at once, followed live, surviving a restart.
+
+:meth:`GenerationService.start` checks the preconditions (the Offer is found, hydrated, scored,
+and a CV is imported) before any job exists, then returns the Offer's job at once: a new
+``queued`` one, or the one already in flight. :class:`GenerationWorker` is the one in-process
+thread that runs jobs one at a time, in queue order; :class:`JobRunner` runs a job's fixed,
+ordered :data:`~propulse.domain.jobs.STAGES` one at a time.
+
+For each stage the runner commits a ``running`` event (``Adapting CV for Offer #12``), the
+stage's progress lines as ``running`` events, then its terminal event (``ok``, ``degraded`` or
+``failed``). The terminal event of the last stage, or of a stage that did not end ``ok``,
+commits together with the job's ``finished`` status, its result and its reason. The runner is
+the only place an exception becomes a :class:`StageResult`: ``failed``, its reason naming the
+exception's type only. Every annotation is clipped to the store's limit. When an event or the
+finish cannot be committed, the runner tries once to finish the job ``failed`` with the error's
+type name; when that fails too, the job stays in flight, and the next request for its Offer
+queues it again. Events are committed before anything can read them, so a stream replays
+exactly what was stored.
+
+While the gate is red, the worker holds its job, after one ``running`` event ``Waiting for the
+models`` per hold. Once the worker is stopping, the runner finishes no job: a stage cut short
+by the shutdown leaves its job in flight, to resume at the next boot.
+
+At boot, :meth:`GenerationWorker.start` requeues every job still ``queued`` or ``running``,
+each after a ``running`` event ``Resumed after a restart``; a resumed job keeps its ``force``,
+and an unforced one gets an adaptation already stored back from the run-key cache without a
+model call.
+
+Entries (``job.started``, ``job.finished``, ``job.interrupted``, ``job.resumed``,
+``job.worker_failed``, ``job.progress_failed``, ``job.worker_stop_timeout``) are the
+``generator`` component's; they carry ids, statuses and error types only. No event and no entry
+carries CV text, Offer text, a claim or a keyword.
+"""
+
+import queue
+import threading
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from typing import Final
+from uuid import UUID
+
+from pydantic import BaseModel
+
+from propulse import observability
+from propulse.domain.adaptation import Adaptation
+from propulse.domain.components import Component
+from propulse.domain.jobs import (
+    RESUMED_ANNOTATION,
+    RUNNING,
+    STAGES,
+    WAITING_ANNOTATION,
+    Job,
+    JobEvent,
+    JobSnapshot,
+    JobStarted,
+    JobStatus,
+    JobSummary,
+    NewJobEvent,
+    StageName,
+    clip,
+)
+from propulse.domain.offers import Offer
+from propulse.pipeline.results import StageResult
+from propulse.ports.errors import JobNotFound
+from propulse.ports.jobs import JobRepository
+
+STARTED_EVENT: Final = "job.started"
+FINISHED_EVENT: Final = "job.finished"
+INTERRUPTED_EVENT: Final = "job.interrupted"
+RESUMED_EVENT: Final = "job.resumed"
+WORKER_FAILED_EVENT: Final = "job.worker_failed"
+PROGRESS_FAILED_EVENT: Final = "job.progress_failed"
+STOP_TIMEOUT_EVENT: Final = "job.worker_stop_timeout"
+STOP_TIMEOUT_S: Final = 5.0
+QUEUE_POLL_S: Final = 0.5
+GATE_POLL_S: Final = 2.0
+STAGE_LABELS: Final[Mapping[StageName, tuple[str, str, str]]] = {
+    "adapt": ("Adapting CV for Offer #{n}", "CV adapted for Offer #{n}", "CV adaptation"),
+}
+"""Per stage: the line of its start, the line of its ``ok`` end, and its name otherwise."""
+STORED_SUFFIX: Final = " (stored result)"
+NO_REASON: Final = "check the app's output"
+
+type Find = Callable[[UUID | int], Offer]
+type CacheKey = Callable[[Offer], str]
+type Progress = Callable[[str], None]
+type Ready = Callable[[], bool]
+type Stopping = Callable[[], bool]
+
+
+@dataclass(frozen=True)
+class StageOutcome:
+    """What one stage run produced, for the job.
+
+    Attributes:
+        result: The stage's result; its artifact is not kept in the job.
+        summary: Its counts, for the result line.
+    """
+
+    result: StageResult[BaseModel]
+    summary: JobSummary
+
+
+type StageRun = Callable[[Offer, bool, Progress], StageOutcome]
+"""Runs one stage on an Offer, forced or not, reporting progress lines; may raise."""
+type AdaptRun = Callable[..., StageResult[Adaptation]]
+
+
+def adapt_stage(adapt: AdaptRun) -> StageRun:
+    """The ``adapt`` stage over ``AdaptStage.run(offer, force=, on_progress=)``."""
+
+    def run(offer: Offer, force: bool, progress: Progress) -> StageOutcome:
+        result = adapt(offer, force=force, on_progress=progress)
+        artifact = result.artifact
+        summary = JobSummary(
+            cache_hit=result.cache_hit,
+            tone_flags=0 if artifact is None else len(artifact.tone_violations),
+            keyword_flags=0 if artifact is None else len(artifact.missing_keywords),
+        )
+        plain = StageResult[BaseModel](
+            status=result.status,
+            reason=result.reason,
+            run_key=result.run_key,
+            duration_ms=result.duration_ms,
+            cache_hit=result.cache_hit,
+        )
+        return StageOutcome(plain, summary)
+
+    return run
+
+
+def _always() -> bool:
+    return True
+
+
+def _never() -> bool:
+    return False
+
+
+def _report(event: str, job_id: UUID | None, error: BaseException) -> None:
+    observability.emit(
+        event,
+        component=Component.GENERATOR,
+        level="error",
+        status="failed",
+        payload=({} if job_id is None else {"job_id": str(job_id)})
+        | observability.describe_error(error),
+    )
+
+
+def terminal_line(stage: StageName, display_no: int, result: StageResult[BaseModel]) -> str:
+    """The terminal event's line: ``CV adapted for Offer #12``, or the name, status and reason."""
+    _, done, name = STAGE_LABELS[stage]
+    if result.status == "ok":
+        return done.format(n=display_no) + (STORED_SUFFIX if result.cache_hit else "")
+    return clip(f"{name} {result.status}: {result.reason or NO_REASON}")
+
+
+class JobRunner:
+    """Runs one job's stages in order; the only place an exception becomes a result."""
+
+    def __init__(
+        self, jobs: JobRepository, find: Find, stages: Mapping[StageName, StageRun]
+    ) -> None:
+        """Wire the runner.
+
+        Args:
+            jobs: The jobs and their events.
+            find: One Offer by id or number; raises ``OfferNotFound``.
+            stages: Each stage of :data:`STAGES`, by name.
+
+        Raises:
+            ValueError: A stage of :data:`STAGES` has no runner.
+        """
+        missing = [stage for stage in STAGES if stage not in stages]
+        if missing:
+            raise ValueError(f"no runner for stage {', '.join(missing)}")
+        self._jobs = jobs
+        self._find = find
+        self._stages = stages
+
+    def run(self, job: Job, stopping: Stopping = _never) -> None:
+        """Run every stage of ``job``, stopping at the first that does not end ``ok``.
+
+        Nothing raises: a write that fails is reported, then the job is finished ``failed``
+        once; when even that fails, the job stays in flight. Once ``stopping`` holds, no job is
+        finished: it stays in flight, to resume at the next boot.
+
+        Args:
+            job: The job, in flight.
+            stopping: Whether the worker is stopping.
+        """
+        for index, stage in enumerate(STAGES):
+            if stopping():
+                self._interrupted(job, stage)
+                return
+            start, _, _ = STAGE_LABELS[stage]
+            try:
+                self._jobs.append(
+                    job.id,
+                    NewJobEvent(
+                        stage=stage, status=RUNNING, annotation=clip(start.format(n=job.display_no))
+                    ),
+                    status=JobStatus.RUNNING,
+                )
+            except Exception as err:  # the job is finished failed, or left for a requeue
+                self._write_failed(job, stage, err)
+                return
+            outcome = self._run_stage(job, stage)
+            if stopping():  # the shutdown may have cut the stage short: no verdict
+                self._interrupted(job, stage)
+                return
+            last = outcome.result.status != "ok" or index == len(STAGES) - 1
+            if not self._end_stage(job, stage, outcome, last=last) or last:
+                return
+
+    def _end_stage(self, job: Job, stage: StageName, outcome: StageOutcome, *, last: bool) -> bool:
+        """Commit the stage's terminal event, finishing the job when ``last``.
+
+        Returns:
+            Whether it was committed; when not, the job was finished ``failed`` or left in flight.
+        """
+        result = outcome.result
+        try:
+            event = NewJobEvent(
+                stage=stage,
+                status=result.status,
+                annotation=terminal_line(stage, job.display_no, result),
+            )
+            if not last:
+                self._jobs.append(job.id, event)
+                return True
+            self._jobs.finish(
+                job.id,
+                event,
+                result=result.status,
+                reason=result.reason,
+                summary=outcome.summary,
+            )
+        except Exception as err:  # the job is finished failed, or left for a requeue
+            self._write_failed(job, stage, err)
+            return False
+        self._emit_finished(job, stage, result)
+        return True
+
+    def _write_failed(self, job: Job, stage: StageName, error: Exception) -> None:
+        """A write failed: report it, then try once to finish the job ``failed``, by type name."""
+        _report(WORKER_FAILED_EVENT, job.id, error)
+        reason = type(error).__name__
+        failed = StageResult[BaseModel](status="failed", reason=reason)
+        try:
+            self._jobs.finish(
+                job.id,
+                NewJobEvent(
+                    stage=stage,
+                    status="failed",
+                    annotation=terminal_line(stage, job.display_no, failed),
+                ),
+                result="failed",
+                reason=reason,
+                summary=JobSummary(),
+            )
+        except Exception as err:  # left in flight: the next request for its Offer requeues it
+            _report(WORKER_FAILED_EVENT, job.id, err)
+            return
+        self._emit_finished(job, stage, failed)
+
+    @staticmethod
+    def _emit_finished(job: Job, stage: StageName, result: StageResult[BaseModel]) -> None:
+        observability.emit(
+            FINISHED_EVENT,
+            component=Component.GENERATOR,
+            level="info" if result.status == "ok" else "warning",
+            offer_id=job.offer_id,
+            run_key=result.run_key,
+            status=result.status,
+            duration_ms=result.duration_ms,
+            payload={"job_id": str(job.id), "stage": stage},
+        )
+
+    @staticmethod
+    def _interrupted(job: Job, stage: StageName) -> None:
+        observability.emit(
+            INTERRUPTED_EVENT,
+            component=Component.GENERATOR,
+            level="warning",
+            offer_id=job.offer_id,
+            status="in_flight",
+            payload={"job_id": str(job.id), "stage": stage},
+        )
+
+    def _run_stage(self, job: Job, stage: StageName) -> StageOutcome:
+        """Run one stage; any exception becomes ``failed``, its reason the type name only."""
+        try:
+            offer = self._find(job.offer_id)
+            return self._stages[stage](offer, job.force, self._progress(job.id, stage))
+        except Exception as err:  # the runner is where an exception becomes a result
+            return StageOutcome(
+                StageResult[BaseModel](status="failed", reason=type(err).__name__), JobSummary()
+            )
+
+    def _progress(self, job_id: UUID, stage: StageName) -> Progress:
+        """A progress line becomes a committed ``running`` event; a failure is only reported."""
+
+        def publish(line: str) -> None:
+            try:
+                event = NewJobEvent(stage=stage, status=RUNNING, annotation=clip(line))
+                self._jobs.append(job_id, event)
+            except Exception as err:  # a lost progress line must not fail the stage
+                _report(PROGRESS_FAILED_EVENT, job_id, err)
+
+        return publish
+
+
+class GenerationWorker:
+    """A FIFO queue of job ids and the one thread that runs them."""
+
+    def __init__(
+        self,
+        runner: JobRunner,
+        jobs: JobRepository,
+        *,
+        queue_poll_s: float = QUEUE_POLL_S,
+        gate_poll_s: float = GATE_POLL_S,
+    ) -> None:
+        """Wire the worker.
+
+        Args:
+            runner: Runs one job's stages.
+            jobs: The jobs, to read each queued one and the unfinished ones at start.
+            queue_poll_s: How long to wait for a queued job before looking at ``stop``.
+            gate_poll_s: How long to wait between two looks at a red gate, in seconds.
+        """
+        self._runner = runner
+        self._jobs = jobs
+        self._queue_poll_s = queue_poll_s
+        self._gate_poll_s = gate_poll_s
+        self._queue: queue.Queue[UUID] = queue.Queue()
+        self._waiting: set[UUID] = set()
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._ready: Ready = _always
+        self._thread: threading.Thread | None = None
+
+    def start(self, ready: Ready = _always) -> None:
+        """Requeue the jobs a restart interrupted, then start the thread.
+
+        Args:
+            ready: Whether the models may be called; a held job waits while they may not.
+
+        Raises:
+            RuntimeError: The previous thread is still running; nothing was started.
+        """
+        if self._thread is not None and self._thread.is_alive():
+            raise RuntimeError("the generation worker is still running: stop it first")
+        self._ready = ready
+        self._stop.clear()
+        self.resume()
+        thread = threading.Thread(target=self._loop, name="propulse-generator", daemon=True)
+        self._thread = thread
+        thread.start()
+
+    def stop(self, timeout_s: float = STOP_TIMEOUT_S) -> None:
+        """End the thread after its current job; wait up to ``timeout_s``; never raises.
+
+        The queue is emptied: every job still in flight is requeued by the next ``start``. A
+        thread that outlives the wait is reported, and ``start`` refuses until it ends.
+        """
+        thread = self._thread
+        self._stop.set()
+        with self._lock:
+            self._waiting = set()
+            while True:
+                try:
+                    self._queue.get_nowait()
+                except queue.Empty:
+                    break
+        if thread is None:
+            return
+        thread.join(timeout_s)
+        if not thread.is_alive():
+            self._thread = None
+        else:
+            observability.emit(
+                STOP_TIMEOUT_EVENT,
+                component=Component.GENERATOR,
+                level="warning",
+                status="still_running",
+                payload={"timeout_s": timeout_s},
+            )
+
+    def resume(self) -> int:
+        """Requeue every job still ``queued`` or ``running``, each after a ``Resumed`` event.
+
+        Returns:
+            How many jobs were requeued; a failure is reported, never raised.
+        """
+        try:
+            unfinished = self._jobs.unfinished()
+        except Exception as err:  # reported by type name; the boot must go on
+            _report(WORKER_FAILED_EVENT, None, err)
+            return 0
+        resumed = 0
+        for job in unfinished:
+            try:
+                last = self._jobs.events_after(job.id, 0)
+                stage = last[-1].stage if last else STAGES[0]
+                self._jobs.requeue(
+                    job.id, NewJobEvent(stage=stage, status=RUNNING, annotation=RESUMED_ANNOTATION)
+                )
+            except Exception as err:  # one job must not stop the others
+                _report(WORKER_FAILED_EVENT, job.id, err)
+                continue
+            observability.emit(
+                RESUMED_EVENT,
+                component=Component.GENERATOR,
+                offer_id=job.offer_id,
+                status="queued",
+                payload={"job_id": str(job.id)},
+            )
+            self.enqueue(job.id)
+            resumed += 1
+        return resumed
+
+    def enqueue(self, job_id: UUID) -> None:
+        """Queue ``job_id``; a job already waiting is not queued twice; never raises."""
+        with self._lock:
+            if job_id in self._waiting:
+                return
+            self._waiting.add(job_id)
+        self._queue.put(job_id)
+
+    def run_pending(self) -> int:
+        """Run every queued job in this thread, until the queue is empty; for tests.
+
+        Returns:
+            How many jobs were taken from the queue.
+        """
+        done = 0
+        while True:
+            try:
+                job_id = self._queue.get_nowait()
+            except queue.Empty:
+                return done
+            self._process(job_id)
+            done += 1
+
+    def _loop(self) -> None:
+        while not self._stop.is_set():
+            try:
+                job_id = self._queue.get(timeout=self._queue_poll_s)
+            except queue.Empty:
+                continue
+            if not self._gate_green():
+                self._waiting_for_models(job_id)
+                while not self._stop.is_set() and not self._gate_green():
+                    self._stop.wait(self._gate_poll_s)
+            if self._stop.is_set():  # stopped while waiting: the job resumes at the next boot
+                return
+            self._process(job_id)
+
+    def _waiting_for_models(self, job_id: UUID) -> None:
+        """One ``Waiting for the models`` event for a job held by a red gate; never raises."""
+        try:
+            event = NewJobEvent(stage=STAGES[0], status=RUNNING, annotation=WAITING_ANNOTATION)
+            self._jobs.append(job_id, event)
+        except Exception as err:  # a lost line must not stop the worker
+            _report(PROGRESS_FAILED_EVENT, job_id, err)
+
+    def _gate_green(self) -> bool:
+        try:
+            return self._ready()
+        except Exception:  # a failing check is a red gate; the gate reports its own failures
+            return False
+
+    def _process(self, job_id: UUID) -> None:
+        with self._lock:
+            self._waiting.discard(job_id)
+        try:
+            job = self._jobs.get(job_id)
+            if job is not None and job.in_flight:
+                self._runner.run(job, self._stop.is_set)
+        except Exception as err:  # the worker must outlive any one job
+            _report(WORKER_FAILED_EVENT, job_id, err)
+
+
+class GenerationService:
+    """Starts generation jobs and reads them back, for the API."""
+
+    def __init__(
+        self, find: Find, cache_key: CacheKey, jobs: JobRepository, worker: GenerationWorker
+    ) -> None:
+        """Wire the service.
+
+        Args:
+            find: One Offer by id or number; raises ``OfferNotFound``.
+            cache_key: The adapt stage's ``cache_key(offer)``, which raises its precondition
+                errors (``OfferNotHydrated``, ``OfferNotScored``, ``NoCvImported``) before any
+                job exists.
+            jobs: The jobs and their events.
+            worker: Runs the jobs.
+        """
+        self._find = find
+        self._cache_key = cache_key
+        self._jobs = jobs
+        self._worker = worker
+
+    def start(self, ref: UUID | int, *, force: bool = False) -> JobStarted:
+        """Start a job for the Offer ``ref``, or answer the one already in flight.
+
+        Raises:
+            OfferNotFound: No Offer matches ``ref``.
+            OfferNotHydrated: Its full text is missing; no job exists.
+            OfferNotScored: It has no Score; no job exists.
+            NoCvImported: No CV is imported; no job exists.
+            StoreError: The store could not be read or written.
+        """
+        offer = self._find(ref)
+        self._cache_key(offer)  # the preconditions, before a job exists
+        job, created = self._jobs.start(offer.id, offer.display_no, force=force)
+        if created:
+            observability.emit(
+                STARTED_EVENT,
+                component=Component.GENERATOR,
+                actor="bruno",
+                offer_id=offer.id,
+                status="queued",
+                payload={"job_id": str(job.id), "force": force},
+            )
+        self._worker.enqueue(job.id)  # a job in flight the worker lost is queued again
+        return JobStarted(
+            job_id=job.id,
+            created=created,
+            display_no=offer.display_no,
+            force_ignored=force and not job.force,
+        )
+
+    def snapshot(self, job_id: UUID) -> JobSnapshot:
+        """The job and every event it has, read at one moment.
+
+        Raises:
+            JobNotFound: No job has this id.
+            StoreError: The store could not be read.
+        """
+        found = self._jobs.snapshot(job_id)
+        if found is None:
+            raise JobNotFound
+        return found
+
+    def job(self, job_id: UUID) -> Job:
+        """The job.
+
+        Raises:
+            JobNotFound: No job has this id.
+            StoreError: The store could not be read.
+        """
+        found = self._jobs.get(job_id)
+        if found is None:
+            raise JobNotFound
+        return found
+
+    def events_after(self, job_id: UUID, seq: int) -> tuple[JobEvent, ...]:
+        """The job's events numbered above ``seq``, in order.
+
+        Raises:
+            StoreError: The store could not be read.
+        """
+        return self._jobs.events_after(job_id, seq)

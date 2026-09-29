@@ -640,6 +640,11 @@ def render_adapted(
     return [f"Offer #{display_no} adapted: {_display(status)}{suffix}", f"open {_display(url)}"]
 
 
+def render_job_annotation(annotation: str) -> str:
+    """One generation job event's annotation as ``offer adapt`` prints it (story 3.7)."""
+    return _display(annotation)
+
+
 def render_criteria(version: CriteriaVersion) -> list[str]:
     """Render the criteria version, then one ``field: a, b`` line per field."""
     lines = [f"criteria version {version.version} ({version.created_at})"]

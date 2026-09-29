@@ -1,6 +1,11 @@
 """The HTTP clients of the ``offer`` and ``criteria`` commands, on the serving app (AD-13).
 
-``offer adapt`` calls the thin slice's route of :mod:`propulse.api.package` the same way.
+``offer adapt`` starts a generation job through :mod:`propulse.api.jobs` (story 3.7), then
+follows it: :meth:`OfferClient.follow` reads the job's snapshot every :data:`FOLLOW_POLL_S`
+seconds, each request with the normal read timeout, until the job is finished or a deadline
+passes. A read that times out or finds the app unreachable is retried up to
+:data:`FOLLOW_RETRIES` times. The synchronous
+route of :mod:`propulse.api.package` keeps its client, :meth:`OfferClient.adapt`.
 
 The serving process is the only writer, so ``python -m propulse.main offer ...``, run inside
 the container, never opens the store: it calls the endpoints of :mod:`propulse.api.offers` over
@@ -9,6 +14,7 @@ the container, never opens the store: it calls the endpoints of :mod:`propulse.a
 
 import builtins
 import math
+import time
 from collections.abc import Callable
 from typing import Any, Final, NoReturn
 from uuid import UUID
@@ -19,10 +25,12 @@ from pydantic import BaseModel, ConfigDict, StrictBool, TypeAdapter, ValidationE
 from propulse.api.common import CLIENT_HEADER, CLIENT_VALUE
 from propulse.api.criteria import CRITERIA_PATH, UNCHANGED_META
 from propulse.api.cv_client import BAD_RESPONSE, CONNECT_TIMEOUT_SECONDS, TIMED_OUT, UNREACHABLE
+from propulse.api.jobs import GENERATE_PATH, JOB_PATH, JobView
 from propulse.api.offers import HYDRATE_PATH, OFFER_PATH, OFFERS_PATH, SCORE_PATH
 from propulse.api.package import ADAPT_PATH
 from propulse.api.server import APP_URL
 from propulse.config.models import ImportBudgetError
+from propulse.domain.jobs import JobEvent, JobStarted, JobStatus
 from propulse.domain.offers import Hydration, OfferDTO
 from propulse.domain.scoring import CriteriaVersion
 from propulse.pipeline.offer_scoring import CriteriaStored
@@ -38,6 +46,14 @@ ADAPT_ATTEMPTS: Final = 3
 ADAPT_RUNS: Final = 2
 """A request's own run, and the one it may wait behind."""
 MAX_ADAPT_READ_TIMEOUT_SECONDS: Final = 6 * 60 * 60.0
+FOLLOW_POLL_S: Final = 1.0
+"""How often ``offer adapt`` reads its job's snapshot, in seconds."""
+FOLLOW_RETRIES: Final = 3
+"""How many times one failed read of a followed job is retried, when it timed out or found the
+app unreachable."""
+FOLLOW_TIMEOUT: Final = "follow_timeout"
+_FOLLOW_TIMEOUT_MESSAGE: Final = "the job did not finish before the adaptation's deadline"
+_RETRIED: Final = frozenset({TIMED_OUT, UNREACHABLE})
 _UNREACHABLE_MESSAGE: Final = (
     f"ProPulse did not answer on {APP_URL}: start it with `uv run python -m companion start`"
 )
@@ -144,6 +160,11 @@ class Added(BaseModel):
     hydrated: StrictBool = False
 
 
+type Pause = Callable[[float], None]
+type Clock = Callable[[], float]
+type OnEvent = Callable[[JobEvent], None]
+
+
 class OfferApiError(Exception):
     """The app refused the request, or could not be reached.
 
@@ -163,16 +184,26 @@ class OfferApiError(Exception):
 class OfferClient:
     """Calls the Offer and criteria endpoints and returns validated DTOs."""
 
-    def __init__(self, client: httpx.Client | None = None) -> None:
+    def __init__(
+        self,
+        client: httpx.Client | None = None,
+        *,
+        pause: Pause = time.sleep,
+        clock: Clock = time.monotonic,
+    ) -> None:
         """Bind the client.
 
         Args:
             client: The HTTP client; one on ``APP_URL`` by default, a test client in tests.
+            pause: Waits between two reads of a followed job, in seconds.
+            clock: A monotonic clock, in seconds, for a followed job's deadline.
         """
         if client is None:
             timeout = httpx.Timeout(CONNECT_TIMEOUT_SECONDS, read=READ_TIMEOUT_SECONDS)
             client = httpx.Client(base_url=APP_URL, timeout=timeout)
         self._client = client
+        self._pause = pause
+        self._clock = clock
 
     def close(self) -> None:
         """Release the connections."""
@@ -234,6 +265,62 @@ class OfferClient:
         path = ADAPT_PATH.format(ref=ref) + ("?force=true" if force else "")
         data = self._call("POST", path, read_timeout_s=read_timeout_s)
         return self._parse(lambda: Adapted.model_validate(data))
+
+    def generate(self, ref: UUID | int, *, force: bool = False) -> JobStarted:
+        """``POST /api/offers/{ref}/generate``, with ``?force=true`` when ``force``.
+
+        Returns:
+            The job: a new one, or the one already in flight for the Offer.
+        """
+        path = GENERATE_PATH.format(ref=ref) + ("?force=true" if force else "")
+        data = self._call("POST", path)
+        return self._parse(lambda: JobStarted.model_validate(data))
+
+    def job(self, job_id: UUID) -> JobView:
+        """``GET /api/jobs/{id}``: the job and every event it has."""
+        data = self._call("GET", JOB_PATH.format(job_id=job_id))
+        return self._parse(lambda: JobView.model_validate(data))
+
+    def follow(self, job_id: UUID, on_event: OnEvent, *, deadline_s: float) -> JobView:
+        """Read the job every :data:`FOLLOW_POLL_S` seconds until it is finished.
+
+        Args:
+            job_id: The job.
+            on_event: Called once per new event, in ``seq`` order, as soon as it is read.
+            deadline_s: How long to follow it, in seconds.
+
+        Returns:
+            The finished job.
+
+        Raises:
+            OfferApiError: ``follow_timeout`` once the deadline passed; a read that failed
+                :data:`FOLLOW_RETRIES` more times, or failed otherwise.
+        """
+        until = self._clock() + deadline_s
+        last = 0
+        while True:
+            view = self._read_job(job_id)
+            for event in view.events:
+                if event.seq > last:
+                    on_event(event)
+                    last = event.seq
+            if view.status is JobStatus.FINISHED:
+                return view
+            if self._clock() >= until:
+                raise OfferApiError(FOLLOW_TIMEOUT, _FOLLOW_TIMEOUT_MESSAGE)
+            self._pause(FOLLOW_POLL_S)
+
+    def _read_job(self, job_id: UUID) -> JobView:
+        """``GET /api/jobs/{id}``, retried :data:`FOLLOW_RETRIES` times on a timeout or no app."""
+        failures = 0
+        while True:
+            try:
+                return self.job(job_id)
+            except OfferApiError as err:
+                failures += 1
+                if err.code not in _RETRIED or failures > FOLLOW_RETRIES:
+                    raise
+            self._pause(FOLLOW_POLL_S)
 
     def criteria(self) -> CriteriaVersion:
         """``GET /api/criteria``."""

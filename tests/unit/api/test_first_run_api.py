@@ -201,7 +201,12 @@ def test_normal_mode_lets_every_route_but_the_model_ones_through_while_red(dist:
 
 @pytest.mark.parametrize(
     "path",
-    ["/api/offers/abc/score", "/api/offers/abc/adapt", "/api/offers/abc/adapt/"],
+    [
+        "/api/offers/abc/score",
+        "/api/offers/abc/adapt",
+        "/api/offers/abc/adapt/",
+        "/api/offers/abc/generate",
+    ],
 )
 def test_normal_mode_refuses_the_model_routes_while_red(path: str) -> None:
     client = _app(MODEL_DOWN, ServeMode.NORMAL)
@@ -213,7 +218,11 @@ def test_normal_mode_refuses_the_model_routes_while_red(path: str) -> None:
 
 
 MODEL_ROUTES: Final = frozenset(
-    {("POST", "/api/offers/{ref}/score"), ("POST", "/api/offers/{ref}/adapt")}
+    {
+        ("POST", "/api/offers/{ref}/score"),
+        ("POST", "/api/offers/{ref}/adapt"),
+        ("POST", "/api/offers/{ref}/generate"),  # starts a job whose worker calls the models
+    }
 )
 """The routes that call a model, refused in normal mode while the gate is red."""
 OPEN_MODEL_ROUTES: Final = frozenset({("POST", "/api/cv/import")})
@@ -235,6 +244,8 @@ NO_MODEL_ROUTES: Final = frozenset(
         ("GET", "/api/criteria"),
         ("PUT", "/api/criteria"),
         ("POST", "/api/offers/{ref}/package"),  # exports the stored adaptation
+        ("GET", "/api/jobs/{job_id}"),  # reads a stored job
+        ("GET", "/api/jobs/{job_id}/events"),  # streams its stored events
         ("GET", "/offers/{ref}/package"),
         ("POST", "/api/watcher/run"),
         ("GET", "/api/watcher"),
