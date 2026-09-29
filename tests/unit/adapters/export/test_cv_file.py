@@ -1,22 +1,37 @@
 """The export adapter: the rendered ``.docx`` on disk, read back, and the host path forms."""
 
 import io
+import os
+import re
 import zipfile
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Final
 
 import docx
 import pytest
+from docx.oxml.ns import qn
 
-from propulse.adapters.export import CV_FILE_NAME, OFFERS_DIR, FileExporter, host_path, on_host
+from propulse.adapters.export import (
+    FALLBACK_FILE_NAME,
+    LEGACY_FILE_NAME,
+    OFFERS_DIR,
+    FileExporter,
+    cv_file_name,
+    host_path,
+    on_host,
+)
 from propulse.adapters.render.docx import render_docx
 from propulse.config.settings import Settings
 from propulse.domain.cv import CvDocument, CvHeader
 from propulse.domain.hashing import short_hash
 from propulse.domain.ids import uuid7
+from propulse.domain.offers import TargetLanguage
 from propulse.ports.errors import ExportFailed
 from tests.fixtures.adaptation import adapted_document
 from tests.fixtures.cv.persona import faithful_document
+
+CV_FILE: Final = "Alex Example - CV.docx"
 
 
 def _texts(data: bytes) -> list[str]:
@@ -75,6 +90,45 @@ def test_the_metadata_is_the_cvs_own_not_the_templates() -> None:
     assert b"python-docx" not in zipfile.ZipFile(io.BytesIO(data)).read("docProps/core.xml")
 
 
+@pytest.mark.parametrize(("language", "tag"), [("en", "en-GB"), ("fr", "fr-FR")])
+def test_the_docx_carries_the_cvs_language(language: TargetLanguage, tag: str) -> None:
+    data = render_docx(faithful_document(), language)
+
+    document = docx.Document(io.BytesIO(data))
+    assert document.core_properties.language == tag
+    styles = zipfile.ZipFile(io.BytesIO(data)).read("word/styles.xml").decode("utf-8")
+    assert "en-US" not in re.findall(r'<w:lang w:val="([^"]+)"', styles)
+    normal = document.styles["Normal"].element.rPr
+    assert normal is not None
+    assert normal.find(qn("w:lang")).get(qn("w:val")) == tag
+    defaults = document.styles.element.find(qn("w:docDefaults"))
+    assert defaults is not None
+    assert {lang.get(qn("w:val")) for lang in defaults.iter(qn("w:lang"))} == {tag}
+
+
+def test_control_characters_from_a_pdf_are_dropped_not_fatal() -> None:
+    pdf_like = faithful_document()
+    first = pdf_like.experience[0]
+    cv = pdf_like.model_copy(
+        update={
+            "header": pdf_like.header.model_copy(update={"name": "Alex\x0cExample"}),
+            "summary": ("Architect\x0c of platforms\x00.", "Tabs\tstay."),
+            "experience": (
+                first.model_copy(update={"bullets": ("Led\x0b the\x1f team.", *first.bullets)}),
+                *pdf_like.experience[1:],
+            ),
+        }
+    )
+
+    data = render_docx(cv)
+
+    texts = _texts(data)
+    assert texts[0] == "AlexExample"
+    assert "Architect of platforms. Tabs\tstay." in texts
+    assert "Led the team." in texts
+    assert docx.Document(io.BytesIO(data)).core_properties.author == "AlexExample"
+
+
 def test_an_empty_section_leaves_no_heading() -> None:
     texts = _texts(render_docx(CvDocument(header=CvHeader(name="Alex Example"))))
 
@@ -116,12 +170,13 @@ def test_the_export_writes_the_offer_file_and_answers_its_host_path(tmp_path: Pa
 
     result = exporter.export(offer_id, faithful_document(), "en")
 
-    written = tmp_path / OFFERS_DIR / str(offer_id) / CV_FILE_NAME
+    written = tmp_path / OFFERS_DIR / str(offer_id) / CV_FILE
     assert written.is_file()
-    assert result.host_path == f"C:\\Users\\bruno\\ProPulse\\offers\\{offer_id}\\cv.docx"
+    assert result.host_path == f"C:\\Users\\bruno\\ProPulse\\offers\\{offer_id}\\{CV_FILE}"
     assert result.file_hash == short_hash(written.read_bytes())
     assert _texts(written.read_bytes())[0] == "Alex Example"
-    assert [path.name for path in written.parent.iterdir()] == [CV_FILE_NAME]
+    assert [path.name for path in written.parent.iterdir()] == [CV_FILE]
+    assert exporter.host_path(offer_id, faithful_document()) == result.host_path
 
 
 def test_a_new_export_replaces_the_file(tmp_path: Path) -> None:
@@ -131,10 +186,102 @@ def test_a_new_export_replaces_the_file(tmp_path: Path) -> None:
 
     result = exporter.export(offer_id, adapted_document(), "en")
 
-    written = tmp_path / OFFERS_DIR / str(offer_id) / CV_FILE_NAME
-    assert result.host_path == f"/host/offers/{offer_id}/cv.docx"
+    written = tmp_path / OFFERS_DIR / str(offer_id) / CV_FILE
+    assert result.host_path == f"/host/offers/{offer_id}/{CV_FILE}"
     assert any("PROPULSE-ADAPTED" in text for text in _texts(written.read_bytes()))
     assert len(list(written.parent.iterdir())) == 1
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("Alex Example", "Alex Example - CV.docx"),
+        ('A<l>e:x"/\\|?*  Example', "Alex Example - CV.docx"),
+        ("Alex\x0c\tExample\x00\x1b", "Alex Example - CV.docx"),
+        ("Alex : Example", "Alex Example - CV.docx"),
+        ("  Alex   Example. . ", "Alex Example - CV.docx"),
+        ("Zoë Müller-Łukasz", "Zoë Müller-Łukasz - CV.docx"),
+        ("", FALLBACK_FILE_NAME),
+        (" ?*:. ", FALLBACK_FILE_NAME),
+        ("x" * 300, "x" * 100 + " - CV.docx"),
+    ],
+)
+def test_the_file_is_named_after_the_header_and_safe_on_windows(name: str, expected: str) -> None:
+    assert cv_file_name(name) == expected
+
+
+def test_a_header_without_a_name_gives_the_fallback_file(tmp_path: Path) -> None:
+    exporter = FileExporter(Settings(data_dir=tmp_path, host_data_dir="/host"), render_docx)
+    offer_id = uuid7()
+    nameless = faithful_document().model_copy(update={"header": CvHeader(name=" ")})
+
+    result = exporter.export(offer_id, nameless, "en")
+
+    assert result.host_path == f"/host/offers/{offer_id}/{FALLBACK_FILE_NAME}"
+    folder = tmp_path / OFFERS_DIR / str(offer_id)
+    assert [path.name for path in folder.iterdir()] == [FALLBACK_FILE_NAME]
+
+
+def test_an_export_removes_the_older_cv_files_of_the_offer(tmp_path: Path) -> None:
+    exporter = FileExporter(Settings(data_dir=tmp_path), render_docx)
+    offer_id = uuid7()
+    folder = tmp_path / OFFERS_DIR / str(offer_id)
+    folder.mkdir(parents=True)
+    (folder / LEGACY_FILE_NAME).write_bytes(b"an export under the old name")
+    (folder / "Alex Former - CV.docx").write_bytes(b"an export under a former header name")
+    (folder / "notes.txt").write_text("kept", encoding="utf-8")
+
+    exporter.export(offer_id, faithful_document(), "en")
+
+    assert sorted(path.name for path in folder.iterdir()) == [CV_FILE, "notes.txt"]
+
+
+def test_the_fallback_file_survives_the_removal_of_the_legacy_name(tmp_path: Path) -> None:
+    exporter = FileExporter(Settings(data_dir=tmp_path), render_docx)
+    offer_id = uuid7()
+    nameless = CvDocument(header=CvHeader(name=""))
+    exporter.export(offer_id, nameless, "en")
+
+    exporter.export(offer_id, nameless, "en")  # CV.docx and cv.docx may be one file
+
+    folder = tmp_path / OFFERS_DIR / str(offer_id)
+    assert [path.name.casefold() for path in folder.iterdir()] == [LEGACY_FILE_NAME]
+    assert _texts((folder / FALLBACK_FILE_NAME).read_bytes()) == [""]
+
+
+def test_the_file_is_flushed_before_it_takes_its_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    exporter = FileExporter(Settings(data_dir=tmp_path), render_docx)
+    order: list[str] = []
+    real_fsync, real_replace = os.fsync, os.replace
+
+    def fsync(handle: int) -> None:
+        order.append("fsync")
+        real_fsync(handle)
+
+    def replace(source: str, target: object) -> None:
+        order.append("replace")
+        real_replace(source, target)  # type: ignore[arg-type]
+
+    monkeypatch.setattr("propulse.adapters.export.cv_file.os.fsync", fsync)
+    monkeypatch.setattr("propulse.adapters.export.cv_file.os.replace", replace)
+
+    exporter.export(uuid7(), faithful_document(), "en")
+
+    expected = ["fsync", "replace"] if os.name == "nt" else ["fsync", "replace", "fsync"]
+    assert order == expected
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no POSIX permission bits")
+def test_the_file_is_readable_by_everyone(tmp_path: Path) -> None:
+    exporter = FileExporter(Settings(data_dir=tmp_path), render_docx)
+    offer_id = uuid7()
+
+    exporter.export(offer_id, faithful_document(), "en")
+
+    written = tmp_path / OFFERS_DIR / str(offer_id) / CV_FILE
+    assert written.stat().st_mode & 0o777 == 0o644
 
 
 def test_a_render_failure_is_an_export_failure_naming_no_content(tmp_path: Path) -> None:

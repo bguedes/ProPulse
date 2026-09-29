@@ -1,7 +1,9 @@
 """The Offer router, the ``offer`` CLI's HTTP client, and the ``offer`` projection."""
 
 import io
+import socket
 from collections.abc import Iterator
+from typing import Any
 from uuid import UUID
 
 import httpx
@@ -12,12 +14,17 @@ from propulse import observability
 from propulse.api.app import create_app
 from propulse.api.offer_client import OfferApiError, OfferClient
 from propulse.api.offers import parse_ref
+from propulse.domain.ats import REGISTRY_VERSION
+from propulse.domain.cv import CvDocument
+from propulse.domain.inputs import InputVersion
 from propulse.domain.offers import Offer, OfferAddOutcome, OfferDTO
 from propulse.domain.preconditions import CheckOutcome, CheckResult, GateReport, Precondition
+from propulse.pipeline.field_list import FieldListValues
 from propulse.pipeline.manual_offer import MAX_TEXT_LENGTH, ManualOfferService
 from propulse.ports.errors import StoreUnavailable
 from tests.fixtures.cv.fakes import RecordingSink
 from tests.fixtures.offers import MemoryOffers
+from tests.fixtures.scoring import cv_version
 
 GREEN = GateReport(
     results=tuple(
@@ -103,7 +110,7 @@ def test_the_same_offer_again_is_200_with_the_existing_offer(client: TestClient)
     again = client.post("/api/offers", json={**BODY, "url": "https://example.com/jobs/1#x"})
 
     assert again.status_code == 200
-    assert again.json()["data"] == {"created": False, "offer": first}
+    assert again.json()["data"] == {"created": False, "hydrated": False, "offer": first}
 
 
 def test_post_needs_the_cli_header() -> None:
@@ -240,15 +247,17 @@ def test_failures_are_envelopes_without_their_message(
 def test_the_client_round_trips_through_the_app(client: TestClient) -> None:
     offer_client = OfferClient(client)
 
-    offer, created = offer_client.add(
+    added = offer_client.add(
         url=BODY["url"],
         title="Solution Architect",
         company="Example Corp",
         location=None,
         text=TEXT,
     )
+    offer = added.offer
 
-    assert created
+    assert added.created
+    assert not added.hydrated
     assert offer_client.get(1) == offer
     assert offer_client.get(offer.id) == offer
     # The list leaves the text out (story 2.6); the detail carries it.
@@ -355,6 +364,17 @@ def test_the_listing_and_the_add_lines() -> None:
     assert observability.render_offers([dto, dto])[-1] == "2 offers"
     assert observability.render_offer_added(dto, created=True) == "Offer #1 created"
     assert observability.render_offer_added(dto, created=False) == "already Offer #1"
+    assert observability.render_offer_added(dto, created=False, hydrated=True) == (
+        "Offer #1 hydrated (was snippet_only), queued for scoring"
+    )
+
+
+def test_show_names_the_apply_url_only_when_set() -> None:
+    assert not any(line.startswith("apply url:") for line in observability.render_offer(_dto()))
+
+    lines = observability.render_offer(_dto(apply_url="https://e.com/apply\n1"))
+
+    assert "apply url: https://e.com/apply\\n1" in lines
 
 
 def test_a_failing_stdout_is_reported() -> None:
@@ -364,3 +384,119 @@ def test_a_failing_stdout_is_reported() -> None:
 
     assert observability.write_offer_lines(["x"], stream=io.StringIO())
     assert not observability.write_offer_lines(["x"], stream=Broken())
+
+
+# --------------------------------------------------------------------------- the field list
+
+
+GREENHOUSE_URL = "https://boards.greenhouse.io/acme/jobs/1"
+FIELD_PATH = "C:\\Users\\bruno\\ProPulse\\offers\\{offer_id}\\Alex Example - CV.docx"
+
+
+def _fields_app(version: InputVersion | None) -> TestClient:
+    def host_path(offer_id: UUID, document: CvDocument) -> str | None:
+        return FIELD_PATH.format(offer_id=offer_id)
+
+    values = FieldListValues(lambda: version, host_path)
+    app = create_app(
+        lambda: GREEN, offers=ManualOfferService(MemoryOffers()), field_values=values, ttl=0
+    )
+    return TestClient(app, headers=CLI)
+
+
+def _labelled(detail: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    return {field["label"]: field for field in detail["field_list"]["fields"]}
+
+
+def test_the_detail_carries_the_field_list_and_the_list_does_not(client: TestClient) -> None:
+    client.post("/api/offers", json={**BODY, "url": GREENHOUSE_URL})
+
+    detail = client.get("/api/offers/1").json()["data"]
+    listed = client.get("/api/offers").json()["data"][0]
+
+    target = detail["field_list"]
+    assert (target["ats"], target["recognised"], target["source"]) == (
+        "greenhouse",
+        True,
+        "anticipated",
+    )
+    assert target["registry_version"] == REGISTRY_VERSION
+    assert [field["label"] for field in target["fields"]][:3] == [
+        "First name",
+        "Last name",
+        "Email",
+    ]
+    assert all(field["value"] == "" for field in target["fields"])
+    assert "field_list" not in listed
+
+
+def test_the_detail_fills_the_values_from_the_confirmed_cv() -> None:
+    with _fields_app(cv_version()) as fields_client:
+        added = fields_client.post("/api/offers", json={**BODY, "url": GREENHOUSE_URL})
+        offer_id = added.json()["data"]["offer"]["id"]
+
+        detail = fields_client.get("/api/offers/1").json()["data"]
+        stored = fields_client.post("/api/offers", json={**BODY, "url": GREENHOUSE_URL})
+
+    fields = _labelled(detail)
+    assert (fields["First name"]["value"], fields["Last name"]["value"]) == ("Alex", "Example")
+    assert fields["Email"]["value"] == "alex@example.com"
+    assert fields["Phone"]["value"] == "+49 30 0000000"
+    assert fields["Resume/CV"]["value"] == FIELD_PATH.format(offer_id=offer_id)
+    assert fields["Cover letter"]["value"] == ""
+    # Only the detail read fills the values; nothing else reads the CV.
+    offer = stored.json()["data"]["offer"]
+    assert all(field["value"] == "" for field in offer["field_list"]["fields"])
+
+
+def test_without_a_confirmed_cv_every_value_is_empty() -> None:
+    with _fields_app(None) as fields_client:
+        fields_client.post("/api/offers", json=BODY)
+
+        detail = fields_client.get("/api/offers/1").json()["data"]
+
+    target = detail["field_list"]
+    assert (target["ats"], target["recognised"]) == ("unknown", False)
+    assert all(field["uncertain"] and field["value"] == "" for field in target["fields"])
+
+
+def test_the_field_list_makes_no_outbound_call(
+    monkeypatch: pytest.MonkeyPatch, sink: RecordingSink
+) -> None:
+    calls: list[object] = []
+
+    def refuse(*args: object, **kwargs: object) -> None:
+        calls.append(args)
+        raise OSError("no network in tests")
+
+    with _fields_app(cv_version()) as fields_client:
+        fields_client.post("/api/offers", json={**BODY, "url": GREENHOUSE_URL})
+        # Refused once the client runs: its event loop opens a local socket pair to start.
+        monkeypatch.setattr(socket, "create_connection", refuse)
+        monkeypatch.setattr(socket.socket, "connect", refuse)
+        response = fields_client.get("/api/offers/1")
+        monkeypatch.undo()
+
+    assert response.status_code == 200
+    assert calls == []
+    assert "alex@example.com" not in str(sink.dumps())
+
+
+def test_a_store_failure_reading_the_cv_leaves_the_list_unfilled(sink: RecordingSink) -> None:
+    def broken() -> InputVersion | None:
+        raise StoreUnavailable("down")
+
+    values = FieldListValues(broken, lambda offer_id, document: "")
+    app = create_app(
+        lambda: GREEN, offers=ManualOfferService(MemoryOffers()), field_values=values, ttl=0
+    )
+    with TestClient(app, headers=CLI) as broken_client:
+        broken_client.post("/api/offers", json=BODY)
+        response = broken_client.get("/api/offers/1")
+
+    assert response.status_code == 200
+    fields = response.json()["data"]["field_list"]["fields"]
+    assert all(field["value"] == "" for field in fields)
+    (entry,) = sink.by_event("offer.field_values_failed")
+    assert entry.status == "failed"
+    assert entry.payload == {"error_type": "StoreUnavailable"}

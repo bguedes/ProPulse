@@ -26,11 +26,19 @@
  *   never a toast; a polite status line says the run started and how it ended.
  * - Each error has its natural retry: `reload` reads the queue again, `reloadDetail` the
  *   selected Offer, `toggleDream` re-toggles (the flag reverted), and `runNow` runs again.
+ * - `hydrate` stores the text pasted for the selected Offer (story 3.2), one store per Offer at
+ *   a time: `hydrating` holds for that Offer only, from the post until its detail is read again
+ *   (so no second post can leave meanwhile), and another Offer picked meanwhile stays usable.
+ *   On success the polite status line says the text is stored and queued for scoring, the queue
+ *   is read quietly, and `hydratedTick` moves so the pane can take focus back. A failure is kept
+ *   against its Offer, shown in its paste form whenever it is selected, until its next store.
+ *   Nothing is generated: the server only stores the text and re-queues the Offer for scoring.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { type Fetcher, reasonOf } from "../api/http";
 import {
+  hydrateOffer,
   listOffers,
   type OfferDetail,
   type OfferSummary,
@@ -40,6 +48,8 @@ import {
 import { readWatcher, runWatcher, type WatcherRun, type WatcherState } from "../api/watcher";
 import {
   dreamNotSaved,
+  HYDRATE_STORED,
+  hydrateNotSaved,
   offerNotLoaded,
   offersNotLoaded,
   WATCHER_FINISHED,
@@ -53,6 +63,7 @@ export interface MorningApi {
   list: () => Promise<OfferSummary[]>;
   get: (ref: number) => Promise<OfferDetail>;
   setDream: (ref: number, isDream: boolean) => Promise<OfferDetail>;
+  hydrate: (ref: number, text: string, applyUrl: string) => Promise<OfferDetail>;
   run: () => Promise<WatcherRun>;
   watcher: () => Promise<WatcherState>;
 }
@@ -63,6 +74,7 @@ export function morningApi(fetcher: Fetcher): MorningApi {
     list: () => listOffers(fetcher),
     get: (ref) => readOffer(ref, fetcher),
     setDream: (ref, isDream) => setDream(ref, isDream, fetcher),
+    hydrate: (ref, text, applyUrl) => hydrateOffer(ref, text, applyUrl, fetcher),
     run: () => runWatcher(fetcher),
     watcher: () => readWatcher(fetcher),
   };
@@ -115,9 +127,14 @@ export interface MorningState {
   dreamError: string | null;
   running: boolean;
   watcherError: string | null;
-  /** The polite status line of a manual run: running or finished; empty before any, or on a failure (the banner says it). */
+  /** The polite status line: a manual run running or finished, or a paste stored; empty before any, or on a failure (the banner says it). */
   watcherStatus: string;
   lastRun: LastRun;
+  /** A paste is being stored for the selected Offer. */
+  hydrating: boolean;
+  hydrateError: string | null;
+  /** Moves once per stored paste of the selected Offer, after its detail is read again. */
+  hydratedTick: number;
   select: (ref: number) => void;
   toggleDream: () => void;
   runNow: () => void;
@@ -125,6 +142,8 @@ export interface MorningState {
   reload: () => void;
   /** Read the selected Offer again (the detail's retry). */
   reloadDetail: () => void;
+  /** Store the pasted full text of the selected Offer, and its apply URL when given. */
+  hydrate: (text: string, applyUrl: string) => void;
 }
 
 function withDream<T extends OfferSummary>(offer: T, ref: number, isDream: boolean): T {
@@ -142,6 +161,10 @@ export function useMorningList(api: MorningApi = SERVER_MORNING): MorningState {
   const [watcherError, setWatcherError] = useState<string | null>(null);
   const [watcherStatus, setWatcherStatus] = useState("");
   const [lastRun, setLastRun] = useState<LastRun>(undefined);
+  const [hydratingRefs, setHydratingRefs] = useState<ReadonlySet<number>>(new Set());
+  const [hydrateErrors, setHydrateErrors] = useState<ReadonlyMap<number, string>>(new Map());
+  const [hydratedTick, setHydratedTick] = useState(0);
+  const hydrateInFlight = useRef(new Set<number>());
   const live = useRef(true);
   const picked = useRef<number | null>(null);
   const dreamSaves = useRef(new Map<number, number>());
@@ -230,14 +253,14 @@ export function useMorningList(api: MorningApi = SERVER_MORNING): MorningState {
    * is still picked. A `quiet` failure keeps the pane and shows nothing.
    */
   const readDetail = useCallback(
-    (ref: number, quiet: boolean) => {
+    (ref: number, quiet: boolean): Promise<void> => {
       detailReads.current += 1;
       detailInFlight.current += 1;
       const read = detailReads.current;
       const sentAt = dreamClock.current;
       const latest = (): boolean =>
         live.current && detailReads.current === read && picked.current === ref;
-      Promise.resolve()
+      return Promise.resolve()
         .then(() => api.get(ref))
         .finally(() => {
           detailInFlight.current -= 1;
@@ -274,7 +297,7 @@ export function useMorningList(api: MorningApi = SERVER_MORNING): MorningState {
       setDetail(null);
       setDreamError(null);
       setDetailError(null);
-      readDetail(ref, false);
+      void readDetail(ref, false);
     },
     [readDetail],
   );
@@ -421,6 +444,44 @@ export function useMorningList(api: MorningApi = SERVER_MORNING): MorningState {
     if (picked.current !== null) select(picked.current);
   }, [select]);
 
+  const hydrate = useCallback(
+    (text: string, applyUrl: string) => {
+      const ref = picked.current;
+      if (ref === null || hydrateInFlight.current.has(ref)) return;
+      const settle = (message: string | null): void => {
+        setHydrateErrors((current) => {
+          const next = new Map(current);
+          if (message === null) next.delete(ref);
+          else next.set(ref, message);
+          return next;
+        });
+      };
+      hydrateInFlight.current.add(ref);
+      setHydratingRefs(new Set(hydrateInFlight.current));
+      settle(null);
+      Promise.resolve()
+        .then(() => api.hydrate(ref, text, applyUrl))
+        .then(
+          async () => {
+            if (!live.current) return;
+            setWatcherStatus(HYDRATE_STORED);
+            void loadList({ background: true });
+            if (picked.current !== ref) return;
+            await readDetail(ref, false);
+            if (live.current && picked.current === ref) setHydratedTick((tick) => tick + 1);
+          },
+          (err: unknown) => {
+            if (live.current) settle(hydrateNotSaved(reasonOf(err)));
+          },
+        )
+        .finally(() => {
+          hydrateInFlight.current.delete(ref);
+          if (live.current) setHydratingRefs(new Set(hydrateInFlight.current));
+        });
+    },
+    [api, loadList, readDetail],
+  );
+
   return {
     offers,
     listError,
@@ -432,10 +493,14 @@ export function useMorningList(api: MorningApi = SERVER_MORNING): MorningState {
     watcherError,
     watcherStatus,
     lastRun,
+    hydrating: selected !== null && hydratingRefs.has(selected),
+    hydrateError: selected === null ? null : (hydrateErrors.get(selected) ?? null),
+    hydratedTick,
     select,
     toggleDream,
     runNow,
     reload,
     reloadDetail,
+    hydrate,
   };
 }

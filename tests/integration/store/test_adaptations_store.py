@@ -158,7 +158,7 @@ def test_the_0009_downgrade_drops_an_empty_table(migrated: Engine) -> None:
         command.downgrade(migration_config(connection), "0008")
 
     assert "adaptations" not in inspect(migrated).get_table_names()
-    assert run_migrations(migrated) == ("0008", "0014")
+    assert run_migrations(migrated) == ("0008", "0015")
 
 
 @pytest.mark.parametrize("call", ["add", "current", "cached"])
@@ -190,25 +190,3 @@ def test_an_unreadable_row_is_a_store_error(
 
     with pytest.raises(StoreError, match="could not be read back"):
         adaptations.current(stored_offer.id)
-
-
-def test_latest_matching_follows_the_cv_version_and_the_language(
-    adaptations: StoreAdaptations, stored_offer: Offer
-) -> None:
-    french_v1 = adaptations.add(new_adaptation(stored_offer))
-    english = new_adaptation(stored_offer).model_copy(update={"target_language": "en"})
-    english_v1 = adaptations.add(english)
-    french_v2 = adaptations.add(new_adaptation(stored_offer).model_copy(update={"cv_version": 2}))
-
-    def match(version: int, language: str) -> object:
-        return adaptations.latest_matching(
-            stored_offer.id,
-            cv_version=version,
-            target_language=language,  # type: ignore[arg-type]
-        )
-
-    assert match(1, "fr") == french_v1
-    assert match(1, "en") == english_v1
-    assert match(2, "fr") == french_v2
-    assert match(2, "en") is None
-    assert adaptations.current(stored_offer.id) == french_v2

@@ -51,6 +51,11 @@ def _add(offers: StoreOffers, raw: RawOffer | None = None) -> OfferAddOutcome:
     return offers.add(raw or _raw(), hydration="pasted", description=MARKER)
 
 
+def _add_snippet(offers: StoreOffers, raw: RawOffer | None = None) -> OfferAddOutcome:
+    """An Offer as the Watcher stores it: a snippet, no text, hence no Application."""
+    return offers.add(raw or _raw(), hydration="snippet_only", description=None)
+
+
 def test_the_first_offer_is_1_and_round_trips(offers: StoreOffers) -> None:
     assert offers.list() == []
 
@@ -228,7 +233,7 @@ def test_the_text_is_encrypted_at_rest(offers: StoreOffers, db_path: Path) -> No
 def test_the_0006_downgrade_refuses_while_an_offer_exists(
     offers: StoreOffers, migrated: Engine
 ) -> None:
-    _add(offers)
+    _add_snippet(offers)  # no Application, so 0015 steps down and 0006 is the one refusing
 
     with pytest.raises(RuntimeError, match="refusing to drop"), migrated.begin() as connection:
         command.downgrade(migration_config(connection), "0005")
@@ -241,7 +246,7 @@ def test_the_0006_downgrade_drops_an_empty_table(migrated: Engine) -> None:
         command.downgrade(migration_config(connection), "0005")
 
     assert "offers" not in inspect(migrated).get_table_names()
-    assert run_migrations(migrated) == ("0005", "0014")
+    assert run_migrations(migrated) == ("0005", "0015")
 
 
 @pytest.mark.parametrize("call", ["list", "add", "get_by_display_no"])
@@ -292,7 +297,7 @@ def test_the_dream_column_holds_only_0_or_1(offers: StoreOffers, migrated: Engin
 def test_the_0013_downgrade_refuses_while_an_offer_is_a_dream(
     offers: StoreOffers, migrated: Engine
 ) -> None:
-    offer = _add(offers).offer
+    offer = _add_snippet(offers).offer  # no Application, so 0015 steps down
     offers.set_dream(offer.id, True)
 
     with pytest.raises(RuntimeError, match="refusing to drop"), migrated.begin() as connection:
@@ -305,14 +310,14 @@ def test_the_0013_downgrade_refuses_while_an_offer_is_a_dream(
 def test_the_0013_downgrade_drops_the_column_when_no_offer_is_a_dream(
     offers: StoreOffers, migrated: Engine
 ) -> None:
-    _add(offers)
+    _add_snippet(offers)  # no Application, so 0015 steps down
 
     with migrated.begin() as connection:
         command.downgrade(migration_config(connection), "0012")
 
     columns = {column["name"] for column in inspect(migrated).get_columns("offers")}
     assert "is_dream" not in columns
-    assert run_migrations(migrated) == ("0012", "0014")
+    assert run_migrations(migrated) == ("0012", "0015")
     assert offers.list()[0].is_dream is False
 
 

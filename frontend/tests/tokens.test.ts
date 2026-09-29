@@ -12,7 +12,7 @@ import { describe, expect, it } from "vitest";
 const ROOT = resolve(__dirname, "..");
 const TOKENS = join(ROOT, "src", "styles", "tokens.css");
 const SELF = resolve(__filename);
-const SKIPPED_DIRS = new Set(["node_modules", "dist"]);
+const SKIPPED_DIRS = new Set(["node_modules", "dist", "coverage"]);
 const SCANNED = new Set([".ts", ".tsx", ".css"]);
 const MAX_RADIUS_PX = 4;
 const PX_PER_REM = 16;

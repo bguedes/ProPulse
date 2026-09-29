@@ -8,11 +8,21 @@ LangChain, ``keyring``, ``playwright`` or ``companion``.
 """
 
 from propulse.adapters.export.cv_file import (
-    CV_FILE_NAME,
+    FALLBACK_FILE_NAME,
+    LEGACY_FILE_NAME,
     OFFERS_DIR,
     FileExporter,
+    cv_file_name,
     host_path,
     on_host,
 )
 
-__all__ = ["CV_FILE_NAME", "OFFERS_DIR", "FileExporter", "host_path", "on_host"]
+__all__ = [
+    "FALLBACK_FILE_NAME",
+    "LEGACY_FILE_NAME",
+    "OFFERS_DIR",
+    "FileExporter",
+    "cv_file_name",
+    "host_path",
+    "on_host",
+]

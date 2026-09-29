@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { type ReactNode, useEffect, useRef } from "react";
 
 import type { OfferDetail as Offer } from "../api/offers";
 import {
@@ -9,6 +9,7 @@ import {
   HYDRATION_LABELS,
   NONE_LISTED,
   relevance,
+  SECTION_APPLY_URL,
   SECTION_LISTING,
   SECTION_MATCHED,
   SECTION_MISSED,
@@ -17,6 +18,8 @@ import {
   SEP,
   sourceLabel,
 } from "../copy/offers";
+import { FieldAnticipationPanel } from "./FieldAnticipationPanel";
+import { HydrateForm } from "./HydrateForm";
 import { InlineErrorBanner } from "./InlineErrorBanner";
 
 interface OfferDetailProps {
@@ -26,6 +29,13 @@ interface OfferDetailProps {
   onToggleDream: () => void;
   /** Read the Offer again, after a failed read. */
   onReload: () => void;
+  /** A paste is being stored for the selected Offer. */
+  hydrating: boolean;
+  hydrateError: string | null;
+  /** Store the pasted full text, and the apply URL when given (story 3.2). */
+  onHydrate: (text: string, applyUrl: string) => void;
+  /** Moves after a stored paste: the heading takes focus, as the form it replaced is gone. */
+  hydratedTick?: number;
 }
 
 function Section({ label, children }: { label: string; children: ReactNode }) {
@@ -45,8 +55,11 @@ function keywords(list: readonly string[] | null | undefined): string {
  * The selected Offer in the main pane (2.6 subset of the dossier): the file line, the title,
  * the company and location, a facts row (relevance, source, hydration, the dream button), then
  * the rationale, the matched and missed keywords, the snippet, and the listing URL as plain
- * selectable text: nothing here opens a browser or starts a generation. A failed read is an
- * error banner that reads it again; a failed dream save, one that toggles it again.
+ * selectable text: nothing here opens a browser or starts a generation. A snippet-only Offer
+ * shows the paste form (story 3.2) in place of its package, with the reason stated; a hydrated
+ * one shows its apply URL, when given, as plain text, then the fields its form is expected to
+ * ask for (story 3.3), collapsed until opened or `F`. A failed read is an error banner that
+ * reads it again; a failed dream save, one that toggles it again.
  */
 export function OfferDetail({
   offer,
@@ -54,7 +67,15 @@ export function OfferDetail({
   dreamError,
   onToggleDream,
   onReload,
+  hydrating,
+  hydrateError,
+  onHydrate,
+  hydratedTick = 0,
 }: OfferDetailProps) {
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (hydratedTick > 0) heading.current?.focus();
+  }, [hydratedTick]);
   if (offer === null) {
     return error === null ? null : (
       <div className="px-6 pt-5">
@@ -70,7 +91,12 @@ export function OfferDetail({
     <article aria-labelledby="offer-title" className="px-6 pt-5 pb-6">
       <header className="mb-4 border-b border-rule pb-3">
         <p className="font-mono text-row-meta text-text-annotation">{fileLine(offer.display_no)}</p>
-        <h2 id="offer-title" className="mt-1 font-serif text-dossier-title text-text-primary">
+        <h2
+          id="offer-title"
+          ref={heading}
+          tabIndex={-1}
+          className="mt-1 font-serif text-dossier-title text-text-primary"
+        >
           {offer.title}
         </h2>
         <p className="mt-1 font-serif text-body-prose text-text-secondary italic">
@@ -124,6 +150,25 @@ export function OfferDetail({
           {offer.listing_url}
         </p>
       </Section>
+      {offer.apply_url ? (
+        <Section label={SECTION_APPLY_URL}>
+          <p data-part="apply-url" className="font-mono text-masthead-meta break-all select-all">
+            {offer.apply_url}
+          </p>
+        </Section>
+      ) : null}
+      {offer.hydration === "snippet_only" ? null : (
+        <FieldAnticipationPanel key={offer.display_no} target={offer.field_list} />
+      )}
+      {offer.hydration === "snippet_only" ? (
+        <HydrateForm
+          key={offer.display_no}
+          displayNo={offer.display_no}
+          hydrating={hydrating}
+          error={hydrateError}
+          onHydrate={onHydrate}
+        />
+      ) : null}
     </article>
   );
 }

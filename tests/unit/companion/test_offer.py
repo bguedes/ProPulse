@@ -68,7 +68,14 @@ def test_the_command_line_passes_offer_through(
 
 @pytest.mark.parametrize(
     ("args", "tty", "hinted"),
-    [(ADD, True, True), (ADD, False, False), (["list"], True, False), (["show", "1"], True, False)],
+    [
+        (ADD, True, True),
+        (ADD, False, False),
+        (["hydrate", "3"], True, True),
+        (["hydrate", "3", "--apply-url", "https://e.com/1"], False, False),
+        (["list"], True, False),
+        (["show", "1"], True, False),
+    ],
 )
 def test_offer_add_on_a_terminal_says_how_to_end_the_text(
     capsys: pytest.CaptureFixture[str], args: list[str], tty: bool, hinted: bool

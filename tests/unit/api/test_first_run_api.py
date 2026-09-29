@@ -191,6 +191,7 @@ def test_normal_mode_lets_every_route_but_the_model_ones_through_while_red(dist:
         ("GET", "/api/offers", 404),
         ("GET", "/api/offers/abc/score", 404),
         ("POST", "/api/offers/abc/score/extra", 404),
+        ("POST", "/api/offers/abc/hydrate", 404),
         ("GET", "/offers/abc/package", 404),
     ):
         response = client.request(method, path, headers=APP)
@@ -230,6 +231,7 @@ NO_MODEL_ROUTES: Final = frozenset(
         ("GET", "/api/offers"),
         ("GET", "/api/offers/{ref}"),
         ("PUT", "/api/offers/{ref}/dream"),
+        ("POST", "/api/offers/{ref}/hydrate"),  # stores pasted text; scoring is queued
         ("GET", "/api/criteria"),
         ("PUT", "/api/criteria"),
         ("POST", "/api/offers/{ref}/package"),  # exports the stored adaptation

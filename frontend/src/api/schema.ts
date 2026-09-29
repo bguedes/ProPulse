@@ -192,6 +192,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/offers/{ref}/hydrate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Hydrate */
+        post: operations["hydrate_api_offers__ref__hydrate_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/offers/{ref}/score": {
         parameters: {
             query?: never;
@@ -385,6 +402,37 @@ export interface components {
             detail?: string[] | null;
         };
         /**
+         * AtsTarget
+         * @description The form an Offer's apply URL leads to, as far as the registry can tell.
+         *
+         *     Attributes:
+         *         ats: The ATS type; ``unknown`` when the host matches no registry entry.
+         *         recognised: Whether it matched one; ``False`` goes with a warning that blocks nothing.
+         *         source: Where the list comes from.
+         *         registry_version: The registry's :data:`REGISTRY_VERSION` when the list was built.
+         *         fields: The fields, in the order the form asks for them.
+         */
+        AtsTarget: {
+            ats: components["schemas"]["AtsType"];
+            /** Recognised */
+            recognised: boolean;
+            /** @default anticipated */
+            source: components["schemas"]["Confidence"];
+            /**
+             * Registry Version
+             * @default 1
+             */
+            registry_version: string;
+            /** Fields */
+            fields: components["schemas"]["ExpectedField"][];
+        };
+        /**
+         * AtsType
+         * @description The applicant tracking systems the registry knows, and ``unknown`` for any other host.
+         * @enum {string}
+         */
+        AtsType: "greenhouse" | "lever" | "workday" | "smartrecruiters" | "ashby" | "personio" | "join" | "unknown";
+        /**
          * CheckOutcome
          * @description What a check found; ``blocked`` means an earlier check failed, so it did not run.
          * @enum {string}
@@ -408,6 +456,12 @@ export interface components {
             /** Remedy */
             remedy?: string | null;
         };
+        /**
+         * Confidence
+         * @description Where a field list comes from: ``anticipated`` from the registry (``observed``: Epic 6).
+         * @enum {string}
+         */
+        Confidence: "anticipated";
         /**
          * ConfirmResult
          * @description What a confirmation did.
@@ -634,6 +688,38 @@ export interface components {
             };
         };
         /**
+         * ExpectedField
+         * @description One field the form is expected to ask for.
+         *
+         *     Attributes:
+         *         label: The field's name, as the form usually words it.
+         *         kind: What it asks for.
+         *         char_budget: The most characters its value should hold.
+         *         confidence: Where it comes from.
+         *         uncertain: Whether this ATS asks for it only on some forms.
+         *         value: What Bruno would paste in it, from his confirmed CV; ``""`` when nothing is
+         *             known (an open question before story 3.8, or no confirmed CV).
+         */
+        ExpectedField: {
+            /** Label */
+            label: string;
+            kind: components["schemas"]["FieldKind"];
+            /** Char Budget */
+            char_budget: number;
+            /** @default anticipated */
+            confidence: components["schemas"]["Confidence"];
+            /**
+             * Uncertain
+             * @default false
+             */
+            uncertain: boolean;
+            /**
+             * Value
+             * @default
+             */
+            value: string;
+        };
+        /**
          * ExperienceLine
          * @description One experience, as the import summary shows it.
          */
@@ -645,6 +731,14 @@ export interface components {
             /** Period Text */
             period_text: string;
         };
+        /**
+         * FieldKind
+         * @description What a field asks for; closed, the discriminator story 3.8 reads (R-31).
+         *
+         *     ``open_question`` fields are the ones that get a drafted answer.
+         * @enum {string}
+         */
+        FieldKind: "identity" | "contact" | "link" | "file" | "open_question" | "choice";
         /**
          * FirstRun
          * @description What the first-run panels need beyond the checks.
@@ -709,6 +803,35 @@ export interface components {
             /** Provider Label */
             provider_label: string;
         };
+        /**
+         * HydratedEnvelope
+         * @description The envelope of ``POST /api/offers/{ref}/hydrate``.
+         */
+        HydratedEnvelope: {
+            /** Ok */
+            ok: boolean;
+            data: components["schemas"]["HydratedOffer"] | null;
+            error: components["schemas"]["ApiError"] | null;
+            /** Meta */
+            meta: {
+                [key: string]: components["schemas"]["JsonValue"];
+            };
+        };
+        /**
+         * HydratedOffer
+         * @description What ``POST /api/offers/{ref}/hydrate`` answers.
+         *
+         *     Attributes:
+         *         previous_hydration: The Offer's hydration before.
+         *         application_created: Whether this first hydration created its Application.
+         *         offer: The Offer as now stored.
+         */
+        HydratedOffer: {
+            previous_hydration: components["schemas"]["Hydration"];
+            /** Application Created */
+            application_created: boolean;
+            offer: components["schemas"]["OfferDTO"];
+        };
         /** @enum {string} */
         Hydration: "snippet_only" | "driven" | "pasted";
         JsonValue: unknown;
@@ -755,6 +878,9 @@ export interface components {
          *         is_aging: More than 7 days since it was first seen; always sent.
          *         age_label: How long ago it was first seen: ``Nm``, ``Nh`` or ``Nd``; always sent.
          *         is_dream: Whether Bruno filed it as a dream role; always sent.
+         *         field_list: The fields the form behind its apply URL (else its listing URL) is expected
+         *             to ask for (story 3.3); computed on read, never stored; always sent, values empty
+         *             until the detail read fills them from the confirmed CV.
          */
         OfferDTO: {
             /** Source */
@@ -789,6 +915,8 @@ export interface components {
             first_seen_at: string;
             /** Is Dream */
             is_dream: boolean;
+            /** Apply Url */
+            apply_url?: string | null;
             /** Score */
             score?: number | null;
             score_band?: components["schemas"]["ScoreBand"] | null;
@@ -804,6 +932,7 @@ export interface components {
             is_aging: boolean;
             /** Age Label */
             age_label: string;
+            field_list: components["schemas"]["AtsTarget"];
         };
         /**
          * OfferEnvelope
@@ -836,7 +965,7 @@ export interface components {
         };
         /**
          * OfferSummary
-         * @description An Offer as ``GET /api/offers`` lists it: :class:`OfferDTO` without its text.
+         * @description An Offer as ``GET /api/offers`` lists it: :class:`OfferDTO` without its text, its apply URL and its field list (:data:`LIST_OMITTED`).
          */
         OfferSummary: {
             /** Source */
@@ -1623,6 +1752,73 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["OfferEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    hydrate_api_offers__ref__hydrate_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                ref: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Text */
+                    text: string;
+                    /** Apply Url */
+                    apply_url?: string | null;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HydratedEnvelope"];
                 };
             };
             /** @description Forbidden */

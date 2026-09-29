@@ -20,7 +20,6 @@ from propulse.adapters.store.sessions import StoreSessions
 from propulse.domain.adaptation import Adaptation, NewAdaptation
 from propulse.domain.cv import CvDocument
 from propulse.domain.ids import uuid7
-from propulse.domain.offers import TargetLanguage
 from propulse.observability import format_timestamp
 from propulse.ports.adaptation import AdaptationRepository
 from propulse.ports.errors import StoreError, StoreUnavailable
@@ -126,18 +125,6 @@ class StoreAdaptations:
     def current(self, offer_id: UUID) -> Adaptation | None:
         """The Offer's latest row, or ``None``."""
         return self._latest(select(AdaptationRow).where(AdaptationRow.offer_id == str(offer_id)))
-
-    def latest_matching(
-        self, offer_id: UUID, *, cv_version: int, target_language: TargetLanguage
-    ) -> Adaptation | None:
-        """The Offer's latest row built from ``cv_version`` in ``target_language``, or ``None``."""
-        return self._latest(
-            select(AdaptationRow).where(
-                AdaptationRow.offer_id == str(offer_id),
-                AdaptationRow.cv_version == cv_version,
-                AdaptationRow.target_language == target_language,
-            )
-        )
 
     def _latest(self, statement: Select[tuple[AdaptationRow]]) -> Adaptation | None:
         newest = statement.order_by(AdaptationRow.created_at.desc(), AdaptationRow.id.desc()).limit(

@@ -1,12 +1,14 @@
 /**
  * The Offers: `GET /api/offers` (the default queue, slim rows), `GET /api/offers/{ref}` (one
- * Offer, its text included) and `PUT /api/offers/{ref}/dream`.
+ * Offer, its text included), `PUT /api/offers/{ref}/dream` and `POST /api/offers/{ref}/hydrate`
+ * (story 3.2: the pasted full text, and the apply URL when given; no model, no fetch).
  *
  * Every type comes from `schema.ts`, generated from the app's OpenAPI schema; none is written
  * by hand. The band, the age and the aging flag are the server's (AD-17): nothing here
  * computes them. An answer is checked field by field before it is used: a closed value this
  * client does not know (a band, a hydration, a source) makes the answer unreadable, never a
- * blank label.
+ * blank label. Only the detail carries the expected field list (story 3.3), its values filled
+ * by the server from the confirmed CV: nothing here derives a field or a value.
  */
 import {
   type Fetcher,
@@ -26,12 +28,20 @@ export type ScoreBand = Schemas["ScoreBand"];
 export type Hydration = Schemas["Hydration"];
 export type Paused = Schemas["Paused"];
 export type PauseReason = Schemas["PauseReason"];
+export type AtsTarget = Schemas["AtsTarget"];
+export type AtsType = Schemas["AtsType"];
+export type ExpectedField = Schemas["ExpectedField"];
+export type FieldKind = Schemas["FieldKind"];
+export type Confidence = Schemas["Confidence"];
 type DreamBody =
   paths["/api/offers/{ref}/dream"]["put"]["requestBody"]["content"]["application/json"];
+type HydrateBody =
+  paths["/api/offers/{ref}/hydrate"]["post"]["requestBody"]["content"]["application/json"];
 
 export const OFFERS_PATH = "/api/offers" satisfies keyof paths;
 const OFFER_PATH = "/api/offers/{ref}" satisfies keyof paths;
 const DREAM_PATH = "/api/offers/{ref}/dream" satisfies keyof paths;
+const HYDRATE_PATH = "/api/offers/{ref}/hydrate" satisfies keyof paths;
 
 /** Every band and hydration, exhaustively: a value added to the schema fails the type-check. */
 const BAND_SET = { high: true, mid: true, low: true } as const satisfies Record<ScoreBand, true>;
@@ -45,6 +55,26 @@ const PAUSE_REASON_SET = {
   max_failures: true,
   precondition: true,
 } as const satisfies Record<PauseReason, true>;
+/** Every ATS, field kind and confidence (story 3.3), exhaustively, as above. */
+const ATS_SET = {
+  greenhouse: true,
+  lever: true,
+  workday: true,
+  smartrecruiters: true,
+  ashby: true,
+  personio: true,
+  join: true,
+  unknown: true,
+} as const satisfies Record<AtsType, true>;
+const FIELD_KIND_SET = {
+  identity: true,
+  contact: true,
+  link: true,
+  file: true,
+  open_question: true,
+  choice: true,
+} as const satisfies Record<FieldKind, true>;
+const CONFIDENCE_SET = { anticipated: true } as const satisfies Record<Confidence, true>;
 /** A calendar date as the server sends it: `YYYY-MM-DD`. */
 const ISO_DATE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
 /**
@@ -52,6 +82,8 @@ const ISO_DATE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
  * types `source` as a string; the screen only knows how to show these two.
  */
 export const SOURCES = ["linkedin", "manual"] as const;
+/** The longest text a paste may hold: `MAX_TEXT_LENGTH` of `propulse/pipeline/manual_offer.py`. */
+export const MAX_POSTING_LENGTH = 100_000;
 
 export function offerPath(ref: number): string {
   return OFFER_PATH.replace("{ref}", String(ref));
@@ -59,6 +91,10 @@ export function offerPath(ref: number): string {
 
 export function dreamPath(ref: number): string {
   return DREAM_PATH.replace("{ref}", String(ref));
+}
+
+export function hydratePath(ref: number): string {
+  return HYDRATE_PATH.replace("{ref}", String(ref));
 }
 
 function member(set: object, value: unknown): boolean {
@@ -111,10 +147,41 @@ function isOffer(value: unknown): value is OfferSummary {
   );
 }
 
+function isExpectedField(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    typeof value["label"] === "string" &&
+    value["label"] !== "" &&
+    member(FIELD_KIND_SET, value["kind"]) &&
+    Number.isInteger(value["char_budget"]) &&
+    (value["char_budget"] as number) > 0 &&
+    member(CONFIDENCE_SET, value["confidence"]) &&
+    typeof value["uncertain"] === "boolean" &&
+    typeof value["value"] === "string"
+  );
+}
+
+/** The field list the form is expected to ask for (story 3.3), checked field by field. */
+function isAtsTarget(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    member(ATS_SET, value["ats"]) &&
+    typeof value["recognised"] === "boolean" &&
+    member(CONFIDENCE_SET, value["source"]) &&
+    typeof value["registry_version"] === "string" &&
+    value["registry_version"] !== "" &&
+    Array.isArray(value["fields"]) &&
+    value["fields"].every(isExpectedField)
+  );
+}
+
 function asDetail(data: unknown): OfferDetail {
   if (!isOffer(data)) throw unreadable();
-  const description = (data as Record<string, unknown>)["description"];
+  const record = data as Record<string, unknown>;
+  const description = record["description"];
   if (description !== null && typeof description !== "string") throw unreadable();
+  if (!optional(record["apply_url"], (present) => typeof present === "string")) throw unreadable();
+  if (!isAtsTarget(record["field_list"])) throw unreadable();
   return data as OfferDetail;
 }
 
@@ -138,4 +205,22 @@ export async function setDream(
 ): Promise<OfferDetail> {
   const body: DreamBody = { is_dream: isDream };
   return asDetail(await requestData(fetcher, dreamPath(ref), writeInit("PUT", body)));
+}
+
+/**
+ * Store the pasted full text of Offer `ref`, and its apply URL when one is given (trimmed; a
+ * blank one is sent as none); resolves with the Offer as stored, its hydration now `pasted`. The server checks
+ * the text and the URL, stores the URL as given and never fetches it; nothing is generated.
+ */
+export async function hydrateOffer(
+  ref: number,
+  text: string,
+  applyUrl: string,
+  fetcher: Fetcher = fetch,
+): Promise<OfferDetail> {
+  const url = applyUrl.trim();
+  const body: HydrateBody = { text, apply_url: url === "" ? null : url };
+  const data = await requestData(fetcher, hydratePath(ref), writeInit("POST", body));
+  if (!isRecord(data)) throw unreadable();
+  return asDetail(data["offer"]);
 }

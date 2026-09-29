@@ -3,10 +3,51 @@
  * logs every request, so a test can assert exactly what was sent.
  */
 import type { Fetcher } from "../src/api/http";
-import type { OfferDetail } from "../src/api/offers";
+import type { AtsTarget, ExpectedField, OfferDetail } from "../src/api/offers";
 import { deferred, type Deferred } from "./support";
 
 const OK = { ok: true, error: null, meta: {} };
+
+/** One expected field, anticipated and certain unless `changes` say otherwise. */
+export function expectedField(
+  label: string,
+  changes: Partial<ExpectedField> = {},
+): ExpectedField {
+  return {
+    label,
+    kind: "identity",
+    char_budget: 100,
+    confidence: "anticipated",
+    uncertain: false,
+    value: "",
+    ...changes,
+  };
+}
+
+/** The list the server anticipates for a host it does not know: generic, every field uncertain. */
+export function unknownFieldList(): AtsTarget {
+  const uncertain = { uncertain: true };
+  return {
+    ats: "unknown",
+    recognised: false,
+    source: "anticipated",
+    registry_version: "1",
+    fields: [
+      expectedField("First name", uncertain),
+      expectedField("Last name", uncertain),
+      expectedField("Email", { ...uncertain, kind: "contact", char_budget: 255 }),
+      expectedField("Phone", { ...uncertain, kind: "contact", char_budget: 255 }),
+      expectedField("CV", { ...uncertain, kind: "file", char_budget: 260 }),
+      expectedField("LinkedIn", { ...uncertain, kind: "link", char_budget: 255 }),
+      expectedField("Cover letter / motivation", {
+        ...uncertain,
+        kind: "open_question",
+        char_budget: 2000,
+      }),
+      expectedField("Why this role", { ...uncertain, kind: "open_question", char_budget: 500 }),
+    ],
+  };
+}
 
 export function offer(displayNo: number, changes: Partial<OfferDetail> = {}): OfferDetail {
   return {
@@ -27,6 +68,7 @@ export function offer(displayNo: number, changes: Partial<OfferDetail> = {}): Of
     is_dream: false,
     is_aging: false,
     age_label: "2h",
+    field_list: unknownFieldList(),
     ...changes,
   };
 }
@@ -63,6 +105,10 @@ export interface FakeApp {
   runGate: Deferred<number> | null;
   /** Replaces the queue once the next run answers. */
   afterRun: OfferDetail[] | null;
+  /** When set, `POST /api/offers/{n}/hydrate` refuses with this code and message. */
+  hydrateRefusal: { status: number; code: string; message: string } | null;
+  /** When set, `POST /api/offers/{n}/hydrate` waits for it before answering. */
+  hydrateGate: Deferred<void> | null;
 }
 
 export function fakeApp(offers: OfferDetail[], { lastRun = null as string | null } = {}): FakeApp {
@@ -82,6 +128,8 @@ export function fakeApp(offers: OfferDetail[], { lastRun = null as string | null
     runRemedy: null,
     runGate: null,
     afterRun: null,
+    hydrateRefusal: null,
+    hydrateGate: null,
   };
   app.fetcher = async (input, init) => {
     const method = init?.method ?? "GET";
@@ -89,9 +137,12 @@ export function fakeApp(offers: OfferDetail[], { lastRun = null as string | null
     if (typeof init?.body === "string") app.bodies.push(JSON.parse(init.body));
     const detail = /^\/api\/offers\/(\d+)$/.exec(input);
     const dream = /^\/api\/offers\/(\d+)\/dream$/.exec(input);
+    const hydrate = /^\/api\/offers\/(\d+)\/hydrate$/.exec(input);
     if (method === "GET" && input === "/api/offers") {
       if (app.failList) return failure(500, "store_unavailable", "the encrypted store failed");
-      const rows = app.offers.map(({ description: _, ...row }) => row);
+      const rows = app.offers.map(
+        ({ description: _, apply_url: __, field_list: ___, ...row }) => row,
+      );
       return json(200, { ...OK, data: rows, meta: { hidden: 0 } });
     }
     if (method === "GET" && detail !== null) {
@@ -113,6 +164,28 @@ export function fakeApp(offers: OfferDetail[], { lastRun = null as string | null
         row.display_no === ref ? { ...row, is_dream: wanted } : row,
       );
       return json(200, { ...OK, data: app.offers.find((row) => row.display_no === ref) });
+    }
+    if (method === "POST" && hydrate !== null) {
+      await app.hydrateGate?.promise;
+      const refusal = app.hydrateRefusal;
+      if (refusal !== null) return failure(refusal.status, refusal.code, refusal.message);
+      const ref = Number(hydrate[1]);
+      const sent = JSON.parse(String(init?.body)) as { text: string; apply_url: string | null };
+      const before = app.offers.find((row) => row.display_no === ref);
+      if (before === undefined) return failure(404, "offer_not_found", "no Offer has this number");
+      const after: OfferDetail = {
+        ...before,
+        hydration: "pasted",
+        description: sent.text,
+        ...(sent.apply_url === null ? {} : { apply_url: sent.apply_url }),
+      };
+      app.offers = app.offers.map((row) => (row.display_no === ref ? after : row));
+      const data = {
+        previous_hydration: before.hydration,
+        application_created: before.hydration === "snippet_only",
+        offer: after,
+      };
+      return json(200, { ...OK, data });
     }
     if (method === "POST" && input === "/api/watcher/run") {
       const status = app.runGate === null ? 200 : await app.runGate.promise;

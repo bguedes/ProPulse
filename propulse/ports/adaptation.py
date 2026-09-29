@@ -7,7 +7,6 @@ from typing import Protocol
 from uuid import UUID
 
 from propulse.domain.adaptation import Adaptation, NewAdaptation
-from propulse.domain.offers import TargetLanguage
 
 
 class AdaptationRepository(Protocol):
@@ -24,16 +23,6 @@ class AdaptationRepository(Protocol):
 
     def latest_cached(self, cache_key: str) -> Adaptation | None:
         """The latest row whose cache key is ``cache_key``, or ``None``.
-
-        Raises:
-            StoreError: The store could not be read.
-        """
-        ...
-
-    def latest_matching(
-        self, offer_id: UUID, *, cv_version: int, target_language: TargetLanguage
-    ) -> Adaptation | None:
-        """The Offer's latest row built from ``cv_version`` in ``target_language``, or ``None``.
 
         Raises:
             StoreError: The store could not be read.

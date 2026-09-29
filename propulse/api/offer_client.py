@@ -14,16 +14,16 @@ from typing import Any, Final, NoReturn
 from uuid import UUID
 
 import httpx
-from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError
+from pydantic import BaseModel, ConfigDict, StrictBool, TypeAdapter, ValidationError
 
 from propulse.api.common import CLIENT_HEADER, CLIENT_VALUE
 from propulse.api.criteria import CRITERIA_PATH, UNCHANGED_META
 from propulse.api.cv_client import BAD_RESPONSE, CONNECT_TIMEOUT_SECONDS, TIMED_OUT, UNREACHABLE
-from propulse.api.offers import OFFER_PATH, OFFERS_PATH, SCORE_PATH
+from propulse.api.offers import HYDRATE_PATH, OFFER_PATH, OFFERS_PATH, SCORE_PATH
 from propulse.api.package import ADAPT_PATH
 from propulse.api.server import APP_URL
 from propulse.config.models import ImportBudgetError
-from propulse.domain.offers import OfferDTO
+from propulse.domain.offers import Hydration, OfferDTO
 from propulse.domain.scoring import CriteriaVersion
 from propulse.pipeline.offer_scoring import CriteriaStored
 
@@ -101,6 +101,38 @@ class Adapted(BaseModel):
     url: str
 
 
+class Hydrated(BaseModel):
+    """What ``POST /api/offers/{ref}/hydrate`` answers.
+
+    Attributes:
+        previous_hydration: The Offer's hydration before.
+        application_created: Whether this first hydration created its Application.
+        offer: The Offer as now stored.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    previous_hydration: Hydration
+    application_created: StrictBool
+    offer: OfferDTO
+
+
+class Added(BaseModel):
+    """What ``POST /api/offers`` answers.
+
+    Attributes:
+        offer: The Offer now stored.
+        created: Whether it was created.
+        hydrated: Whether an existing ``snippet_only`` Offer took the text.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    offer: OfferDTO
+    created: StrictBool
+    hydrated: StrictBool = False
+
+
 class OfferApiError(Exception):
     """The app refused the request, or could not be reached.
 
@@ -135,21 +167,21 @@ class OfferClient:
         """Release the connections."""
         self._client.close()
 
-    def add(
-        self, *, url: str, title: str, company: str, location: str | None, text: str
-    ) -> tuple[OfferDTO, bool]:
+    def add(self, *, url: str, title: str, company: str, location: str | None, text: str) -> Added:
         """``POST /api/offers``.
 
         Returns:
-            The Offer now stored, and whether it was created.
+            The Offer now stored, whether it was created, and whether it was hydrated.
         """
         body = {"url": url, "title": title, "company": company, "location": location, "text": text}
         data = self._call("POST", OFFERS_PATH, body=body)
-        if not isinstance(data, dict) or not isinstance(data.get("created"), bool):
-            raise OfferApiError(BAD_RESPONSE, _BAD_RESPONSE_MESSAGE)
-        created: bool = data["created"]
-        offer = self._parse(lambda: OfferDTO.model_validate(data.get("offer")))
-        return offer, created
+        return self._parse(lambda: Added.model_validate(data))
+
+    def hydrate(self, ref: UUID | int, *, text: str, apply_url: str | None) -> Hydrated:
+        """``POST /api/offers/{ref}/hydrate``, ``ref`` a number or a UUID."""
+        body = {"text": text, "apply_url": apply_url}
+        data = self._call("POST", HYDRATE_PATH.format(ref=ref), body=body)
+        return self._parse(lambda: Hydrated.model_validate(data))
 
     def get(self, ref: UUID | int) -> OfferDTO:
         """``GET /api/offers/{ref}``, ``ref`` a number or a UUID."""

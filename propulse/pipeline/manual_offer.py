@@ -9,6 +9,15 @@ Each add emits ``offer.created`` or ``offer.deduplicated`` with the text's hash,
 A created Offer is then handed to ``on_created`` (the background Scorer's queue, story 2.4);
 whatever that hook raises is emitted and never reaches the adder.
 
+Hydration (story 3.2): :meth:`ManualOfferService.hydrate` stores pasted text, and optionally an
+apply URL, against an existing Offer and sets its hydration to ``pasted``; an add whose Offer
+duplicates a ``snippet_only`` one hydrates it the same way, with the add's URL as its apply
+URL. The apply URL is checked with the add's rules and stored as given; it is never fetched.
+Each hydration emits one ``offer.hydrated`` (the text's hash, the previous and new hydration,
+whether an apply URL was set, whether the Offer's Application was created), never the text,
+then hands the Offer to ``on_hydrated`` to be scored again, since its Score was made from the
+snippet. Nothing is generated and no model is called.
+
 :meth:`ManualOfferService.set_dream` files any Offer, manual or collected, as a dream role or
 takes it out (story 2.6); a change is recorded as ``offer.dream_changed``, by Bruno.
 """
@@ -20,7 +29,15 @@ from uuid import UUID
 from propulse import observability
 from propulse.domain.components import Component
 from propulse.domain.hashing import short_hash
-from propulse.domain.offers import MANUAL_SOURCE, Offer, OfferAddOutcome, RawOffer, snippet
+from propulse.domain.offers import (
+    MANUAL_SOURCE,
+    Hydration,
+    Offer,
+    OfferAddOutcome,
+    OfferHydration,
+    RawOffer,
+    snippet,
+)
 from propulse.ports.errors import OfferInputInvalid, OfferNotFound
 from propulse.ports.offers import OfferRepository
 
@@ -33,15 +50,19 @@ CREATED_EVENT: Final = "offer.created"
 DEDUPLICATED_EVENT: Final = "offer.deduplicated"
 ENQUEUE_FAILED_EVENT: Final = "offer.enqueue_failed"
 DREAM_CHANGED_EVENT: Final = "offer.dream_changed"
+HYDRATED_EVENT: Final = "offer.hydrated"
+PASTED: Final[Hydration] = "pasted"
+URL_FIELD: Final = "url"
+APPLY_URL_FIELD: Final = "apply_url"
 _SCHEME_SEPARATOR: Final = "://"
 _NOT_FOUND: Final = "no Offer has this id or number: list them with `offer list`"
 
 
-def _invalid_url(reason: str) -> OfferInputInvalid:
-    return OfferInputInvalid("url", reason)
+def _invalid_url(reason: str, field: str = URL_FIELD) -> OfferInputInvalid:
+    return OfferInputInvalid(field, reason)
 
 
-def canonical_url(url: str) -> str:
+def canonical_url(url: str, *, field: str = URL_FIELD) -> str:
     """The canonical form of an apply URL: the native id of a manual Offer.
 
     The scheme and host are lowercased; the fragment, every ``utm_*`` query parameter and a
@@ -50,6 +71,7 @@ def canonical_url(url: str) -> str:
 
     Args:
         url: An absolute ``http`` or ``https`` URL.
+        field: The field an error names: ``url``, or ``apply_url`` for a hydration.
 
     Returns:
         The canonical URL.
@@ -59,19 +81,19 @@ def canonical_url(url: str) -> str:
             holds whitespace or control characters, or carries credentials.
     """
     if any(char.isspace() or not char.isprintable() for char in url):
-        raise _invalid_url("must not contain whitespace or control characters")
+        raise _invalid_url("must not contain whitespace or control characters", field)
     scheme, separator, rest = url.partition(_SCHEME_SEPARATOR)
     scheme = scheme.lower()
     if not separator or scheme not in SCHEMES:
-        raise _invalid_url("must be an absolute http or https URL")
+        raise _invalid_url("must be an absolute http or https URL", field)
     rest = rest.split("#", 1)[0]
     cut = min((index for index in (rest.find("/"), rest.find("?")) if index >= 0), default=None)
     authority, tail = (rest, "") if cut is None else (rest[:cut], rest[cut:])
     if "@" in authority:
-        raise _invalid_url("must not contain credentials")
+        raise _invalid_url("must not contain credentials", field)
     host = authority
     if not _host_name(host):
-        raise _invalid_url("must name a host")
+        raise _invalid_url("must name a host", field)
     path, _, query = tail.partition("?")
     kept = [
         param
@@ -112,9 +134,33 @@ def _check_text(text: str) -> None:
         raise OfferInputInvalid("text", f"must be 1 to {MAX_TEXT_LENGTH} characters")
 
 
-def _check_url(url: str) -> None:
+def _check_url(url: str, field: str = URL_FIELD) -> None:
     if len(url) > MAX_URL_LENGTH:
-        raise _invalid_url(f"must be at most {MAX_URL_LENGTH} characters")
+        raise _invalid_url(f"must be at most {MAX_URL_LENGTH} characters", field)
+
+
+def _check_apply_url(apply_url: str | None) -> str | None:
+    """The apply URL as given, its ends trimmed, once checked with the add's rules.
+
+    ``None`` when absent or blank. Its canonical form is computed only to check it; it is
+    neither stored nor fetched.
+    """
+    trimmed = (apply_url or "").strip()
+    if not trimmed:
+        return None
+    _check_url(trimmed, APPLY_URL_FIELD)
+    canonical_url(trimmed, field=APPLY_URL_FIELD)
+    return trimmed
+
+
+def _unchanged(offer: Offer, text: str, apply_url: str | None) -> bool:
+    """Whether a paste of ``text`` and ``apply_url`` would leave the pasted ``offer`` as it is."""
+    return (
+        offer.hydration == PASTED
+        and offer.description is not None
+        and short_hash(offer.description) == short_hash(text)
+        and (apply_url is None or apply_url == offer.apply_url)
+    )
 
 
 def _ignore(offer: Offer) -> None:
@@ -125,16 +171,22 @@ class ManualOfferService:
     """Adds manual Offers, and reads Offers back."""
 
     def __init__(
-        self, repository: OfferRepository, *, on_created: Callable[[Offer], None] = _ignore
+        self,
+        repository: OfferRepository,
+        *,
+        on_created: Callable[[Offer], None] = _ignore,
+        on_hydrated: Callable[[Offer], None] = _ignore,
     ) -> None:
         """Wire the service to the Offer store.
 
         Args:
             repository: The Offer store.
             on_created: Called with each newly created Offer, after it is stored.
+            on_hydrated: Called with each Offer hydrated, after it is stored, to score it again.
         """
         self._repository = repository
         self._on_created = on_created
+        self._on_hydrated = on_hydrated
 
     def add(
         self, *, url: str, title: str, company: str, location: str | None, text: str
@@ -149,7 +201,8 @@ class ManualOfferService:
             text: The Offer's full text; 1 to 100 000 characters.
 
         Returns:
-            The Offer now stored, and whether it was created.
+            The Offer now stored, whether it was created, and whether an existing
+            ``snippet_only`` Offer took the text (``hydrated``).
 
         Raises:
             OfferInputInvalid: A field is missing, malformed or too long; nothing was stored.
@@ -171,7 +224,17 @@ class ManualOfferService:
             listing_url=url,
             snippet=snippet(text),
         )
-        outcome = self._repository.add(raw, hydration="pasted", description=text)
+        outcome = self._repository.add(raw, hydration=PASTED, description=text, apply_url=url)
+        if outcome.hydrated:
+            self._record_hydration(
+                outcome.offer,
+                text,
+                previous="snippet_only",
+                apply_url_set=True,
+                application_created=outcome.application_created,
+            )
+            self._hand_over(outcome.offer, self._on_hydrated)
+            return outcome
         observability.emit(
             CREATED_EVENT if outcome.created else DEDUPLICATED_EVENT,
             component=Component.API,
@@ -182,12 +245,82 @@ class ManualOfferService:
             payload={"display_no": outcome.offer.display_no, "source": MANUAL_SOURCE},
         )
         if outcome.created:
-            self._hand_over(outcome.offer)
+            self._hand_over(outcome.offer, self._on_created)
         return outcome
 
-    def _hand_over(self, offer: Offer) -> None:
+    def hydrate(self, ref: UUID | int, *, text: str, apply_url: str | None) -> OfferHydration:
+        """Store pasted ``text``, and ``apply_url`` when given, against the Offer ``ref``.
+
+        Its hydration becomes ``pasted``: a ``snippet_only`` Offer takes its full text, a
+        hydrated one has its text replaced (its apply URL too, when one is given). The first
+        hydration creates the Offer's ``identified`` Application. The Offer is then handed to be
+        scored again. Nothing is generated, fetched or sent to a model. Pasting the text a
+        ``pasted`` Offer already holds, with no new apply URL, is a no-op: nothing is written,
+        audited or queued, and the Offer is answered as it is.
+
+        Args:
+            ref: The Offer's id or number.
+            text: Its full text; 1 to 100 000 characters, not blank.
+            apply_url: The apply URL as given, or ``None``; blank reads as ``None``.
+
+        Returns:
+            The Offer as now stored, its previous hydration, and whether its Application was
+            created.
+
+        Raises:
+            OfferInputInvalid: The text or the apply URL is not valid; nothing was stored.
+            OfferNotFound: No Offer matches.
+            StoreError: The store could not be read or written.
+        """
+        _check_text(text)
+        checked_url = _check_apply_url(apply_url)
+        found = self.get(ref)
+        if _unchanged(found, text, checked_url):
+            return OfferHydration(offer=found, previous=found.hydration, application_created=False)
+        outcome = self._repository.hydrate(
+            found.id, description=text, apply_url=checked_url, hydration=PASTED
+        )
+        if outcome is None:  # removed between the two calls; Offers are never deleted today
+            raise OfferNotFound(_NOT_FOUND)
+        self._record_hydration(
+            outcome.offer,
+            text,
+            previous=outcome.previous,
+            apply_url_set=checked_url is not None,
+            application_created=outcome.application_created,
+        )
+        self._hand_over(outcome.offer, self._on_hydrated)
+        return outcome
+
+    @staticmethod
+    def _record_hydration(
+        offer: Offer,
+        text: str,
+        *,
+        previous: Hydration,
+        apply_url_set: bool,
+        application_created: bool,
+    ) -> None:
+        observability.emit(
+            HYDRATED_EVENT,
+            component=Component.API,
+            actor="bruno",
+            offer_id=offer.id,
+            input_hash=short_hash(text),
+            status="hydrated",
+            payload={
+                "display_no": offer.display_no,
+                "previous_hydration": previous,
+                "hydration": offer.hydration,
+                "apply_url_set": apply_url_set,
+                "application_created": application_created,
+            },
+        )
+
+    @staticmethod
+    def _hand_over(offer: Offer, hook: Callable[[Offer], None]) -> None:
         try:
-            self._on_created(offer)
+            hook(offer)
         except Exception as err:  # the Offer is stored: the adder must not see this
             observability.emit(
                 ENQUEUE_FAILED_EVENT,

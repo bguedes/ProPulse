@@ -53,9 +53,9 @@ def test_the_summary_is_the_detail_without_its_text() -> None:
 
     summary = dto.to_summary_json()
 
-    assert {"description"} == LIST_OMITTED
-    assert "description" not in summary
-    assert summary == {k: v for k, v in dto.to_json().items() if k != "description"}
+    assert {"description", "apply_url", "field_list"} == LIST_OMITTED  # 3.2, 3.3
+    assert not {"description", "field_list"} & summary.keys()
+    assert summary == {k: v for k, v in dto.to_json().items() if k not in LIST_OMITTED}
     assert set(OfferSummary.model_fields) == set(type(dto).model_fields) - LIST_OMITTED
     validated = OfferSummary.model_validate(summary)
     assert validated.model_dump(mode="json", exclude_unset=True) == summary

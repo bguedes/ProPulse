@@ -223,9 +223,10 @@ class OfferNotHydrated(AdaptationError):  # noqa: N818 - named like its siblings
     """The Offer's full text is missing: its hydration is ``snippet_only`` or it has no text."""
 
     def __init__(self, display_no: int) -> None:
-        """Build the error; the message names the remedy."""
+        """Build the error; the message names the command that hydrates it."""
         super().__init__(
-            f"Offer #{display_no} has only a snippet: paste its text (story 3.2) before adapting"
+            f"Offer #{display_no} has only a snippet: paste its full text with "
+            f"`uv run python -m companion offer hydrate {display_no}` before adapting"
         )
 
 

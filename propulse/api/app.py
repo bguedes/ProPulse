@@ -52,7 +52,12 @@ from propulse.api.criteria import CriteriaService, build_criteria_router
 from propulse.api.cv import CvService, build_cv_router
 from propulse.api.gate import FirstRunSource, GateEnvelope, ServeMode, gate_data
 from propulse.api.gate_page import render_gate_page
-from propulse.api.offers import OfferScoringService, OfferService, build_offers_router
+from propulse.api.offers import (
+    FieldValues,
+    OfferScoringService,
+    OfferService,
+    build_offers_router,
+)
 from propulse.api.package import PackageService, build_package_router
 from propulse.api.server import APP_URL
 from propulse.api.settings import build_settings_router
@@ -180,6 +185,7 @@ def create_app(
     cv: CvService | None = None,
     offers: OfferService | None = None,
     scoring: OfferScoringService | None = None,
+    field_values: FieldValues | None = None,
     criteria: CriteriaService | None = None,
     package: PackageService | None = None,
     watcher: WatcherService | None = None,
@@ -201,6 +207,8 @@ def create_app(
         offers: The Offer service, whose routes then sit behind the guard; none in error
             mode.
         scoring: The scoring service the Offer routes serve Scores from; none in error mode.
+        field_values: Fills an Offer detail's field list from the confirmed CV (story 3.3);
+            without it, the values are empty.
         criteria: The criteria service, whose routes then sit behind the guard; none in error
             mode.
         package: The thin slice's service (story 3.1), whose routes and package page then sit
@@ -270,7 +278,7 @@ def create_app(
     if cv is not None:
         app.include_router(build_cv_router(cv))
     if offers is not None:
-        app.include_router(build_offers_router(offers, scoring))
+        app.include_router(build_offers_router(offers, scoring, field_values=field_values))
     if criteria is not None:
         app.include_router(build_criteria_router(criteria))
     if package is not None:

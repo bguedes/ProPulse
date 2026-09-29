@@ -2,7 +2,7 @@
  * The morning list's copy, verbatim. Direct, senior register: no celebration, no "we", no
  * exclamation, no progress theatre.
  */
-import type { Hydration, Paused, PauseReason } from "../api/offers";
+import type { AtsType, FieldKind, Hydration, Paused, PauseReason } from "../api/offers";
 
 export const RAIL_TITLE = "Watched offers";
 export const LISTBOX_LABEL = "Offers";
@@ -131,7 +131,99 @@ export const SECTION_MATCHED = "Matched";
 export const SECTION_MISSED = "Missed";
 export const SECTION_SNIPPET = "Snippet";
 export const SECTION_LISTING = "Listing URL";
+export const SECTION_APPLY_URL = "Apply URL";
 export const NONE_LISTED = "none";
+
+// ------------------------------------------------------------------ hydration (story 3.2)
+export const SECTION_FULL_TEXT = "Full text";
+
+/**
+ * Why a snippet-only Offer shows the paste form instead of its package: the adapt refusal
+ * (`OfferNotHydrated`), with the same runnable command.
+ */
+export function hydrateReason(displayNo: number): string {
+  return (
+    `Offer #${displayNo} has only a snippet: paste its full text below, or run ` +
+    `uv run python -m companion offer hydrate ${displayNo}, before adapting.`
+  );
+}
+
+/** The paste's length against its limit: `1 204 / 100 000 characters`. */
+export function characterCount(count: number, limit: number): string {
+  const grouped = (value: number): string => String(value).replace(/\B(?=(\d{3})+(?!\d))/g, " ");
+  return `${grouped(count)} / ${grouped(limit)} characters`;
+}
+
+/** The polite status line once a paste is stored. */
+export const HYDRATE_STORED = "Text stored, queued for scoring.";
+
+export const HYDRATE_TEXT_LABEL = "Full posting";
+export const HYDRATE_URL_LABEL = "Apply URL, optional";
+export const HYDRATE_URL_HINT = "Stored as given; never opened by the app.";
+export const HYDRATE_SUBMIT = "Store the text";
+
+/** @errorBanner */
+export function hydrateNotSaved(reason: string): string {
+  return `Text not stored: ${reason}.`;
+}
+
+// ------------------------------------------------------------ the field list (story 3.3)
+export const SECTION_FIELDS = "Fields the recruiter form expects";
+
+/** The panel's header: `8 detected · 2 uncertain`. */
+export function fieldCount(detected: number, uncertain: number): string {
+  return `${detected} detected · ${uncertain} uncertain`;
+}
+
+/** Shown above the list when the apply URL's host matches no ATS; it blocks nothing. */
+export const ATS_UNRECOGNISED = "Target ATS not recognised — field list may be incomplete";
+
+/** Each ATS's name, in its own casing. */
+export const ATS_NAMES = {
+  greenhouse: "Greenhouse",
+  lever: "Lever",
+  workday: "Workday",
+  smartrecruiters: "SmartRecruiters",
+  ashby: "Ashby",
+  personio: "Personio",
+  join: "JOIN",
+  unknown: "unknown",
+} as const satisfies Record<AtsType, string>;
+
+/** Where the list comes from: `ATS: Greenhouse · anticipated, not read from the form`. */
+export function atsLine(ats: AtsType): string {
+  return `ATS: ${ATS_NAMES[ats]} · anticipated, not read from the form`;
+}
+
+export const FIELD_KINDS = {
+  identity: "identity",
+  contact: "contact",
+  link: "link",
+  file: "file",
+  open_question: "open question",
+  choice: "choice",
+} as const satisfies Record<FieldKind, string>;
+
+/** A field's kind and budget: `open question · up to 500 characters`. */
+export function fieldMeta(kind: FieldKind, budget: number): string {
+  return `${FIELD_KINDS[kind]} · up to ${budget} characters`;
+}
+
+/** The confidence of an uncertain field, read on keyboard focus of its copy action. */
+export const FIELD_UNCERTAIN =
+  "Uncertain: anticipated from the ATS type, and not every form of it asks for this field.";
+export const FIELD_NO_VALUE = "no value yet";
+export const COPY_FIELD = "Copy";
+
+/** The copy action's accessible name: `Copy First name`. */
+export function copyFieldName(label: string): string {
+  return `Copy ${label}`;
+}
+
+/** @errorBanner */
+export function fieldNotCopied(reason: string): string {
+  return `Field not copied: ${reason}.`;
+}
 
 // ------------------------------------------------------------------------ errors and state
 /** @errorBanner */

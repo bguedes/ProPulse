@@ -22,6 +22,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Final
+from uuid import UUID
 
 from propulse import observability
 from propulse.domain.adaptation import (
@@ -186,6 +187,23 @@ class AdaptStage:
                 raise
             return self._run(offer, inputs, force=force)
 
+    def cache_key(self, offer: Offer) -> str:
+        """The run key a run on ``offer`` would use now, before any force; nothing is called.
+
+        It follows the Offer's text, its ``target_language``, the current CV and this stage's
+        prompt and CV_ADAPTER chain, so an adaptation stored under another key is stale.
+
+        Raises:
+            OfferNotHydrated: The Offer's full text is missing.
+            OfferNotScored: The Offer has no Score.
+            NoCvImported: No CV is imported.
+            StoreError: The Score or the CV could not be read.
+        """
+        return self._key(offer.id, self._inputs_of(offer).input_hash())
+
+    def _key(self, offer_id: UUID, input_hash: str) -> str:
+        return run_key(offer_id, input_hash, self._config)
+
     def _inputs_of(self, offer: Offer) -> AdaptInputs:
         """The run's inputs, once every precondition holds."""
         if not is_hydrated(offer):
@@ -201,7 +219,7 @@ class AdaptStage:
     def _run(self, offer: Offer, inputs: AdaptInputs, *, force: bool) -> Adapted:
         started = self._clock()
         digest = inputs.input_hash()
-        key = run_key(offer.id, digest, self._config)
+        key = self._key(offer.id, digest)
         try:
             cached = self._adaptations.latest_cached(key)
             if cached is not None and not force:

@@ -290,6 +290,29 @@ def test_new_criteria_rescore_every_offer(data_dir: Path, monkeypatch: pytest.Mo
     assert gateway.scored == ["Data Platform Engineer", "Data Platform Engineer"]
 
 
+def test_hydrating_an_offer_scores_it_again_from_its_new_text(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    gateway = Gateway()
+
+    def body(app: FastAPI) -> None:
+        _import_cv(app)
+        assert _cli(app, ["criteria", "set"], monkeypatch, EXAMPLE.read_bytes()) == 0
+        _add(app, monkeypatch, "Data Platform Engineer", ENGLISH, 1)
+        assert _scored(app, 1)[0]["score"] == 88
+
+        assert _cli(app, ["offer", "hydrate", "1"], monkeypatch, GERMAN.encode()) == 0
+        deadline = time.monotonic() + WAIT_S
+        while _scored(app, 1)[0]["score"] != 60 and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert _scored(app, 1)[0]["score"] == 60  # the Score now reads the pasted text
+
+    _serve(monkeypatch, gateway, body)
+
+    assert gateway.scored == ["Data Platform Engineer", "Data Platform Engineer"]
+    assert "Deutsch" not in capsys.readouterr().out
+
+
 def test_a_confirmed_cv_reimport_rescores_every_offer(
     data_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

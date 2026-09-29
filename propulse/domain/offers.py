@@ -5,11 +5,14 @@ it an id, a monotonic ``display_no`` and a fingerprint. :class:`OfferDTO` is wha
 answers: the Offer plus the server-computed fields; the scoring fields are omitted until the
 Scorer sets them, ``is_aging``, ``age_label`` and ``is_dream`` are always present. ``paused``
 (a :class:`Paused`) is sent only for an unscored Offer the Scorer has set aside.
-:func:`propulse.domain.scoring.describe` builds it. :data:`OfferSummary` is the list form of the
-DTO: the same fields without ``description`` (story 2.6), which only the detail carries.
+:func:`propulse.domain.scoring.describe` builds it. ``field_list`` (story 3.3) is the form the
+apply URL is expected to lead to, computed from the URL string on every read and never stored.
+:data:`OfferSummary` is the list form of the DTO: the same fields without ``description``
+(story 2.6), ``apply_url`` and ``field_list``, which only the detail carries.
 
 Two pure helpers live here: :func:`fingerprint`, the secondary deduplication key, and
-:func:`snippet`. URL canonicalisation is not here: the domain parses no URL.
+:func:`snippet`. URL canonicalisation is not here; the only URL the domain reads is the apply
+URL's host, as a string, for the field list (:func:`propulse.domain.ats.anticipate`).
 """
 
 import re
@@ -21,6 +24,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, create_model, model_validator
 
+from propulse.domain.ats import AtsTarget, anticipate
 from propulse.domain.cost import next_month_start
 from propulse.domain.hashing import short_hash
 
@@ -37,9 +41,10 @@ SERVER_FIELDS: Final = (
     "missed",
     "target_language",
     "paused",
+    "apply_url",
 )
-"""The fields the API omits, rather than sending ``null``, until a stage sets them."""
-LIST_OMITTED: Final = frozenset({"description"})
+"""The fields the API omits, rather than sending ``null``, until a stage or Bruno sets them."""
+LIST_OMITTED: Final = frozenset({"description", "apply_url", "field_list"})
 """The fields the list payload leaves out; ``GET /api/offers/{ref}`` still carries them."""
 _WHITESPACE: Final = re.compile(r"\s+")
 
@@ -90,6 +95,8 @@ class Offer(RawOffer):
         description: The full text, when known.
         first_seen_at: When it was first stored; UTC ISO-8601 with a trailing ``Z``.
         is_dream: Whether Bruno filed it as a dream role (story 2.6); persisted.
+        apply_url: The apply URL Bruno pasted with its text (story 3.2), stored as given and
+            never fetched; ``None`` until he gives one.
     """
 
     id: UUID
@@ -99,6 +106,7 @@ class Offer(RawOffer):
     description: str | None = None
     first_seen_at: str
     is_dream: bool = False
+    apply_url: str | None = None
 
 
 class Paused(BaseModel):
@@ -143,6 +151,9 @@ class OfferDTO(Offer):
         is_aging: More than 7 days since it was first seen; always sent.
         age_label: How long ago it was first seen: ``Nm``, ``Nh`` or ``Nd``; always sent.
         is_dream: Whether Bruno filed it as a dream role; always sent.
+        field_list: The fields the form behind its apply URL (else its listing URL) is expected
+            to ask for (story 3.3); computed on read, never stored; always sent, values empty
+            until the detail read fills them from the confirmed CV.
     """
 
     score: int | None = Field(default=None, ge=0, le=100)
@@ -156,6 +167,16 @@ class OfferDTO(Offer):
     is_aging: bool
     age_label: str = Field(min_length=2)
     is_dream: bool
+    field_list: AtsTarget
+
+    @model_validator(mode="before")
+    @classmethod
+    def _anticipated_fields(cls, data: object) -> object:
+        """Compute ``field_list`` from the URLs when it is not given (a list item omits it)."""
+        if isinstance(data, Mapping) and data.get("field_list") is None:
+            url = data.get("apply_url") or data.get("listing_url")
+            return {**data, "field_list": anticipate(url if isinstance(url, str) else None)}
+        return data
 
     @classmethod
     def of(
@@ -194,7 +215,10 @@ _SUMMARY_FIELDS: Final[dict[str, Any]] = {
 }
 OfferSummary: Final[type[BaseModel]] = create_model(
     "OfferSummary",
-    __doc__="An Offer as ``GET /api/offers`` lists it: :class:`OfferDTO` without its text.",
+    __doc__=(
+        "An Offer as ``GET /api/offers`` lists it: :class:`OfferDTO` without its text, its apply "
+        "URL and its field list (:data:`LIST_OMITTED`)."
+    ),
     **_SUMMARY_FIELDS,
 )
 """The list item's schema, derived from :class:`OfferDTO` so the two cannot drift."""
@@ -206,13 +230,35 @@ class OfferAddOutcome(BaseModel):
     Attributes:
         offer: The Offer now stored: the new one, or the existing one it duplicates.
         created: ``False`` when an Offer with the same source and native id, or the same
-            fingerprint, already existed, so nothing was written.
+            fingerprint, already existed.
+        hydrated: ``True`` when that existing Offer held only a snippet and took the added
+            text (story 3.2); otherwise a duplicate writes nothing.
+        application_created: ``True`` when this add created the Offer's Application.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     offer: Offer
     created: bool
+    hydrated: bool = False
+    application_created: bool = False
+
+
+class OfferHydration(BaseModel):
+    """What hydrating an Offer did (story 3.2).
+
+    Attributes:
+        offer: The Offer as now stored, its text and hydration set.
+        previous: Its hydration before.
+        application_created: ``True`` when this was its first hydration, which created its
+            Application.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    offer: Offer
+    previous: Hydration
+    application_created: bool
 
 
 def _normalise(part: str | None) -> str:

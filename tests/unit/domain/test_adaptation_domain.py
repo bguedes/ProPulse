@@ -138,6 +138,35 @@ def test_a_profile_link_skips_emails_and_enclosing_punctuation() -> None:
     assert profile_link(("alex@example.com",)) == ""
 
 
+@pytest.mark.parametrize(
+    ("contact", "expected"),
+    [
+        ("notlinkedin.com/in/alex", ""),
+        ("https://example.com/?ref=linkedin.com", "https://example.com/?ref=linkedin.com"),
+        ("example.com/linkedin.com/in/alex", ""),
+        ("LinkedIn:linkedin.com/in/alex", "https://linkedin.com/in/alex"),
+        ("LinkedIn:https://www.linkedin.com/in/alex", "https://www.linkedin.com/in/alex"),
+        ("fr.linkedin.com/in/alex", "https://fr.linkedin.com/in/alex"),
+        ("linkedin.com:443/in/alex", "https://linkedin.com:443/in/alex"),
+        ("https://www.linkedin.com./in/alex", "https://www.linkedin.com./in/alex"),
+        ("LINKEDIN.COM/in/alex", "https://LINKEDIN.COM/in/alex"),
+        ("https://linkedin.com.evil.example/in/alex", "https://linkedin.com.evil.example/in/alex"),
+        ("alex@linkedin.com", ""),
+        ("mailto:alex@linkedin.com", ""),
+        ("https://alex@linkedin.com/in/alex", ""),
+        ("https://[::1/in/alex", ""),
+    ],
+)
+def test_a_profile_link_is_on_linkedin_only_by_its_parsed_host(contact: str, expected: str) -> None:
+    assert profile_link((contact,)) == expected
+
+
+def test_a_linkedin_link_wins_over_an_earlier_url_whose_query_names_linkedin() -> None:
+    contacts = ("https://example.com/?ref=linkedin.com", "LinkedIn:linkedin.com/in/alex")
+
+    assert profile_link(contacts) == "https://linkedin.com/in/alex"
+
+
 def test_the_host_path_keeps_its_spacing_and_loses_only_line_breaks() -> None:
     path = "/Users/bruno/Library/Application Support/Pro  Pulse/cv.docx"
 

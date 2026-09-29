@@ -109,6 +109,9 @@ OFFER_COMMAND: Final = "offer"
 CRITERIA_COMMAND: Final = "criteria"
 WATCH_COMMAND: Final = "watch"
 OFFER_ADD: Final = "add"
+OFFER_HYDRATE: Final = "hydrate"
+OFFER_TEXT_ACTIONS: Final = frozenset({OFFER_ADD, OFFER_HYDRATE})
+"""The ``offer`` actions that read the Offer's text from stdin."""
 OFFER_PASTE_HINT: Final = (
     "paste the Offer text, then end input with Ctrl-Z then Enter on Windows, or Ctrl-D elsewhere"
 )
@@ -462,11 +465,11 @@ def offer(
     base_env: Mapping[str, str] | None = None,
     is_tty: Callable[[], bool] = _stdin_is_tty,
 ) -> int:
-    """Add, show, list, score or adapt Offers: ``propulse.main offer`` in the running container.
+    """Add, hydrate, show, list, score or adapt Offers: ``propulse.main offer`` in the container.
 
-    The child inherits this process's stdin, so ``offer add`` reads the Offer's text from it.
-    Inside ``exec -T`` the container never sees a terminal, so when ``offer add`` runs on an
-    interactive one, a hint on stderr says how to end the input.
+    The child inherits this process's stdin, so ``offer add`` and ``offer hydrate`` read the
+    Offer's text from it. Inside ``exec -T`` the container never sees a terminal, so when either
+    runs on an interactive one, a hint on stderr says how to end the input.
 
     Args:
         args: The arguments for ``propulse.main offer``, passed through verbatim.
@@ -478,7 +481,7 @@ def offer(
     Returns:
         As :func:`exec_in_app`.
     """
-    if list(args[:1]) == [OFFER_ADD] and is_tty():
+    if list(args[:1]) in ([action] for action in OFFER_TEXT_ACTIONS) and is_tty():
         console.say(OFFER_PASTE_HINT)
     return exec_in_app(OFFER_COMMAND, args, runner=runner, probe=probe, base_env=base_env)
 

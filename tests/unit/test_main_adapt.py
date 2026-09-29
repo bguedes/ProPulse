@@ -127,8 +127,8 @@ def test_one_offer_one_cv_one_pasteable_block(
 
     lines = [line for line in seen["printed"].splitlines() if not line.startswith("{")]
     assert lines == ["Offer #1 adapted: ok", "open http://127.0.0.1:8000/offers/1/package"]
-    written = data_dir / "offers" / seen["offer_id"] / "cv.docx"
-    host = f"{HOST_DIR}\\offers\\{seen['offer_id']}\\cv.docx"
+    written = data_dir / "offers" / seen["offer_id"] / "Alex Example - CV.docx"
+    host = f"{HOST_DIR}\\offers\\{seen['offer_id']}\\Alex Example - CV.docx"
     assert written.is_file()
     texts = [paragraph.text for paragraph in docx.Document(str(written)).paragraphs]
     assert texts[0] == "Alex Example"  # the model's rewritten header was put back

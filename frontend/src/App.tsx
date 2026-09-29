@@ -105,6 +105,10 @@ function Dashboard({ theme, morning, cost, welcome, gateBanners }: DashboardProp
                 dreamError={list.dreamError}
                 onToggleDream={list.toggleDream}
                 onReload={list.reloadDetail}
+                hydrating={list.hydrating}
+                hydrateError={list.hydrateError}
+                onHydrate={list.hydrate}
+                hydratedTick={list.hydratedTick}
               />
             ) : empty && !list.running ? (
               <EmptyState lastRun={list.lastRun} />

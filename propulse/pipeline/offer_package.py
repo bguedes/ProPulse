@@ -7,9 +7,12 @@ from it in one call, so the file on disk and the block always describe the same 
 block for the package page without writing anything. The block is assembled here, on the
 server; the browser only writes it to the clipboard.
 
-The current adaptation is the newest one built from the current CV version in the Offer's
-current ``target_language``: an adaptation of an older CV, or in another language, is stale
-and never packaged.
+The current adaptation is the newest one stored under the run key the adaptation stage would
+use now (:meth:`AdaptStage.cache_key`), which follows the Offer's text, its current
+``target_language``, the current CV version and the stage's prompt and CV_ADAPTER chain: an
+adaptation of an older CV, in another language, of text pasted since, or made by another
+prompt or chain is stale and never packaged. Changing ``adapt.md`` therefore makes every
+existing adaptation stale until ``offer adapt`` runs again.
 
 Entries: ``offer.exported`` (the file's hash and host path), ``offer.export_failed``, and
 ``offer.package_viewed`` when Bruno opens the package page. None carries the block or the CV.
@@ -26,18 +29,10 @@ from propulse.domain.components import Component
 from propulse.domain.export import ClipboardBlock
 from propulse.domain.offers import Offer
 from propulse.pipeline.results import StageResult
-from propulse.pipeline.stages.adapt import NO_CV, cv_hash
+from propulse.pipeline.stages.adapt import cv_hash
 from propulse.ports.adaptation import AdaptationRepository
-from propulse.ports.errors import (
-    AdaptationStale,
-    ExportFailed,
-    NoCvImported,
-    NotAdapted,
-    OfferNotScored,
-)
+from propulse.ports.errors import AdaptationStale, ExportFailed, NotAdapted
 from propulse.ports.export import CvExporter
-from propulse.ports.inputs import InputsRepository
-from propulse.ports.scoring import ScoreRepository
 
 EXPORTED_EVENT: Final = "offer.exported"
 EXPORT_FAILED_EVENT: Final = "offer.export_failed"
@@ -47,6 +42,7 @@ ELLIPSIS: Final = "…"
 
 type Find = Callable[[UUID | int], Offer]
 type Adapt = Callable[..., StageResult[Adaptation]]
+type CacheKey = Callable[[Offer], str]
 
 
 def _shown(path: str) -> str:
@@ -85,8 +81,7 @@ class OfferPackage:
         adaptations: AdaptationRepository,
         exporter: CvExporter,
         *,
-        inputs: InputsRepository,
-        scores: ScoreRepository,
+        cache_key: CacheKey,
     ) -> None:
         """Wire the service.
 
@@ -95,15 +90,14 @@ class OfferPackage:
             adapt: The adaptation stage's ``run(offer, force=...)``.
             adaptations: The stored adaptations.
             exporter: Writes the adapted CV to its file.
-            inputs: The CV versions, for the current one.
-            scores: The Scores, for the current ``target_language``.
+            cache_key: The stage's ``cache_key(offer)``: the run key an adaptation of the
+                Offer would use now; raises the stage's precondition errors.
         """
         self._find = find
         self._adapt = adapt
         self._adaptations = adaptations
         self._exporter = exporter
-        self._inputs = inputs
-        self._scores = scores
+        self._cache_key = cache_key
 
     def adapt(
         self, ref: UUID | int, *, force: bool = False
@@ -121,26 +115,20 @@ class OfferPackage:
         return offer, self._adapt(offer, force=force)
 
     def _current(self, ref: UUID | int) -> tuple[Offer, Adaptation]:
-        """The Offer and its adaptation of the current CV in the current language.
+        """The Offer and its adaptation of the current inputs, prompt and chain.
 
         Raises:
             OfferNotFound: No Offer matches ``ref``.
+            OfferNotHydrated: Its full text is missing.
             OfferNotScored: It has no Score.
             NoCvImported: No CV is imported.
             NotAdapted: It was never adapted.
-            AdaptationStale: Every adaptation used another CV version or language.
+            AdaptationStale: Every adaptation was made under another run key: another CV
+                version, language, Offer text, prompt or chain.
             StoreError: The store could not be read.
         """
         offer = self._find(ref)
-        score = self._scores.current([offer.id]).get(offer.id)
-        if score is None:
-            raise OfferNotScored(offer.display_no)
-        cv = self._inputs.current()
-        if cv is None:
-            raise NoCvImported(NO_CV)
-        found = self._adaptations.latest_matching(
-            offer.id, cv_version=cv.version, target_language=score.target_language
-        )
+        found = self._adaptations.latest_cached(self._cache_key(offer))
         if found is not None:
             return offer, found
         if self._adaptations.current(offer.id) is None:
@@ -156,7 +144,7 @@ class OfferPackage:
             Whatever :meth:`_current` raises.
         """
         offer, adaptation = self._current(ref)
-        host = self._exporter.host_path(offer.id)
+        host = self._exporter.host_path(offer.id, adaptation.cv_document)
         observability.emit(
             VIEWED_EVENT,
             component=Component.API,

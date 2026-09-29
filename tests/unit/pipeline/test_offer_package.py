@@ -15,7 +15,7 @@ from propulse.pipeline.offer_package import (
     OfferPackage,
     _shown,
 )
-from propulse.pipeline.stages.adapt import ADAPTED_EVENT, AdaptStage, cv_hash
+from propulse.pipeline.stages.adapt import ADAPTED_EVENT, AdaptStage, cv_hash, load_prompt
 from propulse.ports.errors import (
     AdaptationStale,
     ExportFailed,
@@ -56,6 +56,10 @@ class Rig:
         self.scores.add(score_in(self.offer.id))
         self.inputs = MemoryInputs()
         self.inputs.versions = [cv_version()]
+        self.service = self.build()
+
+    def build(self, prompt: str | None = None, chain: str = "e" * 16) -> OfferPackage:
+        """The service on a stage with ``prompt`` and the CV_ADAPTER chain version ``chain``."""
         stage = AdaptStage(
             self.gateway,
             inputs=self.inputs,
@@ -63,15 +67,15 @@ class Rig:
             adaptations=self.adaptations,
             ledger=MemoryLedger(),
             call_budget_s=900.0,
-            chain_version="e" * 16,
+            chain_version=chain,
+            prompt=prompt,
         )
-        self.service = OfferPackage(
+        return OfferPackage(
             self.find,
             stage.run,
             self.adaptations,
             self.exporter,
-            inputs=self.inputs,
-            scores=self.scores,
+            cache_key=stage.cache_key,
         )
 
     def find(self, ref: UUID | int) -> Offer:
@@ -101,7 +105,7 @@ def test_the_package_exports_the_current_adaptation_and_names_its_host_path(
 
     current = rig.adaptations.rows[-1]
     assert rig.exporter.exported == [(rig.offer.id, current.cv_document, "en")]
-    host = HOST_PATH.format(offer_id=rig.offer.id)
+    host = HOST_PATH.format(offer_id=rig.offer.id, name="Alex Example")
     assert (package.host_path, package.adaptation) == (host, current)
     text = package.block.text()
     assert text.startswith("--- Name ---\nAlex Example\n--- Email ---\nalex@example.com\n")
@@ -125,7 +129,7 @@ def test_the_preview_writes_nothing_and_names_the_file(sink: RecordingSink) -> N
     assert rig.exporter.exported == []
     assert sink.by_event(EXPORTED_EVENT) == []
     assert preview.file_hash is None
-    assert preview.host_path == HOST_PATH.format(offer_id=rig.offer.id)
+    assert preview.host_path == HOST_PATH.format(offer_id=rig.offer.id, name="Alex Example")
     assert preview.block.text() == rig.service.package(1).block.text()
     [viewed] = sink.by_event(VIEWED_EVENT)
     assert (viewed.actor, viewed.component) == ("bruno", Component.API)
@@ -168,6 +172,55 @@ def test_an_adaptation_in_another_language_is_stale(sink: RecordingSink) -> None
     package = rig.service.package(1)
     assert package.adaptation.target_language == "fr"
     assert rig.exporter.exported[-1][2] == "fr"
+
+
+def test_an_adaptation_of_text_pasted_since_is_stale(sink: RecordingSink) -> None:
+    rig = Rig()
+    rig.service.adapt(1)
+    rig.offer = rig.offer.model_copy(update={"description": "We now build agent platforms."})
+
+    with pytest.raises(AdaptationStale, match="offer adapt 1"):
+        rig.service.package(1)
+    with pytest.raises(AdaptationStale):
+        rig.service.preview(1)
+
+    assert rig.exporter.exported == []
+    rig.service.adapt(1)
+    assert rig.service.package(1).adaptation == rig.adaptations.rows[-1]
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [{"prompt": load_prompt() + "\nOne more rule."}, {"chain": "f" * 16}],
+    ids=["prompt", "chain"],
+)
+def test_an_adaptation_by_another_prompt_or_chain_is_stale(
+    sink: RecordingSink, changed: dict[str, str]
+) -> None:
+    rig = Rig()
+    rig.service.adapt(1)
+    rig.service = rig.build(**changed)
+
+    with pytest.raises(AdaptationStale):
+        rig.service.package(1)
+
+    rig.service.adapt(1)
+    assert len(rig.gateway.calls) == 2
+    assert rig.service.package(1).adaptation == rig.adaptations.rows[-1]
+
+
+def test_an_adaptation_found_again_under_the_current_key_is_current(sink: RecordingSink) -> None:
+    rig = Rig()
+    first = rig.service.adapt(1)[1]
+    original = rig.offer
+    rig.offer = original.model_copy(update={"description": "Another text."})
+    rig.service.adapt(1)
+    rig.offer = original  # the first text is pasted back: its adaptation is current again
+
+    package = rig.service.package(1)
+
+    assert package.adaptation == first.artifact
+    assert len(rig.gateway.calls) == 2
 
 
 def test_the_package_needs_a_score_and_a_cv(sink: RecordingSink) -> None:

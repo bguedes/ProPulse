@@ -91,6 +91,7 @@ export function quietMorning(): MorningApi {
     list: () => Promise.resolve([]),
     get: never,
     setDream: never,
+    hydrate: never,
     run: never,
     watcher: () =>
       Promise.resolve({

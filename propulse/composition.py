@@ -20,6 +20,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final
+from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI
@@ -51,6 +52,7 @@ from propulse.config.models import ModelConfig, chain_version
 from propulse.config.pricing import Pricing
 from propulse.config.settings import LMSTUDIO_BASE_URL_VAR, OLLAMA_BASE_URL_VAR, Settings
 from propulse.config.watcher import WatcherConfig
+from propulse.domain.cv import CvDocument
 from propulse.domain.llm import LlmRole, Provider
 from propulse.domain.offers import Offer
 from propulse.domain.preconditions import (
@@ -62,6 +64,7 @@ from propulse.domain.preconditions import (
 )
 from propulse.pipeline.cv_import import CvImportStage
 from propulse.pipeline.cv_inputs import CvInputsService
+from propulse.pipeline.field_list import FieldListValues
 from propulse.pipeline.manual_offer import ManualOfferService
 from propulse.pipeline.offer_package import OfferPackage
 from propulse.pipeline.offer_scoring import OfferScoring
@@ -397,6 +400,7 @@ class Services:
         worker: The background Scorer; started and stopped by the root.
         cv_version: The latest imported CV version, for the gate.
         package: The CV adaptation, its export and its clipboard block.
+        field_values: Fills an Offer detail's expected field list from the confirmed CV.
         settings: Bruno's settings, the colour mode among them.
         frontend: The built frontend's directory, served at ``/`` (the first-run panels while
             the gate is red, the dashboard once it is green).
@@ -411,6 +415,7 @@ class Services:
     worker: ScoringWorker
     cv_version: CvVersion
     package: OfferPackage
+    field_values: FieldListValues
     settings: SettingsRepository
     frontend: Path | None = field(default_factory=lambda: api_app.FRONTEND_DIST)
     discover: DiscoverStage | None = None
@@ -428,6 +433,7 @@ class Services:
             cv=self.cv,
             offers=self.offers,
             scoring=self.scoring,
+            field_values=self.field_values,
             criteria=self.scoring,
             package=self.package,
             watcher=self.discover,
@@ -458,6 +464,16 @@ class Services:
         scheduler.start(catch_up=discover.needs_catch_up())  # the catch-up runs in its thread
         discover.attach_schedule(scheduler.status)
         return scheduler.stop
+
+
+def exported_cv(exporter: FileExporter) -> Callable[[UUID, CvDocument], str | None]:
+    """The host path of an Offer's exported CV, or ``None`` while its file does not exist."""
+
+    def found(offer_id: UUID, document: CvDocument) -> str | None:
+        exists = exporter.path(offer_id, document).is_file()
+        return exporter.host_path(offer_id, document) if exists else None
+
+    return found
 
 
 def _nothing() -> None:
@@ -566,14 +582,10 @@ def wire_services(
         call_budget_s=adapt_budget_s,
         chain_version=chain_version(routing, LlmRole.CV_ADAPTER),
     )
-    manual = ManualOfferService(offers, on_created=worker.enqueue)
+    manual = ManualOfferService(offers, on_created=worker.enqueue, on_hydrated=worker.enqueue)
+    exporter = FileExporter(settings, render_docx)
     package = OfferPackage(
-        manual.get,
-        adapter.run,
-        adaptations,
-        FileExporter(settings, render_docx),
-        inputs=inputs,
-        scores=scores,
+        manual.get, adapter.run, adaptations, exporter, cache_key=adapter.cache_key
     )
     return Services(
         cv=cv,
@@ -582,6 +594,7 @@ def wire_services(
         worker=worker,
         cv_version=inputs.current_version,
         package=package,
+        field_values=FieldListValues(inputs.current, exported_cv(exporter)),
         settings=StoreSettings(sessions),
         discover=(
             None

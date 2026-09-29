@@ -5,6 +5,7 @@ the real IMAP client, whose connection goes to the in-memory fake server. Each s
 inside ``serve``, while the audit sink is wired.
 """
 
+import io
 import json
 import shutil
 from collections.abc import Callable
@@ -293,14 +294,15 @@ def test_a_job_added_by_hand_first_is_deduplicated_by_fingerprint(
 ) -> None:
     def body(app: FastAPI) -> None:
         offers = OfferClient(TestClient(app))
-        manual, created = offers.add(
+        added = offers.add(
             url="https://careers.example.test/nordlys/architecte",
             title="Architecte plateforme donnees H/F",
             company="NORDLYS CONSEIL",
             location="Ville de Paris",
             text="The full text, pasted by hand.",
         )
-        assert created
+        assert added.created
+        manual = added.offer
         capsys.readouterr()
 
         assert _watch(app, "run") == 0
@@ -313,6 +315,117 @@ def test_a_job_added_by_hand_first_is_deduplicated_by_fingerprint(
         assert (stored.source, stored.hydration) == ("manual", "pasted")
 
     _serving(body)
+
+
+PASTED_TEXT = "PROPULSE-PASTED-3-2: the full posting of the Nordlys role, pasted by hand."
+
+
+def _nordlys(offers: OfferClient) -> int:
+    [found] = [
+        offer.display_no
+        for offer in offers.list(include_all=True)
+        if "nordlys" in offer.company.casefold()
+    ]
+    return found
+
+
+def test_the_watcher_first_then_a_paste_hydrates_the_digest_offer(
+    data_dir: Path, credentials: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def body(app: FastAPI) -> None:
+        offers = OfferClient(TestClient(app))
+        assert _watch(app, "run") == 0
+        number = _nordlys(offers)
+        before = offers.get(number)
+        assert (before.hydration, before.description) == ("snippet_only", None)
+        capsys.readouterr()
+
+        added = offers.add(
+            url="https://careers.example.test/nordlys/architecte",
+            title="Architecte plateforme donnees H/F",
+            company="NORDLYS CONSEIL",
+            location="Ville de Paris",
+            text=PASTED_TEXT,
+        )
+
+        assert (added.created, added.hydrated) == (False, True)
+        stored = offers.get(number)
+        assert (stored.source, stored.hydration) == ("linkedin", "pasted")
+        assert stored.description == PASTED_TEXT
+        assert stored.apply_url == "https://careers.example.test/nordlys/architecte"
+        assert stored.snippet == before.snippet
+        _, audit = _cli_lines(capsys)
+        [hydrated] = [line for line in audit if line["event"] == "offer.hydrated"]
+        assert hydrated["payload"]["previous_hydration"] == "snippet_only"
+        assert hydrated["payload"]["application_created"] is True
+
+    _serving(body)
+    captured = capsys.readouterr()
+    assert "PROPULSE-PASTED-3-2" not in captured.out + captured.err
+
+
+def test_offer_add_over_a_digest_offer_prints_it_hydrated(
+    data_dir: Path,
+    credentials: None,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def body(app: FastAPI) -> None:
+        offers = OfferClient(TestClient(app))
+        assert _watch(app, "run") == 0
+        number = _nordlys(offers)
+        capsys.readouterr()
+        monkeypatch.setattr(
+            "sys.stdin", io.TextIOWrapper(io.BytesIO(PASTED_TEXT.encode()), encoding="utf-8")
+        )
+        argv = [
+            *("offer", "add", "--url", "https://careers.example.test/nordlys/architecte"),
+            *("--title", "Architecte plateforme donnees H/F", "--company", "NORDLYS CONSEIL"),
+            *("--location", "Ville de Paris"),
+        ]
+
+        code = entry.main(argv=argv, offer_client=lambda: OfferClient(TestClient(app)))
+
+        assert code == 0
+        out, _ = _cli_lines(capsys)
+        assert out == [f"Offer #{number} hydrated (was snippet_only), queued for scoring"]
+        assert offers.get(number).hydration == "pasted"
+
+    _serving(body)
+    captured = capsys.readouterr()
+    assert "PROPULSE-PASTED-3-2" not in captured.out + captured.err
+
+
+def test_offer_hydrate_pastes_the_text_of_a_digest_offer(
+    data_dir: Path,
+    credentials: None,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def body(app: FastAPI) -> None:
+        offers = OfferClient(TestClient(app))
+        assert _watch(app, "run") == 0
+        number = _nordlys(offers)
+        capsys.readouterr()
+        monkeypatch.setattr(
+            "sys.stdin", io.TextIOWrapper(io.BytesIO(PASTED_TEXT.encode()), encoding="utf-8")
+        )
+
+        code = entry.main(
+            argv=["offer", "hydrate", str(number), "--apply-url", "https://jobs.example.test/1"],
+            offer_client=lambda: OfferClient(TestClient(app)),
+        )
+
+        assert code == 0
+        out, _ = _cli_lines(capsys)
+        assert out == [f"Offer #{number} hydrated (was snippet_only), queued for scoring"]
+        stored = offers.get(number)
+        assert (stored.hydration, stored.apply_url) == ("pasted", "https://jobs.example.test/1")
+        assert stored.description == PASTED_TEXT
+
+    _serving(body)
+    captured = capsys.readouterr()
+    assert "PROPULSE-PASTED-3-2" not in captured.out + captured.err
 
 
 def test_a_schedule_that_cannot_start_still_stops_the_worker(

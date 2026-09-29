@@ -32,8 +32,11 @@ const MODIFIER_KEYS: ReadonlySet<string> = new Set(["Shift", "Control", "Alt", "
 
 const EDITABLE = "input, textarea, select, [contenteditable]:not([contenteditable='false'])";
 
-/** Whether `target` takes typed text, where a letter is text and never a chord. */
-function isEditable(target: EventTarget | null): boolean {
+/**
+ * Whether `target` takes typed text, where a letter is text and never a chord, nor a
+ * single-letter shortcut (the field panel's `F`).
+ */
+export function isEditable(target: EventTarget | null): boolean {
   if (!(target instanceof Element)) return false;
   if (target instanceof HTMLElement && target.isContentEditable) return true;
   return target.closest(EDITABLE) !== null;
@@ -103,6 +106,11 @@ function checked(sequence: string): string {
  */
 export function chordPending(): boolean {
   return pending !== null && Date.now() - pending.at <= CHORD_TIMEOUT_MS;
+}
+
+/** Whether a hold is taken (the cost cap modal): single-letter shortcuts wait too. */
+export function chordsHeld(): boolean {
+  return holds > 0;
 }
 
 /** Register `handler` for `sequence`; the returned function unregisters it. */

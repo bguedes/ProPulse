@@ -13,6 +13,12 @@ surfaces as :class:`StoreError`.
 
 :meth:`StoreOffers.set_dream` sets Bruno's dream flag (story 2.6) in one ``BEGIN IMMEDIATE``
 unit of work and says whether it changed.
+
+Hydration (story 3.2): an add carrying text that finds a ``snippet_only`` duplicate upgrades it
+in the same unit of work (its description, its hydration, its apply URL when given), and
+:meth:`StoreOffers.hydrate` sets an existing Offer's text in one ``BEGIN IMMEDIATE`` unit. An
+Offer's first hydration, and the creation of an Offer already hydrated, create its
+``identified`` Application in that same unit of work (:func:`ensure_application`).
 """
 
 import threading
@@ -26,10 +32,19 @@ from sqlalchemy import Integer, Select, Text, func, or_, select
 from sqlalchemy.exc import IntegrityError, OperationalError, SQLAlchemyError
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
+from propulse.adapters.store.applications import ensure_application
 from propulse.adapters.store.audit_log import StoreBase
 from propulse.adapters.store.sessions import StoreSessions
+from propulse.domain.adaptation import HYDRATED
 from propulse.domain.ids import uuid7
-from propulse.domain.offers import Hydration, Offer, OfferAddOutcome, RawOffer, fingerprint
+from propulse.domain.offers import (
+    Hydration,
+    Offer,
+    OfferAddOutcome,
+    OfferHydration,
+    RawOffer,
+    fingerprint,
+)
 from propulse.observability import format_timestamp
 from propulse.ports.errors import StoreError, StoreUnavailable
 from propulse.ports.offers import OfferRepository
@@ -64,6 +79,7 @@ class OfferRow(StoreBase):
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     first_seen_at: Mapped[str] = mapped_column(Text)
     is_dream: Mapped[int] = mapped_column(Integer, default=0)
+    apply_url: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 def _system_clock() -> datetime:
@@ -93,6 +109,7 @@ def to_offer(row: OfferRow) -> Offer:
             description=row.description,
             first_seen_at=row.first_seen_at,
             is_dream=bool(row.is_dream),
+            apply_url=row.apply_url,
         )
     except (ValidationError, ValueError) as err:
         raise StoreError(_ROW_INVALID) from err
@@ -109,6 +126,25 @@ def _duplicate(raw: RawOffer, key: str) -> Select[tuple[OfferRow]]:
     )
 
 
+def _upgrades(found: OfferRow, hydration: Hydration, description: str | None) -> bool:
+    """Whether an add of ``hydration`` with ``description`` hydrates the duplicate ``found``."""
+    return (
+        found.hydration == "snippet_only"
+        and hydration in HYDRATED
+        and bool((description or "").strip())
+    )
+
+
+def _hydrate_row(
+    row: OfferRow, description: str, apply_url: str | None, hydration: Hydration
+) -> None:
+    """Set ``row``'s text and hydration, and its apply URL when one is given."""
+    row.description = description
+    row.hydration = hydration
+    if apply_url is not None:
+        row.apply_url = apply_url
+
+
 class StoreOffers:
     """Reads and adds Offers, numbered and deduplicated."""
 
@@ -123,7 +159,12 @@ class StoreOffers:
         self._clock = clock
 
     def add(
-        self, raw: RawOffer, *, hydration: Hydration, description: str | None
+        self,
+        raw: RawOffer,
+        *,
+        hydration: Hydration,
+        description: str | None,
+        apply_url: str | None = None,
     ) -> OfferAddOutcome:
         """Store ``raw`` unless it duplicates a stored Offer; see the module docstring.
 
@@ -134,7 +175,7 @@ class StoreOffers:
         key = fingerprint(raw.company, raw.title, raw.location)
         with _ADDING:
             try:
-                return self._insert(raw, key, hydration, description)
+                return self._insert(raw, key, hydration, description, apply_url)
             except IntegrityError:
                 existing = self._read_one(_duplicate(raw, key))
                 if existing is None:
@@ -148,20 +189,38 @@ class StoreOffers:
                 raise StoreError(_WRITE_FAILED) from err
 
     def _insert(
-        self, raw: RawOffer, key: str, hydration: Hydration, description: str | None
+        self,
+        raw: RawOffer,
+        key: str,
+        hydration: Hydration,
+        description: str | None,
+        apply_url: str | None,
     ) -> OfferAddOutcome:
-        """Look for a duplicate, else insert at ``max + 1``; one ``BEGIN IMMEDIATE`` unit."""
+        """Look for a duplicate, else insert at ``max + 1``; one ``BEGIN IMMEDIATE`` unit.
+
+        A ``snippet_only`` duplicate takes a hydrated add's text, in the same unit.
+        """
         with self._sessions.unit_of_work(immediate=True) as uow:
             session = uow.session
             found = session.scalars(_duplicate(raw, key)).first()
             if found is not None:
-                return OfferAddOutcome(offer=to_offer(found), created=False)
+                if not _upgrades(found, hydration, description):
+                    return OfferAddOutcome(offer=to_offer(found), created=False)
+                _hydrate_row(found, description or "", apply_url, hydration)
+                session.flush()
+                upgraded = ensure_application(session, found.id)
+                offer = to_offer(found)
+                uow.commit()
+                return OfferAddOutcome(
+                    offer=offer, created=False, hydrated=True, application_created=upgraded
+                )
             row = self._row(session, raw, key, hydration, description)
             session.add(row)
             session.flush()
+            applied = hydration in HYDRATED and ensure_application(session, row.id)
             offer = to_offer(row)
             uow.commit()
-            return OfferAddOutcome(offer=offer, created=True)
+            return OfferAddOutcome(offer=offer, created=True, application_created=applied)
 
     def _row(
         self,
@@ -235,6 +294,46 @@ class StoreOffers:
                 offer = to_offer(row)
                 uow.commit()
                 return offer, changed
+        except StoreError:
+            raise
+        except OperationalError as err:
+            raise StoreUnavailable(_WRITE_FAILED) from err
+        except SQLAlchemyError as err:
+            raise StoreError(_WRITE_FAILED) from err
+
+    def hydrate(
+        self,
+        offer_id: UUID,
+        *,
+        description: str,
+        apply_url: str | None,
+        hydration: Hydration,
+    ) -> OfferHydration | None:
+        """Set the text of the Offer with ``offer_id``; one ``BEGIN IMMEDIATE`` unit of work.
+
+        The apply URL is replaced only when one is given. The first hydration creates the
+        Offer's Application in the same unit.
+
+        Returns:
+            The Offer as now stored, its previous hydration and whether its Application was
+            created; ``None`` when no Offer has ``offer_id``, and nothing was written.
+
+        Raises:
+            StoreUnavailable: The database could not be read or written.
+            StoreError: Any other failure; nothing was written.
+        """
+        try:
+            with self._sessions.unit_of_work(immediate=True) as uow:
+                row = uow.session.get(OfferRow, str(offer_id))
+                if row is None:
+                    return None
+                previous = to_offer(row).hydration
+                _hydrate_row(row, description, apply_url, hydration)
+                uow.session.flush()
+                applied = ensure_application(uow.session, row.id)
+                offer = to_offer(row)
+                uow.commit()
+                return OfferHydration(offer=offer, previous=previous, application_created=applied)
         except StoreError:
             raise
         except OperationalError as err:

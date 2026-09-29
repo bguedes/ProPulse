@@ -606,6 +606,108 @@
         }
       }
     },
+    "/api/offers/{ref}/hydrate": {
+      "post": {
+        "summary": "Hydrate",
+        "operationId": "hydrate_api_offers__ref__hydrate_post",
+        "parameters": [
+          {
+            "name": "ref",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Ref"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HydratedEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "description": "The body of ``POST /api/offers/{ref}/hydrate``; limits are checked by the service.",
+                "properties": {
+                  "text": {
+                    "title": "Text",
+                    "type": "string"
+                  },
+                  "apply_url": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Apply Url"
+                  }
+                },
+                "required": [
+                  "text"
+                ],
+                "title": "HydrateBody",
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/offers/{ref}/score": {
       "post": {
         "summary": "Score Offer",
@@ -1090,6 +1192,57 @@
         "title": "ApiError",
         "description": "The ``error`` of an envelope: a stable code and a message naming the remedy.\n\n``detail`` lists the offending strings when the error has some to show, as\n``cv_not_faithful`` does (the strings the CV import could not trace to the CV); it is\nabsent otherwise."
       },
+      "AtsTarget": {
+        "properties": {
+          "ats": {
+            "$ref": "#/components/schemas/AtsType"
+          },
+          "recognised": {
+            "type": "boolean",
+            "title": "Recognised"
+          },
+          "source": {
+            "$ref": "#/components/schemas/Confidence",
+            "default": "anticipated"
+          },
+          "registry_version": {
+            "type": "string",
+            "title": "Registry Version",
+            "default": "1"
+          },
+          "fields": {
+            "items": {
+              "$ref": "#/components/schemas/ExpectedField"
+            },
+            "type": "array",
+            "title": "Fields"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "ats",
+          "recognised",
+          "fields"
+        ],
+        "title": "AtsTarget",
+        "description": "The form an Offer's apply URL leads to, as far as the registry can tell.\n\nAttributes:\n    ats: The ATS type; ``unknown`` when the host matches no registry entry.\n    recognised: Whether it matched one; ``False`` goes with a warning that blocks nothing.\n    source: Where the list comes from.\n    registry_version: The registry's :data:`REGISTRY_VERSION` when the list was built.\n    fields: The fields, in the order the form asks for them."
+      },
+      "AtsType": {
+        "type": "string",
+        "enum": [
+          "greenhouse",
+          "lever",
+          "workday",
+          "smartrecruiters",
+          "ashby",
+          "personio",
+          "join",
+          "unknown"
+        ],
+        "title": "AtsType",
+        "description": "The applicant tracking systems the registry knows, and ``unknown`` for any other host."
+      },
       "CheckOutcome": {
         "type": "string",
         "enum": [
@@ -1133,6 +1286,14 @@
         ],
         "title": "CheckResult",
         "description": "One check's outcome.\n\nAttributes:\n    precondition: The check.\n    outcome: Pass, fail or blocked.\n    resolved: The value the check used, such as the address it tried.\n    remedy: What resolves a failure; ``None`` unless the outcome is ``fail``."
+      },
+      "Confidence": {
+        "type": "string",
+        "enum": [
+          "anticipated"
+        ],
+        "title": "Confidence",
+        "description": "Where a field list comes from: ``anticipated`` from the registry (``observed``: Epic 6)."
       },
       "ConfirmResult": {
         "properties": {
@@ -1556,6 +1717,46 @@
         "title": "ErrorEnvelope",
         "description": "The envelope of a refused or failed request."
       },
+      "ExpectedField": {
+        "properties": {
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Label"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/FieldKind"
+          },
+          "char_budget": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Char Budget"
+          },
+          "confidence": {
+            "$ref": "#/components/schemas/Confidence",
+            "default": "anticipated"
+          },
+          "uncertain": {
+            "type": "boolean",
+            "title": "Uncertain",
+            "default": false
+          },
+          "value": {
+            "type": "string",
+            "title": "Value",
+            "default": ""
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "label",
+          "kind",
+          "char_budget"
+        ],
+        "title": "ExpectedField",
+        "description": "One field the form is expected to ask for.\n\nAttributes:\n    label: The field's name, as the form usually words it.\n    kind: What it asks for.\n    char_budget: The most characters its value should hold.\n    confidence: Where it comes from.\n    uncertain: Whether this ATS asks for it only on some forms.\n    value: What Bruno would paste in it, from his confirmed CV; ``\"\"`` when nothing is\n        known (an open question before story 3.8, or no confirmed CV)."
+      },
       "ExperienceLine": {
         "properties": {
           "employer": {
@@ -1580,6 +1781,19 @@
         ],
         "title": "ExperienceLine",
         "description": "One experience, as the import summary shows it."
+      },
+      "FieldKind": {
+        "type": "string",
+        "enum": [
+          "identity",
+          "contact",
+          "link",
+          "file",
+          "open_question",
+          "choice"
+        ],
+        "title": "FieldKind",
+        "description": "What a field asks for; closed, the discriminator story 3.8 reads (R-31).\n\n``open_question`` fields are the ones that get a drafted answer."
       },
       "FirstRun": {
         "properties": {
@@ -1754,6 +1968,72 @@
         "title": "HostedLine",
         "description": "One route that leaves the machine, as the gate report serves it."
       },
+      "HydratedEnvelope": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "title": "Ok"
+          },
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HydratedOffer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "error": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ApiError"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "meta": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ok",
+          "data",
+          "error",
+          "meta"
+        ],
+        "title": "HydratedEnvelope",
+        "description": "The envelope of ``POST /api/offers/{ref}/hydrate``."
+      },
+      "HydratedOffer": {
+        "properties": {
+          "previous_hydration": {
+            "$ref": "#/components/schemas/Hydration"
+          },
+          "application_created": {
+            "type": "boolean",
+            "title": "Application Created"
+          },
+          "offer": {
+            "$ref": "#/components/schemas/OfferDTO"
+          }
+        },
+        "type": "object",
+        "required": [
+          "previous_hydration",
+          "application_created",
+          "offer"
+        ],
+        "title": "HydratedOffer",
+        "description": "What ``POST /api/offers/{ref}/hydrate`` answers.\n\nAttributes:\n    previous_hydration: The Offer's hydration before.\n    application_created: Whether this first hydration created its Application.\n    offer: The Offer as now stored."
+      },
       "Hydration": {
         "type": "string",
         "enum": [
@@ -1911,6 +2191,17 @@
             "type": "boolean",
             "title": "Is Dream"
           },
+          "apply_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Apply Url"
+          },
           "score": {
             "anyOf": [
               {
@@ -2001,6 +2292,9 @@
             "type": "string",
             "minLength": 2,
             "title": "Age Label"
+          },
+          "field_list": {
+            "$ref": "#/components/schemas/AtsTarget"
           }
         },
         "additionalProperties": false,
@@ -2019,10 +2313,11 @@
           "first_seen_at",
           "is_dream",
           "is_aging",
-          "age_label"
+          "age_label",
+          "field_list"
         ],
         "title": "OfferDTO",
-        "description": "An Offer as the API answers it, with the server-computed fields.\n\nAttributes:\n    score: The Score in ``[0, 100]``, once scored.\n    score_band: ``high``, ``mid`` or ``low``, once scored.\n    rationale: Why, naming matches and misses, once scored.\n    matched: The criteria and skills the Offer matches, once scored.\n    missed: Those it misses, once scored.\n    target_language: ``en`` or ``fr``, once scored.\n    paused: Why the Scorer set it aside and when it will retry; only while unscored.\n    is_aging: More than 7 days since it was first seen; always sent.\n    age_label: How long ago it was first seen: ``Nm``, ``Nh`` or ``Nd``; always sent.\n    is_dream: Whether Bruno filed it as a dream role; always sent."
+        "description": "An Offer as the API answers it, with the server-computed fields.\n\nAttributes:\n    score: The Score in ``[0, 100]``, once scored.\n    score_band: ``high``, ``mid`` or ``low``, once scored.\n    rationale: Why, naming matches and misses, once scored.\n    matched: The criteria and skills the Offer matches, once scored.\n    missed: Those it misses, once scored.\n    target_language: ``en`` or ``fr``, once scored.\n    paused: Why the Scorer set it aside and when it will retry; only while unscored.\n    is_aging: More than 7 days since it was first seen; always sent.\n    age_label: How long ago it was first seen: ``Nm``, ``Nh`` or ``Nd``; always sent.\n    is_dream: Whether Bruno filed it as a dream role; always sent.\n    field_list: The fields the form behind its apply URL (else its listing URL) is expected\n        to ask for (story 3.3); computed on read, never stored; always sent, values empty\n        until the detail read fills them from the confirmed CV."
       },
       "OfferEnvelope": {
         "properties": {
@@ -2305,7 +2600,7 @@
           "age_label"
         ],
         "title": "OfferSummary",
-        "description": "An Offer as ``GET /api/offers`` lists it: :class:`OfferDTO` without its text."
+        "description": "An Offer as ``GET /api/offers`` lists it: :class:`OfferDTO` without its text, its apply URL and its field list (:data:`LIST_OMITTED`)."
       },
       "PauseReason": {
         "type": "string",

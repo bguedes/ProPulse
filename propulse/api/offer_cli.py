@@ -1,13 +1,17 @@
-"""The ``offer`` command: ``add``, ``show``, ``list``, ``score`` and ``adapt``.
+"""The ``offer`` command: ``add``, ``hydrate``, ``show``, ``list``, ``score`` and ``adapt``.
 
-``offer add --url U --title T --company C [--location L]`` adds a manual Offer.
+``offer add --url U --title T --company C [--location L]`` adds a manual Offer; when it
+duplicates an Offer that holds only a snippet, that Offer takes the text instead (story 3.2).
+``offer hydrate N|UUID [--apply-url U]`` stores the pasted full text of an existing Offer, and
+its apply URL when given (story 3.2); it calls no model and fetches nothing.
 
-``offer add`` reads the Offer's full text from stdin until end of input. It is a client of the
-serving app's Offer endpoints over ``http://127.0.0.1:8000`` (AD-13): it never opens the store
-and never fetches the URL. Every line it prints goes through the observability projection; the
-Offer's text never reaches stdout. A refusal is named on stderr: exit 2 for invalid input, 1
-for anything else. ``list`` shows the default queue (``--all``: every Offer) with each Score,
-its band and the aging flag, all computed by the server; the rationale is not printed.
+``offer add`` and ``offer hydrate`` read the Offer's full text from stdin until end of input.
+Each is a client of the serving app's Offer endpoints over ``http://127.0.0.1:8000`` (AD-13): it
+never opens the store and never fetches a URL. Every line it prints goes through the
+observability projection; the Offer's text never reaches stdout. A refusal is named on stderr:
+exit 2 for invalid input, 1 for anything else. ``list`` shows the default queue (``--all``:
+every Offer) with each Score, its band and the aging flag, all computed by the server; the
+rationale is not printed.
 ``score``'s read timeout follows the ``SCORER`` row of ``models.toml``.
 
 ``adapt`` adapts the current CV to the Offer (story 3.1), then prints the status and the URL of
@@ -44,6 +48,9 @@ from propulse.pipeline.manual_offer import MAX_TEXT_LENGTH
 
 OFFER_COMMAND: Final = "offer"
 OFFER_ADD: Final = "add"
+OFFER_HYDRATE: Final = "hydrate"
+TEXT_COMMANDS: Final = frozenset({OFFER_ADD, OFFER_HYDRATE})
+"""The actions that read the Offer's text from stdin."""
 OFFER_SHOW: Final = "show"
 OFFER_LIST: Final = "list"
 OFFER_SCORE: Final = "score"
@@ -77,7 +84,7 @@ def read_stdin(limit: int) -> bytes:
 
 
 def add_offer_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
-    """Add ``offer add``, ``show N|UUID``, ``list``, ``score N|UUID`` and ``adapt N|UUID``."""
+    """Add ``offer add``, ``hydrate``, ``show``, ``list``, ``score`` and ``adapt``."""
     offer = commands.add_parser(
         OFFER_COMMAND,
         help="add an Offer by hand, or read Offers, through the running app",
@@ -91,6 +98,14 @@ def add_offer_parser(commands: "argparse._SubParsersAction[argparse.ArgumentPars
     adder.add_argument("--title", required=True, help="the job title")
     adder.add_argument("--company", required=True, help="the hiring company")
     adder.add_argument("--location", default=None, help="where the job is")
+    hydrater = actions.add_parser(
+        OFFER_HYDRATE,
+        help="paste an Offer's full text; it is read from stdin until end of input",
+    )
+    hydrater.add_argument("ref", type=offer_ref, help="its number, from `offer list`, or its UUID")
+    hydrater.add_argument(
+        "--apply-url", default=None, help="the apply URL, stored as given; it is never fetched"
+    )
     shower = actions.add_parser(OFFER_SHOW, help="show one Offer, by number or UUID")
     shower.add_argument("ref", type=offer_ref, help="its number, from `offer list`, or its UUID")
     lister = actions.add_parser(
@@ -136,10 +151,19 @@ def _written(lines: list[str]) -> int:
 
 
 def _add(client: OfferClient, args: argparse.Namespace, text: str) -> int:
-    offer, created = client.add(
+    added = client.add(
         url=args.url, title=args.title, company=args.company, location=args.location, text=text
     )
-    return _written([observability.render_offer_added(offer, created=created)])
+    line = observability.render_offer_added(
+        added.offer, created=added.created, hydrated=added.hydrated
+    )
+    return _written([line])
+
+
+def _hydrate(client: OfferClient, args: argparse.Namespace, text: str) -> int:
+    hydrated = client.hydrate(args.ref, text=text, apply_url=args.apply_url)
+    line = observability.render_offer_hydrated(hydrated.offer, previous=hydrated.previous_hydration)
+    return _written([line])
 
 
 def score_timeout(
@@ -207,7 +231,7 @@ def run_offer(
     Args:
         args: The parsed arguments: ``offer_command``, then its own.
         client_factory: Builds the client of the running app.
-        read: Reads at most N bytes of stdin; for ``offer add`` only.
+        read: Reads at most N bytes of stdin; for ``offer add`` and ``offer hydrate`` only.
         models_path: The model routing file the read timeouts of ``offer score`` and ``offer
             adapt`` are derived from.
         providers_path: The hosted endpoints file that routing may name.
@@ -217,7 +241,7 @@ def run_offer(
         not be reached, or stdout failed.
     """
     text = ""
-    if args.offer_command == OFFER_ADD:
+    if args.offer_command in TEXT_COMMANDS:
         read_or_code = _read_text(read)
         if isinstance(read_or_code, int):
             return read_or_code
@@ -226,6 +250,8 @@ def run_offer(
     try:
         if args.offer_command == OFFER_ADD:
             return _add(client, args, text)
+        if args.offer_command == OFFER_HYDRATE:
+            return _hydrate(client, args, text)
         if args.offer_command == OFFER_SHOW:
             return _written(observability.render_offer(client.get(args.ref)))
         if args.offer_command == OFFER_SCORE:

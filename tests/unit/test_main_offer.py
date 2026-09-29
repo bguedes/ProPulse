@@ -143,8 +143,10 @@ def test_an_unknown_offer_exits_1(
             b"text",
             "invalid_input: url: ",
         ),
+        (["offer", "hydrate", "1"], b" \n", "invalid_input: text: "),
+        (["offer", "hydrate", "1"], b"x" * (MAX_STDIN_BYTES + 1), "invalid_input: text: must be"),
     ],
-    ids=["empty", "blank", "not-utf8", "too-long", "bad-scheme"],
+    ids=["empty", "blank", "not-utf8", "too-long", "bad-scheme", "hydrate-blank", "hydrate-long"],
 )
 def test_bad_input_exits_2_with_the_reason(
     data_dir: Path,
@@ -210,6 +212,9 @@ def test_concurrent_identical_posts_store_one_row(data_dir: Path) -> None:
         ["offer", "show"],
         ["offer", "show", "../gate"],
         ["offer", "show", "-1"],
+        ["offer", "hydrate"],
+        ["offer", "hydrate", "../gate"],
+        ["offer", "hydrate", "1", "--status", "submitted_manually"],
     ],
 )
 def test_usage_errors_exit_2_before_any_request(argv: list[str]) -> None:
@@ -232,6 +237,53 @@ def test_an_unreachable_app_exits_1(
 
     assert entry.main(argv=["offer", "list"], offer_client=lambda: OfferClient(client)) == 1
     assert capsys.readouterr().err.startswith("app_unreachable: ")
+
+
+def test_hydrating_an_unknown_offer_exits_1(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def body(app: FastAPI) -> None:
+        capsys.readouterr()
+        assert _cli(app, ["offer", "hydrate", "9"], monkeypatch, TEXT.encode()) == 1
+        assert capsys.readouterr().err.startswith("offer_not_found: ")
+
+    _serving(body)
+
+
+def test_a_bad_apply_url_exits_2_naming_it(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def body(app: FastAPI) -> None:
+        assert _cli(app, ADD, monkeypatch, TEXT.encode()) == 0
+        capsys.readouterr()
+        argv = ["offer", "hydrate", "1", "--apply-url", "ftp://x/y"]
+        assert _cli(app, argv, monkeypatch, TEXT.encode()) == 2
+        assert capsys.readouterr().err.startswith("invalid_input: apply_url: ")
+
+    _serving(body)
+
+
+def test_rehydrating_a_pasted_offer_through_the_cli(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def body(app: FastAPI) -> None:
+        assert _cli(app, ADD, monkeypatch, TEXT.encode()) == 0
+        capsys.readouterr()
+        argv = ["offer", "hydrate", "1", "--apply-url", "https://jobs.example.com/a"]
+
+        assert _cli(app, argv, monkeypatch, b"PROPULSE-REPASTED: a new text.") == 0
+
+        out, audit, _ = _split(capsys)
+        assert out == ["Offer #1 hydrated (was pasted), queued for scoring"]
+        [entry_line] = [line for line in audit if line["event"] == "offer.hydrated"]
+        assert entry_line["payload"]["application_created"] is False  # created with the add
+        assert _cli(app, ["offer", "show", "1"], monkeypatch) == 0
+        out, _, _ = _split(capsys)
+        assert "apply url: https://jobs.example.com/a" in out
+
+    _serving(body)
+    captured = capsys.readouterr()
+    assert "PROPULSE-REPASTED" not in captured.out + captured.err
 
 
 def test_an_unreadable_stdin_exits_2(

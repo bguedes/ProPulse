@@ -9,6 +9,10 @@ interface GhostButtonProps {
   label: string;
   onClick: () => void;
   disabled?: boolean;
+  /** The accessible name, when the visible label alone is ambiguous (a `Copy` per row). */
+  name?: string | undefined;
+  /** The id of the text that describes the button, read on keyboard focus. */
+  describedBy?: string | undefined;
 }
 
 /**
@@ -17,9 +21,16 @@ interface GhostButtonProps {
  * Hover inverts it (ink fill, paper text); a disabled button does not invert. Keyboard focus is
  * the global 2px outline, and Enter or Space act as on any button.
  */
-export function GhostButton({ label, onClick, disabled = false }: GhostButtonProps) {
+export function GhostButton({ label, onClick, disabled = false, name, describedBy }: GhostButtonProps) {
   return (
-    <button type="button" onClick={onClick} disabled={disabled} className={GHOST_BUTTON_CLASSES}>
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      aria-label={name}
+      aria-describedby={describedBy}
+      className={GHOST_BUTTON_CLASSES}
+    >
       {label}
     </button>
   );

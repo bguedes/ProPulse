@@ -492,9 +492,21 @@ def write_cost_report(spend: MonthSpend, *, stream: TextIO | None = None) -> boo
     return _write_lines(render_cost_report(spend), COST_REPORT_FAILED, stream)
 
 
-def render_offer_added(offer: OfferDTO, *, created: bool) -> str:
-    """``Offer #N created``, or ``already Offer #N`` for a duplicate."""
-    return f"Offer #{offer.display_no} created" if created else f"already Offer #{offer.display_no}"
+def render_offer_added(offer: OfferDTO, *, created: bool, hydrated: bool = False) -> str:
+    """``Offer #N created``, ``Offer #N hydrated ...`` or ``already Offer #N``.
+
+    A duplicate that held only a snippet and took the text reads as hydrated.
+    """
+    if created:
+        return f"Offer #{offer.display_no} created"
+    if hydrated:
+        return render_offer_hydrated(offer, previous="snippet_only")
+    return f"already Offer #{offer.display_no}"
+
+
+def render_offer_hydrated(offer: OfferDTO, *, previous: str) -> str:
+    """``Offer #N hydrated (was snippet_only), queued for scoring``; the text is never shown."""
+    return f"Offer #{offer.display_no} hydrated (was {previous}), queued for scoring"
 
 
 def render_offer(offer: OfferDTO, *, today: date | None = None) -> list[str]:
@@ -515,6 +527,7 @@ def render_offer(offer: OfferDTO, *, today: date | None = None) -> list[str]:
         f"location: {MISSING if offer.location is None else _display(offer.location)}",
         f"source: {_display(offer.source)}",
         f"url: {_display(offer.listing_url)}",
+        *([] if offer.apply_url is None else [f"apply url: {_display(offer.apply_url)}"]),
         f"hydration: {offer.hydration}",
         f"first seen: {offer.first_seen_at}",
         f"aging: {'yes' if offer.is_aging else 'no'}",

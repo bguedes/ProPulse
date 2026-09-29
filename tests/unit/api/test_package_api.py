@@ -15,13 +15,16 @@ from propulse import observability
 from propulse.api.app import create_app
 from propulse.api.offer_cli import adapt_timeout, add_offer_parser, run_offer
 from propulse.api.offer_client import Adapted, OfferClient, adapt_read_timeout
+from propulse.api.package import ADAPT_DEGRADED_MESSAGE, ADAPT_FAILED_MESSAGE
 from propulse.api.package_page import CHECK_NOTE, CONTENT_SECURITY_POLICY, SCRIPT, STYLE
 from propulse.config.models import ImportBudgetError, call_budget, load_model_config
+from propulse.domain.adaptation import Adaptation
 from propulse.domain.llm import LlmRole
-from propulse.domain.offers import MANUAL_SOURCE, RawOffer
+from propulse.domain.offers import MANUAL_SOURCE, Offer, RawOffer
 from propulse.domain.preconditions import CheckOutcome, CheckResult, GateReport, Precondition
 from propulse.pipeline.manual_offer import ManualOfferService
-from propulse.pipeline.offer_package import OfferPackage
+from propulse.pipeline.offer_package import OfferPackage, Package
+from propulse.pipeline.results import StageResult, StageStatus
 from propulse.pipeline.stages.adapt import AdaptStage
 from propulse.ports.errors import CostCapExceeded, LlmUnavailable
 from tests.fixtures.adaptation import (
@@ -34,7 +37,7 @@ from tests.fixtures.adaptation import (
 )
 from tests.fixtures.cv.fakes import FakeGateway, MemoryInputs, RecordingSink
 from tests.fixtures.offers import MemoryOffers
-from tests.fixtures.scoring import MemoryLedger, MemoryScores, cv_version
+from tests.fixtures.scoring import MemoryLedger, MemoryScores, cv_version, offer
 
 GREEN = GateReport(
     results=tuple(
@@ -84,8 +87,7 @@ class Rig:
             stage.run,
             self.adaptations,
             self.exporter,
-            inputs=self.inputs,
-            scores=self.scores,
+            cache_key=stage.cache_key,
         )
         app = create_app(lambda: gate, offers=manual, package=self.service, ttl=0)
         self.client = TestClient(app, headers=CLI)
@@ -175,7 +177,11 @@ def test_adapt_an_unknown_offer_is_not_found(rig: Rig) -> None:
 @pytest.mark.parametrize(
     ("setup", "code", "remedy"),
     [
-        (lambda rig: rig.add(hydration="snippet_only"), "offer_not_hydrated", "paste its text"),
+        (
+            lambda rig: rig.add(hydration="snippet_only"),
+            "offer_not_hydrated",
+            "companion offer hydrate 1",
+        ),
         (lambda rig: rig.add(scored=False), "offer_not_scored", "offer score 1"),
         (
             lambda rig: (rig.add(), setattr(rig.inputs, "versions", [])),
@@ -216,6 +222,43 @@ def test_a_failed_or_held_back_run_is_unavailable(rig: Rig, failure: Exception, 
     assert rig.exporter.exported == []
 
 
+class Unexplained:
+    """A package service whose adapt answers ``status`` without a reason."""
+
+    def __init__(self, status: StageStatus) -> None:
+        self.status: StageStatus = status
+
+    def adapt(
+        self, ref: UUID | int, *, force: bool = False
+    ) -> tuple[Offer, StageResult[Adaptation]]:
+        return offer(), StageResult(status=self.status, run_key="a" * 16)
+
+    def package(self, ref: UUID | int) -> Package:
+        raise NotImplementedError
+
+    def preview(self, ref: UUID | int) -> Package:
+        raise NotImplementedError
+
+
+@pytest.mark.parametrize(
+    ("status", "code", "message"),
+    [
+        ("failed", "adapt_failed", ADAPT_FAILED_MESSAGE),
+        ("degraded", "cost_cap_exceeded", ADAPT_DEGRADED_MESSAGE),
+    ],
+)
+def test_a_run_without_a_reason_answers_a_message_naming_a_remedy(
+    status: StageStatus, code: str, message: str
+) -> None:
+    offers = ManualOfferService(MemoryOffers())
+    app = create_app(lambda: GREEN, offers=offers, package=Unexplained(status), ttl=0)
+
+    response = TestClient(app, headers=CLI).post("/api/offers/1/adapt")
+
+    assert _error(response) == (503, code, message)
+    assert "run offer adapt again" in message
+
+
 PAGE = {"X-ProPulse-Client": "page"}
 
 
@@ -237,7 +280,7 @@ def test_the_package_route_exports_and_answers_the_block_and_the_host_path(rig: 
     response = _post_package(rig)
 
     data = response.json()["data"]
-    host = HOST_PATH.format(offer_id=rig.offers.offers[0].id)
+    host = HOST_PATH.format(offer_id=rig.offers.offers[0].id, name="Alex Example")
     assert data["host_path"] == host
     assert data["block"].startswith("--- Name ---\nAlex Example\n")
     assert data["block"].endswith(f"--- Adapted CV filepath ---\n{host}")
@@ -377,12 +420,12 @@ def test_the_page_shows_the_block_and_writes_nothing(rig: Rig, sink: RecordingSi
     assert html.count("<script") == 1 and html.count("<style") == 1
     assert EXTERNAL.search(html) is None
     assert "&lt;b&gt;Architect&lt;/b&gt; &amp; co" in html
-    host = HOST_PATH.format(offer_id=rig.offers.offers[0].id)
+    host = HOST_PATH.format(offer_id=rig.offers.offers[0].id, name="Alex Example")
     assert '<pre id="block">--- Name ---\nAlex Example\n' in html
     assert f"--- Adapted CV filepath ---\n{host}</pre>" in html
     assert 'data-src="/api/offers/1/package"' in html
-    created = rig.adaptations.rows[-1].created_at
-    assert f"Adapted CV in French (fr), adapted {created}" in html
+    assert rig.adaptations.rows[-1].created_at.startswith("2026-09-24T00:00")  # UTC
+    assert "Adapted CV in French (fr), adapted 24 September 2026, 02:00 (Paris time)" in html
     assert CHECK_NOTE in html
     assert "check it before uploading it" in CHECK_NOTE and "no fidelity check" in CHECK_NOTE
 

@@ -1,15 +1,15 @@
 """The package page of the thin slice (story 3.1): a server-rendered Python string, like the gate.
 
 Rendering the page writes nothing. It shows the clipboard block in a ``<pre>``, the adaptation's
-language and date, a reminder to open and check the file before uploading it, and a **Copy**
-button. The button sends ``POST /api/offers/{ref}/package`` with ``X-ProPulse-Client: page``,
-which exports the file and answers the block, so the file and the text describe the same
-adaptation. The browser owns the clipboard (AD-15): with ``ClipboardItem``, the write starts
-inside the click and receives the block as a promise, so a slow export or Safari's strict
-user-activation rule cannot void it; without it, the page falls back to fetching, then
-``writeText``. On success the page says ``Copied to clipboard. CV exported to <path>``; on
-failure, a JSON error or a reply that is not JSON (the gate's page, for instance), it shows a
-readable error inline.
+language and date (Paris time, as ``28 September 2026, 14:05``), a reminder to open and check
+the file before uploading it, and a **Copy** button. The button sends
+``POST /api/offers/{ref}/package`` with ``X-ProPulse-Client: page``, which exports the file and
+answers the block, so the file and the text describe the same adaptation. The browser owns the
+clipboard (AD-15): with ``ClipboardItem``, the write starts inside the click and receives the
+block as a promise, so a slow export or Safari's strict user-activation rule cannot void it;
+without it, the page falls back to fetching, then ``writeText``. On success the page says
+``Copied to clipboard. CV exported to <path>``; on failure, a JSON error or a reply that is not
+JSON (the gate's page, for instance), it shows a readable error inline.
 
 Every value that reaches the page is HTML-escaped. The page loads no external asset and makes
 no other network call: its one style and its one script are inline, and the
@@ -19,8 +19,10 @@ no other network call: its one style and its one script are inline, and the
 
 import base64
 import hashlib
+from datetime import datetime
 from html import escape
 from typing import Final
+from zoneinfo import ZoneInfo
 
 from propulse.domain.adaptation import Adaptation
 from propulse.domain.offers import Offer
@@ -35,6 +37,21 @@ CHECK_NOTE: Final = (
     "adapted CV yet."
 )
 LANGUAGE_NAMES: Final = {"en": "English", "fr": "French"}
+PAGE_TIMEZONE: Final = ZoneInfo("Europe/Paris")
+MONTHS: Final = (
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+)
 
 STYLE: Final = (
     "body{font-family:system-ui,sans-serif;margin:2rem auto;max-width:60rem;padding:0 1rem;"
@@ -92,6 +109,22 @@ PAGE_HEADERS: Final = {
 }
 
 
+def readable_time(timestamp: str) -> str:
+    """``timestamp`` (UTC ISO-8601) in Paris time, as ``28 September 2026, 14:05``.
+
+    The month is spelled in English whatever the machine's locale; a value that is not a
+    timestamp is returned as it is.
+    """
+    try:
+        moment = datetime.fromisoformat(timestamp)
+    except ValueError:
+        return timestamp
+    if moment.tzinfo is None:
+        return timestamp
+    local = moment.astimezone(PAGE_TIMEZONE)
+    return f"{local.day} {MONTHS[local.month - 1]} {local.year}, {local:%H:%M}"
+
+
 def _document(title: str, body: str, *, script: bool) -> str:
     tail = f"<script>{SCRIPT}</script>" if script else ""
     return (
@@ -121,7 +154,8 @@ def render_package_page(offer: Offer, adaptation: Adaptation, block: str, host_p
     body = (
         f"<p>{escape(offer.title)} at {escape(offer.company)}</p>"
         f"<p>Adapted CV in {escape(language)} ({escape(adaptation.target_language)}), "
-        f"adapted {escape(adaptation.created_at)}; Copy exports it to "
+        f"adapted {escape(readable_time(adaptation.created_at))} (Paris time); "
+        "Copy exports it to "
         f"<code>{escape(host_path)}</code></p>"
         f'<p class="check">{escape(CHECK_NOTE)}</p>'
         f'<pre id="block">{escape(block)}</pre>'

@@ -17,7 +17,7 @@ from tests.fixtures.scoring import new_score
 
 ADAPTED_MARKER: Final = "PROPULSE-ADAPTED-9c2"
 """A string only the adapted CV holds; it must never reach stdout."""
-HOST_PATH: Final = "C:\\Users\\bruno\\ProPulse\\offers\\{offer_id}\\cv.docx"
+HOST_PATH: Final = "C:\\Users\\bruno\\ProPulse\\offers\\{offer_id}\\{name} - CV.docx"
 
 
 def adapted_document(*, rewrite_header: bool = False) -> CvDocument:
@@ -69,18 +69,6 @@ class MemoryAdaptations:
         found = [row for row in self.rows if row.cache_key == cache_key]
         return found[-1] if found else None
 
-    def latest_matching(
-        self, offer_id: UUID, *, cv_version: int, target_language: TargetLanguage
-    ) -> Adaptation | None:
-        found = [
-            row
-            for row in self.rows
-            if row.offer_id == offer_id
-            and row.cv_version == cv_version
-            and row.target_language == target_language
-        ]
-        return found[-1] if found else None
-
     def current(self, offer_id: UUID) -> Adaptation | None:
         found = [row for row in self.rows if row.offer_id == offer_id]
         return found[-1] if found else None
@@ -93,8 +81,8 @@ class FakeExporter:
         self.fail = fail
         self.exported: list[tuple[UUID, CvDocument, TargetLanguage]] = []
 
-    def host_path(self, offer_id: UUID) -> str:
-        return HOST_PATH.format(offer_id=offer_id)
+    def host_path(self, offer_id: UUID, document: CvDocument) -> str:
+        return HOST_PATH.format(offer_id=offer_id, name=document.header.name)
 
     def export(
         self, offer_id: UUID, document: CvDocument, target_language: TargetLanguage
@@ -103,5 +91,6 @@ class FakeExporter:
             raise ExportFailed("the adapted CV could not be written")
         self.exported.append((offer_id, document, target_language))
         return ExportResult(
-            host_path=self.host_path(offer_id), file_hash=short_hash(document.model_dump_json())
+            host_path=self.host_path(offer_id, document),
+            file_hash=short_hash(document.model_dump_json()),
         )

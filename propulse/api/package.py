@@ -68,6 +68,13 @@ EXPORT_FAILED: Final = "export_failed"
 NOT_ADAPTED: Final = "not_adapted"
 ADAPTATION_STALE: Final = "adaptation_stale"
 _EXPORT_MESSAGE: Final = "the adapted CV could not be exported: check the app's output"
+ADAPT_DEGRADED_MESSAGE: Final = (
+    "the adaptation was not run: the cost cap refused it; check the app's output, then run "
+    "offer adapt again"
+)
+ADAPT_FAILED_MESSAGE: Final = (
+    "the adaptation failed: check the app's output, then run offer adapt again"
+)
 PAGE_CLIENT: Final = "page"
 PACKAGE_CLIENTS: Final = frozenset({CLIENT_VALUE, PAGE_CLIENT})
 CROSS_SITE_MESSAGE: Final = "the package is exported only from ProPulse's own page"
@@ -130,9 +137,9 @@ def _adapt(service: PackageService, ref: UUID | int, *, force: bool) -> JSONResp
     except Exception as err:  # every failure becomes an envelope; none leaks a message
         return _error(err)
     if result.status == "degraded":
-        return failure(COST_CAP_EXCEEDED, result.reason or "", HTTP_UNAVAILABLE)
+        return failure(COST_CAP_EXCEEDED, result.reason or ADAPT_DEGRADED_MESSAGE, HTTP_UNAVAILABLE)
     if result.status == "failed":
-        return failure(ADAPT_FAILED, result.reason or "", HTTP_UNAVAILABLE)
+        return failure(ADAPT_FAILED, result.reason or ADAPT_FAILED_MESSAGE, HTTP_UNAVAILABLE)
     return ok(
         {
             "status": result.status,

@@ -1,8 +1,17 @@
 """The Offer endpoints, behind the first-run gate (stories 2.10 and 2.4).
 
 - ``POST /api/offers`` adds a manual Offer: 201 when created, 200 with the existing Offer when
-  it duplicates one; ``data`` is ``{"created": bool, "offer": OfferDTO}``;
-- ``GET /api/offers/{ref}`` reads one Offer by its UUID or its number, its full text included;
+  it duplicates one; ``data`` is ``{"created": bool, "hydrated": bool, "offer": OfferDTO}``,
+  ``hydrated`` being true when the duplicate held only a snippet and took the text (story 3.2);
+- ``POST /api/offers/{ref}/hydrate`` takes ``{"text", "apply_url"?}`` and stores the pasted
+  posting against the Offer, its hydration becoming ``pasted`` (story 3.2); ``data`` is
+  :class:`HydratedOffer`. It calls no model and fetches nothing; the Offer is queued to be
+  scored again. It requires ``X-ProPulse-Client: app`` or ``cli`` and a same-origin request;
+- ``GET /api/offers/{ref}`` reads one Offer by its UUID or its number, its full text included,
+  and its ``field_list`` (story 3.3): the fields the form behind its apply URL is expected to
+  ask for, each value filled from the confirmed CV by the injected :class:`FieldValues`. The
+  list is computed from the URL string; nothing is fetched. Every other answer carries the
+  list with empty values, and the list items leave it out;
 - ``GET /api/offers`` is the default queue: unscored Offers and those scored at or above the
   threshold, by Score, highest first, unscored last, leaving out any Offer that requires a
   language outside the working languages, but keeping every dream Offer whatever its Score or
@@ -62,7 +71,15 @@ from propulse.api.common import (
     ok,
 )
 from propulse.api.envelope import Envelope
-from propulse.domain.offers import Offer, OfferAddOutcome, OfferDTO, OfferSummary
+from propulse.domain.ats import AtsTarget
+from propulse.domain.offers import (
+    Hydration,
+    Offer,
+    OfferAddOutcome,
+    OfferDTO,
+    OfferHydration,
+    OfferSummary,
+)
 from propulse.domain.scoring import OfferScore, describe
 from propulse.pipeline.results import StageResult
 from propulse.ports.errors import (
@@ -77,7 +94,9 @@ OFFERS_PATH: Final = "/api/offers"
 OFFER_PATH: Final = "/api/offers/{ref}"
 SCORE_PATH: Final = "/api/offers/{ref}/score"
 DREAM_PATH: Final = "/api/offers/{ref}/dream"
+HYDRATE_PATH: Final = "/api/offers/{ref}/hydrate"
 DREAM_CLIENTS: Final = frozenset({APP_CLIENT_VALUE, CLIENT_VALUE})
+HYDRATE_CLIENTS: Final = DREAM_CLIENTS
 DREAM_BODY_MESSAGE: Final = 'the body must be exactly {"is_dream": true | false}'
 MAX_DREAM_BODY_BYTES: Final = 1_000
 OFFER_NOT_FOUND: Final = "offer_not_found"
@@ -116,6 +135,18 @@ class OfferService(Protocol):
         """File the Offer as a dream role, or take it out; answer it as stored."""
         ...
 
+    def hydrate(self, ref: UUID | int, *, text: str, apply_url: str | None) -> OfferHydration:
+        """Store the pasted text, and the apply URL when given, against the Offer."""
+        ...
+
+
+class FieldValues(Protocol):
+    """Fills a field list from the confirmed CV; ``pipeline.field_list.FieldListValues`` has it."""
+
+    def fill(self, offer_id: UUID, target: AtsTarget) -> AtsTarget:
+        """``target`` with each field's value from the confirmed CV; unchanged without one."""
+        ...
+
 
 class OfferScoringService(Protocol):
     """What scoring offers the endpoints; ``propulse.pipeline.offer_scoring.OfferScoring``."""
@@ -147,6 +178,29 @@ class ManualOfferBody(BaseModel):
     text: StrictStr = Field(repr=False)
 
 
+class HydrateBody(BaseModel):
+    """The body of ``POST /api/offers/{ref}/hydrate``; limits are checked by the service."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    text: StrictStr = Field(repr=False)
+    apply_url: StrictStr | None = None
+
+
+class HydratedOffer(BaseModel):
+    """What ``POST /api/offers/{ref}/hydrate`` answers.
+
+    Attributes:
+        previous_hydration: The Offer's hydration before.
+        application_created: Whether this first hydration created its Application.
+        offer: The Offer as now stored.
+    """
+
+    previous_hydration: Hydration
+    application_created: bool
+    offer: OfferDTO
+
+
 class DreamChoice(BaseModel):
     """The body of ``PUT /api/offers/{ref}/dream``."""
 
@@ -163,12 +217,22 @@ class OfferEnvelope(Envelope[OfferDTO]):
     """The envelope of ``GET /api/offers/{ref}`` and ``PUT /api/offers/{ref}/dream``."""
 
 
+class HydratedEnvelope(Envelope[HydratedOffer]):
+    """The envelope of ``POST /api/offers/{ref}/hydrate``."""
+
+
 READ_ERRORS: Final = error_responses(HTTP_NOT_FOUND, HTTP_INVALID, HTTP_ERROR)
 DREAM_ERRORS: Final = error_responses(HTTP_FORBIDDEN, HTTP_NOT_FOUND, HTTP_INVALID, HTTP_ERROR)
 DREAM_BODY: Final[dict[str, Any]] = {
     "requestBody": {
         "required": True,
         "content": {"application/json": {"schema": DreamChoice.model_json_schema()}},
+    }
+}
+HYDRATE_BODY: Final[dict[str, Any]] = {
+    "requestBody": {
+        "required": True,
+        "content": {"application/json": {"schema": HydrateBody.model_json_schema()}},
     }
 }
 
@@ -209,6 +273,10 @@ def _system_clock() -> datetime:
     return datetime.now(UTC)
 
 
+def _dto(offer: Offer, scoring: OfferScoringService | None, clock: Clock) -> OfferDTO:
+    return describe(offer, now=clock()) if scoring is None else scoring.describe(offer)
+
+
 def offer_json(
     offer: Offer, scoring: OfferScoringService | None = None, clock: Clock = _system_clock
 ) -> dict[str, Any]:
@@ -216,7 +284,19 @@ def offer_json(
 
     Without ``scoring``, the DTO is unscored, its age computed against ``clock``.
     """
-    dto = describe(offer, now=clock()) if scoring is None else scoring.describe(offer)
+    return _dto(offer, scoring, clock).to_json()
+
+
+def detail_json(
+    offer: Offer,
+    scoring: OfferScoringService | None,
+    clock: Clock,
+    values: FieldValues | None,
+) -> dict[str, Any]:
+    """:func:`offer_json` with its field list's values filled by ``values``, when given."""
+    dto = _dto(offer, scoring, clock)
+    if values is not None:
+        dto = dto.model_copy(update={"field_list": values.fill(offer.id, dto.field_list)})
     return dto.to_json()
 
 
@@ -271,7 +351,10 @@ def _invalid_body(err: ValidationError) -> OfferInputInvalid:
 
 
 def _add(
-    service: OfferService, scoring: OfferScoringService | None, body: ManualOfferBody
+    service: OfferService,
+    scoring: OfferScoringService | None,
+    clock: Clock,
+    body: ManualOfferBody,
 ) -> JSONResponse:
     try:
         outcome = service.add(
@@ -281,11 +364,32 @@ def _add(
             location=body.location,
             text=body.text,
         )
-        offer = offer_json(outcome.offer, scoring)
+        offer = offer_json(outcome.offer, scoring, clock)
     except Exception as err:  # every failure becomes an envelope; none leaks a message
         return error_response(err)
-    data = {"created": outcome.created, "offer": offer}
+    data = {"created": outcome.created, "hydrated": outcome.hydrated, "offer": offer}
     return ok(data, status=HTTP_CREATED if outcome.created else HTTP_OK)
+
+
+def _hydrate(
+    service: OfferService,
+    scoring: OfferScoringService | None,
+    clock: Clock,
+    ref: UUID | int,
+    body: HydrateBody,
+) -> JSONResponse:
+    try:
+        outcome = service.hydrate(ref, text=body.text, apply_url=body.apply_url)
+        offer = offer_json(outcome.offer, scoring, clock)
+    except Exception as err:  # every failure becomes an envelope; none leaks a message
+        return error_response(err)
+    return ok(
+        {
+            "previous_hydration": outcome.previous,
+            "application_created": outcome.application_created,
+            "offer": offer,
+        }
+    )
 
 
 def _score(
@@ -317,6 +421,7 @@ def build_offers_router(
     scoring: OfferScoringService | None = None,
     *,
     clock: Clock = _system_clock,
+    field_values: FieldValues | None = None,
 ) -> APIRouter:
     """Build the Offer routes around ``service``.
 
@@ -325,6 +430,8 @@ def build_offers_router(
         scoring: The injected scoring service; without it, Offers are listed unscored and
             newest first, and the score route is absent.
         clock: The current UTC time, for the age of an unscored listing (without ``scoring``).
+        field_values: Fills the detail's field list from the confirmed CV; without it, every
+            value is empty.
 
     Returns:
         The router. The blocking service calls run in the thread pool.
@@ -343,7 +450,7 @@ def build_offers_router(
             body = ManualOfferBody.model_validate_json(raw)
         except ValidationError as err:  # the input is never echoed back
             return error_response(_invalid_body(err))
-        return await run_in_threadpool(_add, service, scoring, body)
+        return await run_in_threadpool(_add, service, scoring, clock, body)
 
     @router.get(OFFERS_PATH, response_model=OfferListEnvelope, responses=READ_ERRORS)
     def list_offers(all: str | None = None) -> JSONResponse:
@@ -357,7 +464,7 @@ def build_offers_router(
         parsed = parse_ref(ref)
         if parsed is None:
             return error_response(OfferInputInvalid("ref", BAD_REF))
-        return _guarded(lambda: offer_json(service.get(parsed), scoring, clock))
+        return _guarded(lambda: detail_json(service.get(parsed), scoring, clock, field_values))
 
     @router.put(
         DREAM_PATH, response_model=OfferEnvelope, responses=DREAM_ERRORS, openapi_extra=DREAM_BODY
@@ -376,6 +483,28 @@ def build_offers_router(
             _guarded,
             lambda: offer_json(service.set_dream(parsed, choice.is_dream), scoring, clock),
         )
+
+    @router.post(
+        HYDRATE_PATH,
+        response_model=HydratedEnvelope,
+        responses=DREAM_ERRORS,
+        openapi_extra=HYDRATE_BODY,
+    )
+    async def hydrate(request: Request, ref: str) -> JSONResponse:
+        refusal = guard.refused(request, HYDRATE_CLIENTS)
+        if refusal is not None:
+            return refusal
+        parsed = parse_ref(ref)
+        if parsed is None:
+            return error_response(OfferInputInvalid("ref", BAD_REF))
+        raw = await request.body()
+        if len(raw) > MAX_BODY_BYTES:
+            return error_response(OfferInputInvalid("body", "is too large"))
+        try:
+            body = HydrateBody.model_validate_json(raw)
+        except ValidationError as err:  # the input is never echoed back
+            return error_response(_invalid_body(err))
+        return await run_in_threadpool(_hydrate, service, scoring, clock, parsed, body)
 
     if scoring is not None:
         scorer = scoring
