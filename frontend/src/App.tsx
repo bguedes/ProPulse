@@ -1,5 +1,6 @@
 import { type ReactNode, useEffect, useRef } from "react";
 
+import { type GenerationApi, SERVER_GENERATION } from "./api/jobs";
 import { CostCapModal } from "./components/CostCapModal";
 import { EmptyState } from "./components/EmptyState";
 import { InlineErrorBanner } from "./components/InlineErrorBanner";
@@ -27,12 +28,14 @@ interface AppProps {
   morning?: MorningApi;
   cost?: CostApi;
   onboarding?: OnboardingApi;
+  generation?: GenerationApi;
 }
 
 interface DashboardProps {
   theme: ThemeState;
   morning: MorningApi;
   cost: CostApi;
+  generation: GenerationApi;
   /** The one-time welcome line, at the top of the main pane. */
   welcome: ReactNode;
   /** The banners of the checks that turned red after onboarding, first in the main pane. */
@@ -49,7 +52,7 @@ interface DashboardProps {
  * `g d` focuses the rail's listbox. Mounted once onboarding is complete and never unmounted by a
  * gate read: while a check is red its reads still answer, and only scoring and adapting wait.
  */
-function Dashboard({ theme, morning, cost, welcome, gateBanners }: DashboardProps) {
+function Dashboard({ theme, morning, cost, generation, welcome, gateBanners }: DashboardProps) {
   const list = useMorningList(morning);
   const meter = useCostMeter(cost);
   const wasRunning = useRef(false);
@@ -109,6 +112,7 @@ function Dashboard({ theme, morning, cost, welcome, gateBanners }: DashboardProp
                 hydrateError={list.hydrateError}
                 onHydrate={list.hydrate}
                 hydratedTick={list.hydratedTick}
+                generation={generation}
               />
             ) : empty && !list.running ? (
               <EmptyState lastRun={list.lastRun} />
@@ -160,6 +164,7 @@ export function App({
   morning = SERVER_MORNING,
   cost = SERVER_COST,
   onboarding = SERVER_ONBOARDING,
+  generation = SERVER_GENERATION,
 }: AppProps) {
   const theme = useTheme(settings);
   const first = useOnboarding(onboarding);
@@ -173,6 +178,7 @@ export function App({
             theme={theme}
             morning={morning}
             cost={cost}
+            generation={generation}
             welcome={welcome}
             gateBanners={gateBannersOf(first)}
           />

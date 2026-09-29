@@ -1088,6 +1088,8 @@ export interface components {
          *         field_list: The fields the form behind its apply URL (else its listing URL) is expected
          *             to ask for (story 3.3); computed on read, never stored; always sent, values empty
          *             until the detail read fills them from the confirmed CV.
+         *         job: The Offer's latest generation job (story 3.7B); filled by the detail read only,
+         *             ``null`` everywhere else and without a job; the list items leave it out.
          */
         OfferDTO: {
             /** Source */
@@ -1140,6 +1142,7 @@ export interface components {
             /** Age Label */
             age_label: string;
             field_list: components["schemas"]["AtsTarget"];
+            job?: components["schemas"]["OfferJob"] | null;
         };
         /**
          * OfferEnvelope
@@ -1154,6 +1157,24 @@ export interface components {
             meta: {
                 [key: string]: components["schemas"]["JsonValue"];
             };
+        };
+        /**
+         * OfferJob
+         * @description An Offer's latest job, as its detail carries it (story 3.7B).
+         *
+         *     Attributes:
+         *         job_id: The job's id.
+         *         status: Where it stands.
+         *         result: How it ended, once finished.
+         */
+        OfferJob: {
+            /**
+             * Job Id
+             * Format: uuid
+             */
+            job_id: string;
+            status: components["schemas"]["JobStatus"];
+            result?: components["schemas"]["JobResult"] | null;
         };
         /**
          * OfferListEnvelope
@@ -1172,7 +1193,7 @@ export interface components {
         };
         /**
          * OfferSummary
-         * @description An Offer as ``GET /api/offers`` lists it: :class:`OfferDTO` without its text, its apply URL and its field list (:data:`LIST_OMITTED`).
+         * @description An Offer as ``GET /api/offers`` lists it: :class:`OfferDTO` without its text, its apply URL, its field list and its latest job (:data:`LIST_OMITTED`).
          */
         OfferSummary: {
             /** Source */

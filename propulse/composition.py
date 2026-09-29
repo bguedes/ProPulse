@@ -460,6 +460,7 @@ class Services:
             criteria=self.scoring,
             package=self.package,
             jobs=self.generation,
+            latest_jobs=self.generation,
             watcher=self.discover,
             settings=self.settings,
             cost=self.cost,

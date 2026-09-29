@@ -56,6 +56,7 @@ from propulse.domain.jobs import (
     JobStatus,
     JobSummary,
     NewJobEvent,
+    OfferJob,
     StageName,
     clip,
 )
@@ -566,3 +567,12 @@ class GenerationService:
             StoreError: The store could not be read.
         """
         return self._jobs.events_after(job_id, seq)
+
+    def latest_for_offer(self, offer_id: UUID) -> OfferJob | None:
+        """The Offer's latest job, in its Offer-detail form, or ``None`` without one.
+
+        Raises:
+            StoreError: The store could not be read.
+        """
+        job = self._jobs.latest_for_offer(offer_id)
+        return None if job is None else OfferJob.of(job)

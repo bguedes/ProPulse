@@ -379,3 +379,46 @@ def test_the_cli_client_header_is_accepted(rig: Rig) -> None:
 )
 def test_last_event_id_parsing(value: str | None, expected: int | None) -> None:
     assert jobs_api.parse_last_event_id(value) == expected
+
+
+def test_the_offer_detail_carries_its_latest_job_and_the_list_does_not(rig: Rig) -> None:
+    rig.add()
+    rig.gateway.script(adapted_document())
+    before = rig.client.get("/api/offers/1").json()["data"]
+    job_id = _start(rig)["job_id"]
+    queued = rig.client.get("/api/offers/1").json()["data"]
+    rig.drain()
+
+    finished = rig.client.get("/api/offers/1").json()["data"]
+    listed = rig.client.get("/api/offers?all=true").json()["data"]
+
+    assert before["job"] is None
+    assert queued["job"] == {"job_id": job_id, "status": "queued", "result": None}
+    assert finished["job"] == {"job_id": job_id, "status": "finished", "result": "ok"}
+    assert listed and all("job" not in item for item in listed)
+
+
+def test_the_schema_types_the_offer_detail_job() -> None:
+    schemas = build_schema()["components"]["schemas"]
+
+    assert "job" in schemas["OfferDTO"]["properties"]
+    assert set(schemas["OfferJob"]["properties"]) == {"job_id", "status", "result"}
+    assert "job" not in schemas["OfferSummary"]["properties"]
+
+
+def test_an_unreadable_jobs_store_answers_the_detail_with_no_job(
+    rig: Rig, sink: RecordingSink, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig.add()
+
+    def unreadable(offer_id: UUID) -> None:
+        raise StoreError("the store failed to read the generation jobs")
+
+    monkeypatch.setattr(rig.jobs, "latest_for_offer", unreadable)
+
+    response = rig.client.get("/api/offers/1")
+
+    assert response.status_code == 200
+    assert response.json()["data"]["job"] is None
+    (entry,) = sink.by_event("api.request_failed")
+    assert (entry.status, entry.payload) == ("latest_job_failed", {"error_type": "StoreError"})

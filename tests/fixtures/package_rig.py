@@ -105,7 +105,12 @@ class Rig:
         )
         self.generation = GenerationService(manual.get, stage.cache_key, self.jobs, self.worker)
         app = create_app(
-            lambda: gate, offers=manual, package=self.service, jobs=self.generation, ttl=0
+            lambda: gate,
+            offers=manual,
+            package=self.service,
+            jobs=self.generation,
+            latest_jobs=self.generation,
+            ttl=0,
         )
         self.client = TestClient(app, headers=CLI)
 

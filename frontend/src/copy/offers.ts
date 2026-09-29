@@ -225,6 +225,66 @@ export function fieldNotCopied(reason: string): string {
   return `Field not copied: ${reason}.`;
 }
 
+// ------------------------------------------------------- the generation panel (story 3.7B)
+export const SECTION_PACKAGE = "Package";
+export const GENERATE_PACKAGE = "Generate package";
+export const GENERATE_AGAIN = "Generate again";
+export const OPEN_PACKAGE = "Open the package";
+/** The retry of a job whose stream or snapshot could not be read. */
+export const FOLLOW_AGAIN = "Follow again";
+/** Before the first event arrives. */
+export const GENERATION_QUEUED = "Generation queued.";
+/** A job already running when the pane opened, before its first event replays. */
+export const GENERATION_RUNNING = "Generation running.";
+/** The live line once the package is generated. */
+export const PACKAGE_READY = "Package ready.";
+/** A start joined a job already running, which is not forced. */
+export const FORCE_IGNORED = "A generation was already running: it is followed as it is, not forced.";
+
+/** The flags an ok CV still carries, each when non-zero: `2 tone flags`. */
+export function toneFlags(count: number): string {
+  return `${count} tone flag${count === 1 ? "" : "s"}`;
+}
+
+export function keywordFlags(count: number): string {
+  return `${count} keyword flag${count === 1 ? "" : "s"}`;
+}
+
+/** @errorBanner */
+export function generationNotStarted(reason: string): string {
+  return `Generation not started: ${reason}.`;
+}
+
+/**
+ * A job that ended degraded, the cost cap for instance.
+ * @errorBanner
+ */
+export function generationDegraded(reason: string): string {
+  return `Generation degraded: ${reason}.`;
+}
+
+/** @errorBanner */
+export function generationFailed(reason: string): string {
+  return `Generation failed: ${reason}.`;
+}
+
+/** @errorBanner */
+export function generationNotFollowed(reason: string): string {
+  return `Generation not followed: ${reason}.`;
+}
+
+/** The reason of a job that ended without one, or of a stream that closed. */
+export const NO_REASON_GIVEN = "no reason given";
+export const STREAM_CLOSED_REASON = "the event stream closed before the job ended";
+export const STREAM_RETRIES_REASON = "the event stream keeps failing to reconnect";
+
+/**
+ * A finished job whose package link is not a package page of the app.
+ * @errorBanner
+ */
+export const PACKAGE_NOT_LINKED =
+  "Package not linked: the app answered a link that is not a package page.";
+
 // ------------------------------------------------------------------------ errors and state
 /** @errorBanner */
 export function offersNotLoaded(reason: string): string {

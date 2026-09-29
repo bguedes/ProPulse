@@ -113,6 +113,10 @@ class MemoryJobs:
     def events_after(self, job_id: UUID, seq: int) -> tuple[JobEvent, ...]:
         return tuple(event for event in self.events.get(job_id, []) if event.seq > seq)
 
+    def latest_for_offer(self, offer_id: UUID) -> Job | None:
+        mine = [job for job in self.jobs.values() if job.offer_id == offer_id]
+        return max(mine, key=lambda job: (job.created_at, job.id)) if mine else None
+
     def unfinished(self) -> tuple[Job, ...]:
         return tuple(job for job in self.jobs.values() if job.in_flight)
 

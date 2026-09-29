@@ -148,6 +148,27 @@ class JobSnapshot(BaseModel):
     events: tuple[JobEvent, ...] = ()
 
 
+class OfferJob(BaseModel):
+    """An Offer's latest job, as its detail carries it (story 3.7B).
+
+    Attributes:
+        job_id: The job's id.
+        status: Where it stands.
+        result: How it ended, once finished.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    job_id: UUID
+    status: JobStatus
+    result: JobResult | None = None
+
+    @classmethod
+    def of(cls, job: Job) -> "OfferJob":
+        """The Offer-detail form of ``job``."""
+        return cls(job_id=job.id, status=job.status, result=job.result)
+
+
 class JobStarted(BaseModel):
     """What starting a job answers.
 

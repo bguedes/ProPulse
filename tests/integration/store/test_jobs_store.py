@@ -259,7 +259,29 @@ def test_the_0019_downgrade_drops_both_empty_tables(migrated: Engine) -> None:
     assert run_migrations(migrated) == ("0018", "0019")
 
 
-@pytest.mark.parametrize("call", ["start", "get", "unfinished"])
+def test_the_latest_job_of_an_offer_is_its_newest_whatever_its_status(
+    jobs: StoreJobs, sessions: StoreSessions, stored_offer: Offer
+) -> None:
+    other = _offer(sessions, 2)
+    assert jobs.latest_for_offer(stored_offer.id) is None
+
+    first, _ = jobs.start(stored_offer.id, 1, force=False)
+    jobs.finish(first.id, _event("done", "ok"), result="ok", reason=None, summary=JobSummary())
+    second, _ = jobs.start(stored_offer.id, 1, force=True)
+    jobs.start(other.id, 2, force=False)
+
+    latest = jobs.latest_for_offer(stored_offer.id)
+    assert latest is not None
+    assert (latest.id, latest.status) == (second.id, JobStatus.QUEUED)
+    jobs.finish(
+        second.id, _event("cap", "degraded"), result="degraded", reason="cap", summary=JobSummary()
+    )
+    finished = jobs.latest_for_offer(stored_offer.id)
+    assert finished is not None
+    assert (finished.id, finished.result, finished.reason) == (second.id, "degraded", "cap")
+
+
+@pytest.mark.parametrize("call", ["start", "get", "unfinished", "latest_for_offer"])
 def test_an_unusable_store_is_unavailable(
     make_engine: Callable[..., Engine], stored_offer: Offer, tmp_path: Path, call: str
 ) -> None:
@@ -270,6 +292,8 @@ def test_an_unusable_store_is_unavailable(
             store.start(stored_offer.id, 1, force=False)
         elif call == "get":
             store.get(uuid7())
+        elif call == "latest_for_offer":
+            store.latest_for_offer(stored_offer.id)
         else:
             store.unfinished()
 

@@ -1,0 +1,418 @@
+import { useEffect, useId, useRef, useState } from "react";
+
+import { reasonOf } from "../api/http";
+import {
+  END_EVENT,
+  type GenerationApi,
+  type JobEvent,
+  type JobView,
+  type OfferJob,
+  packagePath,
+  parseJobEvent,
+  STREAM_CLOSED,
+} from "../api/jobs";
+import {
+  FOLLOW_AGAIN,
+  FORCE_IGNORED,
+  GENERATE_AGAIN,
+  GENERATE_PACKAGE,
+  GENERATION_QUEUED,
+  GENERATION_RUNNING,
+  generationDegraded,
+  generationFailed,
+  generationNotFollowed,
+  generationNotStarted,
+  keywordFlags,
+  NO_REASON_GIVEN,
+  OPEN_PACKAGE,
+  PACKAGE_NOT_LINKED,
+  PACKAGE_READY,
+  SECTION_PACKAGE,
+  STREAM_CLOSED_REASON,
+  STREAM_RETRIES_REASON,
+  toneFlags,
+} from "../copy/offers";
+import { GhostButton } from "./GhostButton";
+import { InlineErrorBanner } from "./InlineErrorBanner";
+
+/** How many static skeleton blocks stand for the sections being generated. */
+export const SKELETON_BLOCKS = 3;
+/** Consecutive stream errors, with no event between them, before the panel stops waiting. */
+export const MAX_STREAM_ERRORS = 5;
+const BLOCKS = Array.from({ length: SKELETON_BLOCKS }, (_, index) => index);
+
+type Phase =
+  | { kind: "idle" }
+  | { kind: "reading"; jobId: string }
+  | {
+      kind: "generating";
+      jobId: string;
+      events: readonly JobEvent[];
+      /** The line before the first event: queued, or running (a job picked up at reload). */
+      waiting: string;
+      forceIgnored: boolean;
+      /** Moves on `Follow again`, so the stream is opened anew. */
+      attempt: number;
+    }
+  | { kind: "ok"; job: JobView }
+  | { kind: "ended"; job: JobView }
+  | {
+      kind: "lost";
+      jobId: string;
+      events: readonly JobEvent[];
+      message: string;
+      forceIgnored: boolean;
+      attempt: number;
+    };
+
+type Generating = Extract<Phase, { kind: "generating" }>;
+type Lost = Extract<Phase, { kind: "lost" }>;
+
+function initialPhase(job: OfferJob | null | undefined): Phase {
+  if (job === null || job === undefined) return { kind: "idle" };
+  if (job.status === "finished") return { kind: "reading", jobId: job.job_id };
+  return {
+    kind: "generating",
+    jobId: job.job_id,
+    events: [],
+    waiting: job.status === "queued" ? GENERATION_QUEUED : GENERATION_RUNNING,
+    forceIgnored: false,
+    attempt: 0,
+  };
+}
+
+/** `events` with `event` appended, unless its `seq` is already there (a replay after a drop). */
+function withEvent(events: readonly JobEvent[], event: JobEvent): readonly JobEvent[] {
+  const last = events.at(-1)?.seq ?? 0;
+  return event.seq <= last ? events : [...events, event];
+}
+
+/** Where a job read once stands: its end state, or still running (followed again). */
+function settled(view: JobView, attempt: number, forceIgnored: boolean): Phase {
+  if (view.status !== "finished") {
+    return {
+      kind: "generating",
+      jobId: view.job_id,
+      events: view.events,
+      waiting: GENERATION_RUNNING,
+      forceIgnored,
+      attempt,
+    };
+  }
+  return view.result === "ok" ? { kind: "ok", job: view } : { kind: "ended", job: view };
+}
+
+function endedMessage(job: JobView): string {
+  const reason = job.reason ?? NO_REASON_GIVEN;
+  return job.result === "degraded" ? generationDegraded(reason) : generationFailed(reason);
+}
+
+function flagsLine(job: JobView): string | null {
+  const parts = [
+    job.summary.tone_flags > 0 ? toneFlags(job.summary.tone_flags) : null,
+    job.summary.keyword_flags > 0 ? keywordFlags(job.summary.keyword_flags) : null,
+  ].filter((part): part is string => part !== null);
+  return parts.length === 0 ? null : parts.join(" · ");
+}
+
+/** The one live line of the panel: the latest event while it runs, then how it ended. */
+function liveLine(phase: Phase): string {
+  switch (phase.kind) {
+    case "generating":
+      return phase.events.at(-1)?.annotation ?? phase.waiting;
+    case "ok":
+      return packagePath(phase.job.url) === null ? PACKAGE_NOT_LINKED : PACKAGE_READY;
+    case "ended":
+      return endedMessage(phase.job);
+    case "lost":
+      return generationNotFollowed(phase.message);
+    default:
+      return "";
+  }
+}
+
+function Skeletons() {
+  return (
+    <div aria-hidden="true" data-testid="generation-skeleton" className="mt-3">
+      {BLOCKS.map((block) => (
+        <div key={block} data-skeleton-block="" className="mt-3">
+          <div className="h-3 w-1/4 bg-surface-card" />
+          <div className="mt-2 h-4 w-full bg-surface-card" />
+          <div className="mt-1 h-4 w-5/6 bg-surface-card" />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function EarlierAnnotations({ phase }: { phase: Generating }) {
+  const earlier = phase.events.slice(0, -1);
+  return (
+    <>
+      {phase.forceIgnored ? (
+        <p data-part="force-ignored" className="font-serif text-body-prose text-text-secondary">
+          {FORCE_IGNORED}
+        </p>
+      ) : null}
+      {earlier.length === 0 ? null : (
+        <ol data-part="earlier-annotations" className="mt-1 font-mono text-row-meta text-text-annotation">
+          {earlier.map((event) => (
+            <li key={event.seq}>{event.annotation}</li>
+          ))}
+        </ol>
+      )}
+    </>
+  );
+}
+
+function PackageReady({ job, onAgain, busy }: { job: JobView; onAgain: () => void; busy: boolean }) {
+  const path = packagePath(job.url);
+  const flags = flagsLine(job);
+  return (
+    <div data-part="package-ready" className="flex flex-col items-start gap-3">
+      {path === null ? (
+        <InlineErrorBanner message={PACKAGE_NOT_LINKED} />
+      ) : (
+        <a href={path} className="font-mono text-masthead-meta text-text-primary underline">
+          {OPEN_PACKAGE}
+        </a>
+      )}
+      {flags === null ? null : (
+        <p data-part="package-flags" className="font-mono text-row-meta text-text-annotation">
+          {flags}
+        </p>
+      )}
+      <GhostButton label={GENERATE_AGAIN} onClick={onAgain} disabled={busy} />
+    </div>
+  );
+}
+
+interface GenerationPanelProps {
+  /** The hydrated Offer's number. */
+  displayNo: number;
+  /** Its latest job, as its detail carries it: followed when in flight, read when finished. */
+  job: OfferJob | null | undefined;
+  api: GenerationApi;
+}
+
+/**
+ * The generation of a hydrated Offer's package (story 3.7B), in its detail pane; the Brief of
+ * story 3.9 reuses it. Nothing starts on mount or on selection: only `Generate package` (or a
+ * retry) posts a job, and a refused post keeps the panel as it was, the refusal beside it.
+ * While a job runs, static skeleton blocks stand for its sections (no spinner, no dots, no
+ * stamp), the earlier annotations are listed, and the panel's one polite live line (mounted for
+ * its whole life) holds the latest; it then says how the job ended. The job is followed on its
+ * server-sent event stream; a drop is reconnected by the browser from the last `seq`, and a
+ * replayed event is skipped by `seq`. On the `end` event, on a stream the browser gave up, or
+ * after `MAX_STREAM_ERRORS` failed reconnections, the job is read once: the package link (a
+ * package page path only) with its flag counts and `Generate again` (forced), or an error
+ * banner with the job's reason and a retry that starts a new job, not forced. A job in flight
+ * when the pane opens (a reload) is followed, its annotations replayed; a finished one is read
+ * once; a newer job seen on a re-read of the Offer is picked up while the panel is idle or
+ * ended. Actions that remove the focused button move focus to the panel's heading.
+ */
+export function GenerationPanel({ displayNo, job, api }: GenerationPanelProps) {
+  const [phase, setPhase] = useState<Phase>(() => initialPhase(job));
+  const [starting, setStarting] = useState(false);
+  const [refusal, setRefusal] = useState<string | null>(null);
+  const titleId = useId();
+  const heading = useRef<HTMLHeadingElement>(null);
+  const moveFocus = useRef(false);
+
+  const act = (next: Phase): void => {
+    moveFocus.current = true;
+    setPhase(next);
+  };
+
+  useEffect(() => {
+    if (!moveFocus.current) return;
+    moveFocus.current = false;
+    heading.current?.focus();
+  }, [phase]);
+
+  const jobKey = job === null || job === undefined ? null : `${job.job_id}:${job.status}`;
+  const seenKey = useRef(jobKey);
+  useEffect(() => {
+    if (jobKey === seenKey.current) return;
+    seenKey.current = jobKey;
+    if (job === null || job === undefined || starting) return;
+    setPhase((current) => {
+      const other =
+        current.kind === "idle" || (current.kind === "ended" && current.job.job_id !== job.job_id);
+      return other ? initialPhase(job) : current;
+    });
+  }, [job, jobKey, starting]);
+
+  const start = (force: boolean): void => {
+    setStarting(true);
+    api.start(displayNo, force).then(
+      (started) => {
+        setStarting(false);
+        setRefusal(null);
+        act({
+          kind: "generating",
+          jobId: started.job_id,
+          events: [],
+          waiting: GENERATION_QUEUED,
+          forceIgnored: started.force_ignored,
+          attempt: 0,
+        });
+      },
+      (err: unknown) => {
+        setStarting(false);
+        setRefusal(generationNotStarted(reasonOf(err)));
+      },
+    );
+  };
+
+  const readingId = phase.kind === "reading" ? phase.jobId : null;
+  useEffect(() => {
+    if (readingId === null) return undefined;
+    let live = true;
+    api.read(readingId).then(
+      (view) => {
+        if (live) setPhase(settled(view, 0, false));
+      },
+      (err: unknown) => {
+        if (!live) return;
+        setPhase({
+          kind: "lost",
+          jobId: readingId,
+          events: [],
+          message: reasonOf(err),
+          forceIgnored: false,
+          attempt: 0,
+        });
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [api, readingId]);
+
+  const followId = phase.kind === "generating" ? phase.jobId : null;
+  const attempt = phase.kind === "generating" ? phase.attempt : 0;
+  useEffect(() => {
+    if (followId === null) return undefined;
+    let live = true;
+    let errors = 0;
+    const stream = api.follow(followId);
+    const update = (change: (current: Generating) => Phase): void => {
+      setPhase((current) =>
+        current.kind === "generating" && current.jobId === followId ? change(current) : current,
+      );
+    };
+    const lose = (message: string): void => {
+      update((current) => ({
+        kind: "lost",
+        jobId: current.jobId,
+        events: current.events,
+        message,
+        forceIgnored: current.forceIgnored,
+        attempt: current.attempt,
+      }));
+    };
+    /** Stop following and read the job once: its end state, or `unended` when it runs on. */
+    const readOnce = (unended: string): void => {
+      stream.close();
+      api.read(followId).then(
+        (view) => {
+          if (!live) return;
+          if (view.status !== "finished") lose(unended);
+          else update((current) => settled(view, attempt, current.forceIgnored));
+        },
+        (err: unknown) => {
+          if (live) lose(reasonOf(err));
+        },
+      );
+    };
+    stream.onmessage = (message: MessageEvent) => {
+      const event = parseJobEvent(message.data);
+      if (event === null || !live) return;
+      errors = 0;
+      update((current) => ({ ...current, events: withEvent(current.events, event) }));
+    };
+    stream.addEventListener(END_EVENT, () => {
+      if (live) readOnce(STREAM_CLOSED_REASON);
+    });
+    stream.onerror = () => {
+      // An open stream that dropped is reconnected by the browser, from its last event id,
+      // until it gives up or keeps failing in vain.
+      if (!live) return;
+      errors += 1;
+      if (stream.readyState === STREAM_CLOSED) readOnce(STREAM_CLOSED_REASON);
+      else if (errors >= MAX_STREAM_ERRORS) readOnce(STREAM_RETRIES_REASON);
+    };
+    return () => {
+      live = false;
+      stream.close();
+    };
+  }, [api, followId, attempt]);
+
+  const followAgain = (lost: Lost): void => {
+    act({
+      kind: "generating",
+      jobId: lost.jobId,
+      events: lost.events,
+      waiting: GENERATION_RUNNING,
+      forceIgnored: lost.forceIgnored,
+      attempt: lost.attempt + 1,
+    });
+  };
+
+  const generating = phase.kind === "generating";
+  return (
+    <section
+      aria-labelledby={titleId}
+      data-part="generation-panel"
+      className="mt-5 max-w-[var(--spacing-measure)]"
+    >
+      <h3
+        id={titleId}
+        ref={heading}
+        tabIndex={-1}
+        className="font-mono text-section-label text-text-annotation uppercase"
+      >
+        {SECTION_PACKAGE}
+      </h3>
+      <div className="mt-2">
+        {refusal === null ? null : (
+          <div className="mb-3">
+            <InlineErrorBanner message={refusal} />
+          </div>
+        )}
+        {phase.kind === "generating" ? <EarlierAnnotations phase={phase} /> : null}
+        <p
+          aria-live="polite"
+          data-part="live-annotation"
+          className={generating ? "mt-1 font-mono text-row-meta text-text-primary" : "sr-only"}
+        >
+          {liveLine(phase)}
+        </p>
+        {phase.kind === "generating" ? <Skeletons /> : null}
+        {phase.kind === "idle" ? (
+          <GhostButton label={GENERATE_PACKAGE} onClick={() => start(false)} disabled={starting} />
+        ) : null}
+        {phase.kind === "ok" ? (
+          <PackageReady job={phase.job} onAgain={() => start(true)} busy={starting} />
+        ) : null}
+        {phase.kind === "ended" ? (
+          <InlineErrorBanner
+            message={endedMessage(phase.job)}
+            onRetry={() => start(false)}
+          />
+        ) : null}
+        {phase.kind === "lost" ? (
+          <div className="flex flex-col items-start gap-3">
+            <InlineErrorBanner
+              message={generationNotFollowed(phase.message)}
+              onRetry={() => followAgain(phase)}
+              retryLabel={FOLLOW_AGAIN}
+            />
+            <GhostButton label={GENERATE_PACKAGE} onClick={() => start(false)} disabled={starting} />
+          </div>
+        ) : null}
+      </div>
+    </section>
+  );
+}

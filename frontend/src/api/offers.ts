@@ -8,7 +8,8 @@
  * computes them. An answer is checked field by field before it is used: a closed value this
  * client does not know (a band, a hydration, a source) makes the answer unreadable, never a
  * blank label. Only the detail carries the expected field list (story 3.3), its values filled
- * by the server from the confirmed CV: nothing here derives a field or a value.
+ * by the server from the confirmed CV: nothing here derives a field or a value. The detail also
+ * carries the Offer's latest generation job (story 3.7B), or `null` without one.
  */
 import {
   type Fetcher,
@@ -18,6 +19,7 @@ import {
   unreadable,
   writeInit,
 } from "./http";
+import { isOfferJob } from "./jobs";
 import type { components, paths } from "./schema";
 
 type Schemas = components["schemas"];
@@ -182,6 +184,7 @@ function asDetail(data: unknown): OfferDetail {
   if (description !== null && typeof description !== "string") throw unreadable();
   if (!optional(record["apply_url"], (present) => typeof present === "string")) throw unreadable();
   if (!isAtsTarget(record["field_list"])) throw unreadable();
+  if (!optional(record["job"], isOfferJob)) throw unreadable();
   return data as OfferDetail;
 }
 

@@ -11,7 +11,9 @@
   and its ``field_list`` (story 3.3): the fields the form behind its apply URL is expected to
   ask for, each value filled from the confirmed CV by the injected :class:`FieldValues`. The
   list is computed from the URL string; nothing is fetched. Every other answer carries the
-  list with empty values, and the list items leave it out;
+  list with empty values, and the list items leave it out. The detail also carries ``job``,
+  the Offer's latest generation job (``{job_id, status, result}``, story 3.7B), or ``null``
+  without one; every other answer carries ``null`` and the list items leave it out;
 - ``GET /api/offers`` is the default queue: unscored Offers and those scored at or above the
   threshold, by Score, highest first, unscored last, leaving out any Offer that requires a
   language outside the working languages, but keeping every dream Offer whatever its Score or
@@ -69,9 +71,11 @@ from propulse.api.common import (
     error_responses,
     failure,
     ok,
+    report_failure,
 )
 from propulse.api.envelope import Envelope
 from propulse.domain.ats import AtsTarget
+from propulse.domain.jobs import OfferJob
 from propulse.domain.offers import (
     Hydration,
     Offer,
@@ -101,6 +105,7 @@ DREAM_BODY_MESSAGE: Final = 'the body must be exactly {"is_dream": true | false}
 MAX_DREAM_BODY_BYTES: Final = 1_000
 OFFER_NOT_FOUND: Final = "offer_not_found"
 SCORING_FAILED: Final = "scoring_failed"
+LATEST_JOB_FAILED: Final = "latest_job_failed"
 OFFER_FAILED_MESSAGE: Final = "the Offer could not be handled: check the app's output"
 MAX_BODY_BYTES: Final = 1_000_000
 """Far above the largest valid body: 100 000 characters of text, at most 4 bytes each, fit."""
@@ -145,6 +150,14 @@ class FieldValues(Protocol):
 
     def fill(self, offer_id: UUID, target: AtsTarget) -> AtsTarget:
         """``target`` with each field's value from the confirmed CV; unchanged without one."""
+        ...
+
+
+class LatestJobs(Protocol):
+    """The latest generation job of an Offer; ``pipeline.generation.GenerationService`` has it."""
+
+    def latest_for_offer(self, offer_id: UUID) -> OfferJob | None:
+        """The Offer's latest job, or ``None`` without one."""
         ...
 
 
@@ -287,16 +300,33 @@ def offer_json(
     return _dto(offer, scoring, clock).to_json()
 
 
+def _latest_job(jobs: LatestJobs, offer_id: UUID) -> OfferJob | None:
+    """The Offer's latest job; ``None`` when the jobs store cannot be read, recorded by type."""
+    try:
+        return jobs.latest_for_offer(offer_id)
+    except StoreError as err:
+        report_failure(LATEST_JOB_FAILED, err)
+        return None
+
+
 def detail_json(
     offer: Offer,
     scoring: OfferScoringService | None,
     clock: Clock,
     values: FieldValues | None,
+    jobs: LatestJobs | None = None,
 ) -> dict[str, Any]:
-    """:func:`offer_json` with its field list's values filled by ``values``, when given."""
+    """:func:`offer_json`, filled for the detail read.
+
+    Its field list's values come from ``values`` and its latest generation job from ``jobs``,
+    each when given; without ``jobs``, or when the jobs store cannot be read, ``job`` is
+    ``null``.
+    """
     dto = _dto(offer, scoring, clock)
     if values is not None:
         dto = dto.model_copy(update={"field_list": values.fill(offer.id, dto.field_list)})
+    if jobs is not None:
+        dto = dto.model_copy(update={"job": _latest_job(jobs, offer.id)})
     return dto.to_json()
 
 
@@ -422,6 +452,7 @@ def build_offers_router(
     *,
     clock: Clock = _system_clock,
     field_values: FieldValues | None = None,
+    jobs: LatestJobs | None = None,
 ) -> APIRouter:
     """Build the Offer routes around ``service``.
 
@@ -432,6 +463,8 @@ def build_offers_router(
         clock: The current UTC time, for the age of an unscored listing (without ``scoring``).
         field_values: Fills the detail's field list from the confirmed CV; without it, every
             value is empty.
+        jobs: Reads the detail's latest generation job (story 3.7B); without it, ``job`` is
+            ``null``.
 
     Returns:
         The router. The blocking service calls run in the thread pool.
@@ -464,7 +497,9 @@ def build_offers_router(
         parsed = parse_ref(ref)
         if parsed is None:
             return error_response(OfferInputInvalid("ref", BAD_REF))
-        return _guarded(lambda: detail_json(service.get(parsed), scoring, clock, field_values))
+        return _guarded(
+            lambda: detail_json(service.get(parsed), scoring, clock, field_values, jobs)
+        )
 
     @router.put(
         DREAM_PATH, response_model=OfferEnvelope, responses=DREAM_ERRORS, openapi_extra=DREAM_BODY

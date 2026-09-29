@@ -91,6 +91,14 @@ class JobRepository(Protocol):
         """
         ...
 
+    def latest_for_offer(self, offer_id: UUID) -> Job | None:
+        """The Offer's most recent job, whatever its status, or ``None`` without one.
+
+        Raises:
+            StoreError: The store could not be read.
+        """
+        ...
+
     def unfinished(self) -> tuple[Job, ...]:
         """Every job ``queued`` or ``running``, oldest first.
 

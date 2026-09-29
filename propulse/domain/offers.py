@@ -8,7 +8,8 @@ Scorer sets them, ``is_aging``, ``age_label`` and ``is_dream`` are always presen
 :func:`propulse.domain.scoring.describe` builds it. ``field_list`` (story 3.3) is the form the
 apply URL is expected to lead to, computed from the URL string on every read and never stored.
 :data:`OfferSummary` is the list form of the DTO: the same fields without ``description``
-(story 2.6), ``apply_url`` and ``field_list``, which only the detail carries.
+(story 2.6), ``apply_url``, ``field_list`` and ``job`` (the Offer's latest generation job,
+story 3.7B), which only the detail carries.
 
 Two pure helpers live here: :func:`fingerprint`, the secondary deduplication key, and
 :func:`snippet`. URL canonicalisation is not here; the only URL the domain reads is the apply
@@ -27,6 +28,7 @@ from pydantic import BaseModel, ConfigDict, Field, create_model, model_validator
 from propulse.domain.ats import AtsTarget, anticipate
 from propulse.domain.cost import next_month_start
 from propulse.domain.hashing import short_hash
+from propulse.domain.jobs import OfferJob
 
 MANUAL_SOURCE: Final = "manual"
 LINKEDIN_SOURCE: Final = "linkedin"
@@ -44,7 +46,7 @@ SERVER_FIELDS: Final = (
     "apply_url",
 )
 """The fields the API omits, rather than sending ``null``, until a stage or Bruno sets them."""
-LIST_OMITTED: Final = frozenset({"description", "apply_url", "field_list"})
+LIST_OMITTED: Final = frozenset({"description", "apply_url", "field_list", "job"})
 """The fields the list payload leaves out; ``GET /api/offers/{ref}`` still carries them."""
 _WHITESPACE: Final = re.compile(r"\s+")
 
@@ -154,6 +156,8 @@ class OfferDTO(Offer):
         field_list: The fields the form behind its apply URL (else its listing URL) is expected
             to ask for (story 3.3); computed on read, never stored; always sent, values empty
             until the detail read fills them from the confirmed CV.
+        job: The Offer's latest generation job (story 3.7B); filled by the detail read only,
+            ``null`` everywhere else and without a job; the list items leave it out.
     """
 
     score: int | None = Field(default=None, ge=0, le=100)
@@ -168,6 +172,7 @@ class OfferDTO(Offer):
     age_label: str = Field(min_length=2)
     is_dream: bool
     field_list: AtsTarget
+    job: OfferJob | None = None
 
     @model_validator(mode="before")
     @classmethod
@@ -217,7 +222,7 @@ OfferSummary: Final[type[BaseModel]] = create_model(
     "OfferSummary",
     __doc__=(
         "An Offer as ``GET /api/offers`` lists it: :class:`OfferDTO` without its text, its apply "
-        "URL and its field list (:data:`LIST_OMITTED`)."
+        "URL, its field list and its latest job (:data:`LIST_OMITTED`)."
     ),
     **_SUMMARY_FIELDS,
 )

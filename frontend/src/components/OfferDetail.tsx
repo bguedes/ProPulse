@@ -1,5 +1,6 @@
 import { type ReactNode, useEffect, useRef } from "react";
 
+import { type GenerationApi, SERVER_GENERATION } from "../api/jobs";
 import type { OfferDetail as Offer } from "../api/offers";
 import {
   DREAM_BUTTON_NAME,
@@ -19,6 +20,7 @@ import {
   sourceLabel,
 } from "../copy/offers";
 import { FieldAnticipationPanel } from "./FieldAnticipationPanel";
+import { GenerationPanel } from "./GenerationPanel";
 import { HydrateForm } from "./HydrateForm";
 import { InlineErrorBanner } from "./InlineErrorBanner";
 
@@ -36,6 +38,8 @@ interface OfferDetailProps {
   onHydrate: (text: string, applyUrl: string) => void;
   /** Moves after a stored paste: the heading takes focus, as the form it replaced is gone. */
   hydratedTick?: number;
+  /** Starts and follows a hydrated Offer's generation (story 3.7B). */
+  generation?: GenerationApi;
 }
 
 function Section({ label, children }: { label: string; children: ReactNode }) {
@@ -58,7 +62,8 @@ function keywords(list: readonly string[] | null | undefined): string {
  * selectable text: nothing here opens a browser or starts a generation. A snippet-only Offer
  * shows the paste form (story 3.2) in place of its package, with the reason stated; a hydrated
  * one shows its apply URL, when given, as plain text, then the fields its form is expected to
- * ask for (story 3.3), collapsed until opened or `F`. A failed read is an error banner that
+ * ask for (story 3.3), collapsed until opened or `F`, then its generation panel (story 3.7B),
+ * which starts a job only on its own button. A failed read is an error banner that
  * reads it again; a failed dream save, one that toggles it again.
  */
 export function OfferDetail({
@@ -71,6 +76,7 @@ export function OfferDetail({
   hydrateError,
   onHydrate,
   hydratedTick = 0,
+  generation = SERVER_GENERATION,
 }: OfferDetailProps) {
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
@@ -158,7 +164,15 @@ export function OfferDetail({
         </Section>
       ) : null}
       {offer.hydration === "snippet_only" ? null : (
-        <FieldAnticipationPanel key={offer.display_no} target={offer.field_list} />
+        <>
+          <FieldAnticipationPanel key={offer.display_no} target={offer.field_list} />
+          <GenerationPanel
+            key={`generation-${offer.display_no}`}
+            displayNo={offer.display_no}
+            job={offer.job}
+            api={generation}
+          />
+        </>
       )}
       {offer.hydration === "snippet_only" ? (
         <HydrateForm

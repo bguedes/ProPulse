@@ -131,7 +131,8 @@ def test_the_list_omits_the_text_and_the_detail_keeps_it(rig: Rig) -> None:
     assert not {"description", "field_list"} & listed.keys()
     assert detail["description"] == TEXT
     assert detail["field_list"]["ats"] == "unknown"
-    detail_only = {"description", "field_list"}
+    assert "job" not in listed and "job" in detail
+    detail_only = {"description", "field_list", "job"}
     assert {key: value for key, value in detail.items() if key not in detail_only} == listed
 
 

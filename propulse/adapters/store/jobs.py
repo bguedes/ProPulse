@@ -235,6 +235,18 @@ class StoreJobs:
         with self._reading() as session:
             return self._events(session, job_id, seq)
 
+    def latest_for_offer(self, offer_id: UUID) -> Job | None:
+        """The Offer's most recent job, whatever its status, or ``None`` without one."""
+        statement = (
+            select(JobRow)
+            .where(JobRow.offer_id == str(offer_id))
+            .order_by(JobRow.created_at.desc(), JobRow.id.desc())
+            .limit(1)
+        )
+        with self._reading() as session:
+            row = session.scalars(statement).first()
+            return None if row is None else to_job(row)
+
     def unfinished(self) -> tuple[Job, ...]:
         """Every job ``queued`` or ``running``, oldest first."""
         statement = (
