@@ -68,7 +68,7 @@ def test_gate_without_docker_names_a_remedy(capsys: pytest.CaptureFixture[str]) 
     assert "Docker Desktop" in capsys.readouterr().err
 
 
-def test_cli_gate_dispatches_with_the_rest_verbatim(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_cli_gate_dispatches_to_the_container(monkeypatch: pytest.MonkeyPatch) -> None:
     seen: list[list[str]] = []
 
     def fake_gate(args: list[str]) -> int:
@@ -79,8 +79,14 @@ def test_cli_gate_dispatches_with_the_rest_verbatim(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(launcher, "audit", lambda args: pytest.fail("audit must not run"))
     monkeypatch.setattr(launcher, "start", lambda: pytest.fail("start must not run"))
 
-    assert cli.main(["gate", "--json", "x"]) == 3
-    assert seen == [["--json", "x"]]
+    assert cli.main(["gate"]) == 3
+    assert seen == [[]]
+
+
+def test_cli_gate_refuses_arguments_on_the_host(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(launcher, "gate", lambda args: pytest.fail("gate must not run"))
+
+    assert cli.main(["gate", "--json", "x"]) == 2
 
 
 def test_cli_audit_still_dispatches_to_audit(monkeypatch: pytest.MonkeyPatch) -> None:

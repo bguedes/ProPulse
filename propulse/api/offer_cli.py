@@ -27,6 +27,7 @@ from typing import Final
 from uuid import UUID
 
 from propulse import observability
+from propulse.api.cli_help import FORMATTER, examples, powershell_note
 from propulse.api.common import INVALID_INPUT
 from propulse.api.offer_client import (
     OfferApiError,
@@ -87,12 +88,36 @@ def add_offer_parser(commands: "argparse._SubParsersAction[argparse.ArgumentPars
     """Add ``offer add``, ``hydrate``, ``show``, ``list``, ``score`` and ``adapt``."""
     offer = commands.add_parser(
         OFFER_COMMAND,
-        help="add an Offer by hand, or read Offers, through the running app",
-        description="Clients of the running app's Offer endpoints; they never open the store.",
+        help="add, hydrate, list, show, score or adapt Offers, through the running app",
+        description=(
+            "Add, hydrate, list, show, score and adapt Offers. The usual path: `offer list`, "
+            "then `offer hydrate N` if the Offer only has a snippet, then `offer adapt N`. It "
+            "needs the app running."
+        ),
+        epilog=examples(
+            "offer list",
+            "offer show 3",
+            "offer hydrate 3 < offer.txt",
+            "offer adapt 3",
+            "help offer add",
+        ),
+        formatter_class=FORMATTER,
     )
-    actions = offer.add_subparsers(dest="offer_command", required=True)
+    actions = offer.add_subparsers(dest="offer_command", required=True, metavar="ACTION")
     adder = actions.add_parser(
-        OFFER_ADD, help="add an Offer; its full text is read from stdin until end of input"
+        OFFER_ADD,
+        help="add an Offer; its full text is read from stdin until end of input",
+        description=(
+            "Add an Offer by hand. Its full text is read from stdin until end of input (a file "
+            "redirected with <, or Ctrl+D / Ctrl+Z then Enter after typing). The URL is stored "
+            "and never fetched. The Offer is then scored in the background. "
+            + powershell_note("offer add --url URL --title TITLE --company COMPANY < offer.txt")
+        ),
+        epilog=examples(
+            'offer add --url https://jobs.lever.co/acme/1 --title "GenAI Architect" '
+            "--company Acme < offer.txt",
+        ),
+        formatter_class=FORMATTER,
     )
     adder.add_argument("--url", required=True, help="the apply URL; it is never fetched")
     adder.add_argument("--title", required=True, help="the job title")
@@ -101,18 +126,51 @@ def add_offer_parser(commands: "argparse._SubParsersAction[argparse.ArgumentPars
     hydrater = actions.add_parser(
         OFFER_HYDRATE,
         help="paste an Offer's full text; it is read from stdin until end of input",
+        description=(
+            "Give an Offer that only has its digest snippet its full text, read from stdin "
+            "until end of input. Adapting needs the full text. The Offer is re-scored. You "
+            "can also paste the text in the Offer's pane of the app. "
+            + powershell_note("offer hydrate 3 < offer.txt")
+        ),
+        epilog=examples(
+            "offer hydrate 3 < offer.txt",
+            "offer hydrate 3 --apply-url https://boards.greenhouse.io/acme/jobs/1 < offer.txt",
+        ),
+        formatter_class=FORMATTER,
     )
     hydrater.add_argument("ref", type=offer_ref, help="its number, from `offer list`, or its UUID")
     hydrater.add_argument(
         "--apply-url", default=None, help="the apply URL, stored as given; it is never fetched"
     )
-    shower = actions.add_parser(OFFER_SHOW, help="show one Offer, by number or UUID")
+    shower = actions.add_parser(
+        OFFER_SHOW,
+        help="show one Offer, by number or UUID",
+        description="Print one Offer: its fields, its hydration and its Score.",
+        epilog=examples("offer show 3"),
+        formatter_class=FORMATTER,
+    )
     shower.add_argument("ref", type=offer_ref, help="its number, from `offer list`, or its UUID")
     lister = actions.add_parser(
-        OFFER_LIST, help="list the default queue: unscored Offers and those at the threshold"
+        OFFER_LIST,
+        help="list the default queue: unscored Offers and those at the threshold",
+        description=(
+            "List the Offers not yet scored and those scored at or above the threshold, with "
+            "the number the other actions take."
+        ),
+        epilog=examples("offer list", "offer list --all"),
+        formatter_class=FORMATTER,
     )
     lister.add_argument("--all", action="store_true", help="list every Offer, below it too")
-    scorer = actions.add_parser(OFFER_SCORE, help="score one Offer now, by number or UUID")
+    scorer = actions.add_parser(
+        OFFER_SCORE,
+        help="score one Offer now, by number or UUID",
+        description=(
+            "Score one Offer against your CV and criteria now, instead of waiting for the "
+            "background queue. Stored inputs are not scored again unless --force."
+        ),
+        epilog=examples("offer score 3", "offer score 3 --force"),
+        formatter_class=FORMATTER,
+    )
     scorer.add_argument("ref", type=offer_ref, help="its number, from `offer list`, or its UUID")
     scorer.add_argument(
         "--force", action="store_true", help="call the model even if these inputs were scored"
@@ -120,6 +178,13 @@ def add_offer_parser(commands: "argparse._SubParsersAction[argparse.ArgumentPars
     adapter = actions.add_parser(
         OFFER_ADAPT,
         help="adapt the current CV to one Offer, then print the page that copies the package",
+        description=(
+            "Adapt your current CV to one hydrated, scored Offer, in the Offer's language, then "
+            "print the address of the page that copies the package. It can take several "
+            "minutes with a local model. Nothing is ever submitted."
+        ),
+        epilog=examples("offer adapt 3", "offer adapt 3 --force"),
+        formatter_class=FORMATTER,
     )
     adapter.add_argument("ref", type=offer_ref, help="its number, from `offer list`, or its UUID")
     adapter.add_argument(

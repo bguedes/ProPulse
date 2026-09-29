@@ -47,9 +47,7 @@ def test_offer_needs_the_app_running() -> None:
     assert recorder.runs == []
 
 
-@pytest.mark.parametrize(
-    "args", [["offer", *ADD], ["offer", "show", "3"], ["offer", "list"], ["offer", "--help"]]
-)
+@pytest.mark.parametrize("args", [["offer", *ADD], ["offer", "show", "3"], ["offer", "list"]])
 def test_the_command_line_passes_offer_through(
     monkeypatch: pytest.MonkeyPatch, args: list[str]
 ) -> None:

@@ -373,11 +373,9 @@ def test_cli_start_dispatches_to_the_launcher(monkeypatch: pytest.MonkeyPatch) -
     assert cli.main(["start"]) == 5
 
 
-def test_cli_requires_a_command() -> None:
-    with pytest.raises(SystemExit) as raised:
-        cli.main([])
-
-    assert raised.value.code == 2
+def test_cli_without_a_command_prints_its_help(capsys: pytest.CaptureFixture[str]) -> None:
+    assert cli.main([]) == 0
+    assert "getting started:" in capsys.readouterr().out
 
 
 REAL_DEFAULT_HOST_DATA_DIR = launcher.default_host_data_dir

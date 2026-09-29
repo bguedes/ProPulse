@@ -46,9 +46,7 @@ def test_criteria_needs_the_app_running() -> None:
     assert recorder.runs == []
 
 
-@pytest.mark.parametrize(
-    "args", [["criteria", "set"], ["criteria", "show"], ["criteria", "--help"]]
-)
+@pytest.mark.parametrize("args", [["criteria", "set"], ["criteria", "show"]])
 def test_the_command_line_passes_criteria_through(
     monkeypatch: pytest.MonkeyPatch, args: list[str]
 ) -> None:

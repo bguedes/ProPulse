@@ -16,6 +16,7 @@ from collections.abc import Callable
 from typing import Any, Final
 
 from propulse import observability
+from propulse.api.cli_help import FORMATTER, examples, powershell_note
 from propulse.api.common import INVALID_INPUT
 from propulse.api.offer_client import OfferApiError, OfferClient
 
@@ -45,12 +46,39 @@ def add_criteria_parser(commands: "argparse._SubParsersAction[argparse.ArgumentP
     criteria = commands.add_parser(
         CRITERIA_COMMAND,
         help="show or set the scoring criteria, through the running app",
-        description="Clients of the running app's criteria endpoints; they never open the store.",
+        description=(
+            "Show or set what the Scorer rates Offers against: locations, work arrangements, "
+            "working languages, seniority, sectors, must-haves and nice-to-haves. Setting new "
+            "criteria re-scores the Offers. It needs the app running."
+        ),
+        epilog=examples(
+            "criteria show",
+            "criteria set < criteria.toml",
+            "help criteria set",
+        ),
+        formatter_class=FORMATTER,
     )
-    actions = criteria.add_subparsers(dest="criteria_command", required=True)
-    actions.add_parser(CRITERIA_SHOW, help="show the current criteria")
+    actions = criteria.add_subparsers(dest="criteria_command", required=True, metavar="ACTION")
     actions.add_parser(
-        CRITERIA_SET, help="store a new version from a TOML file on stdin (criteria.example.toml)"
+        CRITERIA_SHOW,
+        help="show the current criteria",
+        description="Print the current criteria version.",
+        epilog=examples("criteria show"),
+        formatter_class=FORMATTER,
+    )
+    actions.add_parser(
+        CRITERIA_SET,
+        help="store a new version from a TOML file on stdin (criteria.example.toml)",
+        description=(
+            "Read a TOML file on stdin and store it as the new criteria version; start from "
+            "criteria.example.toml at the repository root. The Offers are then re-scored. "
+            + powershell_note("criteria set < criteria.toml")
+        ),
+        epilog=examples(
+            "criteria set < criteria.toml",
+            "criteria set < criteria.example.toml",
+        ),
+        formatter_class=FORMATTER,
     )
 
 

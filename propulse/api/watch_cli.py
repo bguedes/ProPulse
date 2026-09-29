@@ -20,6 +20,7 @@ from datetime import date
 from typing import Final
 
 from propulse import observability
+from propulse.api.cli_help import FORMATTER, examples
 from propulse.api.offer_client import OfferApiError
 from propulse.api.watch_client import WatchClient
 from propulse.api.watcher import SINCE_MALFORMED, parse_since
@@ -39,10 +40,22 @@ def add_watch_parser(commands: "argparse._SubParsersAction[argparse.ArgumentPars
     watch = commands.add_parser(
         WATCH_COMMAND,
         help="run the mailbox Watcher now, or show its state, through the running app",
-        description="Clients of the running app's Watcher endpoints; they never open the store.",
+        description=(
+            "The Watcher reads the job-alert emails of your mailbox, read-only, and turns them "
+            "into Offers; it also runs on its own schedule. It needs the app running and the "
+            "mailbox credentials (`key set imap`)."
+        ),
+        epilog=examples("watch run", "watch run --since 2026-09-20", "watch status"),
+        formatter_class=FORMATTER,
     )
-    actions = watch.add_subparsers(dest="watch_command", required=True)
-    run = actions.add_parser(WATCH_RUN, help="read the job-alert mailbox now, then print the run")
+    actions = watch.add_subparsers(dest="watch_command", required=True, metavar="ACTION")
+    run = actions.add_parser(
+        WATCH_RUN,
+        help="read the job-alert mailbox now, then print the run",
+        description="Read the job-alert mailbox now, then print what the run found.",
+        epilog=examples("watch run", "watch run --since 2026-09-20"),
+        formatter_class=FORMATTER,
+    )
     run.add_argument(
         "--since",
         type=_day,
@@ -54,7 +67,11 @@ def add_watch_parser(commands: "argparse._SubParsersAction[argparse.ArgumentPars
         ),
     )
     actions.add_parser(
-        WATCH_STATUS, help="print the Source state, the last run and the last successful pull"
+        WATCH_STATUS,
+        help="print the Source state, the last run and the last successful pull",
+        description="Print the mailbox Source's state, the last run and the last successful pull.",
+        epilog=examples("watch status"),
+        formatter_class=FORMATTER,
     )
 
 

@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Final
 
 from propulse import observability
+from propulse.api.cli_help import FORMATTER, examples
 from propulse.api.cv import FINGERPRINT
 from propulse.api.cv_client import CvApiError, CvClient, import_read_timeout
 from propulse.config.models import (
@@ -48,14 +49,47 @@ def add_cv_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParser]
     cv = commands.add_parser(
         CV_COMMAND,
         help="import the master CV and manage its claims, through the running app",
-        description="Clients of the running app's CV endpoints; they never open the store.",
+        description=(
+            "Import your master CV and manage its claims: the facts every generated CV is "
+            "checked against. It needs the app running."
+        ),
+        epilog=examples("cv import", "cv claims", "cv require 3f9a1c2b7d4e5f60"),
+        formatter_class=FORMATTER,
     )
-    actions = cv.add_subparsers(dest="cv_command", required=True)
-    importer = actions.add_parser(CV_IMPORT, help="import the CV in the inbox, then confirm")
+    actions = cv.add_subparsers(dest="cv_command", required=True, metavar="ACTION")
+    importer = actions.add_parser(
+        CV_IMPORT,
+        help="import the CV in the inbox, then confirm",
+        description=(
+            "Read cv.pdf or cv.docx from the inbox of the data directory, have the local model "
+            "structure it, check that every field was copied from the file, show a summary, "
+            "then ask before saving it as a new CV version."
+        ),
+        epilog=examples("cv import", "cv import --yes"),
+        formatter_class=FORMATTER,
+    )
     importer.add_argument("--yes", action="store_true", help="save without asking")
-    actions.add_parser(CV_CLAIMS, help="list the current CV's claims and their required flags")
+    actions.add_parser(
+        CV_CLAIMS,
+        help="list the current CV's claims and their required flags",
+        description=(
+            "List the claims of the current CV, each with its fingerprint and whether a "
+            "generated CV may drop it."
+        ),
+        epilog=examples("cv claims"),
+        formatter_class=FORMATTER,
+    )
     for name, meaning in ((CV_REQUIRE, "required"), (CV_UNREQUIRE, "not required")):
-        action = actions.add_parser(name, help=f"mark a claim {meaning}")
+        action = actions.add_parser(
+            name,
+            help=f"mark a claim {meaning}",
+            description=(
+                f"Mark one claim {meaning}; a generated CV may never drop a required claim. "
+                "Take the fingerprint from `cv claims`."
+            ),
+            epilog=examples(f"{CV_COMMAND} {name} 3f9a1c2b7d4e5f60"),
+            formatter_class=FORMATTER,
+        )
         action.add_argument(
             "fingerprint", type=fingerprint, help="the claim's fingerprint, from `cv claims`"
         )

@@ -8,6 +8,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Final
 from uuid import UUID
 
+from propulse.api.cli_help import FORMATTER, examples
 from propulse.domain.components import Component
 
 AUDIT_COMMAND: Final = "audit"
@@ -70,7 +71,17 @@ def add_audit_parser(commands: "argparse._SubParsersAction[argparse.ArgumentPars
     audit = commands.add_parser(
         AUDIT_COMMAND,
         help="print audit entries in chronological order (read-only)",
-        description="Print the matching audit entries in chronological order, then a count.",
+        description=(
+            "Print the matching audit entries in chronological order, then a count. Every "
+            "automated action writes one; no entry carries Offer or CV text. It reads the store "
+            "of the running app, read-only."
+        ),
+        epilog=examples(
+            "audit",
+            "audit --since 2026-09-01 --component scorer",
+            "audit --offer 01a0d790-8f4b-77e2-ae9d-67871997428d --json",
+        ),
+        formatter_class=FORMATTER,
     )
     audit.add_argument("--component", type=_component, metavar="NAME", help="only this one")
     audit.add_argument(

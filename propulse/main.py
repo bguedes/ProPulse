@@ -107,15 +107,16 @@ from propulse.api.audit_cli import (  # noqa: F401 - parse_moment and OUT_OF_RAN
     add_audit_parser,
     parse_moment,
 )
-from propulse.api.cost_cli import COST_COMMAND, add_cost_parser, run_cost
-from propulse.api.criteria_cli import CRITERIA_COMMAND, add_criteria_parser, run_criteria
-from propulse.api.cv_cli import CV_COMMAND, CvClientFactory, add_cv_parser, run_cv
+from propulse.api.cli import GATE_COMMAND, build_parser
+from propulse.api.cost_cli import COST_COMMAND, run_cost
+from propulse.api.criteria_cli import CRITERIA_COMMAND, run_criteria
+from propulse.api.cv_cli import CV_COMMAND, CvClientFactory, run_cv
 from propulse.api.cv_client import CvClient
 from propulse.api.gate import ServeMode
-from propulse.api.offer_cli import OFFER_COMMAND, OfferClientFactory, add_offer_parser, run_offer
+from propulse.api.offer_cli import OFFER_COMMAND, OfferClientFactory, run_offer
 from propulse.api.offer_client import OfferClient
 from propulse.api.server import ServerStartError
-from propulse.api.watch_cli import WATCH_COMMAND, WatchClientFactory, add_watch_parser, run_watch
+from propulse.api.watch_cli import WATCH_COMMAND, WatchClientFactory, run_watch
 from propulse.api.watch_client import WatchClient
 from propulse.composition import (  # noqa: F401 - the gate names are re-exported
     KEYCHAIN_RESOLVED,
@@ -215,7 +216,6 @@ EXIT_MODEL_CONFIG_INVALID: Final = 5
 MIGRATED_EVENT: Final = "store.migrated"
 COMPACTED_EVENT: Final = "store.audit_compacted"
 GATE_EVENT: Final = "app.gate_evaluated"
-GATE_COMMAND: Final = "gate"
 SINCE_BEFORE_UNTIL_USAGE: Final = "--since must come before --until"
 INVALID_CRITERIA: Final = "the audit filters are not valid"
 COMPACTION_FAILED_EVENT: Final = "store.audit_compaction_failed"
@@ -657,26 +657,6 @@ def _cost(
     if spend is None:
         return EXIT_STORE_UNUSABLE if refused is None else refused
     return run_cost(spend)
-
-
-def build_parser() -> argparse.ArgumentParser:
-    """Build the command line: no command serves, ``audit`` queries, ``gate`` checks."""
-    parser = argparse.ArgumentParser(
-        prog="python -m propulse.main", description="ProPulse. Without a command, it serves."
-    )
-    commands = parser.add_subparsers(dest="command")
-    add_audit_parser(commands)
-    commands.add_parser(
-        GATE_COMMAND,
-        help="print the first-run checks and the values they resolved (read-only)",
-        description="Print each first-run check; exit 0 when all pass, 1 otherwise.",
-    )
-    add_cost_parser(commands)
-    add_cv_parser(commands)
-    add_offer_parser(commands)
-    add_criteria_parser(commands)
-    add_watch_parser(commands)
-    return parser
 
 
 def _criteria(parser: argparse.ArgumentParser, args: argparse.Namespace) -> AuditCriteria:

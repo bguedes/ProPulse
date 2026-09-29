@@ -9,6 +9,7 @@ import argparse
 from typing import Final
 
 from propulse import observability
+from propulse.api.cli_help import FORMATTER, examples
 from propulse.domain.cost import MONTH_PATTERN, MonthSpend
 
 COST_COMMAND: Final = "cost"
@@ -30,8 +31,10 @@ def add_cost_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParse
         help="print the month's model spend, the cap, per role and per provider (read-only)",
         description=(
             "Print the month's spend against the cap, then one line per role, then one per "
-            "provider."
+            "provider. The app refuses any model call that would pass the cap."
         ),
+        epilog=examples("cost", "cost --month 2026-08"),
+        formatter_class=FORMATTER,
     )
     cost.add_argument(
         "--month",

@@ -360,7 +360,7 @@ def test_watch_execs_in_the_container_with_its_arguments_verbatim() -> None:
         assert secret not in env
 
 
-@pytest.mark.parametrize("args", [["watch", "run"], ["watch", "status"], ["watch", "--help"]])
+@pytest.mark.parametrize("args", [["watch", "run"], ["watch", "status"]])
 def test_the_command_line_passes_watch_through(
     monkeypatch: pytest.MonkeyPatch, args: list[str]
 ) -> None:

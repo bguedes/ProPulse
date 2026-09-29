@@ -34,6 +34,7 @@ from companion.keys import (
     store_imap_credentials,
     store_llm_key,
 )
+from propulse.api.cli_help import FORMATTER, HOST_COMMAND, examples
 from propulse.config.providers import (
     DEFAULT_PROVIDERS_PATH,
     ModelConfigError,
@@ -62,20 +63,38 @@ _LOAD_FIX: Final = (
 )
 
 
-def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        prog="python -m companion key",
-        description="Store a hosted provider's API key in the OS keychain, or list which are set.",
+def parser() -> argparse.ArgumentParser:
+    """The ``key`` command line; ``help key`` prints its help too."""
+    command = argparse.ArgumentParser(
+        prog=f"{HOST_COMMAND} {KEY_COMMAND}",
+        description=(
+            "Store a hosted provider's API key, or the job-alert mailbox's credentials, in the "
+            "OS keychain, or list which are set. It runs on the host; the app need not run."
+        ),
+        epilog=examples("key list", "key set anthropic", "key set imap"),
+        formatter_class=FORMATTER,
     )
-    actions = parser.add_subparsers(dest="action", required=True)
+    actions = command.add_subparsers(dest="action", required=True, metavar="ACTION")
     store = actions.add_parser(
-        SET, help="store a key; it is read without echo, never as an argument"
+        SET,
+        help="store a key; it is read without echo, never as an argument",
+        description=(
+            "Store the key of one endpoint: a providers.toml endpoint, anthropic, or imap (the "
+            "mailbox's Gmail address, then its Google app password). A secret is typed at a "
+            "hidden prompt, never passed as an argument."
+        ),
+        epilog=examples("key set anthropic", "key set imap"),
+        formatter_class=FORMATTER,
     )
     store.add_argument("endpoint", help="a providers.toml endpoint, anthropic, or imap")
     actions.add_parser(
-        LIST, help="say, for each endpoint, anthropic and imap, whether a key is set"
+        LIST,
+        help="say, for each endpoint, anthropic and imap, whether a key is set",
+        description="Say, for each endpoint, whether its key is set, missing or invalid.",
+        epilog=examples("key list"),
+        formatter_class=FORMATTER,
     )
-    return parser
+    return command
 
 
 def _names(providers_path: Path) -> tuple[str, ...] | None:
@@ -225,7 +244,7 @@ def key(
     Raises:
         SystemExit: The arguments are invalid (code 2), or ``--help`` was asked (code 0).
     """
-    parsed = _parser().parse_args(list(args))
+    parsed = parser().parse_args(list(args))
     if parsed.action == SET:
         return key_set(
             parsed.endpoint,

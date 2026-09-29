@@ -208,8 +208,8 @@ def test_cli_audit_passes_everything_after_it_verbatim(monkeypatch: pytest.Monke
 
     monkeypatch.setattr(launcher, "audit", fake_audit)
 
-    assert cli.main(["audit", "--component", "scorer", "--help", "--json"]) == 7
-    assert received == [["--component", "scorer", "--help", "--json"]]
+    assert cli.main(["audit", "--component", "scorer", "--json"]) == 7
+    assert received == [["--component", "scorer", "--json"]]
 
 
 def test_cli_start_still_dispatches_to_start(monkeypatch: pytest.MonkeyPatch) -> None:
