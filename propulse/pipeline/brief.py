@@ -1,0 +1,249 @@
+"""The Application Brief's read (story 3.9A): one read of everything the Brief shows.
+
+:class:`BriefReader` assembles a :class:`~propulse.domain.brief.BriefView` from the store
+alone: no model call, no write, no network, so the Brief works offline once generation is done.
+The Offer's Score, its current adaptation (the one the package page would show, found through
+the adapt stage's cache key by :meth:`OfferPackage.current`) or the rejection under that key,
+its merged answers (the same merge as the Offer detail's), its filled field list and its latest
+job. Each model-produced part is marked with the provider and model the cost ledger names for
+the artifact's run key and producing role (``SCORER``, ``CV_ADAPTER``, ``ANSWER_DRAFTER``).
+
+The latest job is read first, then the artifacts: each read is its own transaction, and a
+stage's artifact commits before its job finishes, so a job seen finished always finds its
+artifacts.
+
+Only the Offer itself must be read: its failure is raised. Any other part that cannot be read
+(the Score, the adaptation, the answers, the job, a marker) is ``None``, and a field list that
+cannot be filled stays unfilled; each is recorded as ``offer.brief_part_failed``, a warning,
+with the part's name and the error's type only. An Offer not hydrated has no adaptation, and one
+refused by its other preconditions (not scored, no CV) is simply ``None``. A job that cannot be
+read leaves the Brief incomplete. No entry carries CV, Offer or answer text.
+"""
+
+from collections.abc import Callable, Collection
+from typing import Final
+from uuid import UUID
+
+from propulse import observability
+from propulse.domain.adaptation import Adaptation, Rejection, is_hydrated
+from propulse.domain.answers import AnswerDraft, AnswerView
+from propulse.domain.ats import AtsTarget, anticipate
+from propulse.domain.brief import (
+    BriefAnswers,
+    BriefCv,
+    BriefJob,
+    BriefRejection,
+    BriefScore,
+    BriefView,
+    ModelMarker,
+    is_complete,
+)
+from propulse.domain.components import Component
+from propulse.domain.cv_structure import section_regularity
+from propulse.domain.jobs import Job
+from propulse.domain.llm import LlmRole
+from propulse.domain.offers import Offer
+from propulse.domain.scoring import OfferScore
+from propulse.pipeline.answer_book import offer_questions
+from propulse.ports.cost import ModelProducers
+from propulse.ports.errors import NoCvImported, OfferNotScored
+from propulse.ports.scoring import ScoreRepository
+
+PART_FAILED_EVENT: Final = "offer.brief_part_failed"
+PRECONDITIONS: Final = (OfferNotScored, NoCvImported)
+"""What refuses a hydrated Offer's adaptation key: the Brief then has no CV, and nothing failed."""
+
+type Find = Callable[[UUID | int], Offer]
+type Outcome = Callable[[Offer], Adaptation | Rejection | None]
+type Answers = Callable[[Offer], tuple[tuple[AnswerView, ...] | None, AnswerDraft | None]]
+type LatestJob = Callable[[UUID], Job | None]
+type Fill = Callable[[UUID, AtsTarget], AtsTarget]
+type PageUrl = Callable[[int], str]
+
+
+class _Unread:
+    """A part that could not be read, told apart from one that does not exist."""
+
+
+UNREAD: Final = _Unread()
+
+
+class BriefReader:
+    """Reads an Offer's Application Brief from the store."""
+
+    def __init__(
+        self,
+        find: Find,
+        scores: ScoreRepository,
+        outcome: Outcome,
+        answers: Answers,
+        latest_job: LatestJob,
+        producers: ModelProducers,
+        *,
+        fill: Fill,
+        page_url: PageUrl,
+        local_endpoints: Collection[str] = frozenset(),
+    ) -> None:
+        """Wire the reader.
+
+        Args:
+            find: One Offer by id or number; raises ``OfferNotFound`` or ``StoreError``.
+            scores: The Scores.
+            outcome: ``OfferPackage.current``: the adaptation, else the rejection, under the
+                adapt stage's current key; raises its preconditions' errors.
+            answers: ``AnswerBook.read``: the merged answers and the latest draft.
+            latest_job: The Offer's latest job, whatever its status, or ``None``.
+            producers: The cost ledger's read of which model produced a run.
+            fill: Fills a field list's values from the confirmed CV.
+            page_url: The package page of an Offer's number.
+            local_endpoints: The ``providers.toml`` endpoints on this machine, whose markers
+                are ``local``.
+        """
+        self._find = find
+        self._scores = scores
+        self._outcome = outcome
+        self._answers = answers
+        self._latest_job = latest_job
+        self._producers = producers
+        self._fill = fill
+        self._page_url = page_url
+        self._local_endpoints = frozenset(local_endpoints)
+
+    def brief(self, ref: UUID | int) -> BriefView:
+        """The Brief of the Offer ``ref``.
+
+        Raises:
+            OfferNotFound: No Offer matches ``ref``.
+            StoreError: The Offer could not be read.
+        """
+        offer = self._find(ref)
+        job = self._job(offer)  # first: artifacts commit before their job finishes
+        score = self._score(offer)
+        outcome = self._current(offer)
+        cv = self._cv(offer, outcome) if isinstance(outcome, Adaptation) else None
+        views, draft = self._drafted(offer)
+        questions = bool(offer_questions(offer))
+        current_draft = (
+            draft is not None and views is not None and not any(view.stale for view in views)
+        )
+        return BriefView(
+            display_no=offer.display_no,
+            title=offer.title,
+            company=offer.company,
+            location=offer.location,
+            hydration=offer.hydration,
+            apply_url=offer.apply_url,
+            score=score,
+            cv=cv,
+            rejection=self._rejection(offer, outcome) if isinstance(outcome, Rejection) else None,
+            answers=None if views is None else self._with_marker(offer, views, draft),
+            field_list=self._field_list(offer),
+            job=None if isinstance(job, _Unread) else job,
+            complete=not isinstance(job, _Unread)
+            and is_complete(
+                job, adapted=cv is not None, questions=questions, current_draft=current_draft
+            ),
+        )
+
+    def _field_list(self, offer: Offer) -> AtsTarget:
+        target = anticipate(offer.apply_url or offer.listing_url)
+        try:
+            return self._fill(offer.id, target)
+        except Exception as err:  # the list still shows, its values empty; only the type
+            _record(offer, "field_list", err)
+            return target
+
+    def _score(self, offer: Offer) -> BriefScore | None:
+        try:
+            score: OfferScore | None = self._scores.current([offer.id]).get(offer.id)
+        except Exception as err:  # the Brief still answers; only the type is recorded
+            _record(offer, "score", err)
+            return None
+        if score is None:
+            return None
+        return BriefScore(
+            score=score.score,
+            band=score.band,
+            rationale=score.rationale,
+            matched=score.matched,
+            missed=score.missed,
+            target_language=score.target_language,
+            marker=self._marker(offer, score.run_key, LlmRole.SCORER),
+        )
+
+    def _current(self, offer: Offer) -> Adaptation | Rejection | None:
+        if not is_hydrated(offer):
+            return None
+        try:
+            return self._outcome(offer)
+        except PRECONDITIONS:
+            return None
+        except Exception as err:  # the Brief still answers; only the type is recorded
+            _record(offer, "cv", err)
+            return None
+
+    def _cv(self, offer: Offer, adaptation: Adaptation) -> BriefCv:
+        return BriefCv(
+            cv_document=adaptation.cv_document,
+            target_language=adaptation.target_language,
+            created_at=adaptation.created_at,
+            tone_violations=adaptation.tone_violations,
+            missing_keywords=adaptation.missing_keywords,
+            section_regularity=section_regularity(adaptation.cv_document),
+            marker=self._marker(offer, adaptation.run_key, LlmRole.CV_ADAPTER),
+            package_url=self._page_url(offer.display_no),
+        )
+
+    def _rejection(self, offer: Offer, rejection: Rejection) -> BriefRejection:
+        return BriefRejection(
+            claims_failed=rejection.claims_failed,
+            detected_language=rejection.detected_language,
+            findings=len(rejection.findings),
+            drops=len(rejection.drops),
+            package_url=self._page_url(offer.display_no),
+        )
+
+    def _drafted(self, offer: Offer) -> tuple[tuple[AnswerView, ...] | None, AnswerDraft | None]:
+        if not is_hydrated(offer):
+            return None, None
+        try:
+            return self._answers(offer)
+        except Exception as err:  # the Brief still answers; only the type is recorded
+            _record(offer, "answers", err)
+            return None, None
+
+    def _with_marker(
+        self, offer: Offer, views: tuple[AnswerView, ...], draft: AnswerDraft | None
+    ) -> BriefAnswers:
+        marker = (
+            None if draft is None else self._marker(offer, draft.run_key, LlmRole.ANSWER_DRAFTER)
+        )
+        return BriefAnswers(views=views, marker=marker)
+
+    def _job(self, offer: Offer) -> BriefJob | _Unread | None:
+        try:
+            job = self._latest_job(offer.id)
+        except Exception as err:  # the Brief still answers, incomplete; only the type
+            _record(offer, "job", err)
+            return UNREAD
+        return None if job is None else BriefJob.of(job)
+
+    def _marker(self, offer: Offer, run_key: str, role: LlmRole) -> ModelMarker | None:
+        try:
+            found = self._producers.producer(run_key, role)
+        except Exception as err:  # the part still shows, unmarked; only the type is recorded
+            _record(offer, f"marker.{role.value}", err)
+            return None
+        return None if found is None else ModelMarker.of(found, self._local_endpoints)
+
+
+def _record(offer: Offer, part: str, err: Exception) -> None:
+    """Record that ``part`` of the Offer's Brief could not be read, by the error's type."""
+    observability.emit(
+        PART_FAILED_EVENT,
+        component=Component.API,
+        level="warning",
+        offer_id=offer.id,
+        status="failed",
+        payload={"part": part} | observability.describe_error(err),
+    )

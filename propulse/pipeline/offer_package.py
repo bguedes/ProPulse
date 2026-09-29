@@ -149,6 +149,27 @@ class OfferPackage:
         offer = self._find(ref)
         return offer, self._adapt(offer, force=force)
 
+    def current(self, offer: Offer) -> Adaptation | Rejection | None:
+        """The outcome stored under the current key: the adaptation, else a rejection.
+
+        Nothing is written or recorded (story 3.9A reads it for the Brief).
+
+        Returns:
+            The newest passed adaptation under the key the adaptation stage would use now,
+            else the newest rejection under it, else ``None``.
+
+        Raises:
+            OfferNotHydrated: Its full text is missing.
+            OfferNotScored: It has no Score.
+            NoCvImported: No CV is imported.
+            StoreError: The store could not be read.
+        """
+        key = self._cache_key(offer)
+        found = self._adaptations.latest_cached(key)
+        if found is not None:
+            return found
+        return self._rejections.latest_cached(key)
+
     def _outcome(self, ref: UUID | int) -> tuple[Offer, Adaptation | Rejection]:
         """The Offer and its outcome under the current key: the adaptation, else a rejection.
 
@@ -163,13 +184,9 @@ class OfferPackage:
             StoreError: The store could not be read.
         """
         offer = self._find(ref)
-        key = self._cache_key(offer)
-        found = self._adaptations.latest_cached(key)
-        if found is not None:
-            return offer, found
-        rejected = self._rejections.latest_cached(key)
-        if rejected is not None:
-            return offer, rejected
+        outcome = self.current(offer)
+        if outcome is not None:
+            return offer, outcome
         if self._adaptations.current(offer.id) is None:
             raise NotAdapted(offer.display_no)
         raise AdaptationStale(offer.display_no)

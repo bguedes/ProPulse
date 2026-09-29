@@ -958,6 +958,65 @@
         }
       }
     },
+    "/api/offers/{ref}/brief": {
+      "get": {
+        "summary": "Get Brief",
+        "operationId": "get_brief_api_offers__ref__brief_get",
+        "parameters": [
+          {
+            "name": "ref",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Ref"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BriefViewEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        }
+      }
+    },
     "/api/criteria": {
       "get": {
         "summary": "Read",
@@ -1783,6 +1842,378 @@
         "title": "AtsType",
         "description": "The applicant tracking systems the registry knows, and ``unknown`` for any other host."
       },
+      "BriefAnswers": {
+        "properties": {
+          "views": {
+            "items": {
+              "$ref": "#/components/schemas/AnswerView"
+            },
+            "type": "array",
+            "title": "Views",
+            "default": []
+          },
+          "marker": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ModelMarker"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "BriefAnswers",
+        "description": "The drafted answers merged with Bruno's edits, as the Offer detail answers them.\n\nAttributes:\n    views: One per open question, then one per edit of a field no longer asked.\n    marker: The answer drafter's model of the latest draft; ``None`` without a draft or a\n        ledger row."
+      },
+      "BriefCv": {
+        "properties": {
+          "cv_document": {
+            "$ref": "#/components/schemas/CvDocument"
+          },
+          "target_language": {
+            "$ref": "#/components/schemas/TargetLanguage"
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
+          },
+          "tone_violations": {
+            "items": {
+              "$ref": "#/components/schemas/ToneViolation"
+            },
+            "type": "array",
+            "title": "Tone Violations",
+            "default": []
+          },
+          "missing_keywords": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Missing Keywords",
+            "default": []
+          },
+          "section_regularity": {
+            "$ref": "#/components/schemas/SectionRegularity"
+          },
+          "marker": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ModelMarker"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "package_url": {
+            "type": "string",
+            "title": "Package Url"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "cv_document",
+          "target_language",
+          "created_at",
+          "section_regularity",
+          "package_url"
+        ],
+        "title": "BriefCv",
+        "description": "The current adaptation, as the package page would show it.\n\nAttributes:\n    cv_document: The adapted CV, structured.\n    target_language: The language it is written in.\n    created_at: When it was stored.\n    tone_violations: The tone rules it breaks; empty when it passed the tone gate.\n    missing_keywords: The matched keywords its opening lacks.\n    section_regularity: The standard structure checks' result.\n    marker: The CV adapter's model; ``None`` without a ledger row.\n    package_url: The package page."
+      },
+      "BriefJob": {
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Job Id"
+          },
+          "status": {
+            "$ref": "#/components/schemas/JobStatus"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/JobResult"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "summary": {
+            "$ref": "#/components/schemas/JobSummary",
+            "default": {
+              "cache_hit": false,
+              "tone_flags": 0,
+              "keyword_flags": 0,
+              "answers": 0,
+              "answer_flags": 0
+            }
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "job_id",
+          "status"
+        ],
+        "title": "BriefJob",
+        "description": "The Offer's latest generation job.\n\nAttributes:\n    job_id: Its id.\n    status: Where it stands.\n    result: How it ended, once finished: the CV adaptation's status.\n    summary: The stages' counts and the answers stage's result."
+      },
+      "BriefRejection": {
+        "properties": {
+          "claims_failed": {
+            "type": "boolean",
+            "title": "Claims Failed"
+          },
+          "detected_language": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TargetLanguage"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "findings": {
+            "type": "integer",
+            "title": "Findings"
+          },
+          "drops": {
+            "type": "integer",
+            "title": "Drops"
+          },
+          "package_url": {
+            "type": "string",
+            "title": "Package Url"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "claims_failed",
+          "findings",
+          "drops",
+          "package_url"
+        ],
+        "title": "BriefRejection",
+        "description": "The current key's rejection, when no adaptation passed under it.\n\nAttributes:\n    claims_failed: The rejected attempt failed the claim gate.\n    detected_language: The language it was detected in, when not the target.\n    findings: How many fabrications it held.\n    drops: How many required claims it dropped.\n    package_url: The package page, which quotes them."
+      },
+      "BriefScore": {
+        "properties": {
+          "score": {
+            "type": "integer",
+            "title": "Score"
+          },
+          "band": {
+            "$ref": "#/components/schemas/ScoreBand"
+          },
+          "rationale": {
+            "type": "string",
+            "title": "Rationale"
+          },
+          "matched": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Matched"
+          },
+          "missed": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Missed"
+          },
+          "target_language": {
+            "$ref": "#/components/schemas/TargetLanguage"
+          },
+          "marker": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ModelMarker"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "score",
+          "band",
+          "rationale",
+          "matched",
+          "missed",
+          "target_language"
+        ],
+        "title": "BriefScore",
+        "description": "The Offer's Score and its rationale.\n\nAttributes:\n    score: The Score, 0 to 100.\n    band: Its band.\n    rationale: The Scorer's rationale.\n    matched: What the Offer matches.\n    missed: What it misses.\n    target_language: The language every document is written in.\n    marker: The Scorer's model; ``None`` without a ledger row."
+      },
+      "BriefView": {
+        "properties": {
+          "display_no": {
+            "type": "integer",
+            "title": "Display No"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "company": {
+            "type": "string",
+            "title": "Company"
+          },
+          "location": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Location"
+          },
+          "hydration": {
+            "$ref": "#/components/schemas/Hydration"
+          },
+          "apply_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Apply Url"
+          },
+          "score": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BriefScore"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "cv": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BriefCv"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "rejection": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BriefRejection"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "answers": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BriefAnswers"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "field_list": {
+            "$ref": "#/components/schemas/AtsTarget"
+          },
+          "job": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BriefJob"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "complete": {
+            "type": "boolean",
+            "title": "Complete",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "display_no",
+          "title",
+          "company",
+          "hydration",
+          "field_list"
+        ],
+        "title": "BriefView",
+        "description": "Everything the Application Brief shows, read from the store alone.\n\nAttributes:\n    display_no: The Offer's number.\n    title: Its title.\n    company: Its company.\n    location: Its location, when stated.\n    hydration: How much of its text is known.\n    apply_url: Its apply URL, when known; never fetched.\n    score: Its Score; ``None`` when unscored or unreadable.\n    cv: The current adaptation; ``None`` without a passed one under the current key.\n    rejection: The current key's rejection, when no adaptation passed under it.\n    answers: The merged answers; ``None`` before any draft or edit, for an Offer not\n        hydrated, or when they cannot be read.\n    field_list: The fields the form is expected to ask for, filled from the confirmed CV.\n    job: The latest generation job; ``None`` without one or when it cannot be read.\n    complete: Whether the package is complete (:func:`is_complete`)."
+      },
+      "BriefViewEnvelope": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "title": "Ok"
+          },
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BriefView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "error": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ApiError"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "meta": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ok",
+          "data",
+          "error",
+          "meta"
+        ],
+        "title": "BriefViewEnvelope",
+        "description": "The envelope of ``GET /api/offers/{ref}/brief``."
+      },
       "CheckOutcome": {
         "type": "string",
         "enum": [
@@ -2030,6 +2461,118 @@
         ],
         "title": "CostReading",
         "description": "What the cost meter shows: the month's spend, the cap and the state.\n\nAttributes:\n    month: The UTC month, ``YYYY-MM``.\n    spent_micro_eur: The month-to-date spend.\n    cap_micro_eur: The monthly cap.\n    state: See :func:`meter_state`."
+      },
+      "CredentialEntry": {
+        "properties": {
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "issuer": {
+            "type": "string",
+            "title": "Issuer",
+            "default": ""
+          },
+          "period_text": {
+            "type": "string",
+            "title": "Period Text",
+            "default": ""
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "title"
+        ],
+        "title": "CredentialEntry",
+        "description": "One degree or certification.\n\nAttributes:\n    title: The degree or certificate name.\n    issuer: The school or issuing body.\n    period_text: The dates, verbatim."
+      },
+      "CvDocument": {
+        "properties": {
+          "header": {
+            "$ref": "#/components/schemas/CvHeader"
+          },
+          "summary": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Summary",
+            "default": []
+          },
+          "experience": {
+            "items": {
+              "$ref": "#/components/schemas/ExperienceEntry"
+            },
+            "type": "array",
+            "title": "Experience",
+            "default": []
+          },
+          "education": {
+            "items": {
+              "$ref": "#/components/schemas/CredentialEntry"
+            },
+            "type": "array",
+            "title": "Education",
+            "default": []
+          },
+          "certifications": {
+            "items": {
+              "$ref": "#/components/schemas/CredentialEntry"
+            },
+            "type": "array",
+            "title": "Certifications",
+            "default": []
+          },
+          "languages": {
+            "items": {
+              "$ref": "#/components/schemas/LanguageEntry"
+            },
+            "type": "array",
+            "title": "Languages",
+            "default": []
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "header"
+        ],
+        "title": "CvDocument",
+        "description": "The CV, section by section, in the source's order.\n\nAttributes:\n    header: Name, headline, location and contacts.\n    summary: The profile summary, one sentence per item.\n    experience: The positions, most recent first as in the source.\n    education: The degrees.\n    certifications: The certifications.\n    languages: The spoken languages."
+      },
+      "CvHeader": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "headline": {
+            "type": "string",
+            "title": "Headline",
+            "default": ""
+          },
+          "location_text": {
+            "type": "string",
+            "title": "Location Text",
+            "default": ""
+          },
+          "contacts": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Contacts",
+            "default": []
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "title": "CvHeader",
+        "description": "The top of the CV.\n\nAttributes:\n    name: The person's name.\n    headline: The one-line title under the name.\n    location_text: Where the person is based, as written.\n    contacts: Email addresses, phone numbers and profile links, as written."
       },
       "CvSummary": {
         "properties": {
@@ -2305,6 +2848,47 @@
         ],
         "title": "ExpectedField",
         "description": "One field the form is expected to ask for.\n\nAttributes:\n    label: The field's name, as the form usually words it.\n    kind: What it asks for.\n    char_budget: The most characters its value should hold.\n    confidence: Where it comes from.\n    uncertain: Whether this ATS asks for it only on some forms.\n    value: What Bruno would paste in it, from his confirmed CV; ``\"\"`` when nothing is\n        known (an open question before story 3.8, or no confirmed CV)."
+      },
+      "ExperienceEntry": {
+        "properties": {
+          "employer": {
+            "type": "string",
+            "title": "Employer"
+          },
+          "role": {
+            "type": "string",
+            "title": "Role"
+          },
+          "period_text": {
+            "type": "string",
+            "title": "Period Text",
+            "default": ""
+          },
+          "technologies": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Technologies",
+            "default": []
+          },
+          "bullets": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Bullets",
+            "default": []
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "employer",
+          "role"
+        ],
+        "title": "ExperienceEntry",
+        "description": "One position.\n\nAttributes:\n    employer: The employer, as written.\n    role: The job title, as written.\n    period_text: The dates, verbatim (for example ``03/2021 - today``).\n    technologies: The technologies named for this position, in order.\n    bullets: The discrete achievement lines, in order."
       },
       "ExperienceLine": {
         "properties": {
@@ -2942,6 +3526,26 @@
           "delete_failed"
         ]
       },
+      "LanguageEntry": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "level": {
+            "type": "string",
+            "title": "Level",
+            "default": ""
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "title": "LanguageEntry",
+        "description": "One spoken language.\n\nAttributes:\n    name: The language, as written.\n    level: The level, as written (for example ``C1`` or ``native``)."
+      },
       "LlmRole": {
         "type": "string",
         "enum": [
@@ -2958,6 +3562,13 @@
         "title": "LlmRole",
         "description": "Every job a model is asked to do; each one has exactly one row in ``models.toml``."
       },
+      "Locality": {
+        "type": "string",
+        "enum": [
+          "local",
+          "hosted"
+        ]
+      },
       "MeterState": {
         "type": "string",
         "enum": [
@@ -2968,6 +3579,30 @@
         ],
         "title": "MeterState",
         "description": "The cost meter's state, computed by the server (AD-17)."
+      },
+      "ModelMarker": {
+        "properties": {
+          "provider": {
+            "type": "string",
+            "title": "Provider"
+          },
+          "model": {
+            "type": "string",
+            "title": "Model"
+          },
+          "locality": {
+            "$ref": "#/components/schemas/Locality"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "provider",
+          "model",
+          "locality"
+        ],
+        "title": "ModelMarker",
+        "description": "The provider and model that produced a part of the Brief.\n\nAttributes:\n    provider: The ledger's provider name, for example ``ollama`` or ``anthropic``.\n    model: The provider's model name.\n    locality: ``local`` for ``ollama``, ``lmstudio`` and an endpoint on this machine,\n        ``hosted`` otherwise."
       },
       "NonNegativeInt": {
         "type": "integer",
@@ -3599,6 +4234,39 @@
           "mid",
           "low"
         ]
+      },
+      "SectionRegularity": {
+        "properties": {
+          "checks": {
+            "type": "integer",
+            "title": "Checks"
+          },
+          "passed": {
+            "type": "integer",
+            "title": "Passed"
+          },
+          "score": {
+            "type": "number",
+            "title": "Score"
+          },
+          "failed": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Failed",
+            "default": []
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "checks",
+          "passed",
+          "score"
+        ],
+        "title": "SectionRegularity",
+        "description": "The result of the standard structure checks on one CV.\n\nAttributes:\n    checks: How many checks ran.\n    passed: How many passed.\n    score: ``passed / checks``, between 0 and 1.\n    failed: The codes of the checks that failed, in the order they ran (labels in\n        :data:`CHECK_LABELS`)."
       },
       "SourceState": {
         "type": "string",

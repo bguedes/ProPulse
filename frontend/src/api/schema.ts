@@ -244,6 +244,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/offers/{ref}/brief": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Brief */
+        get: operations["get_brief_api_offers__ref__brief_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/criteria": {
         parameters: {
             query?: never;
@@ -583,6 +600,192 @@ export interface components {
          */
         AtsType: "greenhouse" | "lever" | "workday" | "smartrecruiters" | "ashby" | "personio" | "join" | "unknown";
         /**
+         * BriefAnswers
+         * @description The drafted answers merged with Bruno's edits, as the Offer detail answers them.
+         *
+         *     Attributes:
+         *         views: One per open question, then one per edit of a field no longer asked.
+         *         marker: The answer drafter's model of the latest draft; ``None`` without a draft or a
+         *             ledger row.
+         */
+        BriefAnswers: {
+            /**
+             * Views
+             * @default []
+             */
+            views: components["schemas"]["AnswerView"][];
+            marker?: components["schemas"]["ModelMarker"] | null;
+        };
+        /**
+         * BriefCv
+         * @description The current adaptation, as the package page would show it.
+         *
+         *     Attributes:
+         *         cv_document: The adapted CV, structured.
+         *         target_language: The language it is written in.
+         *         created_at: When it was stored.
+         *         tone_violations: The tone rules it breaks; empty when it passed the tone gate.
+         *         missing_keywords: The matched keywords its opening lacks.
+         *         section_regularity: The standard structure checks' result.
+         *         marker: The CV adapter's model; ``None`` without a ledger row.
+         *         package_url: The package page.
+         */
+        BriefCv: {
+            cv_document: components["schemas"]["CvDocument"];
+            target_language: components["schemas"]["TargetLanguage"];
+            /** Created At */
+            created_at: string;
+            /**
+             * Tone Violations
+             * @default []
+             */
+            tone_violations: components["schemas"]["ToneViolation"][];
+            /**
+             * Missing Keywords
+             * @default []
+             */
+            missing_keywords: string[];
+            section_regularity: components["schemas"]["SectionRegularity"];
+            marker?: components["schemas"]["ModelMarker"] | null;
+            /** Package Url */
+            package_url: string;
+        };
+        /**
+         * BriefJob
+         * @description The Offer's latest generation job.
+         *
+         *     Attributes:
+         *         job_id: Its id.
+         *         status: Where it stands.
+         *         result: How it ended, once finished: the CV adaptation's status.
+         *         summary: The stages' counts and the answers stage's result.
+         */
+        BriefJob: {
+            /**
+             * Job Id
+             * Format: uuid
+             */
+            job_id: string;
+            status: components["schemas"]["JobStatus"];
+            result?: components["schemas"]["JobResult"] | null;
+            /**
+             * @default {
+             *       "cache_hit": false,
+             *       "tone_flags": 0,
+             *       "keyword_flags": 0,
+             *       "answers": 0,
+             *       "answer_flags": 0
+             *     }
+             */
+            summary: components["schemas"]["JobSummary"];
+        };
+        /**
+         * BriefRejection
+         * @description The current key's rejection, when no adaptation passed under it.
+         *
+         *     Attributes:
+         *         claims_failed: The rejected attempt failed the claim gate.
+         *         detected_language: The language it was detected in, when not the target.
+         *         findings: How many fabrications it held.
+         *         drops: How many required claims it dropped.
+         *         package_url: The package page, which quotes them.
+         */
+        BriefRejection: {
+            /** Claims Failed */
+            claims_failed: boolean;
+            detected_language?: components["schemas"]["TargetLanguage"] | null;
+            /** Findings */
+            findings: number;
+            /** Drops */
+            drops: number;
+            /** Package Url */
+            package_url: string;
+        };
+        /**
+         * BriefScore
+         * @description The Offer's Score and its rationale.
+         *
+         *     Attributes:
+         *         score: The Score, 0 to 100.
+         *         band: Its band.
+         *         rationale: The Scorer's rationale.
+         *         matched: What the Offer matches.
+         *         missed: What it misses.
+         *         target_language: The language every document is written in.
+         *         marker: The Scorer's model; ``None`` without a ledger row.
+         */
+        BriefScore: {
+            /** Score */
+            score: number;
+            band: components["schemas"]["ScoreBand"];
+            /** Rationale */
+            rationale: string;
+            /** Matched */
+            matched: string[];
+            /** Missed */
+            missed: string[];
+            target_language: components["schemas"]["TargetLanguage"];
+            marker?: components["schemas"]["ModelMarker"] | null;
+        };
+        /**
+         * BriefView
+         * @description Everything the Application Brief shows, read from the store alone.
+         *
+         *     Attributes:
+         *         display_no: The Offer's number.
+         *         title: Its title.
+         *         company: Its company.
+         *         location: Its location, when stated.
+         *         hydration: How much of its text is known.
+         *         apply_url: Its apply URL, when known; never fetched.
+         *         score: Its Score; ``None`` when unscored or unreadable.
+         *         cv: The current adaptation; ``None`` without a passed one under the current key.
+         *         rejection: The current key's rejection, when no adaptation passed under it.
+         *         answers: The merged answers; ``None`` before any draft or edit, for an Offer not
+         *             hydrated, or when they cannot be read.
+         *         field_list: The fields the form is expected to ask for, filled from the confirmed CV.
+         *         job: The latest generation job; ``None`` without one or when it cannot be read.
+         *         complete: Whether the package is complete (:func:`is_complete`).
+         */
+        BriefView: {
+            /** Display No */
+            display_no: number;
+            /** Title */
+            title: string;
+            /** Company */
+            company: string;
+            /** Location */
+            location?: string | null;
+            hydration: components["schemas"]["Hydration"];
+            /** Apply Url */
+            apply_url?: string | null;
+            score?: components["schemas"]["BriefScore"] | null;
+            cv?: components["schemas"]["BriefCv"] | null;
+            rejection?: components["schemas"]["BriefRejection"] | null;
+            answers?: components["schemas"]["BriefAnswers"] | null;
+            field_list: components["schemas"]["AtsTarget"];
+            job?: components["schemas"]["BriefJob"] | null;
+            /**
+             * Complete
+             * @default false
+             */
+            complete: boolean;
+        };
+        /**
+         * BriefViewEnvelope
+         * @description The envelope of ``GET /api/offers/{ref}/brief``.
+         */
+        BriefViewEnvelope: {
+            /** Ok */
+            ok: boolean;
+            data: components["schemas"]["BriefView"] | null;
+            error: components["schemas"]["ApiError"] | null;
+            /** Meta */
+            meta: {
+                [key: string]: components["schemas"]["JsonValue"];
+            };
+        };
+        /**
          * CheckOutcome
          * @description What a check found; ``blocked`` means an earlier check failed, so it did not run.
          * @enum {string}
@@ -711,6 +914,98 @@ export interface components {
             spent_micro_eur: components["schemas"]["NonNegativeInt"];
             cap_micro_eur: components["schemas"]["NonNegativeInt"];
             state: components["schemas"]["MeterState"];
+        };
+        /**
+         * CredentialEntry
+         * @description One degree or certification.
+         *
+         *     Attributes:
+         *         title: The degree or certificate name.
+         *         issuer: The school or issuing body.
+         *         period_text: The dates, verbatim.
+         */
+        CredentialEntry: {
+            /** Title */
+            title: string;
+            /**
+             * Issuer
+             * @default
+             */
+            issuer: string;
+            /**
+             * Period Text
+             * @default
+             */
+            period_text: string;
+        };
+        /**
+         * CvDocument
+         * @description The CV, section by section, in the source's order.
+         *
+         *     Attributes:
+         *         header: Name, headline, location and contacts.
+         *         summary: The profile summary, one sentence per item.
+         *         experience: The positions, most recent first as in the source.
+         *         education: The degrees.
+         *         certifications: The certifications.
+         *         languages: The spoken languages.
+         */
+        CvDocument: {
+            header: components["schemas"]["CvHeader"];
+            /**
+             * Summary
+             * @default []
+             */
+            summary: string[];
+            /**
+             * Experience
+             * @default []
+             */
+            experience: components["schemas"]["ExperienceEntry"][];
+            /**
+             * Education
+             * @default []
+             */
+            education: components["schemas"]["CredentialEntry"][];
+            /**
+             * Certifications
+             * @default []
+             */
+            certifications: components["schemas"]["CredentialEntry"][];
+            /**
+             * Languages
+             * @default []
+             */
+            languages: components["schemas"]["LanguageEntry"][];
+        };
+        /**
+         * CvHeader
+         * @description The top of the CV.
+         *
+         *     Attributes:
+         *         name: The person's name.
+         *         headline: The one-line title under the name.
+         *         location_text: Where the person is based, as written.
+         *         contacts: Email addresses, phone numbers and profile links, as written.
+         */
+        CvHeader: {
+            /** Name */
+            name: string;
+            /**
+             * Headline
+             * @default
+             */
+            headline: string;
+            /**
+             * Location Text
+             * @default
+             */
+            location_text: string;
+            /**
+             * Contacts
+             * @default []
+             */
+            contacts: string[];
         };
         /**
          * CvSummary
@@ -870,6 +1165,38 @@ export interface components {
              * @default
              */
             value: string;
+        };
+        /**
+         * ExperienceEntry
+         * @description One position.
+         *
+         *     Attributes:
+         *         employer: The employer, as written.
+         *         role: The job title, as written.
+         *         period_text: The dates, verbatim (for example ``03/2021 - today``).
+         *         technologies: The technologies named for this position, in order.
+         *         bullets: The discrete achievement lines, in order.
+         */
+        ExperienceEntry: {
+            /** Employer */
+            employer: string;
+            /** Role */
+            role: string;
+            /**
+             * Period Text
+             * @default
+             */
+            period_text: string;
+            /**
+             * Technologies
+             * @default []
+             */
+            technologies: string[];
+            /**
+             * Bullets
+             * @default []
+             */
+            bullets: string[];
         };
         /**
          * ExperienceLine
@@ -1175,17 +1502,53 @@ export interface components {
         /** @enum {string} */
         KeptReason: "changed" | "outside_inbox" | "delete_failed";
         /**
+         * LanguageEntry
+         * @description One spoken language.
+         *
+         *     Attributes:
+         *         name: The language, as written.
+         *         level: The level, as written (for example ``C1`` or ``native``).
+         */
+        LanguageEntry: {
+            /** Name */
+            name: string;
+            /**
+             * Level
+             * @default
+             */
+            level: string;
+        };
+        /**
          * LlmRole
          * @description Every job a model is asked to do; each one has exactly one row in ``models.toml``.
          * @enum {string}
          */
         LlmRole: "SCORER" | "CV_ADAPTER" | "CLAIM_EXTRACTOR" | "ENSEMBLE_ATS" | "ENSEMBLE_RECRUITER" | "ENSEMBLE_BALANCED" | "JUDGE" | "ANSWER_DRAFTER" | "CV_IMPORTER";
+        /** @enum {string} */
+        Locality: "local" | "hosted";
         /**
          * MeterState
          * @description The cost meter's state, computed by the server (AD-17).
          * @enum {string}
          */
         MeterState: "ok" | "approaching" | "at_cap" | "blocked";
+        /**
+         * ModelMarker
+         * @description The provider and model that produced a part of the Brief.
+         *
+         *     Attributes:
+         *         provider: The ledger's provider name, for example ``ollama`` or ``anthropic``.
+         *         model: The provider's model name.
+         *         locality: ``local`` for ``ollama``, ``lmstudio`` and an endpoint on this machine,
+         *             ``hosted`` otherwise.
+         */
+        ModelMarker: {
+            /** Provider */
+            provider: string;
+            /** Model */
+            model: string;
+            locality: components["schemas"]["Locality"];
+        };
         NonNegativeInt: number;
         /**
          * OfferDTO
@@ -1413,6 +1776,30 @@ export interface components {
         };
         /** @enum {string} */
         ScoreBand: "high" | "mid" | "low";
+        /**
+         * SectionRegularity
+         * @description The result of the standard structure checks on one CV.
+         *
+         *     Attributes:
+         *         checks: How many checks ran.
+         *         passed: How many passed.
+         *         score: ``passed / checks``, between 0 and 1.
+         *         failed: The codes of the checks that failed, in the order they ran (labels in
+         *             :data:`CHECK_LABELS`).
+         */
+        SectionRegularity: {
+            /** Checks */
+            checks: number;
+            /** Passed */
+            passed: number;
+            /** Score */
+            score: number;
+            /**
+             * Failed
+             * @default []
+             */
+            failed: string[];
+        };
         /** @enum {string} */
         SourceState: "never_run" | "ok" | "unconfigured" | "degraded" | "format_changed";
         /** @enum {string} */
@@ -2409,6 +2796,55 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_brief_api_offers__ref__brief_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                ref: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BriefViewEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
         };

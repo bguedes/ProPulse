@@ -13,6 +13,7 @@ from propulse.domain.llm import LlmRole
 from propulse.domain.offers import MANUAL_SOURCE, RawOffer
 from propulse.domain.preconditions import CheckOutcome, CheckResult, GateReport, Precondition
 from propulse.pipeline.answer_book import AnswerBook
+from propulse.pipeline.brief import BriefReader
 from propulse.pipeline.generation import (
     GenerationService,
     GenerationWorker,
@@ -39,6 +40,7 @@ from tests.fixtures.answers import (
     build_answers_stage,
     drafter,
 )
+from tests.fixtures.brief import MemoryProducers
 from tests.fixtures.cv.fakes import MemoryInputs
 from tests.fixtures.jobs import MemoryJobs
 from tests.fixtures.offers import MemoryOffers
@@ -128,6 +130,17 @@ class Rig:
             self.jobs,
         )
         self.generation = GenerationService(manual.get, stage.cache_key, self.jobs, self.worker)
+        self.producers = MemoryProducers()
+        self.brief = BriefReader(
+            manual.get,
+            self.scores,
+            self.service.current,
+            self.answers.read,
+            self.jobs.latest_for_offer,
+            self.producers,
+            fill=lambda offer_id, target: target,
+            page_url=page_url,
+        )
         app = create_app(
             lambda: gate,
             offers=manual,
@@ -135,6 +148,7 @@ class Rig:
             jobs=self.generation,
             latest_jobs=self.generation,
             answers=self.answers,
+            brief=self.brief,
             ttl=0,
         )
         self.client = TestClient(app, headers=CLI)

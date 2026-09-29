@@ -410,3 +410,30 @@ def test_a_tone_flagged_adaptation_is_previewed_and_packaged_with_its_flags(
         "structure_failed": (),
     }
     assert "passionate" not in sink.dumps().casefold()
+
+
+# --------------------------------------------------------------------------- current (3.9A)
+
+
+def test_current_reads_the_outcome_under_the_current_key_and_records_nothing(
+    sink: RecordingSink,
+) -> None:
+    rig = Rig()
+    assert rig.service.current(rig.offer) is None
+
+    rig.service.adapt(1)
+    before = sink.events()
+
+    assert rig.service.current(rig.offer) == rig.adaptations.rows[0]
+    assert sink.events() == before
+
+    rig.inputs.versions = [*rig.inputs.versions, cv_version(2)]
+    assert rig.service.current(rig.offer) is None
+
+
+def test_current_answers_the_rejection_when_no_adaptation_passed(sink: RecordingSink) -> None:
+    rig = Rig()
+    rig.gateway.replies = {LlmRole.CV_ADAPTER: [], LlmRole.CLAIM_EXTRACTOR: []}
+    _rejected(rig)
+
+    assert rig.service.current(rig.offer) == rig.rejections.rows[0]

@@ -13,7 +13,7 @@ stage, whose new Offers join the Scorer's queue, and its schedule; and Bruno's s
 built frontend (2.5); and the cost meter's read (2.7): the ledger, the pricing's cap and the
 gateway meter's refusal record; and the generation jobs (3.7): their store, the runner of their
 stages and the one worker that runs them; and the drafted answers (3.8): the answers stage, its
-drafts, and Bruno's edits beside them.
+drafts, and Bruno's edits beside them; and the Application Brief's read (3.9A).
 """
 
 import os
@@ -61,6 +61,7 @@ from propulse.config.models import ModelConfig, chain_version
 from propulse.config.pricing import Pricing
 from propulse.config.settings import LMSTUDIO_BASE_URL_VAR, OLLAMA_BASE_URL_VAR, Settings
 from propulse.config.watcher import WatcherConfig
+from propulse.domain.brief import is_local_host
 from propulse.domain.cv import CvDocument
 from propulse.domain.jobs import StageName
 from propulse.domain.llm import LlmRole, Provider
@@ -73,6 +74,7 @@ from propulse.domain.preconditions import (
     evaluate,
 )
 from propulse.pipeline.answer_book import AnswerBook
+from propulse.pipeline.brief import BriefReader
 from propulse.pipeline.cv_import import CvImportStage
 from propulse.pipeline.cv_inputs import CvInputsService
 from propulse.pipeline.field_list import FieldListValues
@@ -432,6 +434,7 @@ class Services:
         generator: The generation worker; started and stopped by the root.
         field_values: Fills an Offer detail's expected field list from the confirmed CV.
         answers: The drafted answers merged with Bruno's edits, and his edits (story 3.8).
+        brief: Reads an Offer's Application Brief from the store (story 3.9A).
         settings: Bruno's settings, the colour mode among them.
         frontend: The built frontend's directory, served at ``/`` (the first-run panels while
             the gate is red, the dashboard once it is green).
@@ -450,6 +453,7 @@ class Services:
     generator: GenerationWorker
     field_values: FieldListValues
     answers: AnswerBook
+    brief: BriefReader
     settings: SettingsRepository
     frontend: Path | None = field(default_factory=lambda: api_app.FRONTEND_DIST)
     discover: DiscoverStage | None = None
@@ -473,6 +477,7 @@ class Services:
             jobs=self.generation,
             latest_jobs=self.generation,
             answers=self.answers,
+            brief=self.brief,
             watcher=self.discover,
             settings=self.settings,
             cost=self.cost,
@@ -501,6 +506,13 @@ class Services:
         scheduler.start(catch_up=discover.needs_catch_up())  # the catch-up runs in its thread
         discover.attach_schedule(scheduler.status)
         return scheduler.stop
+
+
+def local_endpoints(routing: ModelConfig) -> frozenset[str]:
+    """The names of the ``providers.toml`` endpoints on this machine, whose markers are local."""
+    return frozenset(
+        name for name, endpoint in routing.endpoints.items() if is_local_host(endpoint.host)
+    )
 
 
 def exported_cv(exporter: FileExporter) -> Callable[[UUID, CvDocument], str | None]:
@@ -655,6 +667,10 @@ def wire_services(
         "answers": answers_stage(drafter.run),
     }
     generator = GenerationWorker(JobRunner(jobs, manual.get, stages), jobs)
+    field_values = FieldListValues(inputs.current, exported_cv(exporter))
+    answers = AnswerBook(
+        manual.get, StoreApplications(sessions), drafts, StoreAnswerEdits(sessions), scores
+    )
     return Services(
         cv=cv,
         offers=manual,
@@ -664,9 +680,18 @@ def wire_services(
         package=package,
         generation=GenerationService(manual.get, adapter.cache_key, jobs, generator),
         generator=generator,
-        field_values=FieldListValues(inputs.current, exported_cv(exporter)),
-        answers=AnswerBook(
-            manual.get, StoreApplications(sessions), drafts, StoreAnswerEdits(sessions), scores
+        field_values=field_values,
+        answers=answers,
+        brief=BriefReader(
+            manual.get,
+            scores,
+            package.current,
+            answers.read,
+            jobs.latest_for_offer,
+            ledger,
+            fill=field_values.fill,
+            page_url=page_url,
+            local_endpoints=local_endpoints(routing),
         ),
         settings=StoreSettings(sessions),
         discover=(

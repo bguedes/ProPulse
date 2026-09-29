@@ -3,7 +3,8 @@
 :class:`StoreCostLedger` implements :class:`propulse.ports.cost.CostLedger` on the domain unit
 of work, never the audit session: spend is domain state the cap is enforced on. Migration
 ``0005`` triggers reject every update and delete; migration ``0008`` adds the nullable
-``endpoint`` (story 2.12). Money is summed in SQL as integers.
+``endpoint`` (story 2.12). Money is summed in SQL as integers. :meth:`StoreCostLedger.producer`
+reads which provider and model produced an artifact, for the Brief's markers (story 3.9A).
 """
 
 from collections.abc import Callable
@@ -11,16 +12,17 @@ from datetime import UTC, datetime
 from typing import Final
 
 from pydantic import ValidationError
-from sqlalchemy import Boolean, Integer, Text, func, select
+from sqlalchemy import Boolean, ColumnElement, Integer, Select, Text, and_, func, select
 from sqlalchemy.exc import OperationalError, SQLAlchemyError
 from sqlalchemy.orm import Mapped, mapped_column
 
 from propulse.adapters.store.audit_log import StoreBase
 from propulse.adapters.store.sessions import StoreSessions
-from propulse.domain.cost import CostEntry, RoleSpend, month_of
+from propulse.domain.cost import CostEntry, Producer, RoleSpend, month_of
 from propulse.domain.ids import uuid7
+from propulse.domain.llm import LlmRole
 from propulse.observability import format_timestamp
-from propulse.ports.cost import CostLedger
+from propulse.ports.cost import CostLedger, ModelProducers
 from propulse.ports.errors import StoreError, StoreUnavailable
 
 type Clock = Callable[[], datetime]
@@ -189,6 +191,65 @@ class StoreCostLedger:
         except SQLAlchemyError as err:
             raise StoreError(_READ_FAILED) from err
 
+    def producer(self, run_key: str, role: LlmRole) -> Producer | None:
+        """Who produced the ``role`` run under ``run_key``, from its latest ledger row.
 
-# mypy --strict checks here that the store satisfies the port.
+        Estimated rows and rows without a provider or a model are skipped. A latest row that is
+        a cache hit is followed once, to the latest real call under the key it reused; when that
+        finds none, the latest real call under ``run_key`` itself answers.
+
+        Raises:
+            StoreUnavailable: The database could not be read.
+            StoreError: Any other failure.
+        """
+        try:
+            with self._sessions.unit_of_work() as uow:
+                session = uow.session
+                latest = session.scalars(_latest(run_key, role, _REAL | _HIT)).first()
+                if latest is None or latest.cache_hit_of is None:
+                    return _producer(latest)
+                reused = session.scalars(_latest(latest.cache_hit_of, role, _REAL)).first()
+                if reused is None:
+                    reused = session.scalars(_latest(run_key, role, _REAL)).first()
+                return _producer(reused)
+        except StoreError:
+            raise
+        except OperationalError as err:
+            raise StoreUnavailable(_READ_FAILED) from err
+        except SQLAlchemyError as err:
+            raise StoreError(_READ_FAILED) from err
+
+
+_REAL: Final = and_(
+    CostLedgerRow.cache_hit_of.is_(None),
+    CostLedgerRow.estimated.is_(False),
+    CostLedgerRow.provider.is_not(None),
+    CostLedgerRow.model.is_not(None),
+)
+"""A row that names a real call: not a cache hit, not estimated, its provider and model set."""
+_HIT: Final = CostLedgerRow.cache_hit_of.is_not(None)
+
+
+def _latest(
+    run_key: str, role: LlmRole, condition: ColumnElement[bool]
+) -> Select[tuple[CostLedgerRow]]:
+    """The ``role`` rows under ``run_key`` meeting ``condition``, newest first.
+
+    UUIDv7 ids break a tie in time.
+    """
+    return (
+        select(CostLedgerRow)
+        .where(CostLedgerRow.run_key == run_key, CostLedgerRow.role == role.value, condition)
+        .order_by(CostLedgerRow.occurred_at.desc(), CostLedgerRow.id.desc())
+    )
+
+
+def _producer(row: CostLedgerRow | None) -> Producer | None:
+    if row is None or row.provider is None or row.model is None:
+        return None
+    return Producer(provider=row.provider, model=row.model, endpoint=row.endpoint)
+
+
+# mypy --strict checks here that the store satisfies the ports.
 _COST_PORT: Final[type[CostLedger]] = StoreCostLedger
+_PRODUCERS_PORT: Final[type[ModelProducers]] = StoreCostLedger

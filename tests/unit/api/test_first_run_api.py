@@ -239,6 +239,7 @@ NO_MODEL_ROUTES: Final = frozenset(
         ("POST", "/api/offers"),  # stores the Offer; scoring is queued behind the worker's gate
         ("GET", "/api/offers"),
         ("GET", "/api/offers/{ref}"),
+        ("GET", "/api/offers/{ref}/brief"),  # reads the stored Brief; no model is called
         ("PUT", "/api/offers/{ref}/dream"),
         ("POST", "/api/offers/{ref}/hydrate"),  # stores pasted text; scoring is queued
         ("PUT", "/api/offers/{ref}/answers/{field}"),  # stores Bruno's edit of an answer

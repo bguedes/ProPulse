@@ -20,6 +20,7 @@ from uuid import UUID
 from propulse import observability
 from propulse.domain.answers import (
     MAX_EDIT_LENGTH,
+    AnswerDraft,
     AnswerEdit,
     AnswerField,
     AnswerView,
@@ -84,13 +85,26 @@ class AnswerBook:
         Raises:
             StoreError: The store could not be read.
         """
+        return self.read(offer)[0]
+
+    def read(self, offer: Offer) -> tuple[tuple[AnswerView, ...] | None, AnswerDraft | None]:
+        """:meth:`views`, and the latest draft they merge (story 3.9A reads its run key).
+
+        Returns:
+            The views, as :meth:`views` answers them, and the Offer's latest draft; ``None``
+            for the draft when it has no open question and no edit, or before its first draft.
+
+        Raises:
+            StoreError: The store could not be read.
+        """
         fields = offer_questions(offer)
         edits = self._edits_of(offer)
         if not fields and not edits:
-            return ()
+            return (), None
         score = self._scores.current([offer.id]).get(offer.id)
         language = None if score is None else score.target_language
-        return merge(fields, self._drafts.current(offer.id), edits, language=language)
+        draft = self._drafts.current(offer.id)
+        return merge(fields, draft, edits, language=language), draft
 
     def edit(self, ref: UUID | int, field: str, text: str) -> AnswerView:
         """Store ``text`` as Bruno's answer to ``field``, over his earlier one.

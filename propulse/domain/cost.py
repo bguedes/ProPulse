@@ -267,6 +267,23 @@ class CostEntry(BaseModel):
         return value
 
 
+class Producer(BaseModel):
+    """The provider and model a ledger row names: who produced a run (story 3.9A).
+
+    Attributes:
+        provider: ``ollama``, ``lmstudio``, ``anthropic`` or ``openai_compatible``.
+        model: The provider's model name.
+        endpoint: The ``providers.toml`` endpoint of an ``openai_compatible`` row; ``None``
+            otherwise.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    provider: str
+    model: str
+    endpoint: str | None = None
+
+
 class RoleSpend(BaseModel):
     """One role's share of a month, on one provider and endpoint.
 

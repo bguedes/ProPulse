@@ -48,6 +48,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from propulse.api.brief import BriefService, build_brief_router
 from propulse.api.common import HTTP_OK, HTTP_UNAVAILABLE, NO_STORE, failure, ok
 from propulse.api.cost import CostSource, build_cost_router
 from propulse.api.criteria import CriteriaService, build_criteria_router
@@ -196,6 +197,7 @@ def create_app(
     jobs: JobService | None = None,
     latest_jobs: LatestJobs | None = None,
     answers: AnswerViews | None = None,
+    brief: BriefService | None = None,
     watcher: WatcherService | None = None,
     settings: SettingsRepository | None = None,
     cost: CostSource | None = None,
@@ -227,6 +229,8 @@ def create_app(
             without it, the detail's ``job`` is ``null``.
         answers: The drafted answers merged with Bruno's edits, and the routes that store his
             edits (story 3.8); without it, the detail's ``answers`` is ``null``.
+        brief: Reads an Offer's Application Brief (story 3.9A), whose route then sits behind
+            the guard; none in error mode.
         watcher: The mailbox Watcher (story 2.3), whose routes then sit behind the guard;
             none in error mode.
         settings: Bruno's settings (story 2.5), whose routes then sit behind the guard; none
@@ -297,6 +301,8 @@ def create_app(
                 offers, scoring, field_values=field_values, jobs=latest_jobs, answers=answers
             )
         )
+    if brief is not None:
+        app.include_router(build_brief_router(brief))
     if criteria is not None:
         app.include_router(build_criteria_router(criteria))
     if package is not None:

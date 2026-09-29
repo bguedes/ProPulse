@@ -1,0 +1,609 @@
+"""The Application Brief's read (story 3.9A): one read of every part, from the store alone."""
+
+from collections.abc import Iterator
+from uuid import UUID
+
+import pytest
+
+from propulse import observability
+from propulse.domain.adaptation import Adaptation, NewRejection, Rejection
+from propulse.domain.answers import AnswerDraft, AnswerView, DraftedAnswer, NewAnswerDraft
+from propulse.domain.ats import AtsTarget
+from propulse.domain.brief import ModelMarker
+from propulse.domain.ids import uuid7
+from propulse.domain.jobs import Job, JobResult, JobStatus, JobSummary
+from propulse.domain.llm import LlmRole
+from propulse.domain.offers import Offer
+from propulse.pipeline.answer_book import AnswerBook, offer_questions
+from propulse.pipeline.brief import PART_FAILED_EVENT, BriefReader
+from propulse.pipeline.offer_package import OfferPackage
+from propulse.pipeline.stages.adapt import AdaptStage
+from propulse.ports.errors import OfferNotFound, StoreError, StoreUnavailable
+from tests.fixtures.adaptation import (
+    ADAPTED_MARKER,
+    FakeExporter,
+    MemoryAdaptations,
+    MemoryRejections,
+    RoleGateway,
+    adapted_document,
+    faithful_extractor,
+    score_in,
+)
+from tests.fixtures.answers import (
+    ANSWER_MARKER,
+    EN_TEXT,
+    MemoryAnswerDrafts,
+    MemoryAnswerEdits,
+    MemoryApplications,
+    application_of,
+)
+from tests.fixtures.brief import MemoryProducers
+from tests.fixtures.cv.fakes import MemoryInputs, RecordingSink
+from tests.fixtures.scoring import MemoryLedger, MemoryScores, cv_version, offer
+
+GREENHOUSE = "https://boards.greenhouse.io/example/jobs/1"
+PAGE = "http://127.0.0.1:8765/offers/{n}/package"
+
+
+@pytest.fixture
+def sink() -> Iterator[RecordingSink]:
+    recording = RecordingSink()
+    observability.configure(recording)
+    yield recording
+    observability.configure(None)
+
+
+class Rig:
+    """The reader on a real adapt stage and answer book, over in-memory stores."""
+
+    def __init__(self, *, apply_url: str | None = GREENHOUSE, hydrated: bool = True) -> None:
+        base = offer(description="We build RAG platforms." if hydrated else None)
+        self.offer = base.model_copy(
+            update={"apply_url": apply_url, "hydration": "pasted" if hydrated else "snippet_only"}
+        )
+        self.gateway = RoleGateway(
+            {
+                LlmRole.CV_ADAPTER: [adapted_document() for _ in range(3)],
+                LlmRole.CLAIM_EXTRACTOR: [faithful_extractor],
+            }
+        )
+        self.adaptations = MemoryAdaptations()
+        self.rejections = MemoryRejections()
+        self.scores = MemoryScores()
+        self.inputs = MemoryInputs()
+        self.inputs.versions = [cv_version()]
+        self.stage = AdaptStage(
+            self.gateway,
+            inputs=self.inputs,
+            scores=self.scores,
+            adaptations=self.adaptations,
+            rejections=self.rejections,
+            ledger=MemoryLedger(),
+            call_budget_s=900.0,
+            chain_version="e" * 16,
+            extractor_budget_s=300.0,
+            extractor_chain_version="f" * 16,
+        )
+        self.package = OfferPackage(
+            self.find,
+            self.stage.run,
+            self.adaptations,
+            FakeExporter(),
+            cache_key=self.stage.cache_key,
+            rejections=self.rejections,
+        )
+        self.drafts = MemoryAnswerDrafts()
+        self.edits = MemoryAnswerEdits()
+        self.applications = MemoryApplications(
+            {self.offer.id: application_of(self.offer)} if hydrated else {}
+        )
+        self.book = AnswerBook(self.find, self.applications, self.drafts, self.edits, self.scores)
+        self.job: Job | None = None
+        self.job_failure: Exception | None = None
+        self.producers = MemoryProducers()
+        self.fills: list[UUID] = []
+        self.reader = BriefReader(
+            self.find,
+            self.scores,
+            self.package.current,
+            self.book.read,
+            self.latest_job,
+            self.producers,
+            fill=self.fill,
+            page_url=lambda n: PAGE.format(n=n),
+        )
+
+    def find(self, ref: UUID | int) -> Offer:
+        if ref in (self.offer.id, self.offer.display_no):
+            return self.offer
+        raise OfferNotFound("no Offer has this id or number")
+
+    def latest_job(self, offer_id: UUID) -> Job | None:
+        if self.job_failure is not None:
+            raise self.job_failure
+        return self.job
+
+    def fill(self, offer_id: UUID, target: AtsTarget) -> AtsTarget:
+        self.fills.append(offer_id)
+        return target
+
+    def score(self) -> str:
+        return self.scores.add(score_in(self.offer.id)).run_key
+
+    def adapt(self) -> str:
+        _, result = self.package.adapt(self.offer.id)
+        assert result.artifact is not None
+        return result.artifact.run_key
+
+    def draft(self, *, labels: tuple[str, ...] | None = None) -> AnswerDraft:
+        fields = offer_questions(self.offer)
+        chosen = labels if labels is not None else tuple(field.label for field in fields)
+        key = f"{len(self.drafts.rows) + 1:016x}"
+        return self.drafts.add(
+            NewAnswerDraft(
+                run_key=key,
+                cache_key=key,
+                offer_id=self.offer.id,
+                target_language="en",
+                prompt_version="p",
+                answers=tuple(
+                    DraftedAnswer(field=label, text=EN_TEXT, char_budget=2000) for label in chosen
+                ),
+            )
+        )
+
+    def finished(
+        self,
+        result: JobResult = "ok",
+        answers: JobResult | None = "ok",
+        status: JobStatus = JobStatus.FINISHED,
+    ) -> None:
+        self.job = Job(
+            id=uuid7(),
+            offer_id=self.offer.id,
+            display_no=self.offer.display_no,
+            status=status,
+            result=None if status is not JobStatus.FINISHED else result,
+            summary=JobSummary(answers=2, answers_result=answers),
+            created_at="2026-09-30T08:00:00.000Z",
+        )
+
+    def complete(self) -> tuple[str, str, AnswerDraft]:
+        """Score, adapt and draft, each marked in the ledger."""
+        score_key = self.score()
+        adapt_key = self.adapt()
+        draft = self.draft()
+        self.producers.rows = {
+            (score_key, "SCORER"): ("ollama", "qwen3:14b"),
+            (adapt_key, "CV_ADAPTER"): ("anthropic", "claude-sonnet-5"),
+            (draft.run_key, "ANSWER_DRAFTER"): ("lmstudio", "gemma-4"),
+        }
+        return score_key, adapt_key, draft
+
+
+# --------------------------------------------------------------------------- the matrix
+
+
+def test_a_complete_package_fills_every_part_and_marks_it(sink: RecordingSink) -> None:
+    rig = Rig()
+    rig.complete()
+    rig.finished()
+    before = sink.events()
+
+    view = rig.reader.brief(rig.offer.display_no)
+
+    assert (view.display_no, view.title, view.company) == (1, rig.offer.title, "Example Corp")
+    assert (view.hydration, view.apply_url, view.location) == ("pasted", GREENHOUSE, "Paris")
+    assert view.score is not None and view.score.score == 80
+    assert view.score.band == "mid" and view.score.target_language == "en"
+    assert view.score.marker == ModelMarker(provider="ollama", model="qwen3:14b", locality="local")
+    assert view.cv is not None
+    assert view.cv.marker == ModelMarker(
+        provider="anthropic", model="claude-sonnet-5", locality="hosted"
+    )
+    assert view.cv.cv_document.summary[0].startswith(ADAPTED_MARKER)
+    assert view.cv.section_regularity.checks == 7
+    assert view.cv.package_url == PAGE.format(n=1)
+    assert view.rejection is None
+    assert view.answers is not None
+    assert [answer.field for answer in view.answers.views] == [
+        field.label for field in offer_questions(rig.offer)
+    ]
+    assert view.answers.marker == ModelMarker(
+        provider="lmstudio", model="gemma-4", locality="local"
+    )
+    assert view.field_list.ats == "greenhouse"
+    assert rig.fills == [rig.offer.id]
+    assert view.job is not None and view.job.status == "finished"
+    assert view.job.summary.answers == 2
+    assert view.complete is True
+    assert sink.events() == before, "a read records nothing"
+
+
+def test_a_snippet_only_offer_has_no_cv_no_answers_and_is_not_complete() -> None:
+    rig = Rig(hydrated=False)
+    rig.score()
+
+    view = rig.reader.brief(rig.offer.id)
+
+    assert view.hydration == "snippet_only"
+    assert view.score is not None
+    assert (view.cv, view.rejection, view.answers, view.job) == (None, None, None, None)
+    assert view.complete is False
+
+
+def test_a_running_job_shows_the_stored_parts_and_is_not_complete() -> None:
+    rig = Rig()
+    rig.complete()
+    rig.finished(status=JobStatus.RUNNING)
+
+    view = rig.reader.brief(rig.offer.id)
+
+    assert view.cv is not None and view.answers is not None
+    assert view.job is not None and view.job.status == "running" and view.job.result is None
+    assert view.complete is False
+
+
+def test_only_a_rejection_under_the_current_key_shows_the_rejection() -> None:
+    rig = Rig()
+    rig.score()
+    key = rig.stage.cache_key(rig.offer)
+    rig.rejections.add(
+        NewRejection(
+            run_key=key,
+            cache_key=key,
+            offer_id=rig.offer.id,
+            cv_document=adapted_document(),
+            target_language="en",
+            cv_version=1,
+            prompt_version="p",
+            detected_language="fr",
+        )
+    )
+
+    view = rig.reader.brief(rig.offer.id)
+
+    assert view.cv is None
+    assert view.rejection is not None
+    assert view.rejection.claims_failed is False
+    assert view.rejection.detected_language == "fr"
+    assert (view.rejection.findings, view.rejection.drops) == (0, 0)
+    assert view.rejection.package_url == PAGE.format(n=1)
+    assert view.complete is False
+
+
+def test_an_adaptation_under_an_older_key_only_is_no_cv() -> None:
+    rig = Rig()
+    rig.complete()
+    rig.inputs.versions = [cv_version(), cv_version(2)]
+
+    view = rig.reader.brief(rig.offer.id)
+
+    assert (view.cv, view.rejection) == (None, None)
+    assert view.complete is False
+
+
+def test_an_adaptation_returned_from_the_cache_keeps_its_marker() -> None:
+    rig = Rig()
+    _, adapt_key, _ = rig.complete()
+    _, again = rig.package.adapt(rig.offer.id)
+    assert again.cache_hit is True
+
+    view = rig.reader.brief(rig.offer.id)
+
+    assert view.cv is not None and view.cv.marker is not None
+    assert view.cv.marker.model == "claude-sonnet-5"
+    assert again.artifact is not None and again.artifact.run_key == adapt_key
+
+
+def test_an_artifact_without_a_ledger_row_has_no_marker() -> None:
+    rig = Rig()
+    rig.complete()
+    rig.producers.rows = {}
+
+    view = rig.reader.brief(rig.offer.id)
+
+    assert view.score is not None and view.score.marker is None
+    assert view.cv is not None and view.cv.marker is None
+    assert view.answers is not None and view.answers.marker is None
+
+
+def test_answers_that_cannot_be_read_are_null_and_recorded(sink: RecordingSink) -> None:
+    rig = Rig()
+    rig.complete()
+    rig.drafts.fail = True
+
+    view = rig.reader.brief(rig.offer.id)
+
+    assert view.answers is None
+    assert view.cv is not None
+    [entry] = sink.by_event(PART_FAILED_EVENT)
+    assert entry.payload == {"part": "answers", "error_type": "StoreError"}
+    assert ANSWER_MARKER not in sink.dumps() and ADAPTED_MARKER not in sink.dumps()
+
+
+def test_an_unknown_offer_is_not_found() -> None:
+    rig = Rig()
+
+    with pytest.raises(OfferNotFound):
+        rig.reader.brief(99)
+
+
+# --------------------------------------------------------------------------- failures
+
+
+def test_an_offer_that_cannot_be_read_raises() -> None:
+    rig = Rig()
+
+    def broken(ref: UUID | int) -> Offer:
+        raise StoreUnavailable("down")
+
+    reader = BriefReader(
+        broken,
+        rig.scores,
+        rig.package.current,
+        rig.book.read,
+        rig.latest_job,
+        rig.producers,
+        fill=rig.fill,
+        page_url=str,
+    )
+
+    with pytest.raises(StoreUnavailable):
+        reader.brief(1)
+
+
+def test_a_job_that_cannot_be_read_is_null_and_leaves_the_brief_incomplete(
+    sink: RecordingSink,
+) -> None:
+    rig = Rig()
+    rig.complete()
+    rig.job_failure = StoreError("down")
+
+    view = rig.reader.brief(rig.offer.id)
+
+    assert view.job is None
+    assert view.complete is False
+    [entry] = sink.by_event(PART_FAILED_EVENT)
+    assert entry.payload == {"part": "job", "error_type": "StoreError"}
+
+
+def test_markers_that_cannot_be_read_are_null_and_recorded(sink: RecordingSink) -> None:
+    rig = Rig()
+    rig.complete()
+    rig.producers.fail = StoreUnavailable("down")
+
+    view = rig.reader.brief(rig.offer.id)
+
+    assert view.score is not None and view.score.marker is None
+    assert view.cv is not None and view.cv.marker is None
+    assert view.answers is not None and view.answers.marker is None
+    parts = [entry.payload["part"] for entry in sink.by_event(PART_FAILED_EVENT)]
+    assert parts == ["marker.SCORER", "marker.CV_ADAPTER", "marker.ANSWER_DRAFTER"]
+
+
+def test_a_score_that_cannot_be_read_is_null_and_recorded(
+    sink: RecordingSink, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig = Rig(hydrated=False)
+
+    def broken(offer_ids: object) -> dict[UUID, object]:
+        raise StoreError("down")
+
+    monkeypatch.setattr(rig.scores, "current", broken)
+
+    view = rig.reader.brief(rig.offer.id)
+
+    assert view.score is None
+    [entry] = sink.by_event(PART_FAILED_EVENT)
+    assert entry.payload == {"part": "score", "error_type": "StoreError"}
+
+
+def test_an_adaptation_that_cannot_be_read_is_null_and_recorded(sink: RecordingSink) -> None:
+    rig = Rig()
+    rig.score()
+
+    def broken(offer: Offer) -> None:
+        raise StoreError("down")
+
+    reader = BriefReader(
+        rig.find,
+        rig.scores,
+        broken,
+        rig.book.read,
+        rig.latest_job,
+        rig.producers,
+        fill=rig.fill,
+        page_url=str,
+    )
+
+    view = reader.brief(rig.offer.id)
+
+    assert view.cv is None
+    [entry] = sink.by_event(PART_FAILED_EVENT)
+    assert entry.payload == {"part": "cv", "error_type": "StoreError"}
+
+
+def test_an_unscored_offer_has_no_score_and_no_cv(sink: RecordingSink) -> None:
+    rig = Rig()
+
+    view = rig.reader.brief(rig.offer.id)
+
+    assert (view.score, view.cv, view.rejection) == (None, None, None)
+    assert sink.by_event(PART_FAILED_EVENT) == []
+
+
+# --------------------------------------------------------------------------- completeness
+
+
+def test_without_a_job_a_current_adaptation_and_draft_are_complete() -> None:
+    rig = Rig()
+    rig.complete()
+
+    assert rig.reader.brief(rig.offer.id).complete is True
+
+
+def test_without_a_job_a_stale_draft_is_not_complete() -> None:
+    rig = Rig()
+    rig.complete()
+    rig.draft(labels=("Another question",))
+
+    view = rig.reader.brief(rig.offer.id)
+
+    assert view.answers is not None and all(answer.stale for answer in view.answers.views)
+    assert view.complete is False
+
+
+def test_without_a_job_or_a_draft_open_questions_leave_it_incomplete() -> None:
+    rig = Rig(apply_url=None)
+    rig.score()
+    rig.adapt()
+
+    view = rig.reader.brief(rig.offer.id)
+
+    assert view.cv is not None and view.answers is None
+    assert view.complete is False
+
+
+@pytest.mark.parametrize(
+    ("result", "answers", "complete"),
+    [("ok", "ok", True), ("ok", "failed", False), ("degraded", None, False)],
+)
+def test_a_finished_job_is_complete_only_when_both_stages_ended_ok(
+    result: JobResult, answers: JobResult | None, complete: bool
+) -> None:
+    rig = Rig()
+    rig.complete()
+    rig.finished(result, answers)
+
+    assert rig.reader.brief(rig.offer.id).complete is complete
+
+
+def test_a_finished_job_then_a_cv_imported_again_is_not_complete() -> None:
+    rig = Rig()
+    rig.complete()
+    rig.finished()
+    rig.inputs.versions = [cv_version(), cv_version(2)]
+
+    view = rig.reader.brief(rig.offer.id)
+
+    assert view.cv is None and view.job is not None and view.job.result == "ok"
+    assert view.complete is False
+
+
+def test_a_finished_job_then_a_stale_draft_is_not_complete() -> None:
+    rig = Rig()
+    rig.complete()
+    rig.finished()
+    rig.draft(labels=("Another question",))
+
+    view = rig.reader.brief(rig.offer.id)
+
+    assert view.answers is not None and all(answer.stale for answer in view.answers.views)
+    assert view.complete is False
+
+
+# --------------------------------------------------------------------------- read discipline
+
+
+def test_the_brief_calls_no_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    rig = Rig()
+    rig.complete()
+    rig.finished()
+
+    def no_call(*args: object, **kwargs: object) -> None:
+        raise AssertionError("the Brief called a model")
+
+    monkeypatch.setattr(rig.gateway, "complete", no_call)
+
+    assert rig.reader.brief(rig.offer.id).complete is True
+
+
+def test_the_latest_job_is_read_before_the_artifacts() -> None:
+    rig = Rig()
+    rig.complete()
+    rig.finished()
+    order: list[str] = []
+
+    def job(offer_id: UUID) -> Job | None:
+        order.append("job")
+        return rig.latest_job(offer_id)
+
+    def outcome(offer: Offer) -> Adaptation | Rejection | None:
+        order.append("cv")
+        return rig.package.current(offer)
+
+    def answers(offer: Offer) -> tuple[tuple[AnswerView, ...] | None, AnswerDraft | None]:
+        order.append("answers")
+        return rig.book.read(offer)
+
+    reader = BriefReader(
+        rig.find,
+        rig.scores,
+        outcome,
+        answers,
+        job,
+        rig.producers,
+        fill=rig.fill,
+        page_url=str,
+    )
+
+    reader.brief(rig.offer.id)
+
+    assert order == ["job", "cv", "answers"]
+
+
+def test_a_field_list_that_cannot_be_filled_stays_unfilled_and_is_recorded(
+    sink: RecordingSink,
+) -> None:
+    rig = Rig()
+
+    def broken(offer_id: UUID, target: AtsTarget) -> AtsTarget:
+        raise RuntimeError("down")
+
+    reader = BriefReader(
+        rig.find,
+        rig.scores,
+        rig.package.current,
+        rig.book.read,
+        rig.latest_job,
+        rig.producers,
+        fill=broken,
+        page_url=str,
+    )
+
+    view = reader.brief(rig.offer.id)
+
+    assert view.field_list.ats == "greenhouse"
+    assert all(field.value == "" for field in view.field_list.fields)
+    [entry] = sink.by_event(PART_FAILED_EVENT)
+    assert entry.level == "warning"
+    assert entry.payload == {"part": "field_list", "error_type": "RuntimeError"}
+
+
+def test_an_endpoint_on_this_machine_is_marked_local() -> None:
+    rig = Rig()
+    score_key = rig.score()
+    rig.producers.rows = {
+        (score_key, "SCORER"): ("openai_compatible", "qwen3", "local-vllm"),
+    }
+    reader = BriefReader(
+        rig.find,
+        rig.scores,
+        rig.package.current,
+        rig.book.read,
+        rig.latest_job,
+        rig.producers,
+        fill=rig.fill,
+        page_url=str,
+        local_endpoints=frozenset({"local-vllm"}),
+    )
+
+    marker = reader.brief(rig.offer.id).score
+    hosted = rig.reader.brief(rig.offer.id).score
+
+    assert marker is not None and marker.marker is not None
+    assert marker.marker.locality == "local"
+    assert hosted is not None and hosted.marker is not None
+    assert hosted.marker.locality == "hosted"
+    assert rig.producers.reads[0] == (score_key, LlmRole.SCORER)

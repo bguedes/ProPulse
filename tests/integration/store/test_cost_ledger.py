@@ -12,7 +12,8 @@ from sqlalchemy.orm import Session
 from propulse.adapters.store import CostLedgerRow, StoreCostLedger, StoreSessions, run_migrations
 from propulse.adapters.store.append_only import COST_TRIGGER_MESSAGES
 from propulse.adapters.store.migrate import migration_config
-from propulse.domain.cost import CostEntry, MonthSpend
+from propulse.domain.cost import CostEntry, MonthSpend, Producer
+from propulse.domain.llm import LlmRole
 from propulse.observability import render_cost_report
 from propulse.ports.errors import CostLedgerAppendOnlyViolation, StoreError, StoreUnavailable
 
@@ -191,13 +192,14 @@ def test_the_0005_downgrade_drops_an_empty_ledger(migrated: Engine) -> None:
     assert "cost_ledger" not in inspect(migrated).get_table_names()
 
 
-@pytest.mark.parametrize("call", ["month_to_date", "record", "breakdown"])
+@pytest.mark.parametrize("call", ["month_to_date", "record", "breakdown", "producer"])
 def test_an_unmigrated_store_is_unavailable(make_engine: Callable[..., Engine], call: str) -> None:
     unmigrated = StoreCostLedger(StoreSessions(make_engine()))
     action = {
         "month_to_date": lambda: unmigrated.month_to_date("2026-09"),
         "record": lambda: unmigrated.record(_entry()),
         "breakdown": lambda: unmigrated.breakdown("2026-09"),
+        "producer": lambda: unmigrated.producer("0123456789abcdef", LlmRole.SCORER),
     }[call]
 
     with pytest.raises(StoreUnavailable):
@@ -330,3 +332,108 @@ def test_the_0008_upgrade_keeps_earlier_entries_with_no_endpoint(
         "by provider",
         "  openai_compatible 1 calls 10 in 5 out €0.04",
     ]
+
+
+# --------------------------------------------------------------------------- producer (3.9A)
+
+KEY = "0123456789abcdef"
+FORCED = "fedcba9876543210"
+THIRD = "00000000000000aa"
+LATER = datetime(2026, 9, 23, 9, 0, tzinfo=UTC)
+LATEST = datetime(2026, 9, 23, 10, 0, tzinfo=UTC)
+
+
+def _hit(ledger: StoreCostLedger, role: str, key: str, original: str, at: datetime) -> None:
+    ledger.record(
+        CostEntry(
+            occurred_at=at,
+            month="2026-09",
+            role=role,
+            run_key=key,
+            cache_hit_of=original,
+        )
+    )
+
+
+def test_the_producer_is_the_latest_real_row_of_the_role_under_the_run_key(
+    ledger: StoreCostLedger,
+) -> None:
+    ledger.record(_entry("CV_ADAPTER", provider="ollama", model="first", run_key=KEY))
+    ledger.record(
+        _entry("CV_ADAPTER", provider="anthropic", model="second", run_key=KEY, occurred_at=LATER)
+    )
+    ledger.record(_entry("CLAIM_EXTRACTOR", provider="lmstudio", model="other", run_key=KEY))
+    ledger.record(_entry("CV_ADAPTER", provider="lmstudio", model="elsewhere", run_key=FORCED))
+
+    assert ledger.producer(KEY, LlmRole.CV_ADAPTER) == Producer(
+        provider="anthropic", model="second"
+    )
+    assert ledger.producer(KEY, LlmRole.CLAIM_EXTRACTOR) == Producer(
+        provider="lmstudio", model="other"
+    )
+
+
+def test_the_producer_carries_the_endpoint(ledger: StoreCostLedger) -> None:
+    ledger.record(
+        _entry("SCORER", provider="openai_compatible", model="gpt-x", endpoint="local-vllm")
+    )
+
+    assert ledger.producer(KEY, LlmRole.SCORER) == Producer(
+        provider="openai_compatible", model="gpt-x", endpoint="local-vllm"
+    )
+
+
+def test_rows_at_the_same_moment_are_ordered_by_their_ids(ledger: StoreCostLedger) -> None:
+    ledger.record(_entry("SCORER", provider="ollama", model="first", run_key=KEY))
+    ledger.record(_entry("SCORER", provider="ollama", model="second", run_key=KEY))
+
+    assert ledger.producer(KEY, LlmRole.SCORER) == Producer(provider="ollama", model="second")
+
+
+def test_estimated_rows_and_rows_without_a_model_are_skipped(ledger: StoreCostLedger) -> None:
+    ledger.record(_entry("SCORER", provider="anthropic", model="real", run_key=KEY))
+    ledger.record(
+        _entry("SCORER", provider="anthropic", model="guess", estimated=True, occurred_at=LATER)
+    )
+    ledger.record(_entry("SCORER", provider=None, model=None, occurred_at=LATEST))
+
+    assert ledger.producer(KEY, LlmRole.SCORER) == Producer(provider="anthropic", model="real")
+
+
+def test_a_cache_hit_is_followed_once_to_the_call_it_reused(ledger: StoreCostLedger) -> None:
+    ledger.record(_entry("SCORER", provider="anthropic", model="original", run_key=FORCED))
+    ledger.record_cache_hit("SCORER", KEY, FORCED)
+
+    assert ledger.producer(KEY, LlmRole.SCORER) == Producer(provider="anthropic", model="original")
+
+
+def test_a_cache_hit_of_its_own_key_finds_the_call_under_it(ledger: StoreCostLedger) -> None:
+    ledger.record(_entry("SCORER", provider="ollama", model="original", run_key=KEY))
+    ledger.record_cache_hit("SCORER", KEY, KEY)
+
+    assert ledger.producer(KEY, LlmRole.SCORER) == Producer(provider="ollama", model="original")
+
+
+def test_a_newer_cache_hit_of_an_empty_key_falls_back_to_the_older_real_call(
+    ledger: StoreCostLedger,
+) -> None:
+    ledger.record(_entry("SCORER", provider="lmstudio", model="older", run_key=KEY))
+    _hit(ledger, "SCORER", KEY, FORCED, LATER)
+
+    assert ledger.producer(KEY, LlmRole.SCORER) == Producer(provider="lmstudio", model="older")
+
+
+def test_a_chain_of_cache_hits_is_followed_once_only(ledger: StoreCostLedger) -> None:
+    ledger.record(_entry("SCORER", provider="anthropic", model="far", run_key=THIRD))
+    _hit(ledger, "SCORER", FORCED, THIRD, LATER)
+    _hit(ledger, "SCORER", KEY, FORCED, LATEST)
+
+    assert ledger.producer(KEY, LlmRole.SCORER) is None
+    assert ledger.producer(FORCED, LlmRole.SCORER) == Producer(provider="anthropic", model="far")
+
+
+def test_no_real_row_of_the_role_means_no_producer(ledger: StoreCostLedger) -> None:
+    ledger.record(_entry("SCORER", run_key=KEY))
+
+    assert ledger.producer(KEY, LlmRole.CV_ADAPTER) is None
+    assert ledger.producer(FORCED, LlmRole.SCORER) is None
