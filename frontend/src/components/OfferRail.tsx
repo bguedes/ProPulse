@@ -105,7 +105,7 @@ export const OfferRail = forwardRef<RailHandle, OfferRailProps>(function OfferRa
     <aside
       aria-label={RAIL_LABEL}
       aria-busy={running}
-      className="min-w-0 border-r border-rule py-masthead-top"
+      className="min-h-0 min-w-0 overflow-y-auto border-r border-rule py-masthead-top"
     >
       <div className="mb-1 flex items-baseline justify-between border-b border-dashed border-text-annotation px-5 pb-3">
         <h2 className="font-mono text-section-label text-text-annotation uppercase">{RAIL_TITLE}</h2>

@@ -39,7 +39,7 @@ function member(set: object, value: unknown): boolean {
   return typeof value === "string" && Object.hasOwn(set, value);
 }
 
-function isViolation(value: unknown): boolean {
+export function isViolation(value: unknown): boolean {
   return (
     isRecord(value) &&
     member(TONE_RULE_SET, value["rule"]) &&

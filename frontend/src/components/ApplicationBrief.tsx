@@ -1,0 +1,446 @@
+import { useCallback, useEffect, useId, useRef, useState } from "react";
+
+import { type AnswersApi, SERVER_ANSWERS } from "../api/answers";
+import type { BriefCv, BriefRejection, BriefScore, BriefView } from "../api/brief";
+import { type GenerationApi, packagePath, SERVER_GENERATION } from "../api/jobs";
+import type { OfferDetail as Offer } from "../api/offers";
+import {
+  BASELINE_ADAPTATION,
+  BRIEF_LOADING,
+  briefFileLine,
+  checkLabel,
+  claimCheckFailed,
+  cvFlags,
+  cvRejected,
+  languageCheckFailed,
+  MARGIN_APPLY,
+  MARGIN_LISTING,
+  MATCHED,
+  MISSED,
+  MISSING_KEYWORDS_HEADING,
+  NO_ADAPTATION,
+  NO_ANSWERS_YET,
+  NO_TEXT_YET,
+  NOT_SCORED,
+  scoreLine,
+  SECTION_ANSWERS,
+  SECTION_CV,
+  SECTION_FIELDS,
+  SECTION_FIT,
+  STAMP,
+  STRUCTURE_FAILED,
+  structureLine,
+  targetAts,
+  TONE_FLAGS_HEADING,
+} from "../copy/brief";
+import {
+  DREAM_BUTTON_NAME,
+  DREAM_OFF,
+  DREAM_ON,
+  NO_OPEN_QUESTION,
+  NONE_LISTED,
+  PACKAGE_NOT_LINKED,
+  relevance,
+  SEP,
+  sourceLabel,
+  toneViolation,
+} from "../copy/offers";
+import { BriefRow, BriefSection } from "./BriefSection";
+import { cvPlainLines, CvPreviewCard } from "./CvPreviewCard";
+import { FieldAnticipationPanel, fieldClipboardText } from "./FieldAnticipationPanel";
+import { GenerationPanel, goTo, PackageLink } from "./GenerationPanel";
+import { InlineErrorBanner } from "./InlineErrorBanner";
+import { MarginNote, ModelMarker } from "./ModelMarker";
+import { OpenAnswersGrid } from "./OpenAnswersGrid";
+
+type AnswerLine = { field: string; text: string };
+
+function present<T>(value: T | null | undefined): value is T {
+  return value !== null && value !== undefined;
+}
+
+function keywords(list: readonly string[]): string {
+  return list.length === 0 ? NONE_LISTED : list.join(", ");
+}
+
+/** The fit rationale's lines, as shown and as copied. */
+function fitLines(score: BriefScore): string[] {
+  return [
+    scoreLine(score.score, score.band),
+    score.rationale,
+    `${MATCHED}: ${keywords(score.matched)}`,
+    `${MISSED}: ${keywords(score.missed)}`,
+  ];
+}
+
+/** The gates a rejected adaptation failed, named in its banner. */
+function rejectionMessage(rejection: BriefRejection): string {
+  const failed = [
+    rejection.claims_failed ? claimCheckFailed(rejection.findings, rejection.drops) : null,
+    present(rejection.detected_language) ? languageCheckFailed(rejection.detected_language) : null,
+  ].filter(present);
+  return cvRejected(failed);
+}
+
+/** What an ok CV still carries, each list only when it holds something. */
+interface CvList {
+  heading: string;
+  items: string[];
+}
+
+function cvLists(cv: BriefCv): CvList[] {
+  return [
+    { heading: TONE_FLAGS_HEADING, items: (cv.tone_violations ?? []).map(toneViolation) },
+    { heading: MISSING_KEYWORDS_HEADING, items: cv.missing_keywords ?? [] },
+    { heading: STRUCTURE_FAILED, items: (cv.section_regularity.failed ?? []).map(checkLabel) },
+  ].filter((list) => list.items.length > 0);
+}
+
+/** The CV's flag counts and structure line, under its card. */
+function cvMeta(cv: BriefCv): string[] {
+  return [
+    cvFlags((cv.tone_violations ?? []).length, (cv.missing_keywords ?? []).length),
+    structureLine(cv.section_regularity.passed, cv.section_regularity.checks),
+  ];
+}
+
+/** The CV's meta lines and lists, as copied: `Tone flags: banned phrase: leverage`. */
+function cvMetaText(cv: BriefCv): string[] {
+  return [
+    ...cvMeta(cv),
+    ...cvLists(cv).flatMap((list) => list.items.map((item) => `${list.heading.replace(/:$/, "")}: ${item}`)),
+  ];
+}
+
+/** The answers section's text, as copied: `label: text`, from what is on screen. */
+function answersText(lines: readonly AnswerLine[]): string {
+  if (lines.length === 0) return NO_OPEN_QUESTION;
+  return lines.map((line) => `${line.field}: ${line.text.trim() === "" ? NO_TEXT_YET : line.text}`).join("\n");
+}
+
+function FitRationale({ score }: { score: BriefScore | null | undefined }) {
+  if (!present(score)) {
+    return <p className="font-serif text-body-prose text-text-secondary">{NOT_SCORED}</p>;
+  }
+  const [line, rationale, matched, missed] = fitLines(score);
+  return (
+    <div className="font-serif text-body-prose text-text-primary">
+      <p className="font-mono text-masthead-meta text-text-secondary">{line}</p>
+      <p className="mt-2">{rationale}</p>
+      <p className="mt-2">{matched}</p>
+      <p>{missed}</p>
+    </div>
+  );
+}
+
+function CvDetails({ cv }: { cv: BriefCv }) {
+  return (
+    <div data-part="cv-meta" className="mt-2 font-mono text-row-meta text-text-annotation">
+      {cvMeta(cv).map((line) => (
+        <p key={line}>{line}</p>
+      ))}
+      {cvLists(cv).map((list) => (
+        <div key={list.heading} data-part="cv-list" className="mt-2">
+          <p>{list.heading}</p>
+          <ul className="font-serif text-body-prose text-text-primary">
+            {list.items.map((item, at) => (
+              <li key={at}>{item}</li>
+            ))}
+          </ul>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function AdaptedCv({ brief, navigate }: { brief: BriefView; navigate: (path: string) => void }) {
+  const { cv, rejection } = brief;
+  if (present(cv)) {
+    return (
+      <>
+        <CvPreviewCard cv={cv.cv_document} offerTitle={brief.title} company={brief.company} />
+        <CvDetails cv={cv} />
+        {packagePath(cv.package_url) === null ? (
+          <div className="mt-3">
+            <InlineErrorBanner message={PACKAGE_NOT_LINKED} />
+          </div>
+        ) : null}
+      </>
+    );
+  }
+  if (present(rejection)) {
+    const path = packagePath(rejection.package_url);
+    return (
+      <div className="flex flex-col items-start gap-3">
+        <InlineErrorBanner message={rejectionMessage(rejection)} />
+        {path === null ? null : <PackageLink path={path} navigate={navigate} />}
+      </div>
+    );
+  }
+  return <p className="font-serif text-body-prose text-text-secondary">{NO_ADAPTATION}</p>;
+}
+
+/** The CV section's text, as `Copy section` writes it. */
+function cvText(brief: BriefView): string {
+  if (present(brief.cv)) {
+    return [...cvPlainLines(brief.cv.cv_document, brief.title, brief.company), ...cvMetaText(brief.cv)].join("\n");
+  }
+  if (present(brief.rejection)) return rejectionMessage(brief.rejection);
+  return NO_ADAPTATION;
+}
+
+/** The stamp: its border is decoration, its text is read. */
+function Stamp() {
+  return (
+    <div data-part="stamp" className="absolute top-5 right-6 -rotate-4">
+      <span aria-hidden="true" className="absolute inset-0 border-2 border-accent-signal" />
+      <p className="relative px-3 py-1 font-serif text-card-title font-bold tracking-[var(--text-section-label--letter-spacing)] text-accent-signal uppercase">
+        {STAMP}
+      </p>
+    </div>
+  );
+}
+
+interface ApplicationBriefProps {
+  /** The Offer's detail: its source, dream flag, listing URL and job, and the header until the Brief is read. */
+  offer: Offer;
+  /** The Brief read (`GET /api/offers/{ref}/brief`); `null` before it answers or after a failure. */
+  brief: BriefView | null;
+  briefError: string | null;
+  /** Read the Brief again, after a failed read. */
+  onReloadBrief: () => void;
+  dreamError: string | null;
+  onToggleDream: () => void;
+  /** Moves after a paste stored for this pick (0 on each new pick): the heading takes focus. */
+  hydratedTick?: number;
+  generation?: GenerationApi;
+  /** Reads the Offer and its Brief again quietly, once a generation ends. */
+  onGenerated?: () => void;
+  refreshError?: string | null;
+  answers?: AnswersApi;
+  navigate?: (path: string) => void;
+}
+
+/**
+ * The Application Brief of a hydrated Offer (story 3.9B, DESIGN.md `application-brief-card`), in
+ * the main pane, which scrolls it. A sticky header (the file line, the title, the company and
+ * location, the facts row with the dream toggle, the URLs in its margin); then, in two columns (a
+ * 140px margin holding each section's annotations, a 1px vermillion rule, the prose), the
+ * generation panel, the fit rationale, the adapted CV, the open-ended answers and the expected
+ * fields, in that order; the Ensemble summary and the cover letter render nothing yet. A sticky
+ * footer holds the actions that exist: `Open the package` once a CV exists (the panel keeps its
+ * own link otherwise). Every model-produced section names its model in the margin; every
+ * section header carries `Copy section`. The `HUMAN · IN · LOOP` stamp shows only when the
+ * package is complete and the panel neither starts, reads nor follows a job. The Brief is a
+ * region labelled by the Offer's title, each section a region labelled by its header. While the
+ * first read is in flight a status line says so; a failed read is a banner with a retry; the
+ * header and the generation panel stay.
+ */
+export function ApplicationBrief({
+  offer,
+  brief,
+  briefError,
+  onReloadBrief,
+  dreamError,
+  onToggleDream,
+  hydratedTick = 0,
+  generation = SERVER_GENERATION,
+  onGenerated,
+  refreshError = null,
+  answers = SERVER_ANSWERS,
+  navigate = goTo,
+}: ApplicationBriefProps) {
+  const titleId = useId();
+  const heading = useRef<HTMLHeadingElement>(null);
+  const [running, setRunning] = useState(false);
+  const onRunningChange = useCallback((next: boolean) => setRunning(next), []);
+  // The tick restarts at 0 on each new selection, so only a paste stored for this pick moves it:
+  // the Brief may mount before or after that move, and picking from the rail never takes focus.
+  useEffect(() => {
+    if (hydratedTick > 0) heading.current?.focus();
+  }, [hydratedTick]);
+
+  const title = brief?.title ?? offer.title;
+  const location = brief === null ? offer.location : brief.location;
+  const sub = [brief?.company ?? offer.company, location ?? null].filter(
+    (part): part is string => part !== null && part !== "",
+  );
+  const score = brief === null ? offer.score : (brief.score?.score ?? null);
+  const complete = brief !== null && brief.complete === true && !running;
+  const packageLink = present(brief?.cv) ? packagePath(brief.cv.package_url) : null;
+  const applyUrl = (brief === null ? offer.apply_url : brief.apply_url) ?? "";
+
+  return (
+    <section aria-labelledby={titleId} data-part="application-brief" className="flex min-h-full flex-col">
+      <header data-part="brief-header" className="sticky top-0 z-10 border-b border-rule bg-surface-base">
+        <BriefRow
+          margin={
+            <>
+              <MarginNote label={MARGIN_LISTING} text={offer.listing_url} mono part="listing-url" />
+              {applyUrl === "" ? null : (
+                <MarginNote label={MARGIN_APPLY} text={applyUrl} mono part="apply-url" />
+              )}
+            </>
+          }
+        >
+          <div className="relative pt-5 pb-3">
+            {complete ? <Stamp /> : null}
+            <div data-part="header-content" className={complete ? "pr-stamp" : undefined}>
+              <p className="font-mono text-row-meta text-text-annotation">{briefFileLine(offer.display_no)}</p>
+              <h2
+                id={titleId}
+                ref={heading}
+                tabIndex={-1}
+                className="mt-1 font-serif text-dossier-title text-text-primary"
+              >
+                {title}
+              </h2>
+              <p className="mt-1 font-serif text-body-prose text-text-secondary italic">
+                {sub.join(` ${SEP} `)}
+              </p>
+              <div
+                data-part="facts"
+                className="mt-3 flex flex-wrap items-baseline gap-5 font-mono text-masthead-meta text-text-secondary"
+              >
+                <span>{relevance(score, offer.paused)}</span>
+                <span>{sourceLabel(offer.source)}</span>
+                <span>{targetAts(brief?.field_list ?? offer.field_list)}</span>
+                <span>{BASELINE_ADAPTATION}</span>
+                <button
+                  type="button"
+                  aria-pressed={offer.is_dream}
+                  aria-label={DREAM_BUTTON_NAME}
+                  onClick={onToggleDream}
+                  className={`cursor-pointer rounded-none border border-rule bg-transparent px-2 py-1 font-mono text-row-meta ${
+                    offer.is_dream ? "text-accent-signal" : "text-text-primary"
+                  }`}
+                >
+                  {offer.is_dream ? DREAM_ON : DREAM_OFF}
+                </button>
+              </div>
+              {dreamError === null ? null : (
+                <div className="mt-3">
+                  <InlineErrorBanner message={dreamError} onRetry={onToggleDream} />
+                </div>
+              )}
+            </div>
+          </div>
+        </BriefRow>
+      </header>
+      <div data-part="brief-body" className="flex-1">
+        <BriefRow margin={null}>
+          <GenerationPanel
+            key={`generation-${offer.display_no}`}
+            displayNo={offer.display_no}
+            job={offer.job}
+            api={generation}
+            navigate={navigate}
+            showPackageLink={packageLink === null}
+            onRunningChange={onRunningChange}
+            {...(onGenerated === undefined ? {} : { onGenerated })}
+          />
+          {refreshError === null ? null : (
+            <div className="mt-5 max-w-[var(--spacing-measure)]">
+              <InlineErrorBanner message={refreshError} {...(onGenerated === undefined ? {} : { onRetry: onGenerated })} />
+            </div>
+          )}
+          {brief === null && briefError !== null ? (
+            <div className="mt-5 max-w-[var(--spacing-measure)]">
+              <InlineErrorBanner message={briefError} onRetry={onReloadBrief} />
+            </div>
+          ) : null}
+          {brief === null && briefError === null ? (
+            <p role="status" data-part="brief-loading" className="mt-5 font-mono text-row-meta text-text-annotation">
+              {BRIEF_LOADING}
+            </p>
+          ) : null}
+        </BriefRow>
+        {brief === null ? null : <BriefSections brief={brief} answers={answers} navigate={navigate} />}
+      </div>
+      {packageLink === null ? null : (
+        <footer
+          data-part="brief-footer"
+          className="sticky bottom-0 z-10 border-t border-rule bg-surface-base"
+        >
+          <BriefRow margin={null}>
+            <div className="flex items-baseline gap-5 py-3">
+              <PackageLink path={packageLink} navigate={navigate} />
+            </div>
+          </BriefRow>
+        </footer>
+      )}
+    </section>
+  );
+}
+
+/** The sections fed by the Brief read, in their fixed order. */
+function BriefSections({
+  brief,
+  answers,
+  navigate,
+}: {
+  brief: BriefView;
+  answers: AnswersApi;
+  navigate: (path: string) => void;
+}) {
+  const score = brief.score;
+  const views = present(brief.answers) ? (brief.answers.views ?? []) : null;
+  const currentTexts = useRef<(() => AnswerLine[]) | null>(null);
+  // The grid sets the reader while it is mounted, which it is whenever this section copies.
+  const shownAnswers = (): AnswerLine[] => currentTexts.current?.() ?? [];
+  return (
+    <>
+      <BriefSection
+        name={SECTION_FIT}
+        margin={present(score) ? <ModelMarker marker={score.marker} /> : null}
+        text={() => (present(score) ? fitLines(score).join("\n") : NOT_SCORED)}
+      >
+        <FitRationale score={score} />
+      </BriefSection>
+      <BriefSection
+        name={SECTION_CV}
+        margin={present(brief.cv) ? <ModelMarker marker={brief.cv.marker} /> : null}
+        text={() => cvText(brief)}
+      >
+        <AdaptedCv brief={brief} navigate={navigate} />
+      </BriefSection>
+      {views === null ? (
+        <BriefSection name={SECTION_ANSWERS} text={() => NO_ANSWERS_YET}>
+          <p className="font-serif text-body-prose text-text-secondary">{NO_ANSWERS_YET}</p>
+        </BriefSection>
+      ) : (
+        <BriefSection
+          name={SECTION_ANSWERS}
+          margin={<ModelMarker marker={brief.answers?.marker} />}
+          text={() => answersText(shownAnswers())}
+        >
+          {(action, banner) => (
+            <OpenAnswersGrid
+              key={`answers-${brief.display_no}`}
+              displayNo={brief.display_no}
+              answers={views}
+              targetLanguage={score?.target_language ?? brief.cv?.target_language ?? null}
+              api={answers}
+              action={action}
+              banner={banner}
+              currentTexts={currentTexts}
+            />
+          )}
+        </BriefSection>
+      )}
+      <BriefSection
+        name={SECTION_FIELDS}
+        text={() => brief.field_list.fields.map(fieldClipboardText).join("\n")}
+      >
+        {(action, banner) => (
+          <FieldAnticipationPanel
+            key={brief.display_no}
+            target={brief.field_list}
+            action={action}
+            banner={banner}
+          />
+        )}
+      </BriefSection>
+    </>
+  );
+}

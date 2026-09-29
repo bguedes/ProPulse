@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 
 import { reasonOf } from "../api/http";
 import type { AtsTarget, ExpectedField } from "../api/offers";
@@ -91,7 +91,17 @@ function FieldRow({
  * clipboard` toast; a refused write is an error banner that tries again. Every value is the
  * server's; nothing here derives one.
  */
-export function FieldAnticipationPanel({ target }: { target: AtsTarget }) {
+export function FieldAnticipationPanel({
+  target,
+  action = null,
+  banner = null,
+}: {
+  target: AtsTarget;
+  /** An action beside the header (the Brief's `Copy section`). */
+  action?: ReactNode;
+  /** A banner under the header, inside the region (the Brief's copy failure). */
+  banner?: ReactNode;
+}) {
   const [open, setOpen] = useState(false);
   const [failure, setFailure] = useState<Failure | null>(null);
   const header = useRef<HTMLButtonElement>(null);
@@ -130,9 +140,13 @@ export function FieldAnticipationPanel({ target }: { target: AtsTarget }) {
       data-part="field-panel"
       className="mt-5 max-w-[var(--spacing-measure)]"
     >
-      <h3 id={titleId} className="font-mono text-section-label text-text-annotation uppercase">
-        {SECTION_FIELDS}
-      </h3>
+      <div className="flex items-baseline justify-between gap-4">
+        <h3 id={titleId} className="font-mono text-section-label text-text-annotation uppercase">
+          {SECTION_FIELDS}
+        </h3>
+        {action}
+      </div>
+      {banner}
       <button
         ref={header}
         type="button"

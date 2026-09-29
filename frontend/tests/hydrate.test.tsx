@@ -95,7 +95,9 @@ describe("the paste form", () => {
     await waitFor(() => expect(within(main).getByRole("heading", { level: 2 })).toHaveFocus());
     const status = screen.getByText("Text stored, queued for scoring.");
     expect(status).toHaveAttribute("role", "status");
-    expect(within(main).getByText("full text, pasted")).toBeInTheDocument();
+    // A hydrated Offer's pane is now its Application Brief (story 3.9B).
+    expect(within(main).getByText("Application Brief · File № 007")).toBeInTheDocument();
+    expect(app.log.slice(before)).toContain("GET /api/offers/7/brief");
     expect(within(main).getByText(APPLY_URL)).toBeInTheDocument();
     expect(app.log.filter((line) => line.startsWith("POST")).length).toBe(1);
   });

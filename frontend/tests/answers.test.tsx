@@ -823,7 +823,10 @@ describe("the app", () => {
       }),
     ];
     act(() => api.streams[0]?.end());
-    expect(await screen.findByRole("region", { name: REGION })).toBeInTheDocument();
+    // The Brief keeps the answers section in place before any draft; the re-read fills it.
+    await waitFor(() =>
+      expect(within(screen.getByRole("region", { name: REGION })).getByRole("textbox", { name: WHY })).toBeInTheDocument(),
+    );
     expect(app.log.filter((line) => line === "GET /api/offers/5")).toHaveLength(2);
   });
 });

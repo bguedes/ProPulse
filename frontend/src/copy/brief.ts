@@ -1,0 +1,148 @@
+/**
+ * The Application Brief's copy (story 3.9B), verbatim. Direct, senior register: no celebration,
+ * no "we", no exclamation, no progress theatre.
+ */
+import type { AnswerLanguage } from "../api/answers";
+import type { ModelMarker } from "../api/brief";
+import type { AtsTarget } from "../api/offers";
+import { ATS_NAMES, fileLine, LANGUAGE_NAMES, SECTION_ANSWERS, SECTION_FIELDS } from "./offers";
+
+export { SECTION_ANSWERS, SECTION_FIELDS };
+
+/** The file line of the header: `Application Brief · File № 041`. */
+export function briefFileLine(displayNo: number): string {
+  return `Application Brief · ${fileLine(displayNo)}`;
+}
+
+/** The stamp, shown only when the package is complete. */
+export const STAMP = "HUMAN · IN · LOOP";
+
+/** The target ATS in the facts row: `ATS: Greenhouse`, or `ATS: unrecognised`. */
+export function targetAts(target: AtsTarget): string {
+  return `ATS: ${target.recognised ? ATS_NAMES[target.ats] : "unrecognised"}`;
+}
+
+/** The adaptation mode: the Ensemble state until Epic 4 adds the Judge. */
+export const BASELINE_ADAPTATION = "baseline adaptation";
+
+// ------------------------------------------------------------------ the section names
+export const SECTION_FIT = "Fit rationale";
+export const SECTION_CV = "Adapted CV · excerpt";
+
+// ------------------------------------------------------------------ the margin annotations
+export const MARGIN_MODEL = "model";
+export const MARGIN_LISTING = "listing";
+export const MARGIN_APPLY = "apply";
+export const MODEL_NOT_RECORDED = "model not recorded";
+
+/** `<model> · <provider> · local|hosted`, or `model not recorded` without a ledger row. */
+export function modelMarker(marker: ModelMarker | null | undefined): string {
+  if (marker === null || marker === undefined) return MODEL_NOT_RECORDED;
+  return `${marker.model} · ${marker.provider} · ${marker.locality}`;
+}
+
+// ------------------------------------------------------------------ the fit rationale
+/** The score line: `Score 94 / 100 · high`. */
+export function scoreLine(score: number, band: string): string {
+  return `Score ${score} / 100 · ${band}`;
+}
+
+export const MATCHED = "Matched";
+export const MISSED = "Missed";
+export const NOT_SCORED = "Not scored yet: the Scorer has not rated this Offer.";
+
+// ------------------------------------------------------------------ the adapted CV
+/** The tab strip of the CV card: no Judge weighting yet. */
+export const CV_TAB = "baseline · adapted";
+
+/** The caption under the card: `Adapted for: <title> at <company> · baseline adaptation, ...`. */
+export function adaptedFor(title: string, company: string): string {
+  return `Adapted for: ${title} at ${company} · baseline adaptation, no Judge weighting yet`;
+}
+
+/** The tone and keyword flag counts: `2 tone flags · 1 keyword flag`. */
+export function cvFlags(tone: number, keywords: number): string {
+  const plural = (count: number, noun: string): string =>
+    `${count} ${noun}${count === 1 ? "" : "s"}`;
+  return `${plural(tone, "tone flag")} · ${plural(keywords, "keyword flag")}`;
+}
+
+/** `Structure: 5/6 standard checks`. */
+export function structureLine(passed: number, checks: number): string {
+  return `Structure: ${passed}/${checks} standard checks`;
+}
+
+export const NO_ADAPTATION = "No adapted CV yet: generate the package to write one.";
+
+/** The package page's headings for what an ok CV still carries (`propulse/api/package_page.py`). */
+export const TONE_FLAGS_HEADING = "Tone flags";
+export const MISSING_KEYWORDS_HEADING = "Missing keywords";
+export const STRUCTURE_FAILED = "Failed:";
+
+/** The standard structure checks by code, as the package page names them (`CHECK_LABELS`). */
+export const CHECK_LABELS: Readonly<Record<string, string>> = {
+  header_name: "a name in the header",
+  summary: "a summary",
+  experience: "at least one experience entry",
+  entry_fields: "every experience entry has a role, an employer and a period",
+  entry_bullets: "every experience entry has at least one bullet",
+  credentials: "an education or certifications section",
+  languages: "a languages section",
+};
+
+/** A failed check's label; a code this client does not know reads as given. */
+export function checkLabel(code: string): string {
+  return Object.hasOwn(CHECK_LABELS, code) ? (CHECK_LABELS[code] ?? code) : code;
+}
+
+/**
+ * A rejected adaptation: the gates it failed, named. `claims` when the claim gate failed (with
+ * its fabrication and drop counts), `language` when it came out in another language.
+ * @errorBanner
+ */
+export function cvRejected(failed: readonly string[]): string {
+  if (failed.length === 0) return "Adapted CV rejected: no check was named. The package page says why.";
+  return `Adapted CV rejected: ${failed.join("; ")}. The package page quotes them.`;
+}
+
+/** The claim gate's part of a rejection: `claim check (2 invented, 1 dropped)`. */
+export function claimCheckFailed(findings: number, drops: number): string {
+  return `claim check (${findings} invented, ${drops} dropped)`;
+}
+
+/** The language gate's part of a rejection: `language check (written in French)`. */
+export function languageCheckFailed(detected: AnswerLanguage): string {
+  return `language check (written in ${LANGUAGE_NAMES[detected]})`;
+}
+
+// ------------------------------------------------------------------ the answers
+/** The answers section before any draft or edit. */
+export const NO_ANSWERS_YET = "No answers drafted yet: generate the package to draft them.";
+/** A copied answer whose text is empty. */
+export const NO_TEXT_YET = "(no text yet)";
+
+// ------------------------------------------------------------------ copy, and errors
+export const COPY_SECTION = "Copy section";
+
+/** The copy action's accessible name: `Copy section Fit rationale`. */
+export function copySectionName(section: string): string {
+  return `Copy section ${section}`;
+}
+
+/** The first line of a copied section: `--- Fit rationale ---`. */
+export function sectionMarker(section: string): string {
+  return `--- ${section} ---`;
+}
+
+/** @errorBanner */
+export function sectionNotCopied(reason: string): string {
+  return `Section not copied: ${reason}.`;
+}
+
+/** While the first read of the Brief is in flight. */
+export const BRIEF_LOADING = "Reading the Application Brief…";
+
+/** @errorBanner */
+export function briefNotLoaded(reason: string): string {
+  return `Application Brief not loaded: ${reason}.`;
+}

@@ -2,6 +2,7 @@
  * A scripted app for the morning list: it answers the Offer and Watcher routes from memory and
  * logs every request, so a test can assert exactly what was sent.
  */
+import type { BriefView } from "../src/api/brief";
 import type { Fetcher } from "../src/api/http";
 import type { AtsTarget, ExpectedField, OfferDetail } from "../src/api/offers";
 import { deferred, type Deferred } from "./support";
@@ -73,6 +74,46 @@ export function offer(displayNo: number, changes: Partial<OfferDetail> = {}): Of
   };
 }
 
+/**
+ * The Brief the server would answer for `row` with nothing generated: its score, its answers
+ * and its job as the detail carries them, no CV and not complete.
+ */
+export function briefOf(row: OfferDetail, changes: Partial<BriefView> = {}): BriefView {
+  const scored = row.score !== null && row.score !== undefined && row.score_band;
+  return {
+    display_no: row.display_no,
+    title: row.title,
+    company: row.company,
+    location: row.location ?? null,
+    hydration: row.hydration,
+    apply_url: row.apply_url ?? null,
+    score: scored
+      ? {
+          score: row.score as number,
+          band: row.score_band as NonNullable<OfferDetail["score_band"]>,
+          rationale: row.rationale ?? "",
+          matched: row.matched ?? [],
+          missed: row.missed ?? [],
+          target_language: row.target_language ?? "en",
+          marker: null,
+        }
+      : null,
+    cv: null,
+    rejection: null,
+    answers: row.answers === null || row.answers === undefined ? null : { views: row.answers, marker: null },
+    field_list: row.field_list,
+    job:
+      row.job === null || row.job === undefined
+        ? null
+        : {
+            ...row.job,
+            summary: { cache_hit: false, tone_flags: 0, keyword_flags: 0, answers: 0, answer_flags: 0 },
+          },
+    complete: false,
+    ...changes,
+  };
+}
+
 function json(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), {
     status,
@@ -109,6 +150,10 @@ export interface FakeApp {
   hydrateRefusal: { status: number; code: string; message: string } | null;
   /** When set, `POST /api/offers/{n}/hydrate` waits for it before answering. */
   hydrateGate: Deferred<void> | null;
+  /** The Brief `GET /api/offers/{n}/brief` answers for `n`; `briefOf` its Offer otherwise. */
+  briefs: Map<number, BriefView>;
+  /** When set, `GET /api/offers/{n}/brief` fails with a store error. */
+  failBrief: boolean;
 }
 
 export function fakeApp(offers: OfferDetail[], { lastRun = null as string | null } = {}): FakeApp {
@@ -130,6 +175,8 @@ export function fakeApp(offers: OfferDetail[], { lastRun = null as string | null
     afterRun: null,
     hydrateRefusal: null,
     hydrateGate: null,
+    briefs: new Map(),
+    failBrief: false,
   };
   app.fetcher = async (input, init) => {
     const method = init?.method ?? "GET";
@@ -138,6 +185,14 @@ export function fakeApp(offers: OfferDetail[], { lastRun = null as string | null
     const detail = /^\/api\/offers\/(\d+)$/.exec(input);
     const dream = /^\/api\/offers\/(\d+)\/dream$/.exec(input);
     const hydrate = /^\/api\/offers\/(\d+)\/hydrate$/.exec(input);
+    const brief = /^\/api\/offers\/(\d+)\/brief$/.exec(input);
+    if (method === "GET" && brief !== null) {
+      if (app.failBrief) return failure(500, "store_unavailable", "the encrypted store failed");
+      const ref = Number(brief[1]);
+      const found = app.offers.find((row) => row.display_no === ref);
+      if (found === undefined) return failure(404, "offer_not_found", "no Offer has this number");
+      return json(200, { ...OK, data: app.briefs.get(ref) ?? briefOf(found) });
+    }
     if (method === "GET" && input === "/api/offers") {
       if (app.failList) return failure(500, "store_unavailable", "the encrypted store failed");
       const rows = app.offers.map(

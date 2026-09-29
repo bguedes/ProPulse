@@ -1,6 +1,7 @@
 import { type ReactNode, useEffect, useRef } from "react";
 
 import { type GenerationApi, SERVER_GENERATION } from "./api/jobs";
+import { ApplicationBrief } from "./components/ApplicationBrief";
 import { CostCapModal } from "./components/CostCapModal";
 import { EmptyState } from "./components/EmptyState";
 import { InlineErrorBanner } from "./components/InlineErrorBanner";
@@ -49,7 +50,9 @@ interface DashboardProps {
  * over the page, without an overlay, when a request is refused by the cap. A failed Watcher run
  * and an unsaved colour mode are error banners at the top of the main pane, each retrying its
  * action; a check that turned red after onboarding comes first, with its remedy and Check again.
- * `g d` focuses the rail's listbox. Mounted once onboarding is complete and never unmounted by a
+ * A hydrated Offer's pane is its Application Brief (story 3.9B); a snippet-only one keeps the
+ * detail with its paste form. The shell holds the viewport: the rail and the main pane each
+ * scroll on their own, never the window. `g d` focuses the rail's listbox. Mounted once onboarding is complete and never unmounted by a
  * gate read: while a check is red its reads still answer, and only scoring and adapting wait.
  */
 function Dashboard({ theme, morning, cost, generation, welcome, gateBanners }: DashboardProps) {
@@ -68,7 +71,7 @@ function Dashboard({ theme, morning, cost, generation, welcome, gateBanners }: D
   const empty = list.offers !== null && list.offers.length === 0 && list.listError === null;
   return (
     <>
-      <div className="flex min-h-screen flex-col bg-surface-base text-text-primary">
+      <div className="flex h-screen flex-col bg-surface-base text-text-primary">
         <Masthead
           mode={theme.mode}
           onToggle={theme.toggle}
@@ -77,7 +80,7 @@ function Dashboard({ theme, morning, cost, generation, welcome, gateBanners }: D
           onRunWatcher={list.runNow}
           cost={meter.reading}
         />
-        <div className="grid flex-1 grid-cols-[var(--spacing-rail)_1fr]">
+        <div className="grid min-h-0 flex-1 grid-cols-[var(--spacing-rail)_1fr]">
           <OfferRail
             ref={rail}
             offers={list.offers}
@@ -88,7 +91,7 @@ function Dashboard({ theme, morning, cost, generation, welcome, gateBanners }: D
             onToggleDream={list.toggleDream}
             onReload={list.reload}
           />
-          <main className="min-w-0">
+          <main className="min-h-0 min-w-0 overflow-y-auto">
             {gateBanners.length === 0 && list.watcherError === null && theme.error === null ? null : (
               <div className="flex flex-col gap-3 px-6 pt-5">
                 {gateBanners}
@@ -101,7 +104,23 @@ function Dashboard({ theme, morning, cost, generation, welcome, gateBanners }: D
               </div>
             )}
             {welcome}
-            {list.selected !== null ? (
+            {list.selected !== null &&
+            list.detail !== null &&
+            list.detail.hydration !== "snippet_only" ? (
+              <ApplicationBrief
+                key={list.detail.display_no}
+                offer={list.detail}
+                brief={list.brief}
+                briefError={list.briefError}
+                onReloadBrief={list.reloadBrief}
+                dreamError={list.dreamError}
+                onToggleDream={list.toggleDream}
+                onGenerated={list.refreshDetail}
+                refreshError={list.refreshError}
+                hydratedTick={list.hydratedTick}
+                generation={generation}
+              />
+            ) : list.selected !== null ? (
               <OfferDetail
                 offer={list.detail}
                 error={list.detailError}

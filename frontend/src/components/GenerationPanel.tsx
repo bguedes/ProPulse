@@ -200,7 +200,13 @@ export function goTo(path: string): void {
  * `auxclick`) keeps the browser's own behaviour, the edits sent alongside. While the edits are
  * being sent the link is busy and says so; a second click meanwhile does not leave twice.
  */
-function PackageLink({ path, navigate }: { path: string; navigate: (path: string) => void }) {
+export function PackageLink({
+  path,
+  navigate = goTo,
+}: {
+  path: string;
+  navigate?: (path: string) => void;
+}) {
   const [waiting, setWaiting] = useState(false);
   const flushing = useRef(false);
   const live = useRef(true);
@@ -252,11 +258,13 @@ function PackageReady({
   onAgain,
   busy,
   navigate,
+  showLink,
 }: {
   job: JobView;
   onAgain: () => void;
   busy: boolean;
   navigate: (path: string) => void;
+  showLink: boolean;
 }) {
   const path = packagePath(job.url);
   const flags = flagsLine(job);
@@ -265,9 +273,9 @@ function PackageReady({
     <div data-part="package-ready" className="flex flex-col items-start gap-3">
       {path === null ? (
         <InlineErrorBanner message={PACKAGE_NOT_LINKED} />
-      ) : (
+      ) : showLink ? (
         <PackageLink path={path} navigate={navigate} />
-      )}
+      ) : null}
       {flags === null ? null : (
         <p data-part="package-flags" className="font-mono text-row-meta text-text-annotation">
           {flags}
@@ -293,6 +301,10 @@ interface GenerationPanelProps {
   onGenerated?: () => void;
   /** Leaves for the package page; the browser's own navigation unless a test hands another. */
   navigate?: (path: string) => void;
+  /** Whether the ended job's package link shows here; the Brief moves it to its footer. */
+  showPackageLink?: boolean;
+  /** Told whether a job is being followed, so the Brief withholds its stamp meanwhile. */
+  onRunningChange?: (running: boolean) => void;
 }
 
 /**
@@ -319,6 +331,8 @@ export function GenerationPanel({
   api,
   onGenerated,
   navigate = goTo,
+  showPackageLink = true,
+  onRunningChange,
 }: GenerationPanelProps) {
   const [phase, setPhase] = useState<Phase>(() => initialPhase(job));
   const [starting, setStarting] = useState(false);
@@ -354,6 +368,17 @@ export function GenerationPanel({
       generated.current?.();
     }
   }, [phase.kind]);
+
+  // A start in flight or a job being read may end in a new package: no stamp meanwhile.
+  const running =
+    starting || phase.kind === "generating" || phase.kind === "lost" || phase.kind === "reading";
+  const runningChange = useRef(onRunningChange);
+  useEffect(() => {
+    runningChange.current = onRunningChange;
+  }, [onRunningChange]);
+  useEffect(() => {
+    runningChange.current?.(running);
+  }, [running]);
 
   const jobKey = job === null || job === undefined ? null : `${job.job_id}:${job.status}`;
   const seenKey = useRef(jobKey);
@@ -524,6 +549,7 @@ export function GenerationPanel({
             onAgain={() => start(true)}
             busy={starting}
             navigate={navigate}
+            showLink={showPackageLink}
           />
         ) : null}
         {phase.kind === "ended" ? (

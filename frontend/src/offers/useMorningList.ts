@@ -36,9 +36,20 @@
  *   is read quietly, and `hydratedTick` moves so the pane can take focus back. A failure is kept
  *   against its Offer, shown in its paste form whenever it is selected, until its next store.
  *   Nothing is generated: the server only stores the text and re-queues the Offer for scoring.
+ * - A hydrated Offer's pane is its Application Brief (story 3.9B): once its detail is read, its
+ *   Brief is read too (`GET /api/offers/{ref}/brief`), with the same rules (only the latest read
+ *   for the Offer still picked is applied); a snippet-only Offer has none. Every detail read
+ *   reads the Brief again, so selection, `refreshDetail` (a generation ended) and a quiet
+ *   background read all refresh it. A failed read is `briefError`, whose retry is `reloadBrief`;
+ *   a quiet one keeps the Brief shown and is `refreshError` (or updates `briefError` when no
+ *   Brief is shown, so two banners never stack). A quiet read clears `refreshError` only once
+ *   its Brief read settled, and `refreshDetail` also waits for a Brief read in flight.
+ * - Selecting the Offer already picked (a retry, a run that kept it) reads it again without
+ *   clearing the pane, so the Brief stays mounted.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import { type BriefView, readBrief } from "../api/brief";
 import { type Fetcher, reasonOf } from "../api/http";
 import {
   hydrateOffer,
@@ -48,6 +59,7 @@ import {
   readOffer,
   setDream,
 } from "../api/offers";
+import { briefNotLoaded } from "../copy/brief";
 import { readWatcher, runWatcher, type WatcherRun, type WatcherState } from "../api/watcher";
 import {
   dreamNotSaved,
@@ -68,6 +80,8 @@ export interface MorningApi {
   get: (ref: number) => Promise<OfferDetail>;
   setDream: (ref: number, isDream: boolean) => Promise<OfferDetail>;
   hydrate: (ref: number, text: string, applyUrl: string) => Promise<OfferDetail>;
+  /** The Application Brief of a hydrated Offer (story 3.9B). */
+  brief: (ref: number) => Promise<BriefView>;
   run: () => Promise<WatcherRun>;
   watcher: () => Promise<WatcherState>;
 }
@@ -79,6 +93,7 @@ export function morningApi(fetcher: Fetcher): MorningApi {
     get: (ref) => readOffer(ref, fetcher),
     setDream: (ref, isDream) => setDream(ref, isDream, fetcher),
     hydrate: (ref, text, applyUrl) => hydrateOffer(ref, text, applyUrl, fetcher),
+    brief: (ref) => readBrief(ref, fetcher),
     run: () => runWatcher(fetcher),
     watcher: () => readWatcher(fetcher),
   };
@@ -128,6 +143,10 @@ export interface MorningState {
   selected: number | null;
   detail: OfferDetail | null;
   detailError: string | null;
+  /** The selected Offer's Application Brief, once read; `null` for a snippet-only Offer. */
+  brief: BriefView | null;
+  /** Why the Brief could not be read; its retry is `reloadBrief`. */
+  briefError: string | null;
   dreamError: string | null;
   running: boolean;
   watcherError: string | null;
@@ -137,7 +156,7 @@ export interface MorningState {
   /** A paste is being stored for the selected Offer. */
   hydrating: boolean;
   hydrateError: string | null;
-  /** Moves once per stored paste of the selected Offer, after its detail is read again. */
+  /** Moves once per stored paste of the selected Offer, after its detail is read again; 0 on each new pick. */
   hydratedTick: number;
   select: (ref: number) => void;
   toggleDream: () => void;
@@ -146,6 +165,8 @@ export interface MorningState {
   reload: () => void;
   /** Read the selected Offer again (the detail's retry). */
   reloadDetail: () => void;
+  /** Read the selected Offer's Brief again (the Brief's retry). */
+  reloadBrief: () => void;
   /**
    * Read the selected Offer again quietly, keeping the pane (a generation ended, story 3.8B):
    * a failure keeps what the pane shows.
@@ -167,6 +188,8 @@ export function useMorningList(api: MorningApi = SERVER_MORNING): MorningState {
   const [selected, setSelected] = useState<number | null>(null);
   const [detail, setDetail] = useState<OfferDetail | null>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
+  const [brief, setBrief] = useState<BriefView | null>(null);
+  const [briefError, setBriefError] = useState<string | null>(null);
   const [refreshError, setRefreshError] = useState<string | null>(null);
   const [dreamError, setDreamError] = useState<string | null>(null);
   const [running, setRunning] = useState(false);
@@ -189,6 +212,9 @@ export function useMorningList(api: MorningApi = SERVER_MORNING): MorningState {
   const watcherReads = useRef(0);
   const detailReads = useRef(0);
   const detailInFlight = useRef(0);
+  const briefReads = useRef(0);
+  const briefInFlight = useRef(0);
+  const shownBrief = useRef<BriefView | null>(null);
   const shown = useRef<OfferSummary[] | null>(null);
   const pane = useRef<OfferDetail | null>(null);
   const runInFlight = useRef(false);
@@ -196,6 +222,10 @@ export function useMorningList(api: MorningApi = SERVER_MORNING): MorningState {
   useEffect(() => {
     pane.current = detail;
   }, [detail]);
+
+  useEffect(() => {
+    shownBrief.current = brief;
+  }, [brief]);
 
   /** `offer` as a read sent at `sentAt` gives it, with the local dream flag where it is newer. */
   const withLocalDream = useCallback(<T extends OfferSummary>(offer: T, sentAt: number): T => {
@@ -261,7 +291,49 @@ export function useMorningList(api: MorningApi = SERVER_MORNING): MorningState {
   }, [api]);
 
   /**
-   * Read Offer `ref`'s detail. Only the latest detail read is applied, and only while `ref`
+   * Read Offer `ref`'s Brief. Only the latest Brief read is applied, and only while `ref` is
+   * still picked. A `quiet` failure keeps the Brief and shows nothing but `onQuietFailure`.
+   */
+  const readBriefOf = useCallback(
+    (ref: number, quiet: boolean, onQuietFailure?: (message: string) => void): Promise<void> => {
+      briefReads.current += 1;
+      briefInFlight.current += 1;
+      const read = briefReads.current;
+      const latest = (): boolean =>
+        live.current && briefReads.current === read && picked.current === ref;
+      return Promise.resolve()
+        .then(() => api.brief(ref))
+        .finally(() => {
+          briefInFlight.current -= 1;
+        })
+        .then(
+          (loaded) => {
+            if (!latest()) return;
+            setBrief(loaded);
+            setBriefError(null);
+            setRefreshError(null);
+          },
+          (err: unknown) => {
+            if (!latest()) return;
+            if (quiet && shownBrief.current !== null) {
+              onQuietFailure?.(briefNotLoaded(reasonOf(err)));
+              return;
+            }
+            if (quiet) {
+              // No Brief is shown: its banner says it, rather than a second one.
+              setBriefError(briefNotLoaded(reasonOf(err)));
+              return;
+            }
+            setBrief(null);
+            setBriefError(briefNotLoaded(reasonOf(err)));
+          },
+        );
+    },
+    [api],
+  );
+
+  /**
+   * Read Offer `ref`'s detail, then its Brief when it is hydrated. Only the latest detail read is applied, and only while `ref`
    * is still picked. A `quiet` failure keeps the pane and shows nothing but `onQuietFailure`.
    */
   const readDetail = useCallback(
@@ -279,10 +351,16 @@ export function useMorningList(api: MorningApi = SERVER_MORNING): MorningState {
         })
         .then(
           (loaded) => {
-            if (!latest()) return;
+            if (!latest()) return undefined;
             setDetail(withLocalDream(loaded, sentAt));
             setDetailError(null);
+            // A hydrated Offer's refresh settles with its Brief read.
+            if (loaded.hydration !== "snippet_only") return readBriefOf(ref, quiet, onQuietFailure);
             setRefreshError(null);
+            briefReads.current += 1; // a Brief read still in flight is for a hydration since undone
+            setBrief(null);
+            setBriefError(null);
+            return undefined;
           },
           (err: unknown) => {
             if (!latest()) return;
@@ -291,11 +369,12 @@ export function useMorningList(api: MorningApi = SERVER_MORNING): MorningState {
               return;
             }
             setDetail(null);
+            setBrief(null);
             setDetailError(offerNotLoaded(reasonOf(err)));
           },
         );
     },
-    [api, withLocalDream],
+    [api, readBriefOf, withLocalDream],
   );
 
   useEffect(() => {
@@ -309,9 +388,15 @@ export function useMorningList(api: MorningApi = SERVER_MORNING): MorningState {
 
   const select = useCallback(
     (ref: number) => {
+      const same = picked.current === ref;
       picked.current = ref;
       setSelected(ref);
-      setDetail(null);
+      if (!same) {
+        setDetail(null);
+        setBrief(null);
+        setHydratedTick(0); // a paste stored for another pick moves no focus here
+      }
+      setBriefError(null);
       setDreamError(null);
       setDetailError(null);
       setRefreshError(null);
@@ -372,6 +457,8 @@ export function useMorningList(api: MorningApi = SERVER_MORNING): MorningState {
       picked.current = null;
       setSelected(null);
       setDetail(null);
+      setBrief(null);
+      setBriefError(null);
       setDetailError(null);
       setDreamError(null);
     },
@@ -462,9 +549,13 @@ export function useMorningList(api: MorningApi = SERVER_MORNING): MorningState {
     if (picked.current !== null) select(picked.current);
   }, [select]);
 
+  const reloadBrief = useCallback(() => {
+    if (picked.current !== null) void readBriefOf(picked.current, false);
+  }, [readBriefOf]);
+
   const refreshDetail = useCallback(() => {
     // A read already in flight answers with the newer state; this one would supersede it.
-    if (picked.current === null || detailInFlight.current > 0) return;
+    if (picked.current === null || detailInFlight.current > 0 || briefInFlight.current > 0) return;
     void readDetail(picked.current, true, setRefreshError);
   }, [readDetail]);
 
@@ -512,6 +603,8 @@ export function useMorningList(api: MorningApi = SERVER_MORNING): MorningState {
     selected,
     detail,
     detailError,
+    brief,
+    briefError,
     dreamError,
     running,
     watcherError,
@@ -525,6 +618,7 @@ export function useMorningList(api: MorningApi = SERVER_MORNING): MorningState {
     runNow,
     reload,
     reloadDetail,
+    reloadBrief,
     refreshDetail,
     refreshError,
     hydrate,

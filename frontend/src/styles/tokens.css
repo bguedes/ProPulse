@@ -144,6 +144,10 @@
   --spacing-gutter: 24px;
   --spacing-rail: 380px;
   --spacing-measure: 72ch;
+  /* The Application Brief's ruled margin column (DESIGN.md application-brief-card). */
+  --spacing-margin: 140px;
+  /* The width the Brief header keeps clear for its stamp. */
+  --spacing-stamp: 240px;
   /* The masthead's top padding, from the locked mockup (18/32/12). */
   --spacing-masthead-top: 18px;
   /* The OfferRow: 14px vertical padding (DESIGN.md Layout) and the 40px serial tab. */

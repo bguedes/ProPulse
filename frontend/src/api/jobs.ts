@@ -106,7 +106,7 @@ export function isOfferJob(value: unknown): value is OfferJob {
   );
 }
 
-function isSummary(value: unknown): boolean {
+export function isSummary(value: unknown): boolean {
   return (
     isRecord(value) &&
     typeof value["cache_hit"] === "boolean" &&

@@ -166,7 +166,7 @@ function isExpectedField(value: unknown): boolean {
 }
 
 /** The field list the form is expected to ask for (story 3.3), checked field by field. */
-function isAtsTarget(value: unknown): boolean {
+export function isAtsTarget(value: unknown): boolean {
   return (
     isRecord(value) &&
     member(ATS_SET, value["ats"]) &&

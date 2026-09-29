@@ -123,6 +123,8 @@ interface OpenAnswerCellProps {
   register: (flush: CellFlush) => () => void;
   /** The grid's flush, run when the text loses focus. */
   onBlur: () => void;
+  /** Told the cell's current text, typed or loaded, as it changes. */
+  onText?: (field: string, text: string) => void;
 }
 
 /**
@@ -143,6 +145,7 @@ export function OpenAnswerCell({
   targetLanguage,
   register,
   onBlur,
+  onText,
 }: OpenAnswerCellProps) {
   const cell = useAnswerCell(displayNo, answer, api);
   const [copyError, setCopyError] = useState<string | null>(null);
@@ -154,6 +157,7 @@ export function OpenAnswerCell({
   const { flush } = cell;
 
   useEffect(() => register(flush), [register, flush]);
+  useEffect(() => onText?.(answer.field, cell.text), [onText, answer.field, cell.text]);
 
   useLayoutEffect(() => {
     const element = area.current;

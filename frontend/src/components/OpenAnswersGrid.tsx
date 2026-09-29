@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
 
 import { type AnswerLanguage, type AnswersApi, type AnswerView, SERVER_ANSWERS } from "../api/answers";
 import { reasonOf } from "../api/http";
@@ -77,6 +77,15 @@ interface OpenAnswersGridProps {
   /** The Offer's target language, named by a language mismatch. */
   targetLanguage?: AnswerLanguage | null | undefined;
   api?: AnswersApi;
+  /** An action beside the header (the Brief's `Copy section`). */
+  action?: ReactNode;
+  /** A banner under the header, inside the region (the Brief's copy failure). */
+  banner?: ReactNode;
+  /**
+   * Set to a reader of the asked questions' current texts, typed or loaded, in order (the
+   * Brief's `Copy section` copies what is on screen, not what was last read).
+   */
+  currentTexts?: { current: (() => { field: string; text: string }[]) | null };
 }
 
 /**
@@ -96,12 +105,30 @@ export function OpenAnswersGrid({
   answers,
   targetLanguage,
   api = SERVER_ANSWERS,
+  action = null,
+  banner = null,
+  currentTexts,
 }: OpenAnswersGridProps) {
   const titleId = useId();
   const retiredId = useId();
   const cells = useRef(new Set<CellFlush>());
   const heading = useRef<HTMLHeadingElement>(null);
   const [cleared, setCleared] = useState<ReadonlySet<string>>(new Set());
+  const texts = useRef(new Map<string, string>());
+  const onText = useCallback((field: string, text: string): void => {
+    texts.current.set(field, text);
+  }, []);
+
+  useEffect(() => {
+    if (currentTexts === undefined) return undefined;
+    currentTexts.current = () =>
+      (answers ?? [])
+        .filter((answer) => answer.asked)
+        .map((answer) => ({ field: answer.field, text: texts.current.get(answer.field) ?? answer.text }));
+    return () => {
+      currentTexts.current = null;
+    };
+  }, [answers, currentTexts]);
 
   // A new list from the server is the truth again: nothing stays hidden locally.
   useEffect(() => {
@@ -141,14 +168,18 @@ export function OpenAnswersGrid({
       data-part="answers-grid"
       className="mt-5 max-w-[var(--spacing-measure)]"
     >
-      <h3
-        id={titleId}
-        ref={heading}
-        tabIndex={-1}
-        className="font-mono text-section-label text-text-annotation uppercase"
-      >
-        {SECTION_ANSWERS}
-      </h3>
+      <div className="flex items-baseline justify-between gap-4">
+        <h3
+          id={titleId}
+          ref={heading}
+          tabIndex={-1}
+          className="font-mono text-section-label text-text-annotation uppercase"
+        >
+          {SECTION_ANSWERS}
+        </h3>
+        {action}
+      </div>
+      {banner}
       {asked.length === 0 && retired.length === 0 ? (
         <p className="mt-2 font-serif text-body-prose text-text-secondary">{NO_OPEN_QUESTION}</p>
       ) : null}
@@ -163,6 +194,7 @@ export function OpenAnswersGrid({
               targetLanguage={targetLanguage}
               register={register}
               onBlur={() => void flushCells(false)}
+              onText={onText}
             />
           ))}
         </div>
