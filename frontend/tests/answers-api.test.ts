@@ -33,6 +33,8 @@ function view(changes: Partial<AnswerView> = {}): AnswerView {
     tone_violations: [],
     language_mismatch: null,
     draft_changed: false,
+    invented_claims: [],
+    claim_check: "passed",
     asked: true,
     stale: false,
     ...changes,
@@ -128,6 +130,14 @@ describe("the view check", () => {
         }),
       ),
     ).toBe(true);
+    expect(
+      isAnswerView(
+        view({ claim_check: "flagged", invented_claims: [{ text: "I ran AWS.", reason: "no_source" }] }),
+      ),
+    ).toBe(true);
+    const { claim_check: ___, ...unchecked } = view();
+    expect(isAnswerView(unchecked)).toBe(true);
+    expect(isAnswerView(view({ claim_check: null }))).toBe(true);
   });
 
   it.each([
@@ -140,6 +150,10 @@ describe("the view check", () => {
     ["an unknown language", { ...view(), language_mismatch: "de" }],
     ["no asked flag", { ...view(), asked: undefined }],
     ["no stale flag", { ...view(), stale: "no" }],
+    ["no invented claims", { ...view(), invented_claims: undefined }],
+    ["an invented claim without text", { ...view(), invented_claims: [{ reason: "no_source" }] }],
+    ["an unknown claim reason", { ...view(), invented_claims: [{ text: "x", reason: "made_up" }] }],
+    ["an unknown claim check", { ...view(), claim_check: "maybe" }],
   ])("refuses %s", (_, value) => {
     expect(isAnswerView(value)).toBe(false);
   });

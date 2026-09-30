@@ -681,11 +681,14 @@ def wire_services(
         gateway,
         drafts=drafts,
         adaptations=adaptations,
+        inputs=inputs,
         criteria=criteria,
         ledger=ledger,
         adapt_cache_key=adapter.cache_key,
         call_budget_s=answer_budget_s,
         chain_version=chain_version(routing, LlmRole.ANSWER_DRAFTER),
+        extractor_budget_s=extract_budget_s,
+        extractor_chain_version=chain_version(routing, LlmRole.CLAIM_EXTRACTOR),
     )
     jobs = StoreJobs(sessions)
     stages: dict[StageName, StageRun] = {

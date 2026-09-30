@@ -3,8 +3,10 @@
 The fields are the ``open_question`` entries of an Offer's anticipated field list
 (:func:`open_questions`), in order, each with its label and character budget. One
 ``ANSWER_DRAFTER`` call answers every one of them (:class:`DraftOutput`); each answer is kept as a
-:class:`DraftedAnswer` carrying its flags: over its budget, the tone rules it breaks, and the
-language it was detected in when that is not the Offer's ``target_language``.
+:class:`DraftedAnswer` carrying its flags: over its budget, the tone rules it breaks, the
+language it was detected in when that is not the Offer's ``target_language``, and the claims it
+invents about Bruno (``claim_check``: ``passed``, ``flagged``, or ``None`` when it was not
+checked: a draft stored before the check existed, or one whose extractor call failed).
 
 :class:`AnswerInputs` names everything a draft depends on, so its run key follows each of them.
 :class:`NewAnswerDraft` is one run's drafts before the store dates them; :class:`AnswerDraft` is
@@ -13,9 +15,10 @@ the stored, append-only row. An Offer's current draft is its latest row.
 Bruno's edits are stored against the Application, outside the drafts (:class:`AnswerEdit`, one
 current text per field). :func:`merge` projects the current open questions, the latest draft and
 the edits into the :class:`AnswerView` s the Offer detail answers: an edit wins over the draft,
-the budget, tone and language flags are computed on the text shown, ``draft_changed`` says a
-draft was regenerated after the edit, ``stale`` that the draft was made for another language or
-other questions, and an edit of a field no longer asked is kept (``asked: false``). A
+the budget, tone and language flags are computed on the text shown, the claim flags are the
+draft's and shown only while the draft is (an edit is Bruno's own words), ``draft_changed``
+says a draft was regenerated after the edit, ``stale`` that the draft was made for another
+language or other questions, and an edit of a field no longer asked is kept (``asked: false``). A
 regeneration never overwrites an edit.
 
 This module does not import :mod:`propulse.domain.offers`, which imports it.
@@ -29,6 +32,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field
 
 from propulse.domain.ats import AtsTarget, FieldKind
+from propulse.domain.claim_diff import InventedClaim
 from propulse.domain.cv import CvDocument
 from propulse.domain.hashing import short_hash
 from propulse.domain.language import detect
@@ -42,6 +46,9 @@ _KEY_PATTERN: Final = r"^[0-9a-f]{16}$"
 
 type AnswerLanguage = Literal["en", "fr"]
 """An Offer's ``target_language``; the same values as ``propulse.domain.offers.TargetLanguage``."""
+
+type ClaimCheck = Literal["passed", "flagged"]
+"""The claim check's verdict on one drafted answer; ``None`` where it is used means unchecked."""
 
 
 def is_over_budget(text: str, budget: int) -> bool:
@@ -163,6 +170,9 @@ class DraftedAnswer(BaseModel):
         tone_violations: The tone rules it breaks; empty when it passed.
         language_mismatch: The language it was detected in, when that is not the target;
             ``None`` when it is the target or undetermined.
+        invented_claims: The experience sentences that restate no fact of the CV.
+        claim_check: ``passed`` or ``flagged`` (it invents a claim); ``None`` when it was not
+            checked: stored before the check existed, or its extractor call failed.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -173,16 +183,26 @@ class DraftedAnswer(BaseModel):
     over_budget: bool = False
     tone_violations: tuple[ToneViolation, ...] = ()
     language_mismatch: AnswerLanguage | None = None
+    invented_claims: tuple[InventedClaim, ...] = ()
+    claim_check: ClaimCheck | None = None
 
     @property
     def flagged(self) -> bool:
-        """Whether a retrying gate failed: tone or language; the budget never retries."""
-        return bool(self.tone_violations) or self.language_mismatch is not None
+        """Whether a retrying gate failed: tone, language or claims; the budget never retries."""
+        return (
+            bool(self.tone_violations)
+            or self.language_mismatch is not None
+            or self.claim_check == "flagged"
+        )
 
     @property
     def flag_count(self) -> int:
-        """How many tone violations and language mismatches it carries."""
-        return len(self.tone_violations) + (self.language_mismatch is not None)
+        """How many tone violations, language mismatches and invented claims it carries."""
+        return (
+            len(self.tone_violations)
+            + (self.language_mismatch is not None)
+            + len(self.invented_claims)
+        )
 
 
 class NewAnswerDraft(BaseModel):
@@ -209,7 +229,7 @@ class NewAnswerDraft(BaseModel):
 
     @property
     def flagged_count(self) -> int:
-        """How many answers carry a tone or language flag."""
+        """How many answers carry a tone, language or claim flag."""
         return sum(answer.flagged for answer in self.answers)
 
 
@@ -256,6 +276,10 @@ class AnswerView(BaseModel):
         language_mismatch: The language ``text`` was detected in, when it is not the draft's
             target language (else the current one); ``None`` when it is, or undetermined.
         draft_changed: An edit exists and the draft was regenerated after it.
+        invented_claims: The draft's invented claims, while the draft is the text shown; empty
+            for an edit.
+        claim_check: The draft's claim check while the draft is the text shown (``None`` when
+            it was not checked); ``None`` for an edit, which is never checked.
         asked: Whether the field is one of the Offer's current open questions; an edit of a
             field no longer asked is still shown, after the asked ones, so it can be cleared.
         stale: The draft was made for another target language or another list of open
@@ -273,6 +297,8 @@ class AnswerView(BaseModel):
     tone_violations: tuple[ToneViolation, ...] = ()
     language_mismatch: AnswerLanguage | None = None
     draft_changed: bool = False
+    invented_claims: tuple[InventedClaim, ...] = ()
+    claim_check: ClaimCheck | None = None
     asked: bool = True
     stale: bool = False
 
@@ -294,6 +320,7 @@ def _view(
 ) -> AnswerView:
     text = edit.text if edit is not None else (drafted.text if drafted is not None else "")
     changed = edit is not None and drafted_at is not None and drafted_at > edit.updated_at
+    shown = drafted if edit is None else None
     return AnswerView(
         field=field.label,
         char_budget=field.char_budget,
@@ -304,6 +331,8 @@ def _view(
         tone_violations=check_text(text).violations,
         language_mismatch=_mismatch(text, target),
         draft_changed=changed,
+        invented_claims=() if shown is None else shown.invented_claims,
+        claim_check=None if shown is None else shown.claim_check,
         asked=asked,
         stale=stale,
     )

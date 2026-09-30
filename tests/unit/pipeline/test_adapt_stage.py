@@ -8,7 +8,7 @@ import pytest
 from pydantic import BaseModel
 
 from propulse import observability
-from propulse.domain.claim_diff import ClaimExtraction, numbered_items
+from propulse.domain.claim_diff import COMPARATOR_VERSION, ClaimExtraction, numbered_items
 from propulse.domain.claims import ClaimKind, derive_claims, fingerprint
 from propulse.domain.components import Component
 from propulse.domain.cv import CvDocument
@@ -538,6 +538,12 @@ def test_the_config_version_folds_the_comparator(
     monkeypatch.setattr("propulse.pipeline.stages.adapt.COMPARATOR_VERSION", "claim-diff-next")
 
     assert rig.build().config_version != before
+
+
+def test_the_answers_claim_check_leaves_the_adapt_config_version_unchanged() -> None:
+    # The value at ae297fd, before the answers' claim check: stored adaptations stay current.
+    assert COMPARATOR_VERSION == "claim-diff-2"
+    assert Rig().stage.config_version == "bfe508bd37c1406b"
 
 
 def test_the_extractor_blocks_are_data_and_cannot_be_closed(sink: RecordingSink) -> None:

@@ -87,6 +87,8 @@ def test_a_job_drafts_the_answers_the_detail_then_carries(rig: Rig) -> None:
         "tone_violations": [],
         "language_mismatch": None,
         "draft_changed": False,
+        "invented_claims": [],
+        "claim_check": "passed",
         "asked": True,
         "stale": False,
     }

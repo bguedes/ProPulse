@@ -60,7 +60,7 @@ class Rig:
         self.stage = self.build()
         self.drafts = MemoryAnswerDrafts()
         self.answers: AnswersStage = build_answers_stage(
-            self.gateway, self.adaptations, self.stage.cache_key, self.drafts
+            self.gateway, self.adaptations, self.stage.cache_key, self.drafts, inputs=self.inputs
         )
 
     def build(

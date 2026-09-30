@@ -89,7 +89,7 @@ const EVENTS = [
   event(3, "Attempt 2 of 3: tone check failed"),
 ];
 
-const SUMMARY = { cache_hit: false, tone_flags: 0, keyword_flags: 0, answers: 0, answer_flags: 0 };
+const SUMMARY = { cache_hit: false, tone_flags: 0, keyword_flags: 0, answers: 0, answer_flags: 0, answers_unchecked: 0 };
 
 function view(changes: Partial<JobView> = {}): JobView {
   return {
@@ -276,6 +276,32 @@ describe("the generation panel", () => {
       expect(region.querySelector('[data-part="answers-note"]')).toHaveTextContent(line);
       cleanup();
     }
+  });
+
+  it("says the answers were drafted but not checked when the claim check was held back", async () => {
+    const api = fakeGeneration();
+    const summary = {
+      ...SUMMARY,
+      answers: 2,
+      answers_unchecked: 2,
+      answers_result: "degraded",
+      answers_reason: "the cost cap is reached",
+    } as const;
+    api.readAnswer = () => Promise.resolve(view({ summary }));
+    const stream = await startJob(api);
+
+    stream.end();
+    const region = panel();
+    const note = await waitFor(() => {
+      const found = region.querySelector('[data-part="answers-note"]');
+      expect(found).not.toBeNull();
+      return found;
+    });
+    expect(note).toHaveTextContent(
+      "Answers drafted, not checked for invented claims: the cost cap is reached.",
+    );
+    expect(region).not.toHaveTextContent("Answers not drafted");
+    expect(region).toHaveTextContent("2 drafted answers");
   });
 
   it("disables its button while the start is in flight", async () => {

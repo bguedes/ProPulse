@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Final
 from uuid import UUID
 
-from pydantic import BaseModel
+from pydantic import BaseModel, TypeAdapter
 
 from propulse.domain.answers import (
     AnswerDraft,
@@ -17,13 +17,15 @@ from propulse.domain.answers import (
     NewAnswerDraft,
 )
 from propulse.domain.applications import Application
+from propulse.domain.claim_diff import SentenceClaim, SentenceExtraction, SentenceItem
 from propulse.domain.llm import ChatMessage
 from propulse.domain.offers import Offer
 from propulse.observability import format_timestamp
 from propulse.pipeline.stages.answers import AnswersStage
 from propulse.ports.adaptation import AdaptationRepository
 from propulse.ports.errors import StoreError
-from tests.fixtures.scoring import CRITERIA, MemoryCriteria, MemoryLedger
+from tests.fixtures.cv.fakes import MemoryInputs
+from tests.fixtures.scoring import CRITERIA, MemoryCriteria, MemoryLedger, cv_version
 
 ANSWER_MARKER: Final = "PROPULSE-ANSWER-MARKER"
 """A string only a drafted answer holds; it must never reach an entry or stdout."""
@@ -38,6 +40,11 @@ FR_TEXT: Final = (
 TONE_DIRTY: Final = EN_TEXT + " I am passionate about it."
 ANSWER_CHAIN: Final = "c" * 16
 ANSWER_BUDGET: Final = 180.0
+ANSWER_EXTRACTOR_CHAIN: Final = "e" * 16
+ANSWER_EXTRACTOR_BUDGET: Final = 120.0
+SENTENCES_BLOCK: Final = re.compile(r"<sentences>\n(.*?)\n</sentences>", re.DOTALL)
+CANONICAL_BLOCK: Final = re.compile(r"<canonical>\n(.*?)\n</canonical>", re.DOTALL)
+_SENTENCES: Final = TypeAdapter(tuple[SentenceItem, ...])
 FIELDS_BLOCK: Final = re.compile(r"<fields>\n(.*?)\n</fields>", re.DOTALL)
 LANGUAGE_BLOCK: Final = re.compile(r"<target_language>\n(.*?)\n</target_language>")
 START: Final = datetime(2026, 9, 30, 8, 0, tzinfo=UTC)
@@ -102,6 +109,66 @@ def drafter(
         )
 
     return reply
+
+
+def is_answer_extraction(messages: Sequence[ChatMessage]) -> bool:
+    """Whether an extractor call reads drafted answers (a ``<sentences>`` block)."""
+    return SENTENCES_BLOCK.search(messages[-1].content) is not None
+
+
+def sentences_of(messages: Sequence[ChatMessage]) -> tuple[SentenceItem, ...]:
+    """The numbered sentences an answers extractor call carries."""
+    found = SENTENCES_BLOCK.search(messages[-1].content)
+    assert found is not None
+    return _SENTENCES.validate_python(json.loads(found.group(1)))
+
+
+def canonical_of(messages: Sequence[ChatMessage]) -> list[str]:
+    """The canonical fingerprints an extractor call carries, in order."""
+    found = CANONICAL_BLOCK.search(messages[-1].content)
+    assert found is not None
+    return [claim["fingerprint"] for claim in json.loads(found.group(1))]
+
+
+def answer_reader(
+    *,
+    invented: frozenset[str] = frozenset(),
+    not_experience: frozenset[str] = frozenset(),
+    skip: frozenset[str] = frozenset(),
+    source: str | None = None,
+) -> Callable[[Sequence[ChatMessage]], BaseModel]:
+    """An answers extractor reply: every sentence an experience claim sourced by a real claim.
+
+    Args:
+        invented: Substrings of the sentences read with no source.
+        not_experience: Substrings of the sentences read as no experience claim.
+        skip: Substrings of the sentences left out of the reply.
+        source: The fingerprint every sourced sentence names; the first canonical one by
+            default.
+    """
+
+    def reply(messages: Sequence[ChatMessage]) -> BaseModel:
+        fingerprint = source if source is not None else canonical_of(messages)[0]
+
+        def holds(text: str, marks: frozenset[str]) -> bool:
+            return any(mark in text for mark in marks)
+
+        return SentenceExtraction(
+            claims=tuple(
+                SentenceClaim(
+                    id=item.id,
+                    experience=not holds(item.text, not_experience),
+                    sources=() if holds(item.text, invented | not_experience) else (fingerprint,),
+                )
+                for item in sentences_of(messages)
+                if not holds(item.text, skip)
+            )
+        )
+
+    return reply
+
+
+faithful_answer_reader: Final = answer_reader()
 
 
 class MemoryAnswerDrafts:
@@ -190,17 +257,27 @@ def build_answers_stage(
     *,
     criteria: MemoryCriteria | None = None,
     ledger: MemoryLedger | None = None,
+    inputs: MemoryInputs | None = None,
     prompt: str | None = None,
+    extract_prompt: str | None = None,
+    extractor_chain: str = ANSWER_EXTRACTOR_CHAIN,
 ) -> AnswersStage:
-    """An answers stage on in-memory stores, the persona's criteria stated."""
+    """An answers stage on in-memory stores, the persona's criteria stated, its CV version 1."""
+    if inputs is None:
+        inputs = MemoryInputs()
+        inputs.versions = [cv_version()]
     return AnswersStage(
         gateway,  # type: ignore[arg-type]
         drafts=MemoryAnswerDrafts() if drafts is None else drafts,
         adaptations=adaptations,
+        inputs=inputs,
         criteria=MemoryCriteria(CRITERIA) if criteria is None else criteria,
         ledger=MemoryLedger() if ledger is None else ledger,
         adapt_cache_key=adapt_cache_key,
         call_budget_s=ANSWER_BUDGET,
         chain_version=ANSWER_CHAIN,
+        extractor_budget_s=ANSWER_EXTRACTOR_BUDGET,
+        extractor_chain_version=extractor_chain,
         prompt=prompt,
+        extract_prompt=extract_prompt,
     )

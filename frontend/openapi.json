@@ -1859,6 +1859,24 @@
             "title": "Draft Changed",
             "default": false
           },
+          "invented_claims": {
+            "items": {
+              "$ref": "#/components/schemas/InventedClaim"
+            },
+            "type": "array",
+            "title": "Invented Claims",
+            "default": []
+          },
+          "claim_check": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ClaimCheck"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "asked": {
             "type": "boolean",
             "title": "Asked",
@@ -1877,7 +1895,7 @@
           "char_budget"
         ],
         "title": "AnswerView",
-        "description": "One open question as the Offer detail answers it: the draft merged with Bruno's edit.\n\nAttributes:\n    field: The field's label.\n    char_budget: Its budget; for a field no longer asked, the draft's, else\n        :data:`MAX_EDIT_LENGTH`.\n    draft: The drafted answer; ``None`` when no draft answers this field.\n    edited: Whether Bruno's own text stands in for the draft.\n    text: The text to paste: the edit when there is one, else the draft, else ``\"\"``.\n    over_budget: ``text`` holds more code points than ``char_budget``.\n    tone_violations: The tone rules ``text`` breaks.\n    language_mismatch: The language ``text`` was detected in, when it is not the draft's\n        target language (else the current one); ``None`` when it is, or undetermined.\n    draft_changed: An edit exists and the draft was regenerated after it.\n    asked: Whether the field is one of the Offer's current open questions; an edit of a\n        field no longer asked is still shown, after the asked ones, so it can be cleared.\n    stale: The draft was made for another target language or another list of open\n        questions than the Offer's current ones."
+        "description": "One open question as the Offer detail answers it: the draft merged with Bruno's edit.\n\nAttributes:\n    field: The field's label.\n    char_budget: Its budget; for a field no longer asked, the draft's, else\n        :data:`MAX_EDIT_LENGTH`.\n    draft: The drafted answer; ``None`` when no draft answers this field.\n    edited: Whether Bruno's own text stands in for the draft.\n    text: The text to paste: the edit when there is one, else the draft, else ``\"\"``.\n    over_budget: ``text`` holds more code points than ``char_budget``.\n    tone_violations: The tone rules ``text`` breaks.\n    language_mismatch: The language ``text`` was detected in, when it is not the draft's\n        target language (else the current one); ``None`` when it is, or undetermined.\n    draft_changed: An edit exists and the draft was regenerated after it.\n    invented_claims: The draft's invented claims, while the draft is the text shown; empty\n        for an edit.\n    claim_check: The draft's claim check while the draft is the text shown (``None`` when\n        it was not checked); ``None`` for an edit, which is never checked.\n    asked: Whether the field is one of the Offer's current open questions; an edit of a\n        field no longer asked is still shown, after the asked ones, so it can be cleared.\n    stale: The draft was made for another target language or another list of open\n        questions than the Offer's current ones."
       },
       "ApiError": {
         "properties": {
@@ -2124,7 +2142,8 @@
               "tone_flags": 0,
               "keyword_flags": 0,
               "answers": 0,
-              "answer_flags": 0
+              "answer_flags": 0,
+              "answers_unchecked": 0
             }
           }
         },
@@ -2459,6 +2478,13 @@
         ],
         "title": "CheckResult",
         "description": "One check's outcome.\n\nAttributes:\n    precondition: The check.\n    outcome: Pass, fail or blocked.\n    resolved: The value the check used, such as the address it tried.\n    remedy: What resolves a failure; ``None`` unless the outcome is ``fail``."
+      },
+      "ClaimCheck": {
+        "type": "string",
+        "enum": [
+          "passed",
+          "flagged"
+        ]
       },
       "Confidence": {
         "type": "string",
@@ -3117,6 +3143,16 @@
         "title": "ExperienceLine",
         "description": "One experience, as the import summary shows it."
       },
+      "FabricationReason": {
+        "type": "string",
+        "enum": [
+          "not_extracted",
+          "no_source",
+          "unknown_source",
+          "numbers_differ",
+          "name_differs"
+        ]
+      },
       "FieldKind": {
         "type": "string",
         "enum": [
@@ -3377,6 +3413,25 @@
           "pasted"
         ]
       },
+      "InventedClaim": {
+        "properties": {
+          "text": {
+            "type": "string",
+            "title": "Text"
+          },
+          "reason": {
+            "$ref": "#/components/schemas/FabricationReason"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "text",
+          "reason"
+        ],
+        "title": "InventedClaim",
+        "description": "One experience sentence of an answer that restates no fact of the CV.\n\nAttributes:\n    text: The sentence, as the answer writes it.\n    reason: Why it is invented."
+      },
       "JobEnvelope": {
         "properties": {
           "ok": {
@@ -3581,6 +3636,12 @@
             "title": "Answer Flags",
             "default": 0
           },
+          "answers_unchecked": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Answers Unchecked",
+            "default": 0
+          },
           "answers_result": {
             "anyOf": [
               {
@@ -3606,7 +3667,7 @@
         "additionalProperties": false,
         "type": "object",
         "title": "JobSummary",
-        "description": "What the result line needs: counts and flags only, each stage setting its own.\n\nAttributes:\n    cache_hit: The CV adaptation returned a stored result without a model call.\n    tone_flags: How many tone violations the adapted CV carries.\n    keyword_flags: How many matched keywords its opening lacks.\n    answers: How many open questions got a drafted answer (story 3.8).\n    answer_flags: How many of those answers carry a tone or language flag.\n    answers_result: How the answers stage ended; ``None`` when it did not run. The job's\n        own result stays the CV adaptation's, so a drafting failure never hides the package.\n    answers_reason: Why the answers stage did not end ``ok``; ``None`` otherwise."
+        "description": "What the result line needs: counts and flags only, each stage setting its own.\n\nAttributes:\n    cache_hit: The CV adaptation returned a stored result without a model call.\n    tone_flags: How many tone violations the adapted CV carries.\n    keyword_flags: How many matched keywords its opening lacks.\n    answers: How many open questions got a drafted answer (story 3.8).\n    answer_flags: How many of those answers carry a tone, language or claim flag.\n    answers_unchecked: How many of those answers the claim check did not read (its\n        extractor call failed or was refused): drafted and stored, not checked.\n    answers_result: How the answers stage ended; ``None`` when it did not run. The job's\n        own result stays the CV adaptation's, so a drafting failure never hides the package.\n    answers_reason: Why the answers stage did not end ``ok``; ``None`` otherwise."
       },
       "JobView": {
         "properties": {

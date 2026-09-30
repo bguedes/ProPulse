@@ -55,6 +55,8 @@ function answer(field: string, text: string): AnswerView {
     tone_violations: [],
     language_mismatch: null,
     draft_changed: false,
+    invented_claims: [],
+    claim_check: "passed",
     asked: true,
     stale: false,
   };
@@ -107,7 +109,7 @@ const CV_DOCUMENT = {
   languages: [],
 };
 
-const SUMMARY = { cache_hit: false, tone_flags: 0, keyword_flags: 0, answers: 0, answer_flags: 0 };
+const SUMMARY = { cache_hit: false, tone_flags: 0, keyword_flags: 0, answers: 0, answer_flags: 0, answers_unchecked: 0 };
 
 const LOCAL = { provider: "ollama", model: "qwen3:14b", locality: "local" as const };
 const HOSTED = { provider: "anthropic", model: "claude-sonnet", locality: "hosted" as const };

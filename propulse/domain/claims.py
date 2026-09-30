@@ -151,6 +151,38 @@ def claim_items(doc: CvDocument) -> tuple[tuple[ClaimKind, str], ...]:
     return tuple((kind, text) for kind, text in _items(doc) if normalise(text))
 
 
+def _entries(doc: CvDocument) -> Iterator[tuple[str, str]]:
+    """Each claim text of ``doc`` with the whole CV entry it was derived from, in claim order."""
+    for item in doc.experience:
+        yield from ((bullet, bullet) for bullet in item.bullets)
+        yield from ((tech, tech) for tech in item.technologies)
+    for cert in doc.certifications:
+        yield cert.title, " ".join((cert.title, cert.issuer, cert.period_text))
+    yield from ((sentence, sentence) for sentence in doc.summary)
+    for item in doc.experience:
+        text = _joined(item.role, item.employer, suffix=item.period_text)
+        yield text, " ".join((item.role, item.employer, item.period_text))
+    for degree in doc.education:
+        text = _joined(degree.title, degree.issuer)
+        yield text, " ".join((degree.title, degree.issuer, degree.period_text))
+    for language in doc.languages:
+        yield _joined(language.name, suffix=language.level), f"{language.name} {language.level}"
+
+
+def claim_entries(doc: CvDocument) -> dict[str, str]:
+    """The whole CV entry each claim of ``doc`` was derived from, by the claim's fingerprint.
+
+    A claim text drops parts of its entry (a certification keeps its title only, an education
+    entry its title and issuer); the entry keeps them, its dates included. The first entry of a
+    repeated fingerprint wins, like the claim itself.
+    """
+    entries: dict[str, str] = {}
+    for text, entry in _entries(doc):
+        if normalise(text):
+            entries.setdefault(fingerprint(text), entry)
+    return entries
+
+
 def derive_claims(doc: CvDocument) -> ClaimSet:
     """Derive the claim set of ``doc`` from :func:`claim_items`.
 

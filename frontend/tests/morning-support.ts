@@ -107,7 +107,7 @@ export function briefOf(row: OfferDetail, changes: Partial<BriefView> = {}): Bri
         ? null
         : {
             ...row.job,
-            summary: { cache_hit: false, tone_flags: 0, keyword_flags: 0, answers: 0, answer_flags: 0 },
+            summary: { cache_hit: false, tone_flags: 0, keyword_flags: 0, answers: 0, answer_flags: 0, answers_unchecked: 0 },
           },
     complete: false,
     ...changes,

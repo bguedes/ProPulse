@@ -15,7 +15,10 @@ type Schemas = components["schemas"];
 export type AnswerView = Schemas["AnswerView"];
 export type AnswerLanguage = Schemas["AnswerLanguage"];
 export type ToneViolation = Schemas["ToneViolation"];
+export type InventedClaim = Schemas["InventedClaim"];
 type ToneRule = Schemas["ToneRule"];
+type ClaimCheck = Schemas["ClaimCheck"];
+type FabricationReason = Schemas["FabricationReason"];
 type AnswerBody =
   paths["/api/offers/{ref}/answers/{field}"]["put"]["requestBody"]["content"]["application/json"];
 
@@ -30,6 +33,14 @@ const TONE_RULE_SET = {
   em_dash: true,
 } as const satisfies Record<ToneRule, true>;
 const LANGUAGE_SET = { en: true, fr: true } as const satisfies Record<AnswerLanguage, true>;
+const CLAIM_CHECK_SET = { passed: true, flagged: true } as const satisfies Record<ClaimCheck, true>;
+const REASON_SET = {
+  not_extracted: true,
+  no_source: true,
+  unknown_source: true,
+  numbers_differ: true,
+  name_differs: true,
+} as const satisfies Record<FabricationReason, true>;
 
 export function answerPath(ref: number, field: string): string {
   return ANSWER_PATH.replace("{ref}", String(ref)).replace("{field}", encodeURIComponent(field));
@@ -45,6 +56,21 @@ export function isViolation(value: unknown): boolean {
     member(TONE_RULE_SET, value["rule"]) &&
     typeof value["phrase"] === "string" &&
     (value["detail"] === undefined || typeof value["detail"] === "string")
+  );
+}
+
+export function isInventedClaim(value: unknown): value is InventedClaim {
+  return isRecord(value) && typeof value["text"] === "string" && member(REASON_SET, value["reason"]);
+}
+
+/** A view's claim fields: the invented claims, and the check (`null` or absent: not checked). */
+function hasClaimFields(value: Record<string, unknown>): boolean {
+  const claims = value["invented_claims"];
+  const check = value["claim_check"];
+  return (
+    Array.isArray(claims) &&
+    claims.every(isInventedClaim) &&
+    (check === undefined || check === null || member(CLAIM_CHECK_SET, check))
   );
 }
 
@@ -67,7 +93,8 @@ export function isAnswerView(value: unknown): value is AnswerView {
     (mismatch === undefined || mismatch === null || member(LANGUAGE_SET, mismatch)) &&
     typeof value["draft_changed"] === "boolean" &&
     typeof value["asked"] === "boolean" &&
-    typeof value["stale"] === "boolean"
+    typeof value["stale"] === "boolean" &&
+    hasClaimFields(value)
   );
 }
 

@@ -23,6 +23,8 @@ The PRD's three mechanical rules are checked here deterministically, with no mod
 :func:`check_cv` reads a CV's summary sentences and bullets only: the header, employers, roles,
 technologies, periods and credentials are Bruno's own words or proper names.
 :func:`check_text` reads any other recruiter-facing text, such as a drafted answer (story 3.8).
+:func:`sentences` splits such a text into the sentences this gate counts, for the answers' claim
+check.
 
 This gate and the app's microcopy denylist (``frontend/src/copy/denylist.ts``) are separate
 contracts: neither imports the other.
@@ -74,6 +76,8 @@ BANNED_PHRASES: Final[tuple[str, ...]] = (
 EM_DASHES: Final = frozenset({"\u2014", "\u2015"})
 _SENTENCE_END: Final = re.compile(r"(?:[.!?]+|\u2026)+[\"'\u2019\u201d)\]\u00bb]*(?=\s|$)")
 _HAS_WORD: Final = re.compile(r"[^\W_]")
+_ABBREVIATION: Final = re.compile(r"(?<!\w)(?:e\.g|i\.e|etc|approx|u\.s|dr|vs)\.$", re.IGNORECASE)
+"""An abbreviation :func:`sentences` never ends a sentence after; the tone gate still does."""
 _BULLET_LINE: Final = re.compile(r"^\s*(?:[-*\u2022](?=\s)|\d+[.)](?=\s|$))")
 _BULLET_MARKER: Final = re.compile(r"^\s*(?:[-*\u2022](?=\s)|\d+[.)](?=\s|$))\s*")
 
@@ -170,23 +174,62 @@ def check_text(text: str) -> ToneVerdict:
     return _verdict(prose=prose, bullets=bullets)
 
 
-def _split_answer(text: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """The paragraphs and the bullet lines of ``text``, each in order."""
-    paragraphs: list[str] = []
-    bullets: list[str] = []
+def sentences(text: str) -> tuple[str, ...]:
+    """The sentences of ``text``, in order, as the sentence-length rule counts them.
+
+    Paragraphs and bullet lines are read as :func:`check_text` reads them; a bullet's marker is
+    dropped. A sentence keeps its closing punctuation and quotes, and ends where the tone gate
+    ends one (the same pattern), except after a common abbreviation (``e.g.``, ``i.e.``,
+    ``etc.``, ``approx.``, ``U.S.``, ``Dr.``, ``vs.``); a stretch without a letter or a digit is
+    not a sentence.
+
+    Args:
+        text: Any recruiter-facing text, such as a drafted answer.
+
+    Returns:
+        Each sentence, stripped, in document order.
+    """
+    found: list[str] = []
+    for segment, _ in _segments(text):
+        body = _BULLET_MARKER.sub("", segment)
+        start = 0
+        ends = (
+            match.end()
+            for match in _SENTENCE_END.finditer(body)
+            if _ABBREVIATION.search(body[: match.end()]) is None
+        )
+        for end in (*ends, len(body)):
+            sentence = body[start:end].strip()
+            if _word_count(sentence):
+                found.append(sentence)
+            start = end
+    return tuple(found)
+
+
+def _segments(text: str) -> tuple[tuple[str, bool], ...]:
+    """The paragraphs and the bullet lines of ``text``, in document order, bullets marked."""
+    segments: list[tuple[str, bool]] = []
     current: list[str] = []
     for line in text.splitlines():
         if _BULLET_LINE.match(line) or not line.strip():
             if current:
-                paragraphs.append(" ".join(current))
+                segments.append((" ".join(current), False))
                 current = []
             if line.strip():
-                bullets.append(line.strip())
+                segments.append((line.strip(), True))
             continue
         current.append(line.strip())
     if current:
-        paragraphs.append(" ".join(current))
-    return tuple(paragraphs), tuple(bullets)
+        segments.append((" ".join(current), False))
+    return tuple(segments)
+
+
+def _split_answer(text: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """The paragraphs and the bullet lines of ``text``, each in order."""
+    segments = _segments(text)
+    paragraphs = tuple(segment for segment, bullet in segments if not bullet)
+    bullets = tuple(segment for segment, bullet in segments if bullet)
+    return paragraphs, bullets
 
 
 def _verdict(*, prose: Iterable[str], bullets: tuple[str, ...]) -> ToneVerdict:

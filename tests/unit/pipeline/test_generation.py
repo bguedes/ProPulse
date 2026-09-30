@@ -51,7 +51,12 @@ from propulse.ports.errors import (
     StoreError,
 )
 from tests.fixtures.adapt_rig import OFFER_TEXT, Rig
-from tests.fixtures.adaptation import ADAPTED_MARKER, adapted_document, score_in
+from tests.fixtures.adaptation import (
+    ADAPTED_MARKER,
+    adapted_document,
+    faithful_extractor,
+    score_in,
+)
 from tests.fixtures.answers import ANSWER_MARKER, TONE_DIRTY, drafter
 from tests.fixtures.cv.fakes import RecordingSink
 from tests.fixtures.jobs import MemoryJobs
@@ -737,6 +742,7 @@ def test_the_roles_are_the_stage_s_own(sink: RecordingSink) -> None:
         LlmRole.CV_ADAPTER,
         LlmRole.CLAIM_EXTRACTOR,
         LlmRole.ANSWER_DRAFTER,
+        LlmRole.CLAIM_EXTRACTOR,
     ]
 
 
@@ -773,6 +779,24 @@ def test_a_failing_answers_stage_keeps_the_adaptation_s_result(sink: RecordingSi
     assert rig.drafts.rows == []
     [finished] = sink.by_event(FINISHED_EVENT)
     assert (finished.status, finished.payload["stage"]) == ("ok", "answers")
+
+
+def test_answers_drafted_but_refused_the_claim_check_are_counted_unchecked(
+    sink: RecordingSink,
+) -> None:
+    cap = CostCapExceeded(month_to_date=10, projection=5, cap=12)
+    rig = Rig(adapted_document(), extractor=(faithful_extractor, cap))
+    gen = Generation(rig)
+
+    gen.service.start(rig.offer.id)
+    gen.worker.run_pending()
+
+    job = gen.only_job()
+    assert (job.result, job.summary.answers, job.summary.answers_unchecked) == ("ok", 2, 2)
+    assert job.summary.answers_result == "degraded"
+    assert job.summary.answers_reason is not None and "cost cap" in job.summary.answers_reason
+    [draft] = rig.drafts.rows
+    assert {answer.claim_check for answer in draft.answers} == {None}
 
 
 def test_a_raising_answers_stage_is_recorded_in_the_summary(sink: RecordingSink) -> None:

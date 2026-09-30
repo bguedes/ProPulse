@@ -114,6 +114,7 @@ export function isSummary(value: unknown): boolean {
     isCount(value["keyword_flags"]) &&
     isCount(value["answers"]) &&
     isCount(value["answer_flags"]) &&
+    isCount(value["answers_unchecked"]) &&
     (value["answers_result"] === undefined ||
       value["answers_result"] === null ||
       member(RESULT_SET, value["answers_result"])) &&

@@ -115,6 +115,7 @@ def test_the_snapshot_answers_the_job_its_page_and_its_events(rig: Rig) -> None:
         "keyword_flags": 0,
         "answers": 2,
         "answer_flags": 0,
+        "answers_unchecked": 0,
         "answers_result": "ok",
         "answers_reason": None,
     }

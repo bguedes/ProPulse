@@ -39,6 +39,8 @@ function answer(field: string, changes: Partial<AnswerView> = {}): AnswerView {
     tone_violations: [],
     language_mismatch: null,
     draft_changed: false,
+    invented_claims: [],
+    claim_check: "passed",
     asked: true,
     stale: false,
     ...changes,
@@ -217,6 +219,74 @@ describe("the grid", () => {
     expect(cover).toHaveTextContent("Written in French, not English");
     expect(cover).toHaveTextContent("Drafted for another language or question list: generate again");
     expect(cellOf(WHY)).toHaveTextContent("Written in English, not French");
+  });
+
+  it("quotes each invented claim of a shown draft in mono, and names an unchecked draft", () => {
+    renderGrid(answerServer(), [
+      answer(COVER, {
+        claim_check: "flagged",
+        invented_claims: [
+          { text: "I ran AWS platforms.", reason: "no_source" },
+          { text: "I led 40 engineers.", reason: "numbers_differ" },
+        ],
+      }),
+      answer(WHY, { claim_check: null }),
+    ]);
+
+    const cover = cellOf(COVER);
+    expect(cover).toHaveTextContent('Not in your CV: "I ran AWS platforms."');
+    expect(cover).toHaveTextContent('Differs from your CV: "I led 40 engineers."');
+    const quotes = cover.querySelectorAll("[data-part='claim-quote']");
+    expect([...quotes].map((quote) => quote.textContent)).toEqual([
+      '"I ran AWS platforms."',
+      '"I led 40 engineers."',
+    ]);
+    expect(quotes[0]).toHaveClass("font-mono");
+    expect(field(COVER).getAttribute("aria-describedby")?.split(" ")).toHaveLength(3);
+    expect(cover).not.toHaveTextContent("Not checked for invented claims");
+    expect(cellOf(WHY)).toHaveTextContent("Not checked for invented claims");
+  });
+
+  it("leads each invented claim by its reason", () => {
+    renderGrid(answerServer(), [
+      answer(COVER, {
+        claim_check: "flagged",
+        invented_claims: [
+          { text: "One.", reason: "no_source" },
+          { text: "Two.", reason: "unknown_source" },
+          { text: "Three.", reason: "name_differs" },
+          { text: "Four.", reason: "numbers_differ" },
+          { text: "Five.", reason: "not_extracted" },
+        ],
+      }),
+    ]);
+
+    const lines = [...cellOf(COVER).querySelectorAll("[data-part='answer-flags'] li")].map(
+      (line) => line.textContent,
+    );
+    expect(lines).toEqual([
+      'Not in your CV: "One."',
+      'Not in your CV: "Two."',
+      'Not in your CV: "Three."',
+      'Differs from your CV: "Four."',
+      'Not read by the check: "Five."',
+    ]);
+  });
+
+  it("shows no claim line on an edit, saved or being typed", () => {
+    const flagged: Partial<AnswerView> = {
+      claim_check: "flagged",
+      invented_claims: [{ text: "I ran AWS platforms.", reason: "no_source" }],
+    };
+    renderGrid(answerServer(), [
+      answer(COVER, { ...flagged, edited: true, text: "Mine.", claim_check: null, invented_claims: [] }),
+      answer(WHY, flagged),
+    ]);
+
+    expect(cellOf(COVER)).not.toHaveTextContent("Not checked for invented claims");
+    expect(cellOf(WHY)).toHaveTextContent("Not in your CV:");
+    type(WHY, "My own words.");
+    expect(cellOf(WHY)).not.toHaveTextContent("Not in your CV:");
   });
 
   it("names the other language when the Offer's is unknown", () => {
@@ -572,7 +642,7 @@ describe("freshness", () => {
 });
 
 // ------------------------------------------------------------------ the generation panel
-const SUMMARY = { cache_hit: false, tone_flags: 0, keyword_flags: 0, answers: 2, answer_flags: 0 };
+const SUMMARY = { cache_hit: false, tone_flags: 0, keyword_flags: 0, answers: 2, answer_flags: 0, answers_unchecked: 0 };
 
 function jobView(): JobView {
   return {

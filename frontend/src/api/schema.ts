@@ -520,6 +520,10 @@ export interface components {
          *         language_mismatch: The language ``text`` was detected in, when it is not the draft's
          *             target language (else the current one); ``None`` when it is, or undetermined.
          *         draft_changed: An edit exists and the draft was regenerated after it.
+         *         invented_claims: The draft's invented claims, while the draft is the text shown; empty
+         *             for an edit.
+         *         claim_check: The draft's claim check while the draft is the text shown (``None`` when
+         *             it was not checked); ``None`` for an edit, which is never checked.
          *         asked: Whether the field is one of the Offer's current open questions; an edit of a
          *             field no longer asked is still shown, after the asked ones, so it can be cleared.
          *         stale: The draft was made for another target language or another list of open
@@ -558,6 +562,12 @@ export interface components {
              * @default false
              */
             draft_changed: boolean;
+            /**
+             * Invented Claims
+             * @default []
+             */
+            invented_claims: components["schemas"]["InventedClaim"][];
+            claim_check?: components["schemas"]["ClaimCheck"] | null;
             /**
              * Asked
              * @default true
@@ -713,7 +723,8 @@ export interface components {
              *       "tone_flags": 0,
              *       "keyword_flags": 0,
              *       "answers": 0,
-             *       "answer_flags": 0
+             *       "answer_flags": 0,
+             *       "answers_unchecked": 0
              *     }
              */
             summary: components["schemas"]["JobSummary"];
@@ -865,6 +876,8 @@ export interface components {
             /** Remedy */
             remedy?: string | null;
         };
+        /** @enum {string} */
+        ClaimCheck: "passed" | "flagged";
         /**
          * Confidence
          * @description Where a field list comes from: ``anticipated`` from the registry (``observed``: Epic 6).
@@ -1266,6 +1279,8 @@ export interface components {
             /** Period Text */
             period_text: string;
         };
+        /** @enum {string} */
+        FabricationReason: "not_extracted" | "no_source" | "unknown_source" | "numbers_differ" | "name_differs";
         /**
          * FieldKind
          * @description What a field asks for; closed, the discriminator story 3.8 reads (R-31).
@@ -1370,6 +1385,19 @@ export interface components {
         /** @enum {string} */
         Hydration: "snippet_only" | "driven" | "pasted";
         /**
+         * InventedClaim
+         * @description One experience sentence of an answer that restates no fact of the CV.
+         *
+         *     Attributes:
+         *         text: The sentence, as the answer writes it.
+         *         reason: Why it is invented.
+         */
+        InventedClaim: {
+            /** Text */
+            text: string;
+            reason: components["schemas"]["FabricationReason"];
+        };
+        /**
          * JobEnvelope
          * @description The envelope of ``GET /api/jobs/{id}``.
          */
@@ -1459,7 +1487,9 @@ export interface components {
          *         tone_flags: How many tone violations the adapted CV carries.
          *         keyword_flags: How many matched keywords its opening lacks.
          *         answers: How many open questions got a drafted answer (story 3.8).
-         *         answer_flags: How many of those answers carry a tone or language flag.
+         *         answer_flags: How many of those answers carry a tone, language or claim flag.
+         *         answers_unchecked: How many of those answers the claim check did not read (its
+         *             extractor call failed or was refused): drafted and stored, not checked.
          *         answers_result: How the answers stage ended; ``None`` when it did not run. The job's
          *             own result stays the CV adaptation's, so a drafting failure never hides the package.
          *         answers_reason: Why the answers stage did not end ``ok``; ``None`` otherwise.
@@ -1490,6 +1520,11 @@ export interface components {
              * @default 0
              */
             answer_flags: number;
+            /**
+             * Answers Unchecked
+             * @default 0
+             */
+            answers_unchecked: number;
             answers_result?: components["schemas"]["JobResult"] | null;
             /** Answers Reason */
             answers_reason?: string | null;

@@ -13,6 +13,8 @@ import {
   answerNotCopied,
   BLANK_NOT_SAVED,
   BLANK_NOT_SAVED_EDIT,
+  CLAIM_NOT_CHECKED,
+  CLAIM_REASON_LEADS,
   COPY_FIELD,
   copyFieldName,
   DRAFT_CHANGED,
@@ -20,6 +22,7 @@ import {
   KEEP_MINE,
   languageMismatch,
   overBudget,
+  quotedClaim,
   REPLACE,
   REPLACE_CONFIRM,
   toneViolation,
@@ -63,15 +66,39 @@ function lengthOf(text: string): number {
   return [...text].length;
 }
 
-/** The flag lines of a view: tone, language, staleness. */
-function flagLines(view: AnswerView, target: AnswerLanguage | null | undefined): string[] {
+/** One flag line: its words, then a quoted sentence in mono when it names one. */
+export interface FlagLine {
+  text: string;
+  quote: string | null;
+}
+
+function plain(text: string): FlagLine {
+  return { text, quote: null };
+}
+
+/**
+ * The claim lines of a view: one per invented claim, or `Not checked` for a draft the check
+ * did not read. Only while the shown text is the draft: an edit is Bruno's own words.
+ */
+export function claimLines(view: AnswerView, edited: boolean): FlagLine[] {
+  if (edited || view.edited || view.draft === null || view.draft === undefined) return [];
+  if (view.claim_check === null || view.claim_check === undefined) return [plain(CLAIM_NOT_CHECKED)];
+  return view.invented_claims.map((claim) => ({
+    text: CLAIM_REASON_LEADS[claim.reason],
+    quote: quotedClaim(claim.text),
+  }));
+}
+
+/** The flag lines of a view: tone, language, invented claims, staleness. */
+function flagLines(view: AnswerView, target: AnswerLanguage | null | undefined, edited: boolean): FlagLine[] {
   const mismatch = view.language_mismatch;
   return [
-    ...view.tone_violations.map(toneViolation),
+    ...view.tone_violations.map((violation) => plain(toneViolation(violation))),
     ...(mismatch === null || mismatch === undefined
       ? []
-      : [languageMismatch(mismatch, targetOf(mismatch, target))]),
-    ...(view.stale ? [ANSWER_STALE] : []),
+      : [plain(languageMismatch(mismatch, targetOf(mismatch, target)))]),
+    ...claimLines(view, edited),
+    ...(view.stale ? [plain(ANSWER_STALE)] : []),
   ];
 }
 
@@ -130,7 +157,8 @@ interface OpenAnswerCellProps {
 /**
  * One open question of an Offer (story 3.8B): its label in mono small caps, its text in a
  * serif field that grows with its content, its length against the budget (and by how much it
- * is over), its tone, language and staleness flags (all describing the field), a polite save
+ * is over), its tone, language, invented-claim and staleness flags (all describing the field;
+ * an invented claim quotes its sentence in mono, and only while the draft is shown), a polite save
  * status, and a `Copy` action writing `label: text`. The text is held to `MAX_ANSWER_LENGTH`
  * code points; a longer paste is cut, and a line says so. Once Bruno's text stands in for the
  * draft, the border turns vermillion and the label gains ` · edited by hand`. When the draft
@@ -185,7 +213,7 @@ export function OpenAnswerCell({
   const budget = cell.view.char_budget;
   const length = lengthOf(cell.text);
   const over = length > budget;
-  const flags = flagLines(cell.view, targetLanguage);
+  const flags = flagLines(cell.view, targetLanguage, cell.edited);
   const lengthId = `${baseId}-length`;
   const overId = `${baseId}-over`;
   const flagId = (index: number): string => `${baseId}-flag-${index}`;
@@ -246,7 +274,12 @@ export function OpenAnswerCell({
         <ul data-part="answer-flags" className="mt-1 font-mono text-row-meta text-text-secondary">
           {flags.map((line, index) => (
             <li key={index} id={flagId(index)}>
-              {line}
+              {line.text}
+              {line.quote === null ? null : (
+                <code data-part="claim-quote" className="font-mono text-text-primary">
+                  {line.quote}
+                </code>
+              )}
             </li>
           ))}
         </ul>

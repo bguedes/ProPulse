@@ -2,7 +2,7 @@
  * The morning list's copy, verbatim. Direct, senior register: no celebration, no "we", no
  * exclamation, no progress theatre.
  */
-import type { AnswerLanguage, ToneViolation } from "../api/answers";
+import type { AnswerLanguage, InventedClaim, ToneViolation } from "../api/answers";
 import type { AtsType, FieldKind, Hydration, Paused, PauseReason } from "../api/offers";
 
 export const RAIL_TITLE = "Watched offers";
@@ -261,6 +261,11 @@ export function flaggedAnswers(count: number): string {
   return `${count} flagged answer${count === 1 ? "" : "s"}`;
 }
 
+/** The answers were drafted and stored, but the claim check did not read them. */
+export function answersUnchecked(reason: string): string {
+  return `Answers drafted, not checked for invented claims: ${reason}.`;
+}
+
 /** The drafting held back (the cost cap, for instance) while the CV is adapted. */
 export function answersDegraded(reason: string): string {
   return `Answers not drafted, held back: ${reason}.`;
@@ -330,6 +335,21 @@ export function answerCut(limit: number): string {
   return `Text cut to ${limit} characters, the most an answer holds.`;
 }
 export const ANSWER_STALE = "Drafted for another language or question list: generate again";
+/** Leads an invented claim, quoted after it, by the reason the check gave. */
+export const CLAIM_REASON_LEADS = {
+  no_source: "Not in your CV: ",
+  unknown_source: "Not in your CV: ",
+  name_differs: "Not in your CV: ",
+  numbers_differ: "Differs from your CV: ",
+  not_extracted: "Not read by the check: ",
+} as const satisfies Record<InventedClaim["reason"], string>;
+/** A shown draft the claim check did not read (a draft from before it, or a failed check). */
+export const CLAIM_NOT_CHECKED = "Not checked for invented claims";
+
+/** The quoted sentence of an invented claim: `"I ran AWS platforms."`. */
+export function quotedClaim(text: string): string {
+  return `"${text}"`;
+}
 export const DRAFT_CHANGED = "The draft was generated again after this text was edited.";
 export const USE_NEW_DRAFT = "Use the new draft";
 export const REPLACE_CONFIRM = "Replace my text with the new draft?";

@@ -25,6 +25,7 @@ import {
   generationNotStarted,
   answersDegraded,
   answersFailed,
+  answersUnchecked,
   draftedAnswers,
   flaggedAnswers,
   keywordFlags,
@@ -123,11 +124,15 @@ function flagsLine(job: JobView): string | null {
   return parts.length === 0 ? null : parts.join(" · ");
 }
 
-/** Why the answers were not drafted, when the drafting ran and did not end ok; else `null`. */
+/**
+ * Why the answers were not drafted, when the drafting ran and did not end ok; or that they
+ * were drafted but not checked for invented claims (the check was held back); else `null`.
+ */
 function answersNote(job: JobView): string | null {
   const result = job.summary.answers_result;
   if (result === undefined || result === null || result === "ok") return null;
   const reason = job.summary.answers_reason ?? NO_REASON_GIVEN;
+  if (job.summary.answers_unchecked > 0) return answersUnchecked(reason);
   return result === "degraded" ? answersDegraded(reason) : answersFailed(reason);
 }
 

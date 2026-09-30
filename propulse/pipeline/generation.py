@@ -156,6 +156,9 @@ def answers_stage(draft: AnswersRun) -> StageRun:
         summary = JobSummary(
             answers=0 if artifact is None else len(artifact.answers),
             answer_flags=0 if artifact is None else artifact.flagged_count,
+            answers_unchecked=0
+            if artifact is None
+            else sum(answer.claim_check is None for answer in artifact.answers),
         )
         none_asked = result.status == "ok" and artifact is None
         line = NO_QUESTION_LINE.format(n=offer.display_no) if none_asked else None

@@ -131,7 +131,9 @@ class Rig:
             answers=self.answers.read,
             snapshots=self.snapshots,
         )
-        drafting = build_answers_stage(self.gateway, self.adaptations, stage.cache_key, self.drafts)
+        drafting = build_answers_stage(
+            self.gateway, self.adaptations, stage.cache_key, self.drafts, inputs=self.inputs
+        )
         self.jobs = MemoryJobs()
         stages = {"adapt": adapt_stage(stage.run), "answers": answers_stage(drafting.run)}
         self.worker = GenerationWorker(

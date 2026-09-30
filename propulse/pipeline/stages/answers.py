@@ -9,32 +9,45 @@ the adapt stage's cache key, the one the package page shows), in that adaptation
 
 Each answer passes :func:`propulse.domain.tone.check_text` and
 :func:`propulse.domain.language.detect` (a determined language other than the target is a
-mismatch); its budget is checked in code points. An attempt that omits a field, or whose
-answers break a tone rule or are in another language, is retried with a feedback turn naming
-each field and its violation, up to :data:`MAX_ATTEMPTS` attempts in all; a budget overrun
+mismatch); its budget is checked in code points. Then the claim check (retro 3, S1): one
+``CLAIM_EXTRACTOR`` call per attempt reads every sentence of every answer
+(:func:`propulse.domain.claim_diff.sentence_items`) as an experience claim or not, with the
+canonical claims it restates, against the claim set of the CV version the adaptation was built
+from; the pure :func:`propulse.domain.claim_diff.diff_answers` reports each experience claim
+without a valid source as an invented claim, and the answer's ``claim_check`` is ``flagged``
+(else ``passed``). An attempt that omits a field, or whose answers break a tone rule, are in
+another language or invent a claim, is retried with a feedback turn naming each field and its
+violation, up to :data:`MAX_ATTEMPTS` attempts in all (so at most six calls); a budget overrun
 never triggers a retry. After the last attempt, of the attempts that answered every field, the
-one with the fewest flags, then the fewest answers over budget (the earliest on a tie), is
-stored, every answer kept with its flags (also when a later attempt's call failed); when none
-answered every field, the stage is ``failed`` and nothing is stored.
+one with the fewest flags (invented claims included), then the fewest invented claims, then
+the fewest answers over budget (the earliest on a tie), is stored, every answer kept with its
+flags (also when a later attempt's call failed); when none answered every field, the stage is
+``failed`` and nothing is stored. When the extractor call fails after the drafter's succeeded,
+the loop stops: the earlier complete, checked attempt is stored when there is one, else that
+attempt's answers unchecked (``claim_check: None``, never passed); a cost-cap refusal of
+the extractor makes the stage ``degraded``, its answers stored, and a model failure leaves it
+``ok``. The check never blocks Copy Package.
 
 Each run is addressed by its run key (AD-8): a draft already stored under the same key is
 returned without a model call, and a zero-cost cache hit is recorded, unless the caller forces
-a new run. The configuration version folds in the prompt, the ``ANSWER_DRAFTER`` chain and the
-tone and language gates' versions. A cost-cap refusal is ``degraded``, a model or store failure
-``failed``; nothing is stored then. No claim gate runs on answers: prose has no one-to-one
-source, and the prompt forbids inventing.
+a new run or an answer of that draft was not claim-checked (it is run again). The configuration
+version folds in both prompts, the ``ANSWER_DRAFTER`` and ``CLAIM_EXTRACTOR`` chains, the answer
+comparator's version and the tone and language gates' versions.
+A cost-cap refusal of the drafter is ``degraded``, a model or store failure ``failed``; nothing
+is stored then.
 
-``on_progress`` receives ``Attempt n of 3`` when an attempt starts and ``Attempt n of 3: <gate>
-check failed`` per gate it failed (``fields``, ``tone`` or ``language``): codes only. Entries
-carry run keys, hashes, counts, field indexes and rule codes; an answer, the CV and the Offer's
-text never reach an entry or stdout.
+``on_progress`` receives ``Attempt n of 3`` when an attempt starts, ``Attempt n of 3: <gate>
+check failed`` per gate it failed (``fields``, ``tone``, ``language`` or ``claims``) and
+``Attempt n of 3: claims check skipped`` when the extractor call failed: codes only. Entries
+carry run keys, hashes, counts, field indexes and rule and reason codes; an answer, a claim, the
+CV and the Offer's text never reach an entry or stdout.
 """
 
 import json
 import time
 from collections import Counter
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Final
 
@@ -46,6 +59,7 @@ from propulse.domain.answers import (
     AnswerInputs,
     AnswerLanguage,
     AnswerProfile,
+    ClaimCheck,
     DraftedAnswer,
     DraftOutput,
     NewAnswerDraft,
@@ -54,6 +68,18 @@ from propulse.domain.answers import (
     run_key,
 )
 from propulse.domain.ats import anticipate
+from propulse.domain.claim_diff import (
+    ANSWER_COMPARATOR_VERSION,
+    FABRICATION_REASONS,
+    InventedClaim,
+    SentenceExtraction,
+    SentenceItem,
+    cv_name_text,
+    diff_answers,
+    entry_digit_runs,
+    sentence_items,
+)
+from propulse.domain.claims import ClaimSet, position_employers
 from propulse.domain.components import Component
 from propulse.domain.hashing import short_hash
 from propulse.domain.ids import uuid7
@@ -75,21 +101,30 @@ from propulse.ports.errors import (
     NoCvImported,
     StoreError,
 )
+from propulse.ports.inputs import InputsRepository
 from propulse.ports.llm import LLMGateway
 from propulse.ports.scoring import CriteriaRepository
 
-PROMPT_PATH: Final = Path(__file__).resolve().parents[1] / "prompts" / "answers.md"
+PROMPTS: Final = Path(__file__).resolve().parents[1] / "prompts"
+PROMPT_PATH: Final = PROMPTS / "answers.md"
+EXTRACT_PROMPT_PATH: Final = PROMPTS / "extract_answer_claims.md"
 ROLE: Final = LlmRole.ANSWER_DRAFTER
+EXTRACTOR_ROLE: Final = LlmRole.CLAIM_EXTRACTOR
 DRAFTED_EVENT: Final = "offer.answers_drafted"
 FAILED_EVENT: Final = "offer.answers_failed"
 CHECK_FAILED_EVENT: Final = "offer.answers_check_failed"
 ATTEMPT_FAILED_EVENT: Final = "offer.answers_attempt_failed"
+CLAIM_CHECK_SKIPPED_EVENT: Final = "offer.answers_claim_check_skipped"
 STATUS_CACHE_HIT: Final = "cache_hit"
 STATUS_NO_QUESTION: Final = "no_open_question"
 FIELDS_GATE: Final = "fields"
 TONE_GATE: Final = "tone"
 LANGUAGE_GATE: Final = "language"
+CLAIMS_GATE: Final = "claims"
 NOT_ADAPTED: Final = "the CV is not adapted to this Offer yet: adapt it first"
+CV_VERSION_MISSING: Final = (
+    "the CV version this adaptation was built from is missing: adapt the CV again"
+)
 STORE_FAILED: Final = "the answer drafts could not be read or written: check the app's output"
 FIELDS_MISSING: Final = (
     f"the drafter left open questions unanswered after {MAX_ATTEMPTS} attempts: "
@@ -102,13 +137,17 @@ FIELDS_TAG: Final = "fields"
 CV_TAG: Final = "cv"
 PROFILE_TAG: Final = "profile"
 REJECTED_TAG: Final = "rejected"
+CANONICAL_TAG: Final = "canonical"
+SENTENCES_TAG: Final = "sentences"
 FEEDBACK_INTRO: Final = (
     "Your answers failed a check. The `<rejected>` block lists, as JSON, the fields you left "
-    "unanswered (`missing_fields`) and, per field (`answers`), each tone rule its text broke "
+    "unanswered (`missing_fields`), per field (`answers`) each tone rule its text broke "
     "(`tone`), the language it was detected in when that is not the target (`language`) and "
-    "its length when over its budget (`over_budget`). Answer every field again, following "
-    "every rule: answer each missing field, fix each tone violation, write every answer in the "
-    "target language and keep each within its budget."
+    "its length when over its budget (`over_budget`), and each sentence that claims experience "
+    "the CV does not hold (`claims`, with its field, its text and the reason). Answer every "
+    "field again, following every rule: answer each missing field, fix each tone violation, "
+    "write every answer in the target language, keep each within its budget, and remove each "
+    "claimed experience or restate only what the CV says, numbers exactly as it writes them."
 )
 _ESCAPED_LT: Final = "\\u003c"
 
@@ -176,18 +215,27 @@ class AnswerAttempt:
 
     @property
     def passed(self) -> bool:
-        """Whether every field got an answer that passed tone and language."""
+        """Whether every field got an answer that passed tone, language and claims."""
         return self.complete and not any(answer.flagged for answer in self.answers)
 
     @property
     def flag_count(self) -> int:
-        """How many tone and language flags its answers carry."""
+        """How many tone, language and invented-claim flags its answers carry."""
         return sum(answer.flag_count for answer in self.answers)
 
     @property
-    def rank(self) -> tuple[int, int]:
-        """Its flags, then its answers over budget: the lower, the better kept."""
-        return self.flag_count, sum(answer.over_budget for answer in self.answers)
+    def invented_count(self) -> int:
+        """How many invented claims its answers carry."""
+        return sum(len(answer.invented_claims) for answer in self.answers)
+
+    @property
+    def rank(self) -> tuple[int, int, int]:
+        """Its flags, then its invented claims, then its answers over budget: lower is better."""
+        return (
+            self.flag_count,
+            self.invented_count,
+            sum(answer.over_budget for answer in self.answers),
+        )
 
     def missing_indexes(self) -> Indexes:
         """The field indexes of the fields left unanswered."""
@@ -199,6 +247,7 @@ class AnswerAttempt:
             (FIELDS_GATE, bool(self.missing)),
             (TONE_GATE, any(answer.tone_violations for answer in self.answers)),
             (LANGUAGE_GATE, any(answer.language_mismatch for answer in self.answers)),
+            (CLAIMS_GATE, any(answer.claim_check == "flagged" for answer in self.answers)),
         )
         return tuple(gate for gate, hit in failed if hit)
 
@@ -208,6 +257,70 @@ class AnswerAttempt:
             violation.rule.value for answer in self.answers for violation in answer.tone_violations
         )
         return {rule.value: counts.get(rule.value, 0) for rule in ToneRule}
+
+    def reason_counts(self) -> dict[str, int]:
+        """How many invented claims per reason code over every answer; never a claim."""
+        counts = Counter(
+            claim.reason for answer in self.answers for claim in answer.invented_claims
+        )
+        return {reason: counts.get(reason, 0) for reason in FABRICATION_REASONS}
+
+
+@dataclass(frozen=True)
+class Kept:
+    """What the attempt loop keeps.
+
+    Attributes:
+        attempt: The attempt to store; ``None`` when none answered every field.
+        refused: The cost-cap refusal of an extractor call that cut the loop short, which makes
+            the stage ``degraded``; ``None`` otherwise.
+    """
+
+    attempt: AnswerAttempt | None
+    refused: CostCapExceeded | None = None
+
+
+@dataclass(frozen=True)
+class Canonical:
+    """What the answers are checked against: the CV version the adaptation was built from.
+
+    Attributes:
+        claims: Its claim set.
+        employers: Each position claim's employer, normalised, by fingerprint.
+        entry_digits: The digit runs of each claim's CV entry, by fingerprint.
+        cv_text: The CV's text in name form, for the names an answer states.
+    """
+
+    claims: ClaimSet
+    employers: Mapping[str, str]
+    entry_digits: Mapping[str, frozenset[str]]
+    cv_text: str
+
+
+def claim_checked(
+    gated: AnswerAttempt,
+    canonical: Canonical,
+    items: tuple[SentenceItem, ...],
+    extraction: SentenceExtraction,
+) -> AnswerAttempt:
+    """``gated`` with each answer's invented claims and claim check, from ``extraction``."""
+    verdict = diff_answers(
+        canonical.claims,
+        items,
+        extraction,
+        employers=canonical.employers,
+        entry_digits=canonical.entry_digits,
+        cv_text=canonical.cv_text,
+    )
+    answers = tuple(
+        _with_claims(answer, verdict.for_field(answer.field)) for answer in gated.answers
+    )
+    return replace(gated, answers=answers)
+
+
+def _with_claims(answer: DraftedAnswer, claims: tuple[InventedClaim, ...]) -> DraftedAnswer:
+    check: ClaimCheck = "flagged" if claims else "passed"
+    return answer.model_copy(update={"invented_claims": claims, "claim_check": check})
 
 
 def gate_attempt(
@@ -233,6 +346,11 @@ def gate_attempt(
     return AnswerAttempt(output=output, answers=answers, missing=missing, indexes=indexes)
 
 
+def is_checked(draft: AnswerDraft) -> bool:
+    """Whether the claim check read every answer of ``draft``; an unchecked one is run again."""
+    return all(answer.claim_check is not None for answer in draft.answers)
+
+
 def answers_hash(answers: tuple[DraftedAnswer, ...]) -> str:
     """The short hash of the answers' JSON: what entries carry instead of the answers."""
     return short_hash("[" + ",".join(answer.model_dump_json() for answer in answers) + "]")
@@ -250,6 +368,8 @@ def _flag_payload(
         "over_budget": where(lambda answer: answer.over_budget),
         "tone_flagged": where(lambda answer: bool(answer.tone_violations)),
         "language_flagged": where(lambda answer: answer.language_mismatch is not None),
+        "claim_flagged": where(lambda answer: answer.claim_check == "flagged"),
+        "claim_unchecked": where(lambda answer: answer.claim_check is None),
     }
 
 
@@ -262,12 +382,16 @@ class AnswersStage:
         *,
         drafts: AnswerDraftRepository,
         adaptations: AdaptationRepository,
+        inputs: InputsRepository,
         criteria: CriteriaRepository,
         ledger: CostLedger,
         adapt_cache_key: CacheKey,
         call_budget_s: float,
         chain_version: str,
+        extractor_budget_s: float,
+        extractor_chain_version: str,
         prompt: str | None = None,
+        extract_prompt: str | None = None,
         clock: Callable[[], float] = time.monotonic,
         nonce: Callable[[], str] = _new_nonce,
     ) -> None:
@@ -277,27 +401,46 @@ class AnswersStage:
             gateway: The one door to the models.
             drafts: The append-only answer drafts.
             adaptations: The adaptations, for the current adapted CV.
+            inputs: The CV versions, for the claim set of the version the adaptation was built
+                from.
             criteria: Bruno's criteria, for the ``<profile>`` block.
             ledger: The cost ledger, for cache hits.
             adapt_cache_key: The adapt stage's ``cache_key(offer)``: the key of the Offer's
                 current adaptation; raises the adapt stage's precondition errors.
             call_budget_s: The budget of one ANSWER_DRAFTER call, in seconds.
             chain_version: The short hash of the ANSWER_DRAFTER chain's rows.
+            extractor_budget_s: The budget of one CLAIM_EXTRACTOR call, in seconds.
+            extractor_chain_version: The short hash of the CLAIM_EXTRACTOR chain's rows.
             prompt: The drafter's system prompt; ``pipeline/prompts/answers.md`` by default.
+            extract_prompt: The extractor's system prompt;
+                ``pipeline/prompts/extract_answer_claims.md`` by default.
             clock: A monotonic clock in seconds, for the duration.
             nonce: A fresh string per forced run, so a forced run key is new.
         """
         self._gateway = gateway
         self._drafts = drafts
         self._adaptations = adaptations
+        self._inputs = inputs
         self._criteria = criteria
         self._ledger = ledger
         self._adapt_cache_key = adapt_cache_key
         self._budget = call_budget_s
+        self._extractor_budget = extractor_budget_s
         self._prompt = load_prompt() if prompt is None else prompt
+        self._extract_prompt = (
+            load_prompt(EXTRACT_PROMPT_PATH) if extract_prompt is None else extract_prompt
+        )
         self._config = short_hash(
             KEY_SEPARATOR.join(
-                (short_hash(self._prompt), chain_version, TONE_VERSION, LANGUAGE_VERSION)
+                (
+                    short_hash(self._prompt),
+                    chain_version,
+                    short_hash(self._extract_prompt),
+                    extractor_chain_version,
+                    ANSWER_COMPARATOR_VERSION,
+                    TONE_VERSION,
+                    LANGUAGE_VERSION,
+                )
             )
         )
         self._clock = clock
@@ -310,7 +453,7 @@ class AnswersStage:
 
     @property
     def config_version(self) -> str:
-        """The short hash of the prompt, the chain and the tone and language gates."""
+        """The short hash of both prompts, both chains, the comparator and the two gates."""
         return self._config
 
     def run(
@@ -326,8 +469,9 @@ class AnswersStage:
 
         Returns:
             ``ok`` with the stored draft (none without an open question); ``degraded`` when
-            the cost cap refused the call; ``failed`` when the CV is not adapted, a model or
-            the store failed, or no attempt answered every field; nothing is stored then.
+            the cost cap refused the drafter, nothing stored, or the extractor, the answers
+            stored unchecked; ``failed`` when the CV is not adapted, a model or the store
+            failed, or no attempt answered every field; nothing is stored then.
         """
         started = self._clock()
         progress = _no_progress if on_progress is None else on_progress
@@ -337,14 +481,23 @@ class AnswersStage:
         try:
             adaptation = self._adaptations.latest_cached(self._adapt_cache_key(offer))
             profile = self._profile()
+            version = None if adaptation is None else self._inputs.get(adaptation.cv_version)
         except (AdaptationError, NoCvImported) as err:
             return self._failed(offer, None, None, started, "failed", str(err), err)
         except StoreError as err:
             return self._failed(offer, None, None, started, "failed", STORE_FAILED, err)
         if adaptation is None:
             return self._failed(offer, None, None, started, "failed", NOT_ADAPTED, None)
-        inputs = self._inputs(offer, fields, adaptation, profile)
-        return self._run(offer, inputs, force=force, progress=progress, started=started)
+        if version is None:
+            return self._failed(offer, None, None, started, "failed", CV_VERSION_MISSING, None)
+        inputs = self._answer_inputs(offer, fields, adaptation, profile)
+        canonical = Canonical(
+            claims=version.claim_set,
+            employers=position_employers(version.cv_document),
+            entry_digits=entry_digit_runs(version.cv_document),
+            cv_text=cv_name_text(version.cv_document),
+        )
+        return self._run(offer, inputs, canonical, force=force, progress=progress, started=started)
 
     def _profile(self) -> AnswerProfile:
         current = self._criteria.current()
@@ -359,7 +512,7 @@ class AnswersStage:
         )
 
     @staticmethod
-    def _inputs(
+    def _answer_inputs(
         offer: Offer,
         fields: tuple[AnswerField, ...],
         adaptation: Adaptation,
@@ -377,18 +530,26 @@ class AnswersStage:
         )
 
     def _run(
-        self, offer: Offer, inputs: AnswerInputs, *, force: bool, progress: Progress, started: float
+        self,
+        offer: Offer,
+        inputs: AnswerInputs,
+        canonical: Canonical,
+        *,
+        force: bool,
+        progress: Progress,
+        started: float,
     ) -> Drafted:
         digest = inputs.input_hash()
         key = run_key(offer.id, digest, self._config)
         reported = key  # the forced run's own key, once derived
         try:
             cached = self._drafts.latest_cached(key)
-            if cached is not None and not force:
+            if cached is not None and not force and is_checked(cached):
                 return self._cache_hit(cached, key, digest, started)
             this_run = key if cached is None else forced_run_key(key, self._nonce())
             reported = this_run
-            best = self._attempts(offer, inputs, this_run, digest, progress)
+            kept = self._attempts(offer, inputs, canonical, this_run, digest, progress)
+            best = kept.attempt
             if best is None:
                 return self._failed(
                     offer, this_run, digest, started, "failed", FIELDS_MISSING, None
@@ -411,7 +572,8 @@ class AnswersStage:
             return self._failed(offer, reported, digest, started, "failed", STORE_FAILED, err)
         self._emit_drafted(stored, key, digest, started, inputs.fields, cache_hit=False)
         return StageResult(
-            status="ok",
+            status="ok" if kept.refused is None else "degraded",
+            reason=None if kept.refused is None else str(kept.refused),
             run_key=stored.run_key,
             duration_ms=self._elapsed_ms(started),
             artifact=stored,
@@ -433,14 +595,22 @@ class AnswersStage:
         )
 
     def _attempts(
-        self, offer: Offer, inputs: AnswerInputs, this_run: str, digest: str, progress: Progress
-    ) -> AnswerAttempt | None:
-        """Draft and gate up to :data:`MAX_ATTEMPTS` times.
+        self,
+        offer: Offer,
+        inputs: AnswerInputs,
+        canonical: Canonical,
+        this_run: str,
+        digest: str,
+        progress: Progress,
+    ) -> Kept:
+        """Draft, gate and check the claims up to :data:`MAX_ATTEMPTS` times.
 
         Returns:
             The first attempt that answered every field cleanly; else, among those that
-            answered every field, the one with the fewest flags (the earliest on a tie), also
-            when a later attempt's call failed; else ``None``.
+            answered every field, the one with the lowest :attr:`AnswerAttempt.rank` (the
+            earliest on a tie), also when a later drafter call failed; when an extractor call
+            failed, the one kept so far (checked), else that attempt unchecked if it answered
+            every field, with the refusal when the cost cap refused it; else no attempt.
 
         Raises:
             CostCapExceeded: The cost cap refused a call before any attempt answered every field.
@@ -458,10 +628,19 @@ class AnswersStage:
                 if usable is None:
                     raise
                 self._emit_attempt_failed(offer, this_run, digest, attempt, err)
-                return usable
+                return Kept(usable)
             gated = gate_attempt(output, inputs.fields, inputs.target_language)
+            try:
+                gated = self._check_claims(gated, canonical, this_run)
+            except (CostCapExceeded, LlmError) as err:
+                self._emit_claim_check_skipped(offer, gated, this_run, digest, attempt, err)
+                progress(f"{attempt_line(attempt)}: {CLAIMS_GATE} check skipped")
+                kept = usable if usable is not None or not gated.complete else gated
+                if kept is None:
+                    raise
+                return Kept(kept, err if isinstance(err, CostCapExceeded) else None)
             if gated.passed:
-                return gated
+                return Kept(gated)
             if gated.complete and (usable is None or gated.rank < usable.rank):
                 usable = gated
             self._emit_check_failed(offer, gated, this_run, digest, attempt)
@@ -469,7 +648,52 @@ class AnswersStage:
                 progress(f"{attempt_line(attempt)}: {gate} check failed")
             if attempt < MAX_ATTEMPTS:
                 messages = [*messages, *self._feedback(gated, inputs.target_language)]
-        return usable
+        return Kept(usable)
+
+    def _check_claims(
+        self, gated: AnswerAttempt, canonical: Canonical, this_run: str
+    ) -> AnswerAttempt:
+        """One extractor call over every sentence of ``gated``, then the pure comparator.
+
+        Without a sentence, every answer passes without a call.
+
+        Raises:
+            CostCapExceeded: The cost cap refused the call.
+            LlmError: The call failed.
+        """
+        items = sentence_items((answer.field, answer.text) for answer in gated.answers)
+        extraction = (
+            SentenceExtraction()
+            if not items
+            else self._gateway.complete(
+                EXTRACTOR_ROLE,
+                self._extract_messages(canonical.claims, items),
+                SentenceExtraction,
+                self._extractor_budget,
+                run_key=this_run,
+            )
+        )
+        return claim_checked(gated, canonical, items, extraction)
+
+    def _extract_messages(
+        self, canonical: ClaimSet, items: tuple[SentenceItem, ...]
+    ) -> list[ChatMessage]:
+        """The extractor's system prompt, then the canonical claims and the numbered sentences.
+
+        Both are JSON whose ``<`` are escaped, so a sentence can never close its block.
+        """
+        claims = [
+            {"fingerprint": claim.fingerprint, "kind": claim.kind.value, "text": claim.text}
+            for claim in canonical.claims
+        ]
+        content = _blocks(
+            (CANONICAL_TAG, _json_block(claims)),
+            (SENTENCES_TAG, _json_block([item.model_dump(mode="json") for item in items])),
+        )
+        return [
+            ChatMessage(role="system", content=self._extract_prompt),
+            ChatMessage(role="user", content=content),
+        ]
 
     def _messages(self, inputs: AnswerInputs) -> list[ChatMessage]:
         """The system prompt, then one user turn of five delimited blocks.
@@ -519,9 +743,14 @@ class AnswersStage:
                 ),
             }
             for answer in gated.answers
-            if answer.flagged or answer.over_budget
+            if answer.tone_violations or answer.language_mismatch or answer.over_budget
         ]
-        rejected = {"missing_fields": list(gated.missing), "answers": answers}
+        claims = [
+            {"field": answer.field, "text": claim.text, "reason": claim.reason}
+            for answer in gated.answers
+            for claim in answer.invented_claims
+        ]
+        rejected = {"missing_fields": list(gated.missing), "answers": answers, "claims": claims}
         return [
             ChatMessage(role="assistant", content=gated.output.model_dump_json()),
             ChatMessage(
@@ -588,6 +817,34 @@ class AnswersStage:
                 "missing_fields": gated.missing_indexes(),
                 **_flag_payload(gated.answers, gated.indexes),
                 **gated.rule_counts(),
+                "invented_claims": gated.invented_count,
+                **gated.reason_counts(),
+            },
+        )
+
+    def _emit_claim_check_skipped(
+        self,
+        offer: Offer,
+        gated: AnswerAttempt,
+        this_run: str,
+        digest: str,
+        attempt: int,
+        error: Exception,
+    ) -> None:
+        """The extractor call failed: the attempt's answers stay unchecked; codes only."""
+        observability.emit(
+            CLAIM_CHECK_SKIPPED_EVENT,
+            component=Component.ANSWER_DRAFTER,
+            level="warning",
+            offer_id=offer.id,
+            run_key=this_run,
+            input_hash=digest,
+            output_hash=answers_hash(gated.answers),
+            status="degraded" if isinstance(error, CostCapExceeded) else "failed",
+            payload={
+                "attempt": attempt,
+                "answers": len(gated.answers),
+                **observability.describe_error(error),
             },
         )
 

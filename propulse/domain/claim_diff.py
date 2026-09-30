@@ -19,20 +19,40 @@ Either fails the gate.
 The model only states which canonical claims an item restates; the comparator checks every
 pairing it can check and treats anything unpaired as invented. No fuzzy matching, no verdict
 from a model.
+
+Drafted answers (retro 3, S1) go through the same per-item rules, one sentence at a time.
+:func:`sentence_items` numbers the sentences of every answer (split by
+:func:`propulse.domain.tone.sentences`), each tagged with its field; the extractor answers each
+id with whether it is an **experience claim** (something asserted about the candidate: an
+employer, a role, a project, a technology used, a skill, a result or number, a credential, a
+language) and the fingerprints it restates. :func:`diff_answers` reports every experience
+sentence the canonical set does not hold verbatim and that is ``not_extracted``, has
+``no_source``, an ``unknown_source``, ``numbers_differ`` or ``name_differs`` (a proper name the
+extractor lists for it, or a well-known cloud or platform name of :data:`WELL_KNOWN_NAMES`, that
+the CV's text does not hold, even when its sources are valid), as an invented claim. A
+sentence that is not an experience claim (motivation, a stated preference, a fact about the
+employer or the role) is not checked, and nothing is a drop: an answer need not repeat any
+claim. The extractor's ``experience: false`` has a backstop in code: a first-person sentence
+(``I``, ``we``, ``my``, ``our`` and their French forms) that holds a digit run or names an
+employer or a technology of the canonical set is an experience claim whatever the extractor says.
 """
 
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from typing import Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from propulse.domain.claims import Claim, ClaimKind, ClaimSet, claim_items
+from propulse.domain.claims import Claim, ClaimKind, ClaimSet, claim_entries, claim_items
 from propulse.domain.cv import CvDocument
 from propulse.domain.cv_fidelity import normalise
+from propulse.domain.tone import sentences
 
 COMPARATOR_VERSION: Final = "claim-diff-2"
 """Folded into the adaptation's config version: a new comparator makes every adaptation stale."""
+
+ANSWER_COMPARATOR_VERSION: Final = "answer-diff-3"
+"""Folded into the answers stage's config version: a new answer diff makes every draft stale."""
 
 type FabricationReason = Literal[
     "not_extracted", "no_source", "unknown_source", "numbers_differ", "name_differs"
@@ -148,26 +168,62 @@ def _answers(extraction: ClaimExtraction, ids: frozenset[int]) -> dict[int, tupl
 
 
 def _name_differs(
-    item: NumberedItem,
+    text: str,
+    kind: ClaimKind,
     sources: tuple[str, ...],
     canonical: Mapping[str, Claim],
     employers: Mapping[str, str],
 ) -> bool:
-    text = normalise(item.text)
-    if item.kind is ClaimKind.TECHNOLOGY:
+    normalised = normalise(text)
+    if kind is ClaimKind.TECHNOLOGY:
         technologies = {
             normalise(claim.text)
             for claim in canonical.values()
             if claim.kind is ClaimKind.TECHNOLOGY
         }
-        return text not in technologies
-    if item.kind is ClaimKind.POSITION:
+        return normalised not in technologies
+    if kind is ClaimKind.POSITION:
         return any(
-            employers.get(source, "") not in text
+            employers.get(source, "") not in normalised
             for source in sources
             if canonical[source].kind is ClaimKind.POSITION
         )
     return False
+
+
+def _names(text: str, name: str) -> bool:
+    """Whether normalised ``text`` holds normalised ``name`` as whole words."""
+    return bool(name) and re.search(rf"(?<!\w){re.escape(name)}(?!\w)", text) is not None
+
+
+def _reason(
+    text: str,
+    kind: ClaimKind | None,
+    sources: tuple[str, ...] | None,
+    canonical: Mapping[str, Claim],
+    employers: Mapping[str, str],
+    entry_digits: Mapping[str, frozenset[str]] | None = None,
+) -> FabricationReason | None:
+    """Why an item the canonical set does not hold verbatim is invented; ``None`` when paired.
+
+    ``kind`` is ``None`` for an answer's sentence, whose names :func:`diff_answers` checks
+    against the CV's text instead. ``entry_digits`` (answers only) adds, per source, the digit
+    runs of the CV entry the claim was derived from (:func:`entry_digit_runs`).
+    """
+    if sources is None:
+        return "not_extracted"
+    if not sources:
+        return "no_source"
+    if any(source not in canonical for source in sources):
+        return "unknown_source"
+    if kind is not None and _name_differs(text, kind, sources, canonical, employers):
+        return "name_differs"
+    extra = {} if entry_digits is None else entry_digits
+    if not digit_runs(text) <= frozenset[str]().union(
+        *(digit_runs(canonical[source].text) | extra.get(source, frozenset()) for source in sources)
+    ):
+        return "numbers_differ"
+    return None
 
 
 def _check(
@@ -177,20 +233,7 @@ def _check(
     employers: Mapping[str, str],
 ) -> Finding | None:
     """The finding on one item the canonical set does not hold verbatim; ``None`` when paired."""
-    if sources is None:
-        reason: FabricationReason | None = "not_extracted"
-    elif not sources:
-        reason = "no_source"
-    elif any(source not in canonical for source in sources):
-        reason = "unknown_source"
-    elif _name_differs(item, sources, canonical, employers):
-        reason = "name_differs"
-    elif not digit_runs(item.text) <= frozenset[str]().union(
-        *(digit_runs(canonical[source].text) for source in sources)
-    ):
-        reason = "numbers_differ"
-    else:
-        reason = None
+    reason = _reason(item.text, item.kind, sources, canonical, employers)
     return None if reason is None else Finding(kind=item.kind, text=item.text, reason=reason)
 
 
@@ -258,3 +301,253 @@ def diff(
         drops=drops,
         passed=not fabrications and not drops,
     )
+
+
+class SentenceItem(_Frozen):
+    """One sentence of a drafted answer, as the extractor receives it.
+
+    Attributes:
+        id: The sentence's number, from 1, across every answer in order.
+        field: The label of the field whose answer holds it.
+        text: The sentence, as the answer writes it.
+    """
+
+    id: int
+    field: str
+    text: str
+
+
+class SentenceClaim(_Frozen):
+    """The extractor's reading of one numbered sentence.
+
+    Attributes:
+        id: The sentence's number.
+        experience: Whether it asserts something about the candidate.
+        sources: The fingerprints of the canonical claims it restates; empty when none.
+        names: Every proper name it holds (technology, employer, product, cloud,
+            certification, framework), as it writes them.
+    """
+
+    id: int
+    experience: bool
+    sources: tuple[str, ...] = ()
+    names: tuple[str, ...] = ()
+
+
+class SentenceExtraction(_Frozen):
+    """What the ``CLAIM_EXTRACTOR`` role answers on drafted answers: one reading per sentence.
+
+    Attributes:
+        claims: The readings.
+    """
+
+    claims: tuple[SentenceClaim, ...] = Field(default=())
+
+
+class InventedClaim(_Frozen):
+    """One experience sentence of an answer that restates no fact of the CV.
+
+    Attributes:
+        text: The sentence, as the answer writes it.
+        reason: Why it is invented.
+    """
+
+    text: str
+    reason: FabricationReason
+
+
+class AnswerFinding(_Frozen):
+    """One invented claim, with the field whose answer holds it.
+
+    Attributes:
+        field: The field's label.
+        claim: The sentence and its reason.
+    """
+
+    field: str
+    claim: InventedClaim
+
+
+class AnswerClaimDiff(_Frozen):
+    """The comparator's result on drafted answers.
+
+    Attributes:
+        findings: The invented claims, in sentence order.
+        passed: No sentence is an invented claim.
+    """
+
+    findings: tuple[AnswerFinding, ...] = ()
+    passed: bool
+
+    def for_field(self, field: str) -> tuple[InventedClaim, ...]:
+        """The invented claims of ``field``'s answer, in order."""
+        return tuple(finding.claim for finding in self.findings if finding.field == field)
+
+    def reason_counts(self) -> dict[str, int]:
+        """How many invented claims each reason accounts for, reasons with none included."""
+        return {
+            reason: sum(finding.claim.reason == reason for finding in self.findings)
+            for reason in FABRICATION_REASONS
+        }
+
+
+_FIRST_PERSON: Final = re.compile(
+    r"(?<!\w)(?:i|we|my|our|je|nous|mon|ma|mes|notre|nos)(?!\w)|(?<!\w)j'"
+)
+"""A first-person word, on normalised text (curly apostrophes are straight there)."""
+
+
+def _asserts_experience(text: str, canonical: Iterable[Claim], employers: Iterable[str]) -> bool:
+    """The backstop: a first-person sentence holding a digit run, a known employer or technology."""
+    normalised = normalise(text)
+    if _FIRST_PERSON.search(normalised) is None:
+        return False
+    technologies = (
+        normalise(claim.text) for claim in canonical if claim.kind is ClaimKind.TECHNOLOGY
+    )
+    return bool(digit_runs(text)) or any(
+        _names(normalised, name) for name in (*employers, *technologies)
+    )
+
+
+WELL_KNOWN_NAMES: Final[tuple[str, ...]] = (
+    "AWS",
+    "Azure",
+    "GCP",
+    "Google Cloud",
+    "OCI",
+    "Oracle Cloud",
+    "Snowflake",
+    "Databricks",
+    "Salesforce",
+    "SAP",
+)
+"""Cloud and platform names checked against the CV's text whatever the extractor lists."""
+_NAME_SEPARATOR: Final = re.compile(r"[^\w+#]+")
+
+
+def name_form(text: str) -> str:
+    """``text`` normalised for name matching: :func:`normalise`, punctuation and dashes as spaces.
+
+    ``+`` and ``#`` are kept (``C++``, ``C#``).
+    """
+    return _NAME_SEPARATOR.sub(" ", normalise(text)).strip()
+
+
+def _strings(value: object) -> Iterator[str]:
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for item in value.values():
+            yield from _strings(item)
+    elif isinstance(value, list | tuple):
+        for item in value:
+            yield from _strings(item)
+
+
+def cv_name_text(doc: CvDocument) -> str:
+    """Every text of ``doc``, in :func:`name_form`: the names an answer may state."""
+    return " | ".join(name_form(text) for text in _strings(doc.model_dump(mode="json")))
+
+
+def _holds_name(text: str, name: str) -> bool:
+    """Whether ``text`` (in name form) holds ``name`` (in name form) as whole words."""
+    return bool(name) and re.search(rf"(?<![\w+#]){re.escape(name)}(?![\w+#])", text) is not None
+
+
+def _unknown_name(text: str, names: Iterable[str], cv_text: str) -> bool:
+    """A name the sentence holds, listed or well known, that the CV's text does not hold."""
+    sentence = name_form(text)
+    listed = (name_form(name) for name in (*names, *WELL_KNOWN_NAMES))
+    return any(_holds_name(sentence, name) and not _holds_name(cv_text, name) for name in listed)
+
+
+def entry_digit_runs(doc: CvDocument) -> dict[str, frozenset[str]]:
+    """The digit runs of the CV entry each claim of ``doc`` was derived from, by fingerprint.
+
+    An answer may state what the entry states beyond the claim's own text: a certification's
+    or a degree's years, a position's dates. Deterministic, from the document only.
+    """
+    return {key: digit_runs(entry) for key, entry in claim_entries(doc).items()}
+
+
+def sentence_items(answers: Iterable[tuple[str, str]]) -> tuple[SentenceItem, ...]:
+    """The sentences of ``answers`` (``(field, text)`` pairs), numbered from 1 across them all."""
+    split = ((field, sentence) for field, text in answers for sentence in sentences(text))
+    return tuple(
+        SentenceItem(id=number, field=field, text=text)
+        for number, (field, text) in enumerate(split, start=1)
+    )
+
+
+type Reading = tuple[bool, tuple[str, ...], tuple[str, ...]]
+"""An id's merged reading: experience, sources, names."""
+
+
+def _readings(extraction: SentenceExtraction, ids: frozenset[int]) -> dict[int, Reading]:
+    """Each known id's reading; an unknown id is ignored.
+
+    A repeated id is an experience claim when any of its readings says so; its sources and its
+    names merge.
+    """
+    readings: dict[int, Reading] = {}
+    for claim in extraction.claims:
+        if claim.id in ids:
+            experience, sources, names = readings.get(claim.id, (False, (), ()))
+            readings[claim.id] = (
+                experience or claim.experience,
+                tuple(dict.fromkeys((*sources, *claim.sources))),
+                tuple(dict.fromkeys((*names, *claim.names))),
+            )
+    return readings
+
+
+def diff_answers(
+    canonical: ClaimSet,
+    items: Iterable[SentenceItem],
+    extraction: SentenceExtraction,
+    *,
+    employers: Mapping[str, str],
+    entry_digits: Mapping[str, frozenset[str]] | None = None,
+    cv_text: str = "",
+) -> AnswerClaimDiff:
+    """Report every experience sentence of ``items`` that restates no fact of ``canonical``.
+
+    Args:
+        canonical: The claims of the CV version the answers' adaptation was built from.
+        items: The numbered sentences of the answers (:func:`sentence_items`).
+        extraction: The extractor's reading of ``items``.
+        employers: Each canonical position claim's employer, normalised, by fingerprint
+            (:func:`propulse.domain.claims.position_employers` of the canonical CV).
+        entry_digits: The digit runs of each claim's CV entry (:func:`entry_digit_runs` of the
+            canonical CV): a number an answer states is supported by its sources' texts or
+            their entries.
+        cv_text: The canonical CV's text in name form (:func:`cv_name_text`): a name an
+            experience sentence holds must appear there, else ``name_differs``.
+
+    Returns:
+        The invented claims, in sentence order. A sentence the canonical set holds verbatim
+        passes; one missing from the extraction is ``not_extracted``; one read as no experience
+        claim is not checked, unless the first-person backstop says it is one.
+    """
+    by_fingerprint = {claim.fingerprint: claim for claim in canonical.claims}
+    by_text = frozenset(normalise(claim.text) for claim in canonical.claims)
+    numbered = tuple(items)
+    readings = _readings(extraction, frozenset(item.id for item in numbered))
+    findings: list[AnswerFinding] = []
+    for item in numbered:
+        reading = readings.get(item.id)
+        if normalise(item.text) in by_text:
+            continue
+        exempt = reading is not None and not reading[0]
+        if exempt and not _asserts_experience(item.text, canonical.claims, employers.values()):
+            continue
+        sources = None if reading is None else reading[1]
+        names = () if reading is None else reading[2]
+        reason = _reason(item.text, None, sources, by_fingerprint, employers, entry_digits)
+        if reason is None and _unknown_name(item.text, names, cv_text):
+            reason = "name_differs"
+        if reason is not None:
+            claim = InventedClaim(text=item.text, reason=reason)
+            findings.append(AnswerFinding(field=item.field, claim=claim))
+    return AnswerClaimDiff(findings=tuple(findings), passed=not findings)

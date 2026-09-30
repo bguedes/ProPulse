@@ -64,7 +64,9 @@ class JobSummary(BaseModel):
         tone_flags: How many tone violations the adapted CV carries.
         keyword_flags: How many matched keywords its opening lacks.
         answers: How many open questions got a drafted answer (story 3.8).
-        answer_flags: How many of those answers carry a tone or language flag.
+        answer_flags: How many of those answers carry a tone, language or claim flag.
+        answers_unchecked: How many of those answers the claim check did not read (its
+            extractor call failed or was refused): drafted and stored, not checked.
         answers_result: How the answers stage ended; ``None`` when it did not run. The job's
             own result stays the CV adaptation's, so a drafting failure never hides the package.
         answers_reason: Why the answers stage did not end ``ok``; ``None`` otherwise.
@@ -77,6 +79,7 @@ class JobSummary(BaseModel):
     keyword_flags: int = Field(default=0, ge=0)
     answers: int = Field(default=0, ge=0)
     answer_flags: int = Field(default=0, ge=0)
+    answers_unchecked: int = Field(default=0, ge=0)
     answers_result: JobResult | None = None
     answers_reason: str | None = None
 

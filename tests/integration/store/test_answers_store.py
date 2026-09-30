@@ -20,6 +20,7 @@ from propulse.adapters.store import (
 )
 from propulse.adapters.store.migrate import migration_config
 from propulse.domain.answers import MAX_EDIT_LENGTH, DraftedAnswer, NewAnswerDraft
+from propulse.domain.claim_diff import InventedClaim
 from propulse.domain.ids import uuid7
 from propulse.domain.offers import MANUAL_SOURCE, Offer, RawOffer
 from propulse.domain.tone import ToneRule, ToneViolation
@@ -111,6 +112,35 @@ def test_a_draft_round_trips_with_its_flags(drafts: StoreAnswerDrafts, stored_of
     assert drafts.latest_cached(KEY) == stored
     assert drafts.current(stored_offer.id) == stored
     assert drafts.latest_cached(OTHER_KEY) is None
+
+
+def test_the_claim_check_round_trips_and_a_legacy_row_reads_as_unchecked(
+    drafts: StoreAnswerDrafts, stored_offer: Offer, migrated: Engine
+) -> None:
+    flagged = ANSWER.model_copy(
+        update={
+            "invented_claims": (InventedClaim(text="I ran AWS.", reason="no_source"),),
+            "claim_check": "flagged",
+        }
+    )
+    stored = drafts.add(_draft(stored_offer).model_copy(update={"answers": (flagged,)}))
+    legacy = '[{"field": "Why", "text": "I designed platforms.", "char_budget": 500}]'
+    with migrated.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO answer_drafts (id, offer_id, run_key, cache_key, target_language, "
+                "prompt_version, answers, created_at) "
+                "VALUES ('x', :offer, :key, :key, 'en', 'p', :answers, 't')"
+            ),
+            {"offer": str(stored_offer.id), "key": OTHER_KEY, "answers": legacy},
+        )
+
+    assert drafts.latest_cached(KEY) == stored
+    assert stored.answers == (flagged,)
+    legacy_draft = drafts.latest_cached(OTHER_KEY)
+    assert legacy_draft is not None
+    [read] = legacy_draft.answers
+    assert (read.claim_check, read.invented_claims) == (None, ())
 
 
 def test_the_latest_draft_under_a_key_is_the_cached_one(

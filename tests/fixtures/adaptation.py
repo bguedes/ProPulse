@@ -27,6 +27,7 @@ from propulse.domain.scoring import NewOfferScore
 from propulse.observability import format_timestamp
 from propulse.ports.errors import ExportFailed, StoreError
 from propulse.ports.export import Record
+from tests.fixtures.answers import faithful_answer_reader, is_answer_extraction
 from tests.fixtures.cv.fakes import NoRefusals
 from tests.fixtures.cv.persona import faithful_document
 from tests.fixtures.scoring import new_score
@@ -236,7 +237,12 @@ def items_of(messages: Sequence[ChatMessage]) -> tuple[NumberedItem, ...]:
 
 
 def faithful_extractor(messages: Sequence[ChatMessage]) -> BaseModel:
-    """An extractor reply computed from the call: :func:`pairing` of its items."""
+    """An extractor reply computed from the call: :func:`pairing` of its items.
+
+    A call on drafted answers gets :data:`tests.fixtures.answers.faithful_answer_reader`.
+    """
+    if is_answer_extraction(messages):
+        return faithful_answer_reader(messages)
     return pairing(items_of(messages))
 
 

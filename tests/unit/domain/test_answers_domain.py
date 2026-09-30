@@ -9,6 +9,7 @@ from propulse.domain.answers import (
     AnswerDraft,
     AnswerEdit,
     AnswerField,
+    ClaimCheck,
     DraftedAnswer,
     is_over_budget,
     is_stale,
@@ -16,6 +17,7 @@ from propulse.domain.answers import (
     open_questions,
 )
 from propulse.domain.ats import anticipate
+from propulse.domain.claim_diff import InventedClaim
 from propulse.domain.jobs import JobSummary
 from propulse.domain.tone import ToneRule, ToneViolation
 
@@ -180,3 +182,54 @@ def test_a_summary_takes_the_counts_a_later_stage_sets() -> None:
         answers_reason="why",
     )
     assert adapted.merged(JobSummary()) == adapted
+
+
+INVENTED = InventedClaim(text="I ran AWS platforms.", reason="no_source")
+
+
+def _checked_draft(check: ClaimCheck | None, claims: tuple[InventedClaim, ...] = ()) -> AnswerDraft:
+    answer = DraftedAnswer(
+        field=COVER.label,
+        text=CLEAN_EN,
+        char_budget=100,
+        invented_claims=claims,
+        claim_check=check,
+    )
+    return _draft().model_copy(update={"answers": (answer,)})
+
+
+def test_a_flagged_claim_check_is_a_flag_and_counts_each_claim() -> None:
+    draft = _checked_draft("flagged", (INVENTED, INVENTED))
+    [answer] = draft.answers
+
+    assert answer.flagged and answer.flag_count == 2
+    assert draft.flagged_count == 1
+    assert not _checked_draft("passed").answers[0].flagged
+    assert not _checked_draft(None).answers[0].flagged  # unchecked is not a flag
+
+
+def test_the_view_carries_the_draft_s_claim_flags() -> None:
+    views = merge((COVER,), _checked_draft("flagged", (INVENTED,)), ())
+
+    assert views is not None
+    [view] = views
+    assert (view.claim_check, view.invented_claims) == ("flagged", (INVENTED,))
+
+
+def test_an_edit_shows_no_claim_flag() -> None:
+    views = merge((COVER,), _checked_draft("flagged", (INVENTED,)), (_edit(COVER.label, CLEAN_EN),))
+
+    assert views is not None
+    [view] = views
+    assert view.edited
+    assert (view.claim_check, view.invented_claims) == (None, ())
+
+
+def test_a_legacy_draft_reads_as_unchecked() -> None:
+    legacy = {"field": COVER.label, "text": CLEAN_EN, "char_budget": 100}
+
+    answer = DraftedAnswer.model_validate(legacy)
+
+    assert (answer.claim_check, answer.invented_claims) == (None, ())
+    views = merge((COVER,), _draft().model_copy(update={"answers": (answer,)}), ())
+    assert views is not None and views[0].claim_check is None
