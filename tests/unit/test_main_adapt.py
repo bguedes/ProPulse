@@ -127,6 +127,7 @@ def test_one_offer_one_cv_one_pasteable_block(
         seen["exported_on_view"] = (data_dir / "offers").exists()
         page_client = TestClient(app, headers={"X-ProPulse-Client": "page"})
         seen["package"] = page_client.post("/api/offers/1/package").json()["data"]
+        seen["again"] = page_client.post("/api/offers/1/package").json()["data"]
         seen["offer_id"] = offer["id"]
         seen["detail"] = client.get("/api/offers/1").json()["data"]
 
@@ -144,17 +145,23 @@ def test_one_offer_one_cv_one_pasteable_block(
         "Offer #1 adapted: ok",
         "open http://127.0.0.1:8000/offers/1/package",
     ]
-    written = data_dir / "offers" / seen["offer_id"] / "Alex Example - CV.docx"
-    host = f"{HOST_DIR}\\offers\\{seen['offer_id']}\\Alex Example - CV.docx"
+    written = data_dir / "offers" / seen["offer_id"] / "v1" / "Alex Example - CV.docx"
+    host = f"{HOST_DIR}\\offers\\{seen['offer_id']}\\v1\\Alex Example - CV.docx"
     assert written.is_file()
     texts = [paragraph.text for paragraph in docx.Document(str(written)).paragraphs]
     assert texts[0] == "Alex Example"  # the model's rewritten header was put back
     assert any(ADAPTED_MARKER in text for text in texts)
     assert seen["package"]["host_path"] == host
-    assert seen["package"]["block"] == (
-        "--- Name ---\nAlex Example\n--- Email ---\nalex@example.com\n"
-        f"--- LinkedIn URL ---\n\n--- Adapted CV filepath ---\n{host}"
+    block = seen["package"]["block"]
+    assert block.startswith(
+        "--- First name ---\nAlex\n--- Last name ---\nExample\n--- Email ---\nalex@example.com\n"
     )
+    assert f"--- CV ---\n{host}\n--- LinkedIn ---\n\n--- Cover letter / motivation ---\n" in block
+    assert block.count(ANSWER_MARKER) == 2
+    assert block.endswith(f"--- CV file ---\n{host}")
+    assert (seen["package"]["package_version"], seen["package"]["created"]) == (1, True)
+    assert (seen["again"]["package_version"], seen["again"]["created"]) == (1, False)
+    assert seen["again"]["block"] == block
     assert seen["page"].status_code == 200 and "Alex Example" in seen["page"].text
     assert seen["exported_on_view"] is False  # opening the page writes nothing
     assert gateway.languages == ["fr"]
@@ -168,6 +175,8 @@ def test_one_offer_one_cv_one_pasteable_block(
         load_model_config(), LlmRole.ANSWER_DRAFTER
     )
     detail = seen["detail"]
+    cv_field = [field for field in detail["field_list"]["fields"] if field["label"] == "CV"]
+    assert cv_field[0]["value"] == host  # the field list points at the latest version
     assert [item["field"] for item in detail["answers"]] == [
         "Cover letter / motivation",
         "Why this role",

@@ -7,9 +7,12 @@
   3.5) and ``keyword_flags`` the count of matched keywords missing from its opening (3.6). It
   requires
   ``X-ProPulse-Client: cli``, like every state-changing route;
-- ``POST /api/offers/{ref}/package`` exports the Offer's current adaptation to ``.docx`` and
-  ``.pdf`` and returns ``{"block", "host_path", "pdf_host_path"}``: the files and the block
-  come from one call; the block names the ``.docx``. A rejection
+- ``POST /api/offers/{ref}/package`` is Copy Package (story 3.10A): it freezes the Offer's
+  current package under one ``package_version`` (both CV files in the version's folder, the
+  labelled block, an immutable snapshot) and returns :class:`PackageFrozen`: ``{"block",
+  "host_path", "pdf_host_path", "package_version", "created"}``; the block names the version's
+  ``.docx``, and ``created`` is ``false`` when the content equals the latest version's, which
+  is reused. It never changes the Application's status. A rejection
   (stories 3.4, 3.6) is never exported: it answers ``language_check_failed`` when only the language
   check failed, ``claim_check_failed`` otherwise, the message naming each failed check. It requires
   ``X-ProPulse-Client: page`` (the package page's Copy button) or ``cli``, and refuses a
@@ -22,7 +25,8 @@ The work is done by a :class:`PackageService` the composition root injects. Erro
 envelope: ``offer_not_hydrated``, ``offer_not_scored``, ``no_cv_imported``, ``not_adapted``,
 ``adaptation_stale``, ``claim_check_failed`` and ``language_check_failed`` (409, each naming
 its remedy), ``cost_cap_exceeded`` and ``adapt_failed`` (503; a rejection names the checks its
-last attempt failed and the page that explains them), ``export_failed`` (500), then those of
+last attempt failed and the page that explains them), ``export_failed`` (500),
+``store_unavailable`` (500: the snapshot could not be read or written), then those of
 :mod:`propulse.api.offers`. A 500 the service did not already record is recorded as
 ``api.request_failed`` (its error type only). The page shows the same errors inline, with the
 same HTTP status, except a rejection: the page's rejection view answers 200, while
@@ -34,6 +38,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse
+from pydantic import BaseModel, ConfigDict, Field
 
 from propulse.api import guard, offers
 from propulse.api.common import (
@@ -42,14 +47,19 @@ from propulse.api.common import (
     FORBIDDEN_MESSAGE,
     HTTP_CONFLICT,
     HTTP_ERROR,
+    HTTP_FORBIDDEN,
+    HTTP_INVALID,
+    HTTP_NOT_FOUND,
     HTTP_UNAVAILABLE,
     Classified,
     ErrorTable,
     classify,
+    error_responses,
     failure,
     ok,
     report_failure,
 )
+from propulse.api.envelope import Envelope
 from propulse.api.offers import BAD_FLAG, BAD_REF, parse_flag, parse_ref
 from propulse.api.package_page import (
     PAGE_HEADERS,
@@ -103,6 +113,35 @@ ERRORS: Final[ErrorTable] = (
 )
 
 
+class PackageFrozen(BaseModel):
+    """What Copy Package answers: the block to copy and the frozen version's files.
+
+    Attributes:
+        block: The labelled block, in the field list's order, ending with the CV's host path.
+        host_path: The version's ``.docx``, on the host.
+        pdf_host_path: The version's ``.pdf``, on the host.
+        package_version: The version frozen, from 1 per Application.
+        created: Whether this copy froze a new version; ``false`` when it reused the latest.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    block: str = Field(min_length=1)
+    host_path: str = Field(min_length=1)
+    pdf_host_path: str = Field(min_length=1)
+    package_version: int = Field(ge=1)
+    created: bool
+
+
+class PackageFrozenEnvelope(Envelope[PackageFrozen]):
+    """The envelope of ``POST /api/offers/{ref}/package``."""
+
+
+PACKAGE_ERRORS: Final = error_responses(
+    HTTP_FORBIDDEN, HTTP_NOT_FOUND, HTTP_CONFLICT, HTTP_INVALID, HTTP_ERROR
+)
+
+
 class PackageService(Protocol):
     """What the endpoints need; ``propulse.pipeline.offer_package.OfferPackage`` has it."""
 
@@ -113,7 +152,7 @@ class PackageService(Protocol):
         ...
 
     def package(self, ref: UUID | int) -> Package:
-        """Export the Offer's current adaptation and assemble its block."""
+        """Freeze the Offer's current package under one version, and answer it."""
         ...
 
     def preview(self, ref: UUID | int) -> Package | RejectedPackage:
@@ -177,13 +216,14 @@ def _package(service: PackageService, ref: UUID | int) -> JSONResponse:
         package = service.package(ref)
     except Exception as err:  # every failure becomes an envelope; none leaks a message
         return _error(err)
-    return ok(
-        {
-            "block": package.block.text(),
-            "host_path": package.host_path,
-            "pdf_host_path": package.pdf_host_path,
-        }
+    frozen = PackageFrozen(
+        block=package.block,
+        host_path=package.host_path,
+        pdf_host_path=package.pdf_host_path,
+        package_version=package.version,
+        created=package.created,
     )
+    return ok(frozen.model_dump(mode="json"))
 
 
 def _refused_origin(request: Request) -> JSONResponse | None:
@@ -212,9 +252,11 @@ def _page(service: PackageService, ref: str) -> HTMLResponse:
     html = render_package_page(
         package.offer,
         package.adaptation,
-        package.block.text(),
+        package.block,
         package.host_path,
         package.pdf_host_path,
+        version=package.version,
+        created=package.created,
     )
     return HTMLResponse(html, headers=PAGE_HEADERS)
 
@@ -240,7 +282,7 @@ def build_package_router(service: PackageService) -> APIRouter:
             return _error(OfferInputInvalid("force", BAD_FLAG))
         return _adapt(service, parsed, force=forced)
 
-    @router.post(PACKAGE_PATH)
+    @router.post(PACKAGE_PATH, response_model=PackageFrozenEnvelope, responses=PACKAGE_ERRORS)
     def package(request: Request, ref: str) -> JSONResponse:
         refused = _refused_origin(request)
         if refused is not None:

@@ -5,6 +5,7 @@ import base64
 import hashlib
 import re
 from collections.abc import Iterator
+from html import escape
 from typing import Any, ClassVar
 from uuid import UUID
 
@@ -22,14 +23,19 @@ from propulse.api.offer_client import (
 )
 from propulse.api.package import ADAPT_DEGRADED_MESSAGE, ADAPT_FAILED_MESSAGE
 from propulse.api.package_page import (
+    AGAIN_NOTE_PREFIX,
     COMMAND_SCRIPT,
     CONTENT_SECURITY_POLICY,
+    FROZEN_NOTE_PREFIX,
+    MARKER_NOTE,
     PASSED_NOTE,
     SCRIPT,
     STYLE,
     TONE_HEADING,
     TONE_LABELS,
     TONE_NOTE,
+    VERSION_PREFIX,
+    VERSION_SUFFIX,
     render_package_page,
 )
 from propulse.config.models import ImportBudgetError, call_budget, load_model_config
@@ -228,14 +234,21 @@ def test_the_package_route_exports_and_answers_the_block_and_the_host_path(rig: 
     response = _post_package(rig)
 
     data = response.json()["data"]
-    host = HOST_PATH.format(offer_id=rig.offers.offers[0].id, name="Alex Example")
+    offer_id = rig.offers.offers[0].id
+    host = HOST_PATH.format(offer_id=offer_id, version=1, name="Alex Example")
     assert data["host_path"] == host
-    assert data["block"].startswith("--- Name ---\nAlex Example\n")
-    assert data["block"].endswith(f"--- Adapted CV filepath ---\n{host}")
+    assert data["block"].startswith("--- First name ---\nAlex\n")
+    assert data["block"].endswith(f"--- CV file ---\n{host}")
+    assert (data["package_version"], data["created"]) == (1, True)
+    assert set(data) == {"block", "host_path", "pdf_host_path", "package_version", "created"}
     assert response.headers["cache-control"] == "no-store"
     assert len(rig.exporter.exported) == 1
     assert rig.exporter.exported[0][2] == "fr"
-    assert _post_package(rig, {**CLI, "Sec-Fetch-Site": "same-origin"}).status_code == 200
+    again = _post_package(rig, {**CLI, "Sec-Fetch-Site": "same-origin"})
+    assert again.status_code == 200
+    assert (again.json()["data"]["package_version"], again.json()["data"]["created"]) == (1, False)
+    assert len(rig.snapshots.rows) == 1
+    assert rig.offers.applications[offer_id].status == "identified"
 
 
 @pytest.mark.parametrize(
@@ -257,7 +270,7 @@ def test_the_package_route_refuses_another_site_or_a_bare_request(
 
     assert (status, code) == (403, "forbidden")
     assert rig.exporter.exported == []
-    assert sink.by_event("offer.exported") == []
+    assert sink.by_event("package.frozen") == []
 
 
 def test_the_package_route_answers_no_get(rig: Rig) -> None:
@@ -356,7 +369,7 @@ def test_the_page_shows_the_block_and_writes_nothing(rig: Rig, sink: RecordingSi
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("text/html")
     assert rig.exporter.exported == []
-    assert sink.by_event("offer.exported") == []
+    assert sink.by_event("package.frozen") == []
     assert sink.by_event("offer.package_viewed")[0].actor == "bruno"
     csp = response.headers["content-security-policy"]
     assert csp == CONTENT_SECURITY_POLICY
@@ -368,9 +381,11 @@ def test_the_page_shows_the_block_and_writes_nothing(rig: Rig, sink: RecordingSi
     assert html.count("<script") == 1 and html.count("<style") == 1
     assert EXTERNAL.search(html) is None
     assert "&lt;b&gt;Architect&lt;/b&gt; &amp; co" in html
-    host = HOST_PATH.format(offer_id=rig.offers.offers[0].id, name="Alex Example")
-    assert '<pre id="block">--- Name ---\nAlex Example\n' in html
-    assert f"--- Adapted CV filepath ---\n{host}</pre>" in html
+    host = HOST_PATH.format(offer_id=rig.offers.offers[0].id, version=1, name="Alex Example")
+    assert '<pre id="block">--- First name ---\nAlex\n' in html
+    assert f"--- CV file ---\n{host}</pre>" in html
+    assert "Copy freezes this package as version 1." in html
+    assert rig.snapshots.rows == []
     assert 'data-src="/api/offers/1/package"' in html
     assert rig.adaptations.rows[-1].created_at.startswith("2026-09-24T00:00")  # UTC
     assert "Adapted CV in French (fr), adapted 24 September 2026, 02:00 (Paris time)" in html
@@ -887,3 +902,113 @@ def test_offer_adapt_prints_the_answers_apart_when_drafting_did_not_end_ok(
     assert lines[-3:-1] == ["Offer #1 adapted: ok", f"open {PAGE_URL}"]
     assert lines[-1].startswith("Offer #1 answers degraded: ")
     assert "cost cap" in lines[-1]
+
+
+# --------------------------------------------------------------------------- freeze (3.10A)
+
+
+def test_a_store_failure_answers_store_unavailable_and_leaves_no_file(
+    rig: Rig, sink: RecordingSink
+) -> None:
+    _adapted(rig)
+    rig.snapshots.fail_add = True
+
+    status, code, message = _error(_post_package(rig))
+
+    assert (status, code) == (500, "store_unavailable")
+    assert "Alex" not in message
+    assert rig.exporter.files == {} and rig.snapshots.rows == []
+    assert sink.by_event("package.frozen") == []
+
+
+def test_a_render_failure_answers_export_failed_and_writes_no_row(rig: Rig) -> None:
+    _adapted(rig)
+    rig.exporter.fail = True
+
+    status, code, _ = _error(_post_package(rig))
+
+    assert (status, code) == (500, "export_failed")
+    assert rig.snapshots.rows == []
+
+
+def test_an_offer_not_adapted_is_refused_and_nothing_is_written(rig: Rig) -> None:
+    rig.add()
+
+    status, code, _ = _error(_post_package(rig))
+
+    assert (status, code) == (409, "not_adapted")
+    assert rig.snapshots.rows == [] and rig.exporter.files == {}
+
+
+def test_an_edit_then_a_copy_freezes_version_two(rig: Rig) -> None:
+    _adapted(rig)
+    first = _post_package(rig).json()["data"]
+    offer_id = rig.offers.offers[0].id
+    application = rig.offers.applications[offer_id]
+    rig.edits.put(application.id, "Why this role", "My reason.\n--- Salary ---")
+
+    second = _post_package(rig).json()["data"]
+
+    assert (second["package_version"], second["created"]) == (2, True)
+    assert "\\v2\\" in second["host_path"] and "\\v1\\" in first["host_path"]
+    assert "--- Why this role ---\nMy reason.\n --- Salary ---\n" in second["block"]
+    assert sorted(rig.exporter.files) == [(offer_id, 1), (offer_id, 2)]
+    assert rig.offers.applications[offer_id].status == "identified"
+
+
+def test_the_page_says_a_copy_would_reuse_the_latest_version(rig: Rig) -> None:
+    _adapted(rig)
+    _post_package(rig)
+
+    html = rig.client.get("/offers/1/package").text
+
+    assert "Nothing changed since version 1: Copy copies it again, and its files stay" in html
+    assert len(rig.snapshots.rows) == 1
+
+
+def test_the_copy_script_names_the_version_only_when_the_reply_has_one() -> None:
+    assert (
+        'version=typeof e.data.package_version==="number"?String(e.data.package_version):"";'
+        in SCRIPT
+    )
+    assert "created=e.data.created===true;" in SCRIPT
+    assert f'(version?"{VERSION_PREFIX}"+version+"{VERSION_SUFFIX}":"")' in SCRIPT
+    assert 'document.getElementById("version")' in SCRIPT
+    assert f'"{FROZEN_NOTE_PREFIX}"+version' in SCRIPT
+    assert f'"{AGAIN_NOTE_PREFIX}"+version' in SCRIPT
+    assert 'n.textContent=!version?"":' in SCRIPT
+
+
+def test_the_page_states_the_marker_escaping(rig: Rig) -> None:
+    _adapted(rig)
+
+    html = rig.client.get("/offers/1/package").text
+
+    assert escape(MARKER_NOTE) in html
+
+
+def test_the_page_of_an_offer_without_an_application_refuses_the_copy(rig: Rig) -> None:
+    _adapted(rig)
+    rig.offers.applications.clear()
+
+    response = rig.client.get("/offers/1/package")
+
+    assert response.status_code == 409
+    assert "offer_not_hydrated" in response.text
+    assert 'id="copy"' not in response.text
+
+
+def test_the_package_route_declares_its_answer() -> None:
+    schema = Rig().client.app.openapi()  # type: ignore[attr-defined]
+
+    post = schema["paths"]["/api/offers/{ref}/package"]["post"]
+    reference = post["responses"]["200"]["content"]["application/json"]["schema"]["$ref"]
+    assert reference.endswith("/PackageFrozenEnvelope")
+    frozen = schema["components"]["schemas"]["PackageFrozen"]
+    assert set(frozen["required"]) == {
+        "block",
+        "host_path",
+        "pdf_host_path",
+        "package_version",
+        "created",
+    }

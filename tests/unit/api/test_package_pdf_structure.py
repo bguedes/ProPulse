@@ -50,10 +50,10 @@ def test_the_package_route_answers_both_paths_and_the_block_names_the_docx(rig: 
     response = TestClient(rig.client.app).post("/api/offers/1/package", headers=PAGE)
 
     data = response.json()["data"]
-    host = HOST_PATH.format(offer_id=rig.offers.offers[0].id, name="Alex Example")
+    host = HOST_PATH.format(offer_id=rig.offers.offers[0].id, version=1, name="Alex Example")
     assert data["host_path"] == host
     assert data["pdf_host_path"] == host.removesuffix(".docx") + ".pdf"
-    assert data["block"].endswith(f"--- Adapted CV filepath ---\n{host}")
+    assert data["block"].endswith(f"--- CV file ---\n{host}")
     assert ".pdf" not in data["block"]
 
 
@@ -62,9 +62,10 @@ def test_the_package_records_both_paths(rig: Rig, sink: RecordingSink) -> None:
 
     TestClient(rig.client.app).post("/api/offers/1/package", headers=PAGE)
 
-    [entry] = sink.by_event("offer.exported")
-    assert entry.payload["host_path"].endswith(" - CV.docx")
-    assert entry.payload["pdf_host_path"].endswith(" - CV.pdf")
+    [entry] = sink.by_event("package.frozen")
+    assert entry.detail is not None
+    assert str(entry.detail["host_path"]).endswith(" - CV.docx")
+    assert str(entry.detail["pdf_host_path"]).endswith(" - CV.pdf")
 
 
 def test_the_copy_script_states_both_paths() -> None:
@@ -82,7 +83,7 @@ def test_the_page_shows_a_complete_structure_and_the_pdf_path_before_copy(
 
     assert f"Structure: {len(CHECKS)}/{len(CHECKS)} standard checks" in html
     assert STRUCTURE_FAILED not in html
-    host = HOST_PATH.format(offer_id=rig.offers.offers[0].id, name="Alex Example")
+    host = HOST_PATH.format(offer_id=rig.offers.offers[0].id, version=1, name="Alex Example")
     pdf = host.removesuffix(".docx") + ".pdf"
     assert f"with a PDF of the same CV at <code>{escape(pdf)}</code>" in html
     assert rig.exporter.exported == []

@@ -2,15 +2,21 @@
 
 Rendering the page writes nothing. It shows the clipboard block in a ``<pre>``, the adaptation's
 language and date (Paris time, as ``28 September 2026, 14:05``), that the claim check passed
-with a reminder to open the file before uploading it, and a **Copy** button. The button sends
-``POST /api/offers/{ref}/package`` with ``X-ProPulse-Client: page``, which exports the file and
-answers the block, so the file and the text describe the same adaptation. The browser owns the
-clipboard (AD-15): with ``ClipboardItem``, the write starts inside the click and receives the
-block as a promise, so a slow export or Safari's strict user-activation rule cannot void it;
-without it, the page falls back to fetching, then ``writeText``. On success the page says
-``Copied to clipboard. CV exported to <path> (PDF: <pdf path>)``, the ``.docx`` first, the
-``.pdf`` rendered from the same CV beside it (story 3.6); on failure, a JSON error or a reply
-that is not JSON (the gate's page, for instance), it shows a readable error inline.
+with a reminder to open the file before uploading it, the package version the Copy button
+freezes (story 3.10A: a new one, or the latest reused when nothing changed), and a **Copy**
+button. The button sends ``POST /api/offers/{ref}/package`` with ``X-ProPulse-Client: page``,
+which freezes the package (both files of the version and its snapshot) and answers the block,
+so the files and the text describe the same package. The browser owns the clipboard (AD-15):
+with ``ClipboardItem``, the write starts inside the click and receives the block as a promise,
+so a slow export or Safari's strict user-activation rule cannot void it; without it, the page
+falls back to fetching, then ``writeText``. On success the page says
+``Copied to clipboard. CV exported to <path> (PDF: <pdf path>). Package version <N>.``, the
+``.docx`` first, the ``.pdf`` rendered from the same CV beside it (story 3.6), and the version
+line under the adaptation's date then says which version was frozen or copied again (nothing when
+the reply names no version); a line of the page says that an answer line reading like a field
+marker is copied with a leading space. On failure, a
+JSON error or a reply that is not JSON (the gate's page, for instance), it shows a readable
+error inline.
 
 When the adaptation carries tone flags (story 3.5: it passed the claim check, but no attempt
 passed the tone gate), a **Tone flags** section above the Copy button lists each violation, its
@@ -56,6 +62,20 @@ UNAVAILABLE_TITLE: Final = "The package is not available"
 COPIED_PREFIX: Final = "Copied to clipboard. CV exported to "
 PDF_PREFIX: Final = " (PDF: "
 PDF_SUFFIX: Final = ")"
+VERSION_PREFIX: Final = ". Package version "
+VERSION_SUFFIX: Final = "."
+NEW_VERSION_NOTE: Final = "Copy freezes this package as version {version}."
+SAME_VERSION_NOTE: Final = (
+    "Nothing changed since version {version}: Copy copies it again, and its files stay as they are."
+)
+FROZEN_NOTE_PREFIX: Final = "Frozen as version "
+FROZEN_NOTE_SUFFIX: Final = "."
+AGAIN_NOTE_PREFIX: Final = "Copied version "
+AGAIN_NOTE_SUFFIX: Final = " again, unchanged."
+MARKER_NOTE: Final = (
+    "A line of an answer that reads like a field marker (--- Label ---) is copied with a "
+    "leading space, so the block keeps its fields apart."
+)
 STRUCTURE_LINE: Final = "Structure: {passed}/{checks} standard checks"
 STRUCTURE_FAILED: Final = "Failed: "
 COPY_FAILED_PREFIX: Final = "Copy failed: "
@@ -136,10 +156,22 @@ STYLE: Final = (
 )
 SCRIPT: Final = (
     "(function(){"
-    'var b=document.getElementById("copy"),s=document.getElementById("status"),path="",pdf="";'
+    'var b=document.getElementById("copy"),s=document.getElementById("status"),path="",pdf="",'
+    'version="",created=false;'
     'function fail(m){s.className="error";s.textContent="' + COPY_FAILED_PREFIX + '"+m;}'
+    'function note(){var n=document.getElementById("version");if(!n){return;}'
+    'n.textContent=!version?"":created?"'
+    + FROZEN_NOTE_PREFIX
+    + '"+version+"'
+    + FROZEN_NOTE_SUFFIX
+    + '":"'
+    + AGAIN_NOTE_PREFIX
+    + '"+version+"'
+    + AGAIN_NOTE_SUFFIX
+    + '";}'
     'function done(){s.className="";s.textContent="' + COPIED_PREFIX + '"+path+'
-    '(pdf?"' + PDF_PREFIX + '"+pdf+"' + PDF_SUFFIX + '":"");}'
+    '(pdf?"' + PDF_PREFIX + '"+pdf+"' + PDF_SUFFIX + '":"")+'
+    '(version?"' + VERSION_PREFIX + '"+version+"' + VERSION_SUFFIX + '":"");note();}'
     "function load(){"
     'return fetch(b.getAttribute("data-src"),{method:"POST",cache:"no-store",'
     'credentials:"same-origin",headers:{"X-ProPulse-Client":"page"}})'
@@ -148,7 +180,10 @@ SCRIPT: Final = (
     '"ProPulse answered "+r.status+" without a package: reload the page, then retry");}'
     "if(!e||e.ok!==true||!e.data){var x=e&&e.error;"
     'throw new Error(x?x.code+": "+x.message:"the package could not be read");}'
-    'path=e.data.host_path;pdf=e.data.pdf_host_path||"";return e.data.block;});});}'
+    'path=e.data.host_path;pdf=e.data.pdf_host_path||"";'
+    'version=typeof e.data.package_version==="number"?String(e.data.package_version):"";'
+    "created=e.data.created===true;"
+    "return e.data.block;});});}"
     'b.addEventListener("click",function(){s.className="";s.textContent="";'
     "var c=navigator.clipboard,w,p;"
     'if(!c){fail("this browser does not offer the clipboard here");return;}'
@@ -267,7 +302,14 @@ def _structure(regularity: SectionRegularity) -> str:
 
 
 def render_package_page(
-    offer: Offer, adaptation: Adaptation, block: str, host_path: str, pdf_host_path: str = ""
+    offer: Offer,
+    adaptation: Adaptation,
+    block: str,
+    host_path: str,
+    pdf_host_path: str = "",
+    *,
+    version: int = 1,
+    created: bool = True,
 ) -> str:
     """Render the page of ``offer``'s package; nothing is written.
 
@@ -278,6 +320,8 @@ def render_package_page(
         block: The clipboard block's text.
         host_path: Where the Copy button exports the CV's ``.docx``, on the host.
         pdf_host_path: Where it exports its ``.pdf``, on the host; ``""`` when not known.
+        version: The package version the Copy button freezes.
+        created: Whether that is a new version, rather than the latest reused.
 
     Returns:
         A complete HTML document.
@@ -285,6 +329,7 @@ def render_package_page(
     title = f"Offer #{offer.display_no} package"
     source = API_PACKAGE_PATH.format(ref=offer.display_no)
     language = language_name(adaptation.target_language)
+    note = NEW_VERSION_NOTE if created else SAME_VERSION_NOTE
     body = (
         f"<p>{escape(offer.title)} at {escape(offer.company)}</p>"
         f"<p>Adapted CV in {escape(language)} ({escape(adaptation.target_language)}), "
@@ -292,6 +337,8 @@ def render_package_page(
         "Copy exports it to "
         f"<code>{escape(host_path)}</code>{_pdf_note(pdf_host_path)}</p>"
         f'<p class="check">{escape(PASSED_NOTE)}</p>'
+        f'<p id="version">{escape(note.format(version=version))}</p>'
+        f'<p class="note">{escape(MARKER_NOTE)}</p>'
         f"{_structure(section_regularity(adaptation.cv_document))}"
         f'<pre id="block">{escape(block)}</pre>'
         f"{_tone_flags(adaptation.tone_violations)}"

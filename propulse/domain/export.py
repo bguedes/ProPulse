@@ -1,13 +1,13 @@
-"""What leaves ProPulse for an application form (AD-15, AD-19): the clipboard block and the file.
+"""What leaves ProPulse for an application form (AD-15, AD-19): the file, and the values.
 
 :class:`ExportResult` is what writing the adapted CV to disk produced: the path Bruno's file
 picker needs (the **host** path) of the ``.docx``, the file's hash, and the host path and hash
-of the ``.pdf`` beside it. :class:`ClipboardBlock` is the text the
-browser puts on the clipboard, in the AD-15 form: one ``--- Label ---`` line, then its value,
-ending with the host path of the exported CV.
+of the ``.pdf`` beside it. The helpers read the values a form asks for from a CV header's
+contacts (an email, a phone, a LinkedIn link) and keep a value on one line; the clipboard block
+itself is :class:`propulse.domain.packages.PackageBlock` (story 3.10A).
 
-Values come from the CV header only. A value the header does not hold is an empty line under
-its label; nothing is ever invented.
+Values come from the CV header only. A value the header does not hold is ``""``; nothing is
+ever invented.
 """
 
 import re
@@ -16,13 +16,8 @@ from typing import Final
 
 from pydantic import BaseModel, ConfigDict
 
-from propulse.domain.cv import CvHeader
 from propulse.domain.hosts import host_of, is_on
 
-NAME_LABEL: Final = "Name"
-EMAIL_LABEL: Final = "Email"
-LINKEDIN_LABEL: Final = "LinkedIn URL"
-CV_PATH_LABEL: Final = "Adapted CV filepath"
 LINKEDIN_HOST: Final = "linkedin.com"
 _EMAIL: Final = re.compile(r"[A-Za-z0-9._%+'-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
 _URL: Final = re.compile(r"https?://\S+", re.IGNORECASE)
@@ -175,45 +170,3 @@ class ExportResult(BaseModel):
     file_hash: str
     pdf_host_path: str = ""
     pdf_file_hash: str = ""
-
-
-class ClipboardBlock(BaseModel):
-    """The labelled block copied into an application form (AD-15).
-
-    Attributes:
-        name: The CV header's name.
-        email: Its first email address, or ``""``.
-        linkedin_url: Its LinkedIn link, else its first http(s) URL, or ``""``.
-        cv_path: The host path of the exported CV.
-    """
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    name: str
-    email: str
-    linkedin_url: str
-    cv_path: str
-
-    @classmethod
-    def of(cls, header: CvHeader, host_path: str) -> "ClipboardBlock":
-        """The block of ``header`` and the exported file's host path.
-
-        The path keeps its spaces and tabs; only a line break, which would split the block, is
-        replaced.
-        """
-        return cls(
-            name=one_line(header.name),
-            email=first_email(header.contacts),
-            linkedin_url=profile_link(header.contacts),
-            cv_path=no_line_breaks(host_path),
-        )
-
-    def text(self) -> str:
-        """The block: ``--- Label ---`` then the value, one per line, the CV path last."""
-        pairs = (
-            (NAME_LABEL, self.name),
-            (EMAIL_LABEL, self.email),
-            (LINKEDIN_LABEL, self.linkedin_url),
-            (CV_PATH_LABEL, self.cv_path),
-        )
-        return "\n".join(f"--- {label} ---\n{value}" for label, value in pairs)

@@ -1,9 +1,10 @@
-"""The export adapter: the rendered ``.docx`` on disk, read back, and the host path forms."""
+"""The export adapter: the rendered files on disk, per package version, and the host paths."""
 
 import io
 import os
 import re
 import zipfile
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Final
@@ -28,10 +29,11 @@ from propulse.adapters.render.docx import render_docx
 from propulse.adapters.render.pdf import render_pdf
 from propulse.config.settings import Settings
 from propulse.domain.cv import CvDocument, CvHeader
+from propulse.domain.export import ExportResult
 from propulse.domain.hashing import short_hash
 from propulse.domain.ids import uuid7
 from propulse.domain.offers import TargetLanguage
-from propulse.ports.errors import ExportFailed
+from propulse.ports.errors import ExportFailed, StoreError
 from tests.fixtures.adaptation import adapted_document
 from tests.fixtures.cv.persona import faithful_document
 
@@ -187,18 +189,18 @@ def test_the_export_writes_the_offer_file_and_answers_its_host_path(tmp_path: Pa
     exporter = FileExporter(settings, render_docx, render_pdf)
     offer_id = uuid7()
 
-    result = exporter.export(offer_id, faithful_document(), "en")
+    result = exporter.export(offer_id, 1, faithful_document(), "en")
 
-    written = tmp_path / OFFERS_DIR / str(offer_id) / CV_FILE
+    written = tmp_path / OFFERS_DIR / str(offer_id) / "v1" / CV_FILE
     assert written.is_file()
-    assert result.host_path == f"C:\\Users\\bruno\\ProPulse\\offers\\{offer_id}\\{CV_FILE}"
+    assert result.host_path == f"C:\\Users\\bruno\\ProPulse\\offers\\{offer_id}\\v1\\{CV_FILE}"
     assert result.file_hash == short_hash(written.read_bytes())
     assert _texts(written.read_bytes())[0] == "Alex Example"
     assert sorted(path.name for path in written.parent.iterdir()) == [CV_FILE, PDF_FILE]
-    assert exporter.host_path(offer_id, faithful_document()) == result.host_path
+    assert exporter.host_path(offer_id, 1, faithful_document()) == result.host_path
     pdf = written.parent / PDF_FILE
-    assert result.pdf_host_path == f"C:\\Users\\bruno\\ProPulse\\offers\\{offer_id}\\{PDF_FILE}"
-    assert exporter.pdf_host_path(offer_id, faithful_document()) == result.pdf_host_path
+    assert result.pdf_host_path == f"C:\\Users\\bruno\\ProPulse\\offers\\{offer_id}\\v1\\{PDF_FILE}"
+    assert exporter.pdf_host_path(offer_id, 1, faithful_document()) == result.pdf_host_path
     assert pdf.read_bytes() == render_pdf(faithful_document(), "en")
     assert result.pdf_file_hash == short_hash(pdf.read_bytes())
     assert "Alex Example" in _pdf_text(pdf.read_bytes())
@@ -207,12 +209,12 @@ def test_the_export_writes_the_offer_file_and_answers_its_host_path(tmp_path: Pa
 def test_a_new_export_replaces_the_file(tmp_path: Path) -> None:
     exporter = FileExporter(_host_settings(tmp_path), render_docx, render_pdf)
     offer_id = uuid7()
-    exporter.export(offer_id, faithful_document(), "en")
+    exporter.export(offer_id, 1, faithful_document(), "en")
 
-    result = exporter.export(offer_id, adapted_document(), "en")
+    result = exporter.export(offer_id, 1, adapted_document(), "en")
 
-    written = tmp_path / OFFERS_DIR / str(offer_id) / CV_FILE
-    assert result.host_path == f"/host/offers/{offer_id}/{CV_FILE}"
+    written = tmp_path / OFFERS_DIR / str(offer_id) / "v1" / CV_FILE
+    assert result.host_path == f"/host/offers/{offer_id}/v1/{CV_FILE}"
     assert any("PROPULSE-ADAPTED" in text for text in _texts(written.read_bytes()))
     assert "PROPULSE-ADAPTED" in _pdf_text((written.parent / PDF_FILE).read_bytes())
     assert len(list(written.parent.iterdir())) == 2
@@ -242,18 +244,18 @@ def test_a_header_without_a_name_gives_the_fallback_file(tmp_path: Path) -> None
     offer_id = uuid7()
     nameless = faithful_document().model_copy(update={"header": CvHeader(name=" ")})
 
-    result = exporter.export(offer_id, nameless, "en")
+    result = exporter.export(offer_id, 1, nameless, "en")
 
-    assert result.host_path == f"/host/offers/{offer_id}/{FALLBACK_FILE_NAME}"
-    assert result.pdf_host_path == f"/host/offers/{offer_id}/{FALLBACK_PDF_NAME}"
-    folder = tmp_path / OFFERS_DIR / str(offer_id)
+    assert result.host_path == f"/host/offers/{offer_id}/v1/{FALLBACK_FILE_NAME}"
+    assert result.pdf_host_path == f"/host/offers/{offer_id}/v1/{FALLBACK_PDF_NAME}"
+    folder = tmp_path / OFFERS_DIR / str(offer_id) / "v1"
     assert sorted(path.name for path in folder.iterdir()) == [FALLBACK_FILE_NAME, FALLBACK_PDF_NAME]
 
 
 def test_an_export_removes_the_older_cv_files_of_the_offer(tmp_path: Path) -> None:
     exporter = FileExporter(Settings(data_dir=tmp_path), render_docx, render_pdf)
     offer_id = uuid7()
-    folder = tmp_path / OFFERS_DIR / str(offer_id)
+    folder = tmp_path / OFFERS_DIR / str(offer_id) / "v1"
     folder.mkdir(parents=True)
     (folder / LEGACY_FILE_NAME).write_bytes(b"an export under the old name")
     (folder / "Alex Former - CV.docx").write_bytes(b"an export under a former header name")
@@ -262,7 +264,7 @@ def test_an_export_removes_the_older_cv_files_of_the_offer(tmp_path: Path) -> No
     (folder / "notes.txt").write_text("kept", encoding="utf-8")
     (folder / "offer.pdf").write_bytes(b"not a CV")
 
-    exporter.export(offer_id, faithful_document(), "en")
+    exporter.export(offer_id, 1, faithful_document(), "en")
 
     assert sorted(path.name for path in folder.iterdir()) == [
         CV_FILE,
@@ -275,11 +277,11 @@ def test_an_export_removes_the_older_cv_files_of_the_offer(tmp_path: Path) -> No
 def test_a_pdf_without_a_matching_cv_docx_is_kept(tmp_path: Path) -> None:
     exporter = FileExporter(Settings(data_dir=tmp_path), render_docx, render_pdf)
     offer_id = uuid7()
-    folder = tmp_path / OFFERS_DIR / str(offer_id)
+    folder = tmp_path / OFFERS_DIR / str(offer_id) / "v1"
     folder.mkdir(parents=True)
     (folder / "Acme - CV.pdf").write_bytes(b"a PDF Bruno dropped here")
 
-    exporter.export(offer_id, faithful_document(), "en")
+    exporter.export(offer_id, 1, faithful_document(), "en")
 
     assert sorted(path.name for path in folder.iterdir()) == ["Acme - CV.pdf", CV_FILE, PDF_FILE]
 
@@ -288,9 +290,9 @@ def test_a_french_export_writes_a_french_pdf(tmp_path: Path) -> None:
     exporter = FileExporter(Settings(data_dir=tmp_path), render_docx, render_pdf)
     offer_id = uuid7()
 
-    exporter.export(offer_id, faithful_document(), "fr")
+    exporter.export(offer_id, 1, faithful_document(), "fr")
 
-    pdf = (tmp_path / OFFERS_DIR / str(offer_id) / PDF_FILE).read_bytes()
+    pdf = (tmp_path / OFFERS_DIR / str(offer_id) / "v1" / PDF_FILE).read_bytes()
     text = _pdf_text(pdf)
     for label in ("Profil", "Expérience", "Formation", "Certifications", "Langues"):
         assert label in text
@@ -303,8 +305,8 @@ def test_a_failed_pdf_rename_restores_the_docx_and_leaves_no_stray_file(
 ) -> None:
     offer_id = uuid7()
     exporter = FileExporter(Settings(data_dir=tmp_path), render_docx, render_pdf)
-    exporter.export(offer_id, faithful_document(), "en")
-    folder = tmp_path / OFFERS_DIR / str(offer_id)
+    exporter.export(offer_id, 1, faithful_document(), "en")
+    folder = tmp_path / OFFERS_DIR / str(offer_id) / "v1"
     before = {path.name: path.read_bytes() for path in folder.iterdir()}
     real_replace = os.replace
 
@@ -316,7 +318,7 @@ def test_a_failed_pdf_rename_restores_the_docx_and_leaves_no_stray_file(
     monkeypatch.setattr("propulse.adapters.export.cv_file.os.replace", replace)
 
     with pytest.raises(ExportFailed, match="writable"):
-        exporter.export(offer_id, adapted_document(), "en")
+        exporter.export(offer_id, 1, adapted_document(), "en")
 
     assert {path.name: path.read_bytes() for path in folder.iterdir()} == before
 
@@ -336,19 +338,19 @@ def test_a_failed_pdf_rename_on_a_first_export_leaves_no_docx(
     monkeypatch.setattr("propulse.adapters.export.cv_file.os.replace", replace)
 
     with pytest.raises(ExportFailed):
-        exporter.export(offer_id, faithful_document(), "en")
+        exporter.export(offer_id, 1, faithful_document(), "en")
 
-    assert list((tmp_path / OFFERS_DIR / str(offer_id)).iterdir()) == []
+    assert not (tmp_path / OFFERS_DIR / str(offer_id) / "v1").exists()
 
 
 def test_a_second_export_leaves_no_backup(tmp_path: Path) -> None:
     offer_id = uuid7()
     exporter = FileExporter(Settings(data_dir=tmp_path), render_docx, render_pdf)
-    exporter.export(offer_id, faithful_document(), "en")
+    exporter.export(offer_id, 1, faithful_document(), "en")
 
-    exporter.export(offer_id, adapted_document(), "en")
+    exporter.export(offer_id, 1, adapted_document(), "en")
 
-    folder = tmp_path / OFFERS_DIR / str(offer_id)
+    folder = tmp_path / OFFERS_DIR / str(offer_id) / "v1"
     assert sorted(path.name for path in folder.iterdir()) == [CV_FILE, PDF_FILE]
 
 
@@ -356,11 +358,11 @@ def test_the_fallback_file_survives_the_removal_of_the_legacy_name(tmp_path: Pat
     exporter = FileExporter(Settings(data_dir=tmp_path), render_docx, render_pdf)
     offer_id = uuid7()
     nameless = CvDocument(header=CvHeader(name=""))
-    exporter.export(offer_id, nameless, "en")
+    exporter.export(offer_id, 1, nameless, "en")
 
-    exporter.export(offer_id, nameless, "en")  # CV.docx and cv.docx may be one file
+    exporter.export(offer_id, 1, nameless, "en")  # CV.docx and cv.docx may be one file
 
-    folder = tmp_path / OFFERS_DIR / str(offer_id)
+    folder = tmp_path / OFFERS_DIR / str(offer_id) / "v1"
     assert sorted(path.name.casefold() for path in folder.iterdir()) == [
         LEGACY_FILE_NAME,
         FALLBACK_PDF_NAME.casefold(),
@@ -386,7 +388,7 @@ def test_the_file_is_flushed_before_it_takes_its_name(
     monkeypatch.setattr("propulse.adapters.export.cv_file.os.fsync", fsync)
     monkeypatch.setattr("propulse.adapters.export.cv_file.os.replace", replace)
 
-    exporter.export(uuid7(), faithful_document(), "en")
+    exporter.export(uuid7(), 1, faithful_document(), "en")
 
     staged_then_renamed = ["fsync", "fsync", "replace", "replace"]
     expected = staged_then_renamed if os.name == "nt" else [*staged_then_renamed, "fsync"]
@@ -398,9 +400,9 @@ def test_the_file_is_readable_by_everyone(tmp_path: Path) -> None:
     exporter = FileExporter(Settings(data_dir=tmp_path), render_docx, render_pdf)
     offer_id = uuid7()
 
-    exporter.export(offer_id, faithful_document(), "en")
+    exporter.export(offer_id, 1, faithful_document(), "en")
 
-    written = tmp_path / OFFERS_DIR / str(offer_id) / CV_FILE
+    written = tmp_path / OFFERS_DIR / str(offer_id) / "v1" / CV_FILE
     assert written.stat().st_mode & 0o777 == 0o644
     assert (written.parent / PDF_FILE).stat().st_mode & 0o777 == 0o644
 
@@ -412,7 +414,7 @@ def test_a_render_failure_is_an_export_failure_naming_no_content(tmp_path: Path)
     exporter = FileExporter(Settings(data_dir=tmp_path), broken, render_pdf)
 
     with pytest.raises(ExportFailed) as raised:
-        exporter.export(uuid7(), faithful_document(), "en")
+        exporter.export(uuid7(), 1, faithful_document(), "en")
 
     assert "Alex" not in str(raised.value)
     assert ".docx" in str(raised.value)
@@ -425,14 +427,14 @@ def test_a_pdf_render_failure_replaces_neither_file(tmp_path: Path) -> None:
 
     offer_id = uuid7()
     FileExporter(Settings(data_dir=tmp_path), render_docx, render_pdf).export(
-        offer_id, faithful_document(), "en"
+        offer_id, 1, faithful_document(), "en"
     )
-    folder = tmp_path / OFFERS_DIR / str(offer_id)
+    folder = tmp_path / OFFERS_DIR / str(offer_id) / "v1"
     before = {path.name: path.read_bytes() for path in folder.iterdir()}
     exporter = FileExporter(Settings(data_dir=tmp_path), render_docx, broken)
 
     with pytest.raises(ExportFailed) as raised:
-        exporter.export(offer_id, adapted_document(), "en")
+        exporter.export(offer_id, 1, adapted_document(), "en")
 
     assert "Alex" not in str(raised.value)
     assert ".pdf" in str(raised.value)
@@ -444,8 +446,8 @@ def test_a_failed_second_staging_replaces_neither_file_and_leaves_no_temporary(
 ) -> None:
     offer_id = uuid7()
     exporter = FileExporter(Settings(data_dir=tmp_path), render_docx, render_pdf)
-    exporter.export(offer_id, faithful_document(), "en")
-    folder = tmp_path / OFFERS_DIR / str(offer_id)
+    exporter.export(offer_id, 1, faithful_document(), "en")
+    folder = tmp_path / OFFERS_DIR / str(offer_id) / "v1"
     before = {path.name: path.read_bytes() for path in folder.iterdir()}
     real_chmod = os.chmod
     calls: list[object] = []
@@ -459,7 +461,7 @@ def test_a_failed_second_staging_replaces_neither_file_and_leaves_no_temporary(
     monkeypatch.setattr("propulse.adapters.export.cv_file.os.chmod", chmod)
 
     with pytest.raises(ExportFailed, match="writable"):
-        exporter.export(offer_id, adapted_document(), "en")
+        exporter.export(offer_id, 1, adapted_document(), "en")
 
     assert {path.name: path.read_bytes() for path in folder.iterdir()} == before
 
@@ -476,9 +478,9 @@ def test_a_write_failure_is_an_export_failure_and_leaves_no_temporary_file(
     monkeypatch.setattr("propulse.adapters.export.cv_file.os.replace", refuse)
 
     with pytest.raises(ExportFailed, match="writable"):
-        exporter.export(offer_id, faithful_document(), "en")
+        exporter.export(offer_id, 1, faithful_document(), "en")
 
-    assert list((tmp_path / OFFERS_DIR / str(offer_id)).iterdir()) == []
+    assert not (tmp_path / OFFERS_DIR / str(offer_id) / "v1").exists()
 
 
 def test_a_data_dir_that_is_a_file_is_an_export_failure(tmp_path: Path) -> None:
@@ -487,4 +489,195 @@ def test_a_data_dir_that_is_a_file_is_an_export_failure(tmp_path: Path) -> None:
     exporter = FileExporter(Settings(data_dir=blocker), render_docx, render_pdf)
 
     with pytest.raises(ExportFailed):
-        exporter.export(uuid7(), faithful_document(), "en")
+        exporter.export(uuid7(), 1, faithful_document(), "en")
+
+
+# --------------------------------------------------------------------------- versions (3.10A)
+
+
+def _names(folder: Path) -> list[str]:
+    return sorted(path.name for path in folder.iterdir())
+
+
+def test_each_version_has_its_own_folder_and_an_earlier_one_is_never_touched(
+    tmp_path: Path,
+) -> None:
+    exporter = FileExporter(_host_settings(tmp_path), render_docx, render_pdf)
+    offer_id = uuid7()
+    first = exporter.export(offer_id, 1, faithful_document(), "en")
+    offer_folder = tmp_path / OFFERS_DIR / str(offer_id)
+    before = {path.name: path.read_bytes() for path in (offer_folder / "v1").iterdir()}
+
+    second = exporter.export(offer_id, 2, adapted_document(), "en")
+
+    assert first.host_path == f"/host/offers/{offer_id}/v1/{CV_FILE}"
+    assert second.host_path == f"/host/offers/{offer_id}/v2/{CV_FILE}"
+    assert {path.name: path.read_bytes() for path in (offer_folder / "v1").iterdir()} == before
+    assert _names(offer_folder) == ["v1", "v2"]
+    assert exporter.exists(offer_id, 1, faithful_document())
+    assert not exporter.exists(offer_id, 3, faithful_document())
+
+
+def test_the_cleanup_stays_inside_the_version_folder(tmp_path: Path) -> None:
+    exporter = FileExporter(Settings(data_dir=tmp_path), render_docx, render_pdf)
+    offer_id = uuid7()
+    offer_folder = tmp_path / OFFERS_DIR / str(offer_id)
+    offer_folder.mkdir(parents=True)
+    (offer_folder / LEGACY_FILE_NAME).write_bytes(b"a 3.1 export, outside any version")
+    exporter.export(offer_id, 1, CvDocument(header=CvHeader(name="Alex Former")), "en")
+
+    exporter.export(offer_id, 2, faithful_document(), "en")
+
+    assert _names(offer_folder) == [LEGACY_FILE_NAME, "v1", "v2"]
+    assert _names(offer_folder / "v1") == ["Alex Former - CV.docx", "Alex Former - CV.pdf"]
+
+
+def test_a_record_runs_between_the_temporaries_and_the_rename(tmp_path: Path) -> None:
+    exporter = FileExporter(Settings(data_dir=tmp_path), render_docx, render_pdf)
+    offer_id = uuid7()
+    folder = tmp_path / OFFERS_DIR / str(offer_id) / "v1"
+    seen: list[list[str]] = []
+
+    def record(result: ExportResult, place: Callable[[], None]) -> None:
+        seen.append(_names(folder))
+        place()
+        seen.append(_names(folder))
+
+    result = exporter.export(offer_id, 1, faithful_document(), "en", record=record)
+
+    staged, placed = seen
+    assert len(staged) == 2 and all(name.endswith(".tmp") for name in staged)
+    assert placed == [CV_FILE, PDF_FILE]
+    assert _names(folder) == [CV_FILE, PDF_FILE]
+    assert result.file_hash == short_hash((folder / CV_FILE).read_bytes())
+
+
+def test_a_record_that_fails_before_placing_leaves_no_file_and_no_folder(
+    tmp_path: Path,
+) -> None:
+    exporter = FileExporter(Settings(data_dir=tmp_path), render_docx, render_pdf)
+    offer_id = uuid7()
+    exporter.export(offer_id, 1, faithful_document(), "en")
+
+    def record(result: ExportResult, place: Callable[[], None]) -> None:
+        raise StoreError("the insert failed")
+
+    with pytest.raises(StoreError):
+        exporter.export(offer_id, 2, adapted_document(), "en", record=record)
+
+    offer_folder = tmp_path / OFFERS_DIR / str(offer_id)
+    assert _names(offer_folder) == ["v1"]
+    assert _names(offer_folder / "v1") == [CV_FILE, PDF_FILE]
+
+
+def test_a_record_that_fails_after_placing_removes_the_placed_files(tmp_path: Path) -> None:
+    exporter = FileExporter(Settings(data_dir=tmp_path), render_docx, render_pdf)
+    offer_id = uuid7()
+
+    def record(result: ExportResult, place: Callable[[], None]) -> None:
+        place()
+        raise StoreError("the commit failed")
+
+    with pytest.raises(StoreError):
+        exporter.export(offer_id, 1, faithful_document(), "en", record=record)
+
+    assert not (tmp_path / OFFERS_DIR / str(offer_id) / "v1").exists()
+
+
+def test_a_failed_rename_inside_a_record_is_an_export_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    exporter = FileExporter(Settings(data_dir=tmp_path), render_docx, render_pdf)
+    offer_id = uuid7()
+    committed: list[bool] = []
+
+    def refuse(source: object, target: object) -> None:
+        raise PermissionError("denied")
+
+    def record(result: ExportResult, place: Callable[[], None]) -> None:
+        place()
+        committed.append(True)
+
+    monkeypatch.setattr("propulse.adapters.export.cv_file.os.replace", refuse)
+
+    with pytest.raises(ExportFailed, match="writable"):
+        exporter.export(offer_id, 1, faithful_document(), "en", record=record)
+
+    assert committed == []
+    assert not (tmp_path / OFFERS_DIR / str(offer_id) / "v1").exists()
+
+
+def test_writing_a_version_again_replaces_its_files_in_place(tmp_path: Path) -> None:
+    exporter = FileExporter(Settings(data_dir=tmp_path), render_docx, render_pdf)
+    offer_id = uuid7()
+    exporter.export(offer_id, 1, faithful_document(), "en")
+
+    exporter.export(offer_id, 1, faithful_document(), "en")
+
+    folder = tmp_path / OFFERS_DIR / str(offer_id) / "v1"
+    assert _names(folder) == [CV_FILE, PDF_FILE]
+
+
+def test_a_record_is_refused_for_a_version_whose_files_exist(tmp_path: Path) -> None:
+    exporter = FileExporter(Settings(data_dir=tmp_path), render_docx, render_pdf)
+    offer_id = uuid7()
+    exporter.export(offer_id, 1, faithful_document(), "en")
+    folder = tmp_path / OFFERS_DIR / str(offer_id) / "v1"
+    before = {path.name: path.read_bytes() for path in folder.iterdir()}
+    called: list[bool] = []
+
+    def record(result: ExportResult, place: Callable[[], None]) -> None:
+        called.append(True)
+        place()
+
+    with pytest.raises(ValueError, match="new version only"):
+        exporter.export(offer_id, 1, faithful_document(), "en", record=record)
+
+    assert called == []
+    assert {path.name: path.read_bytes() for path in folder.iterdir()} == before
+
+
+def test_restore_writes_only_the_missing_files(tmp_path: Path) -> None:
+    exporter = FileExporter(Settings(data_dir=tmp_path), render_docx, render_pdf)
+    offer_id = uuid7()
+    exporter.export(offer_id, 1, faithful_document(), "en")
+    folder = tmp_path / OFFERS_DIR / str(offer_id) / "v1"
+    docx_bytes = (folder / CV_FILE).read_bytes()
+
+    assert exporter.restore(offer_id, 1, faithful_document(), "en") == 0
+    (folder / PDF_FILE).unlink()
+    assert exporter.restore(offer_id, 1, faithful_document(), "en") == 1
+
+    assert (folder / CV_FILE).read_bytes() == docx_bytes  # never replaced
+    assert _names(folder) == [CV_FILE, PDF_FILE]
+    (folder / CV_FILE).unlink()
+    (folder / PDF_FILE).unlink()
+    assert exporter.restore(offer_id, 1, faithful_document(), "en") == 2
+    assert _names(folder) == [CV_FILE, PDF_FILE]
+
+
+def test_a_failed_restore_is_an_export_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    exporter = FileExporter(Settings(data_dir=tmp_path), render_docx, render_pdf)
+
+    def refuse(source: object, target: object) -> None:
+        raise PermissionError("denied")
+
+    monkeypatch.setattr("propulse.adapters.export.cv_file.os.replace", refuse)
+
+    with pytest.raises(ExportFailed, match="writable"):
+        exporter.restore(uuid7(), 1, faithful_document(), "en")
+
+
+def test_the_unversioned_export_is_found_by_its_header_name(tmp_path: Path) -> None:
+    exporter = FileExporter(_host_settings(tmp_path), render_docx, render_pdf)
+    offer_id = uuid7()
+    assert exporter.legacy_host_path(offer_id, faithful_document()) is None
+    folder = tmp_path / OFFERS_DIR / str(offer_id)
+    folder.mkdir(parents=True)
+    (folder / CV_FILE).write_bytes(b"a 3.1 export")
+
+    assert exporter.legacy_host_path(offer_id, faithful_document()) == (
+        f"/host/offers/{offer_id}/{CV_FILE}"
+    )

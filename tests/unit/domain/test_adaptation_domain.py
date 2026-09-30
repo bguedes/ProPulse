@@ -1,25 +1,14 @@
-"""The thin slice's domain: shared run keys, the adaptation inputs, the clipboard block."""
+"""The thin slice's domain: shared run keys, the adaptation inputs, the contact values."""
 
 import pytest
-from pydantic import ValidationError
 
 from propulse.domain import scoring
 from propulse.domain.adaptation import AdaptInputs, is_hydrated, keep_header, run_key
-from propulse.domain.cv import CvHeader
-from propulse.domain.export import (
-    ClipboardBlock,
-    ExportResult,
-    first_email,
-    profile_link,
-)
+from propulse.domain.export import first_email, profile_link
 from propulse.domain.run_keys import config_version, forced_run_key, stage_run_key
 from tests.fixtures.adaptation import adapted_document
 from tests.fixtures.cv.persona import faithful_document
 from tests.fixtures.scoring import cv_version, offer
-
-EXPORT = ExportResult(
-    host_path="C:\\Users\\bruno\\ProPulse\\offers\\x\\cv.docx", file_hash="a" * 16
-)
 
 
 def test_the_scoring_run_key_is_the_shared_one_under_its_stage_name() -> None:
@@ -81,52 +70,12 @@ def test_the_header_is_kept_verbatim() -> None:
     assert kept.summary == adapted_document().summary
 
 
-def test_the_block_has_the_ad15_form_and_ends_with_the_host_path() -> None:
-    header = CvHeader(
-        name="Alex  Example",
-        contacts=(
-            "+33 6 00 00 00 00",
-            "Email: alex@example.com",
-            "https://alex.example.com",
-            "LinkedIn: linkedin.com/in/alex-example,",
-        ),
-    )
-
-    block = ClipboardBlock.of(header, EXPORT.host_path)
-
-    assert block.text() == (
-        "--- Name ---\nAlex Example\n"
-        "--- Email ---\nalex@example.com\n"
-        "--- LinkedIn URL ---\nhttps://linkedin.com/in/alex-example\n"
-        "--- Adapted CV filepath ---\nC:\\Users\\bruno\\ProPulse\\offers\\x\\cv.docx"
-    )
-
-
-def test_a_missing_value_is_an_empty_line_under_its_label() -> None:
-    block = ClipboardBlock.of(
-        CvHeader(name="Alex Example", contacts=("+49 30 0",)), EXPORT.host_path
-    )
-
-    lines = block.text().split("\n")
-
-    assert lines[2:6] == ["--- Email ---", "", "--- LinkedIn URL ---", ""]
-    assert lines[-1] == EXPORT.host_path
-
-
 def test_without_linkedin_the_first_url_is_the_profile_link() -> None:
     contacts = ("Web: https://alex.example.com/cv.", "http://second.example.com")
 
     assert profile_link(contacts) == "https://alex.example.com/cv"
     assert profile_link(("no link here",)) == ""
     assert first_email(("no email", "x <a.b+c@mail.example.org>")) == "a.b+c@mail.example.org"
-
-
-def test_a_value_cannot_break_the_block_lines() -> None:
-    block = ClipboardBlock.of(CvHeader(name="Alex\nExample"), EXPORT.host_path)
-
-    assert block.name == "Alex Example"
-    with pytest.raises(ValidationError):
-        ClipboardBlock.model_validate({"name": "x"})
 
 
 def test_a_profile_link_skips_emails_and_enclosing_punctuation() -> None:
@@ -165,11 +114,3 @@ def test_a_linkedin_link_wins_over_an_earlier_url_whose_query_names_linkedin() -
     contacts = ("https://example.com/?ref=linkedin.com", "LinkedIn:linkedin.com/in/alex")
 
     assert profile_link(contacts) == "https://linkedin.com/in/alex"
-
-
-def test_the_host_path_keeps_its_spacing_and_loses_only_line_breaks() -> None:
-    path = "/Users/bruno/Library/Application Support/Pro  Pulse/cv.docx"
-
-    assert ClipboardBlock.of(CvHeader(name="A"), path).cv_path == path
-    broken = ClipboardBlock.of(CvHeader(name="A"), "/data/a\r\nb\tc")
-    assert broken.cv_path == "/data/a b\tc"

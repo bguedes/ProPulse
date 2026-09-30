@@ -1,11 +1,27 @@
-"""What the API asks of the thin slice (story 3.1): adapt an Offer's CV, then package it.
+"""What the API asks of the package (stories 3.1, 3.10A): adapt an Offer's CV, then freeze it.
 
 :meth:`OfferPackage.adapt` runs the adaptation stage synchronously. :meth:`OfferPackage.package`
-exports the Offer's current adaptation to its ``.docx`` and ``.pdf`` files and assembles the
-clipboard block from it in one call, so the files on disk and the block always describe the same
-adaptation (AD-15): an export failure returns no block. :meth:`OfferPackage.preview` assembles
-the same block for the package page without writing anything. The block is assembled here, on the
-server; the browser only writes it to the clipboard.
+is Copy Package, the freeze point (AD-28): in one call it reads the current package (the
+adapted CV, the answers shown to Bruno, the expected field list with its values), renders both
+CV files into the folder of one ``package_version``, assembles the labelled block in the field
+list's order, ending with the CV's host path, and writes an immutable
+:class:`~propulse.domain.packages.PackageSnapshot` under that version. The block is assembled
+here, on the server; the browser only writes it to the clipboard. :meth:`OfferPackage.preview`
+assembles the same block for the package page without writing anything: the block and the paths
+of the version the next copy would freeze.
+
+Versions count from 1 per Application. A copy whose content (the CV's run key, the answers'
+shown texts, the field list's values, the target language) equals the latest snapshot's, and
+whose files the exporter would still put at the snapshot's path, reuses that version: no row is
+written, and only a missing file of it is written again from the snapshot; an existing file is
+never replaced, so the file behind an earlier paste never changes. Any difference freezes
+``latest + 1`` in its own folder; an earlier version's files are never touched. When another
+copy froze that version first, the latest is read again: reused when its content is this
+copy's, else ``latest + 1`` once more. The row is committed only once both files are in place
+(the exporter's ``record``): a render failure writes nothing, a failed insert leaves no file, a
+failed rename leaves no row. The Application's status is never changed, and no model is called.
+Answers are not required: an open question without one is copied as its label and an empty
+value. Without an Application, both the copy and the preview are refused.
 
 The current adaptation is the newest one stored under the run key the adaptation stage would
 use now (:meth:`AdaptStage.cache_key`), which follows the Offer's text, its current
@@ -23,12 +39,14 @@ gate) is packaged like any other, and so is one missing matched keywords in its 
 3.6); its flags travel on the adaptation, for the page to list them above the Copy button. A
 rejection by the language check (story 3.6) is refused like a claim rejection.
 
-Entries: ``offer.exported`` (both files' hashes and host paths), ``offer.export_failed``, and
+Entries: ``package.frozen`` (the version, the snapshot's two file hashes, the field count, the
+open questions, those answered, the answers no field carries, and whether a version was
+created; the host paths in its detail), ``offer.export_failed``, and
 ``offer.package_viewed`` when Bruno opens the package page (``rejected`` when it shows a
 rejection, its payload the codes of the cause: ``claims_failed`` and ``detected_language``;
 otherwise its payload counts the tone flags and missing keywords shown, and gives the CV's
 structure: the checks passed, the checks run and the codes of those failed). None carries the
-block, the CV, a claim, a banned phrase or a keyword.
+block, the CV, an answer, a claim, a banned phrase or a keyword.
 """
 
 from collections.abc import Callable
@@ -38,55 +56,72 @@ from uuid import UUID
 
 from propulse import observability
 from propulse.domain.adaptation import Adaptation, Rejection
+from propulse.domain.answers import AnswerDraft, AnswerView
+from propulse.domain.applications import Application
+from propulse.domain.ats import FieldKind, anticipate, with_values
 from propulse.domain.components import Component
 from propulse.domain.cv_structure import section_regularity
-from propulse.domain.export import ClipboardBlock
+from propulse.domain.export import ExportResult
 from propulse.domain.offers import Offer
+from propulse.domain.packages import (
+    NewPackageSnapshot,
+    PackageAnswer,
+    PackageBlock,
+    PackageContent,
+    PackageSnapshot,
+    content_equal,
+)
 from propulse.pipeline.results import StageResult
 from propulse.pipeline.stages.adapt import cv_hash
 from propulse.ports.adaptation import AdaptationRepository, RejectionRepository
-from propulse.ports.errors import AdaptationRejected, AdaptationStale, ExportFailed, NotAdapted
-from propulse.ports.export import CvExporter
+from propulse.ports.applications import ApplicationRepository
+from propulse.ports.errors import (
+    AdaptationRejected,
+    AdaptationStale,
+    ExportFailed,
+    NotAdapted,
+    OfferNotHydrated,
+    PackageVersionTaken,
+)
+from propulse.ports.export import CvExporter, Place
+from propulse.ports.packages import PackageSnapshotRepository
 
-EXPORTED_EVENT: Final = "offer.exported"
+FROZEN_EVENT: Final = "package.frozen"
 EXPORT_FAILED_EVENT: Final = "offer.export_failed"
 VIEWED_EVENT: Final = "offer.package_viewed"
 STATUS_REJECTED: Final = "rejected"
-MAX_PAYLOAD_TEXT: Final = 200
-ELLIPSIS: Final = "…"
+NOT_RECORDED: Final = "the exporter returned without recording the package version"
 
 type Find = Callable[[UUID | int], Offer]
 type Adapt = Callable[..., StageResult[Adaptation]]
 type CacheKey = Callable[[Offer], str]
-
-
-def _shown(path: str) -> str:
-    """``path`` for a payload: whole when short enough, else its end after an ellipsis."""
-    if len(path) <= MAX_PAYLOAD_TEXT:
-        return path
-    return ELLIPSIS + path[-(MAX_PAYLOAD_TEXT - len(ELLIPSIS)) :]
+type Answers = Callable[[Offer], tuple[tuple[AnswerView, ...] | None, AnswerDraft | None]]
 
 
 @dataclass(frozen=True)
 class Package:
-    """An Offer's package: the adaptation, its block and the file the block names.
+    """An Offer's package: the adaptation, its block, and the files of its version.
 
     Attributes:
         offer: The Offer.
         adaptation: The adaptation packaged.
-        block: The clipboard block.
-        host_path: The ``.docx``'s host path, the one the block names.
-        file_hash: The written file's hash; ``None`` for a preview, which writes nothing.
-        pdf_host_path: The ``.pdf``'s host path, beside the ``.docx``.
+        block: The clipboard block's text.
+        host_path: The version's ``.docx`` host path, the one the block names.
+        pdf_host_path: The version's ``.pdf`` host path, beside the ``.docx``.
+        version: The package version: frozen, or, for a preview, the one a copy would freeze.
+        created: Whether this copy froze a new version; for a preview, whether a copy would.
+        file_hash: The written ``.docx``'s hash; ``None`` for a preview, which writes nothing.
         pdf_file_hash: The written ``.pdf``'s hash; ``None`` for a preview.
     """
 
     offer: Offer
     adaptation: Adaptation
-    block: ClipboardBlock
+    block: str
     host_path: str
+    pdf_host_path: str
+    version: int
+    created: bool
     file_hash: str | None = None
-    pdf_host_path: str = ""
     pdf_file_hash: str | None = None
 
 
@@ -115,6 +150,9 @@ class OfferPackage:
         *,
         cache_key: CacheKey,
         rejections: RejectionRepository,
+        applications: ApplicationRepository,
+        answers: Answers,
+        snapshots: PackageSnapshotRepository,
     ) -> None:
         """Wire the service.
 
@@ -122,10 +160,13 @@ class OfferPackage:
             find: One Offer by id or number; raises ``OfferNotFound``.
             adapt: The adaptation stage's ``run(offer, force=...)``.
             adaptations: The stored adaptations.
-            exporter: Writes the adapted CV to its file.
+            exporter: Writes a package version's CV files.
             cache_key: The stage's ``cache_key(offer)``: the run key an adaptation of the
                 Offer would use now; raises the stage's precondition errors.
             rejections: The stored rejections, shown, never exported.
+            applications: The Applications, one per hydrated Offer.
+            answers: ``AnswerBook.read``: the answers shown to Bruno and the draft they merge.
+            snapshots: The frozen packages.
         """
         self._find = find
         self._adapt = adapt
@@ -133,6 +174,9 @@ class OfferPackage:
         self._exporter = exporter
         self._cache_key = cache_key
         self._rejections = rejections
+        self._applications = applications
+        self._answers = answers
+        self._snapshots = snapshots
 
     def adapt(
         self, ref: UUID | int, *, force: bool = False
@@ -208,13 +252,15 @@ class OfferPackage:
         return offer, outcome
 
     def preview(self, ref: UUID | int) -> Package | RejectedPackage:
-        """The block of the current adaptation, naming where its file goes; nothing is written.
+        """The block the next copy would freeze, naming its version's files; nothing is written.
 
         A rejection is returned as it is, for the page to show; it has no block.
         Recorded as Bruno opening the package page.
 
         Raises:
             Whatever :meth:`_outcome` raises.
+            OfferNotHydrated: The Offer has no Application, so no copy could freeze it.
+            StoreError: The answers or the snapshots could not be read.
         """
         offer, outcome = self._outcome(ref)
         if isinstance(outcome, Rejection):
@@ -233,16 +279,22 @@ class OfferPackage:
             )
             return RejectedPackage(offer, outcome)
         adaptation = outcome
-        host = self._exporter.host_path(offer.id, adaptation.cv_document)
-        pdf_host = self._exporter.pdf_host_path(offer.id, adaptation.cv_document)
-        structure = section_regularity(adaptation.cv_document)
+        application = self._application(offer)
+        content, _ = self._content(offer, adaptation)
+        latest = self._snapshots.latest(application.id)
+        reused = latest is not None and self._reusable(offer, content, latest)
+        version = latest.package_version if reused and latest is not None else _next(latest)
+        document = adaptation.cv_document
+        host = self._exporter.host_path(offer.id, version, document)
+        pdf_host = self._exporter.pdf_host_path(offer.id, version, document)
+        structure = section_regularity(document)
         observability.emit(
             VIEWED_EVENT,
             component=Component.API,
             actor="bruno",
             offer_id=offer.id,
             run_key=adaptation.run_key,
-            input_hash=cv_hash(adaptation.cv_document),
+            input_hash=cv_hash(document),
             status="ok",
             payload={
                 "tone_violations": len(adaptation.tone_violations),
@@ -252,56 +304,219 @@ class OfferPackage:
                 "structure_failed": list(structure.failed),
             },
         )
-        block = ClipboardBlock.of(adaptation.cv_document.header, host)
-        return Package(offer, adaptation, block, host, pdf_host_path=pdf_host)
+        block = _block(content.with_cv_path(host), host)
+        return Package(
+            offer, adaptation, block, host, pdf_host, version=version, created=not reused
+        )
 
     def package(self, ref: UUID | int) -> Package:
-        """Export the Offer's current adaptation and assemble its block, in one call.
+        """Copy Package: freeze the Offer's current package under one version, and answer it.
+
+        When another copy froze the chosen version first, the latest is read again: reused when
+        its content equals this copy's, else this copy freezes the version after it, once.
 
         Raises:
             Whatever :meth:`_current` raises; nothing was then written.
-            ExportFailed: A file could not be rendered or written; no block was assembled.
+            OfferNotHydrated: The Offer has no Application.
+            ExportFailed: A file could not be rendered or written; no row was written.
+            StoreError: The store could not be read or written, a second lost race included;
+                no file of a new version was left.
         """
         offer, adaptation = self._current(ref)
+        application = self._application(offer)
+        content, dropped = self._content(offer, adaptation)
         try:
-            export = self._exporter.export(
-                offer.id, adaptation.cv_document, adaptation.target_language
+            return self._copy(offer, adaptation, application, content, dropped)
+        except PackageVersionTaken:  # another copy froze that version first: read it again
+            return self._copy(offer, adaptation, application, content, dropped)
+
+    def _application(self, offer: Offer) -> Application:
+        """The Offer's Application; without one, no package can be frozen.
+
+        Raises:
+            OfferNotHydrated: The Offer has no Application.
+            StoreError: The store could not be read.
+        """
+        application = self._applications.for_offer(offer.id)
+        if application is None:
+            raise OfferNotHydrated(offer.display_no)
+        return application
+
+    def _copy(
+        self,
+        offer: Offer,
+        adaptation: Adaptation,
+        application: Application,
+        content: PackageContent,
+        dropped: int,
+    ) -> Package:
+        """Reuse the latest version when nothing changed, else freeze the next one."""
+        latest = self._snapshots.latest(application.id)
+        if latest is not None and self._reusable(offer, content, latest):
+            return self._rewrite(offer, adaptation, latest, dropped)
+        return self._freeze(offer, adaptation, application, content, _next(latest), dropped)
+
+    def _reusable(self, offer: Offer, content: PackageContent, latest: PackageSnapshot) -> bool:
+        """Whether ``latest`` holds ``content`` and its files are where the exporter puts them.
+
+        A version whose stored path is not the one computed now (the host data directory
+        moved) is not reused: its block would name a path its files are not at.
+        """
+        version, document = latest.package_version, latest.cv_document
+        here = self._exporter.host_path(offer.id, version, document)
+        return here == latest.docx_host_path and content_equal(content, latest)
+
+    def _content(self, offer: Offer, adaptation: Adaptation) -> tuple[PackageContent, int]:
+        """The package of the current adaptation and answers, and how many answers it drops.
+
+        Its CV file values are ``""``. An answer is dropped when it has text but no open
+        question of the field list carries its label (a field no longer asked, included).
+
+        Raises:
+            StoreError: The answers could not be read.
+        """
+        views, draft = self._answers(offer)
+        shown = {view.field: view.text for view in views or () if view.asked}
+        target = anticipate(offer.apply_url or offer.listing_url)
+        filled = with_values(target, adaptation.cv_document.header, "")
+        fields = tuple(
+            field.model_copy(update={"value": shown.get(field.label, "")})
+            if field.kind is FieldKind.OPEN_QUESTION
+            else field
+            for field in filled.fields
+        )
+        labels = dict.fromkeys(
+            field.label for field in fields if field.kind is FieldKind.OPEN_QUESTION
+        )
+        answers = tuple(PackageAnswer(field=label, text=shown.get(label, "")) for label in labels)
+        dropped = sum(1 for view in views or () if view.text.strip() and view.field not in labels)
+        content = PackageContent(
+            adaptation_run_key=adaptation.run_key,
+            answers_run_key=None if draft is None else draft.run_key,
+            target_language=adaptation.target_language,
+            cv_document=adaptation.cv_document,
+            answers=answers,
+            field_list=filled.model_copy(update={"fields": fields}),
+        )
+        return content, dropped
+
+    def _freeze(
+        self,
+        offer: Offer,
+        adaptation: Adaptation,
+        application: Application,
+        content: PackageContent,
+        version: int,
+        dropped: int,
+    ) -> Package:
+        """Write version ``version``'s files and its snapshot, the row committed after them.
+
+        Raises:
+            RuntimeError: The exporter returned without recording the version.
+        """
+        frozen: list[PackageSnapshot] = []
+
+        def record(result: ExportResult, place: Place) -> None:
+            versioned = content.with_cv_path(result.host_path)
+            snapshot = NewPackageSnapshot(
+                **dict(versioned),
+                application_id=application.id,
+                offer_id=offer.id,
+                package_version=version,
+                block=_block(versioned, result.host_path),
+                docx_host_path=result.host_path,
+                docx_hash=result.file_hash,
+                pdf_host_path=result.pdf_host_path,
+                pdf_hash=result.pdf_file_hash,
+            )
+            frozen.append(self._snapshots.add(snapshot, before_commit=place))
+
+        try:
+            self._exporter.export(
+                offer.id, version, content.cv_document, content.target_language, record=record
             )
         except ExportFailed as err:
-            observability.emit(
-                EXPORT_FAILED_EVENT,
-                component=Component.PACKAGE_ASSEMBLER,
-                level="error",
-                offer_id=offer.id,
-                run_key=adaptation.run_key,
-                input_hash=cv_hash(adaptation.cv_document),
-                status="failed",
-                payload=observability.describe_error(err),
-            )
+            _export_failed(offer, adaptation, err)
             raise
+        if not frozen:
+            raise RuntimeError(NOT_RECORDED)
+        return self._frozen(offer, adaptation, frozen[0], created=True, dropped=dropped)
+
+    def _rewrite(
+        self, offer: Offer, adaptation: Adaptation, latest: PackageSnapshot, dropped: int
+    ) -> Package:
+        """Reuse the latest version: write only its missing files; no row is written."""
+        try:
+            self._exporter.restore(
+                offer.id, latest.package_version, latest.cv_document, latest.target_language
+            )
+        except ExportFailed as err:
+            _export_failed(offer, adaptation, err)
+            raise
+        return self._frozen(offer, adaptation, latest, created=False, dropped=dropped)
+
+    @staticmethod
+    def _frozen(
+        offer: Offer,
+        adaptation: Adaptation,
+        snapshot: PackageSnapshot,
+        *,
+        created: bool,
+        dropped: int,
+    ) -> Package:
+        """Record the frozen version, with the snapshot's own hashes, and answer it."""
         observability.emit(
-            EXPORTED_EVENT,
+            FROZEN_EVENT,
             component=Component.PACKAGE_ASSEMBLER,
             offer_id=offer.id,
-            run_key=adaptation.run_key,
-            input_hash=cv_hash(adaptation.cv_document),
-            output_hash=export.file_hash,
+            run_key=snapshot.adaptation_run_key,
+            input_hash=cv_hash(snapshot.cv_document),
+            output_hash=snapshot.docx_hash,
             status="ok",
             payload={
-                "file_hash": export.file_hash,
-                "host_path": _shown(export.host_path),
-                "pdf_host_path": _shown(export.pdf_host_path),
-                "pdf_file_hash": export.pdf_file_hash,
+                "version": snapshot.package_version,
+                "docx_hash": snapshot.docx_hash,
+                "pdf_hash": snapshot.pdf_hash,
+                "field_count": len(snapshot.field_list.fields),
+                "answer_count": len(snapshot.answers),
+                "answered_count": sum(1 for answer in snapshot.answers if answer.text.strip()),
+                "answers_dropped": dropped,
+                "created": created,
             },
-            detail={"host_path": export.host_path, "pdf_host_path": export.pdf_host_path},
+            detail={"host_path": snapshot.docx_host_path, "pdf_host_path": snapshot.pdf_host_path},
         )
-        block = ClipboardBlock.of(adaptation.cv_document.header, export.host_path)
         return Package(
             offer,
             adaptation,
-            block,
-            export.host_path,
-            export.file_hash,
-            pdf_host_path=export.pdf_host_path,
-            pdf_file_hash=export.pdf_file_hash,
+            snapshot.block,
+            snapshot.docx_host_path,
+            snapshot.pdf_host_path,
+            version=snapshot.package_version,
+            created=created,
+            file_hash=snapshot.docx_hash,
+            pdf_file_hash=snapshot.pdf_hash,
         )
+
+
+def _export_failed(offer: Offer, adaptation: Adaptation, err: ExportFailed) -> None:
+    """Record that the package's files could not be written, by the error's type."""
+    observability.emit(
+        EXPORT_FAILED_EVENT,
+        component=Component.PACKAGE_ASSEMBLER,
+        level="error",
+        offer_id=offer.id,
+        run_key=adaptation.run_key,
+        input_hash=cv_hash(adaptation.cv_document),
+        status="failed",
+        payload=observability.describe_error(err),
+    )
+
+
+def _next(latest: PackageSnapshot | None) -> int:
+    """The version after ``latest``: 1 before the first copy."""
+    return 1 if latest is None else latest.package_version + 1
+
+
+def _block(content: PackageContent, host_path: str) -> str:
+    """The block's text of ``content``, naming ``host_path`` as the CV file."""
+    return PackageBlock.of(content.field_list, content.answers, host_path).text()

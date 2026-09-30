@@ -1,22 +1,39 @@
-"""The adapted CV on disk: ``<data_dir>/offers/<offer-id>/<Name> - CV.docx`` and ``.pdf`` (AD-15).
+"""The adapted CV on disk: ``<data_dir>/offers/<offer-id>/v<N>/<Name> - CV.docx`` and ``.pdf``.
 
-The file is named after the CV header's name, so the file an application form receives carries
-Bruno's name: :func:`cv_file_name` drops the characters Windows forbids in a file name and
-control characters, collapses whitespace and trims trailing dots and spaces; a header without a
-usable name gives ``CV.docx``. The ``.pdf`` (story 3.6) takes the same name with its own
-suffix, side by side.
+Each frozen package version (story 3.10A, AD-28) has its own folder, ``v<N>``, so a file an
+earlier paste pointed at is never overwritten by a later version. The file is named after the CV
+header's name, so the file an application form receives carries Bruno's name:
+:func:`cv_file_name` drops the characters Windows forbids in a file name and control
+characters, collapses whitespace and trims trailing dots and spaces; a header without a usable
+name gives ``CV.docx``. The ``.pdf`` (story 3.6) takes the same name with its own suffix, side
+by side.
 
 :class:`FileExporter` renders a :class:`CvDocument` with the two injected renderers, both from
-the same object, and only then replaces the Offer's two files, each atomically: the bytes go to
-a temporary file beside it, flushed to disk with mode ``0644``, which then takes its name, so a
-reader never sees half a file. Both temporary files are written before either is renamed, so a
-render failure or a failed temporary write replaces neither. The current ``.docx`` is moved
-aside before the new one takes its name, and put back if the ``.pdf`` cannot take its own, so
-the two files never describe different CVs. Any other CV file in the Offer's folder (the
-``cv.docx`` of earlier exports, or a file under a former header name) is then removed, so the
+the same object, and only then writes the version's two files, each atomically: the bytes go to
+a temporary file in the version's folder, flushed to disk with mode ``0644``, which then takes
+its name, so a reader never sees half a file. Both temporary files are written before either is
+renamed, so a render failure or a failed temporary write replaces neither. A current ``.docx``
+(the same version written again) is moved aside before the new one takes its name, and put back
+if the ``.pdf`` cannot take its own, so the two files never describe different CVs. Any other
+CV file in the version's folder (a file under a former header name) is then removed, so the
 folder holds one CV in its two forms; a ``.pdf`` counts as a CV file only when it is ``CV.pdf``
-or pairs with a CV ``.docx`` of the folder, so a PDF Bruno dropped there is kept. Versioned
-files arrive with story 3.10.
+or pairs with a CV ``.docx`` of the folder, so a PDF Bruno dropped there is kept. Nothing
+outside the version's folder is touched.
+
+:meth:`FileExporter.export` takes an optional ``record``: it is called once both temporary
+files are written, with the result and a ``place`` callable that renames them into the version's
+folder. The caller records the version in a unit of work that calls ``place`` and commits only
+after it succeeded. If ``record`` fails before placing, the temporaries are removed and nothing
+is renamed; if it fails after, the placed files are removed, since no record names them. A
+version's folder left empty by a failure is removed. ``record`` is for a new version only: when
+either of the version's files already exists, :meth:`FileExporter.export` refuses a ``record``
+with ``ValueError`` before rendering, since removing placed files would then delete a file an
+earlier record named.
+
+:meth:`FileExporter.restore` writes again only the files of a frozen version that are missing,
+never replacing one that exists, so the files behind an earlier paste never change.
+:meth:`FileExporter.legacy_host_path` finds the unversioned ``offers/<id>/<Name> - CV.docx`` an
+export wrote before story 3.10A.
 
 :func:`host_path` is the one place a container path becomes a host path.
 """
@@ -36,7 +53,7 @@ from propulse.domain.export import ExportResult
 from propulse.domain.hashing import short_hash
 from propulse.domain.offers import TargetLanguage
 from propulse.ports.errors import ExportFailed
-from propulse.ports.export import CvExporter
+from propulse.ports.export import CvExporter, Record
 
 OFFERS_DIR: Final = "offers"
 DOCX_EXTENSION: Final = ".docx"
@@ -48,9 +65,14 @@ FALLBACK_PDF_NAME: Final = "CV.pdf"
 LEGACY_FILE_NAME: Final = "cv.docx"
 MAX_NAME_CHARS: Final = 100
 FILE_MODE: Final = 0o644
+VERSION_DIR: Final = "v{n}"
+"""A package version's folder under its Offer's: ``v1``, ``v2``, ..."""
 TEMP_PREFIX: Final = ".cv-"
 TEMP_SUFFIX: Final = ".tmp"
 BACKUP_SUFFIX: Final = ".bak"
+RECORD_NEEDS_NEW_VERSION: Final = (
+    "a record is for a new version only: this version's files already exist"
+)
 RENDER_FAILED: Final = "the adapted CV could not be rendered to .docx: check the app's output"
 PDF_RENDER_FAILED: Final = "the adapted CV could not be rendered to .pdf: check the app's output"
 WRITE_FAILED: Final = (
@@ -127,7 +149,7 @@ def host_path(settings: Settings, path: Path) -> str:
 
 
 class FileExporter:
-    """Writes each Offer's adapted CV to its two files, the ``.docx`` and the ``.pdf``."""
+    """Writes each package version's adapted CV to its two files, the ``.docx`` and the ``.pdf``."""
 
     def __init__(self, settings: Settings, render: Renderer, render_pdf: Renderer) -> None:
         """Bind the exporter.
@@ -141,51 +163,176 @@ class FileExporter:
         self._render = render
         self._render_pdf = render_pdf
 
-    def _folder(self, offer_id: UUID) -> Path:
-        return self._settings.data_dir / OFFERS_DIR / str(offer_id)
+    def folder(self, offer_id: UUID, version: int) -> Path:
+        """The folder of the Offer's package version ``version``: ``offers/<id>/v<N>``."""
+        return self._settings.data_dir / OFFERS_DIR / str(offer_id) / VERSION_DIR.format(n=version)
 
-    def path(self, offer_id: UUID, document: CvDocument) -> Path:
-        """Where the Offer's ``.docx`` is written, inside the container, named after its header."""
-        return self._folder(offer_id) / cv_file_name(document.header.name)
+    def path(self, offer_id: UUID, version: int, document: CvDocument) -> Path:
+        """Where the version's ``.docx`` is written in the container, named after its header."""
+        return self.folder(offer_id, version) / cv_file_name(document.header.name)
 
-    def pdf_path(self, offer_id: UUID, document: CvDocument) -> Path:
-        """Where the Offer's ``.pdf`` is written, beside the ``.docx``."""
-        return self._folder(offer_id) / pdf_file_name(document.header.name)
+    def pdf_path(self, offer_id: UUID, version: int, document: CvDocument) -> Path:
+        """Where the version's ``.pdf`` is written, beside the ``.docx``."""
+        return self.folder(offer_id, version) / pdf_file_name(document.header.name)
 
-    def host_path(self, offer_id: UUID, document: CvDocument) -> str:
-        """The Offer's ``.docx`` as Bruno sees it on the host; nothing is written."""
-        return host_path(self._settings, self.path(offer_id, document))
+    def host_path(self, offer_id: UUID, version: int, document: CvDocument) -> str:
+        """The version's ``.docx`` as Bruno sees it on the host; nothing is written."""
+        return host_path(self._settings, self.path(offer_id, version, document))
 
-    def pdf_host_path(self, offer_id: UUID, document: CvDocument) -> str:
-        """The Offer's ``.pdf`` as Bruno sees it on the host; nothing is written."""
-        return host_path(self._settings, self.pdf_path(offer_id, document))
+    def pdf_host_path(self, offer_id: UUID, version: int, document: CvDocument) -> str:
+        """The version's ``.pdf`` as Bruno sees it on the host; nothing is written."""
+        return host_path(self._settings, self.pdf_path(offer_id, version, document))
 
-    def export(
-        self, offer_id: UUID, document: CvDocument, target_language: TargetLanguage
-    ) -> ExportResult:
-        """Render ``document`` in ``target_language`` and replace the Offer's two files with it.
+    def exists(self, offer_id: UUID, version: int, document: CvDocument) -> bool:
+        """Whether the version's ``.docx`` is on disk."""
+        return self.path(offer_id, version, document).is_file()
 
-        Both renderings and both temporary files come first, so neither file is replaced when
-        either fails. Any other CV file in the Offer's folder is removed afterwards.
+    def legacy_host_path(self, offer_id: UUID, document: CvDocument) -> str | None:
+        """The host path of the unversioned ``.docx`` exported before 3.10A, when it exists."""
+        legacy = self._settings.data_dir / OFFERS_DIR / str(offer_id)
+        path = legacy / cv_file_name(document.header.name)
+        return host_path(self._settings, path) if path.is_file() else None
+
+    def restore(
+        self, offer_id: UUID, version: int, document: CvDocument, target_language: TargetLanguage
+    ) -> int:
+        """Write again the version's files that are missing; an existing one is never replaced.
+
+        Returns:
+            How many files were written: 0 when both exist.
 
         Raises:
             ExportFailed: A rendering or a write failed.
         """
+        wanted = (
+            (self.path(offer_id, version, document), self._render, RENDER_FAILED),
+            (self.pdf_path(offer_id, version, document), self._render_pdf, PDF_RENDER_FAILED),
+        )
+        missing = [
+            (target, render, failure) for target, render, failure in wanted if not target.exists()
+        ]
+        for target, render, failure in missing:
+            data = _rendered(render, document, target_language, failure)
+            try:
+                temporary = _staged(target, data)
+                try:
+                    os.replace(temporary, target)
+                finally:
+                    temporary.unlink(missing_ok=True)
+            except OSError as err:
+                raise ExportFailed(WRITE_FAILED) from err
+        return len(missing)
+
+    def export(
+        self,
+        offer_id: UUID,
+        version: int,
+        document: CvDocument,
+        target_language: TargetLanguage,
+        *,
+        record: Record | None = None,
+    ) -> ExportResult:
+        """Render ``document`` in ``target_language`` and write it as version ``version``.
+
+        Both renderings and both temporary files come first, so neither file is replaced when
+        either fails. Any other CV file in the version's folder is removed once both are placed.
+
+        Args:
+            offer_id: The Offer.
+            version: The package version, whose folder receives the files.
+            document: The adapted CV.
+            target_language: The language it is written in, for the section labels.
+            record: Called once the temporaries are written, with the result and the
+                ``place`` callable that renames them; without it they are placed at once.
+
+        Raises:
+            ValueError: A ``record`` was given for a version whose files already exist.
+            ExportFailed: A rendering or a write failed.
+            Exception: Whatever ``record`` raised; the temporaries, or the placed files, are
+                removed first.
+        """
+        target = self.path(offer_id, version, document)
+        pdf_target = self.pdf_path(offer_id, version, document)
+        if record is not None and (target.exists() or pdf_target.exists()):
+            raise ValueError(RECORD_NEEDS_NEW_VERSION)
         data = _rendered(self._render, document, target_language, RENDER_FAILED)
         pdf = _rendered(self._render_pdf, document, target_language, PDF_RENDER_FAILED)
-        target = self.path(offer_id, document)
-        pdf_target = self.pdf_path(offer_id, document)
-        try:
-            _replace_pair((target, data), (pdf_target, pdf))
-            _remove_other_cv_files(target, pdf_target)
-        except OSError as err:
-            raise ExportFailed(WRITE_FAILED) from err
-        return ExportResult(
-            host_path=self.host_path(offer_id, document),
+        result = ExportResult(
+            host_path=self.host_path(offer_id, version, document),
             file_hash=short_hash(data),
-            pdf_host_path=self.pdf_host_path(offer_id, document),
+            pdf_host_path=self.pdf_host_path(offer_id, version, document),
             pdf_file_hash=short_hash(pdf),
         )
+        created = not target.parent.exists()
+        pair = _Pair(first=(target, data), second=(pdf_target, pdf))
+        try:
+            pair.stage()
+            if record is None:
+                pair.place()
+            else:
+                record(result, pair.place)
+        except OSError as err:
+            pair.abandon(created, unrecorded=record is not None)
+            raise ExportFailed(WRITE_FAILED) from err
+        except BaseException:
+            pair.abandon(created, unrecorded=record is not None)
+            raise
+        pair.release()
+        return result
+
+
+class _Pair:
+    """The two files of one version: staged beside their targets, then placed together."""
+
+    def __init__(self, first: tuple[Path, bytes], second: tuple[Path, bytes]) -> None:
+        self._first = first
+        self._second = second
+        self._staged: list[Path] = []
+        self._placed = False
+
+    def stage(self) -> None:
+        """Write both files' bytes to temporaries in the targets' folder."""
+        for target, data in (self._first, self._second):
+            self._staged.append(_staged(target, data))
+
+    def place(self) -> None:
+        """Rename both temporaries over their targets, then remove the folder's other CVs.
+
+        Raises:
+            ExportFailed: A rename failed; the first target is back as it was.
+        """
+        first, second = self._first[0], self._second[0]
+        try:
+            _swap_pair((self._staged[0], first), (self._staged[1], second))
+            self._placed = True
+            for directory in dict.fromkeys((first.parent, second.parent)):
+                _fsync_directory(directory)
+            _remove_other_cv_files(first, second)
+        except OSError as err:
+            raise ExportFailed(WRITE_FAILED) from err
+
+    def release(self) -> None:
+        """Remove any temporary left behind."""
+        for temporary in self._staged:
+            temporary.unlink(missing_ok=True)
+
+    def abandon(self, created: bool, *, unrecorded: bool) -> None:
+        """After a failure: remove the temporaries, and a new folder left empty.
+
+        With ``unrecorded``, files already placed are removed too: the record that would have
+        named them failed. This is safe only because a ``record`` is refused for a version whose
+        files already exist (:meth:`FileExporter.export`): the placed files are new.
+        """
+        self.release()
+        folder = self._first[0].parent
+        try:
+            if self._placed and unrecorded:
+                self._first[0].unlink(missing_ok=True)
+                self._second[0].unlink(missing_ok=True)
+            if created and folder.is_dir() and not any(folder.iterdir()):
+                folder.rmdir()
+        except OSError:  # the failure being raised matters more than this cleanup
+            return
 
 
 def _rendered(
@@ -251,24 +398,6 @@ def _swap_pair(first: tuple[Path, Path], second: tuple[Path, Path]) -> None:
         raise
     if backup is not None:
         backup.unlink(missing_ok=True)
-
-
-def _replace_pair(first: tuple[Path, bytes], second: tuple[Path, bytes]) -> None:
-    """Stage both files' bytes beside their targets, then rename both over their targets.
-
-    A failure leaves no temporary file behind and replaces neither target: while staging,
-    nothing was renamed; while renaming, the first target is restored (:func:`_swap_pair`).
-    """
-    staged: list[Path] = []
-    try:
-        for target, data in (first, second):
-            staged.append(_staged(target, data))
-        _swap_pair((staged[0], first[0]), (staged[1], second[0]))
-    finally:
-        for temporary in staged:
-            temporary.unlink(missing_ok=True)
-    for directory in dict.fromkeys((first[0].parent, second[0].parent)):
-        _fsync_directory(directory)
 
 
 def _remove_other_cv_files(*targets: Path) -> None:

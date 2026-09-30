@@ -46,6 +46,7 @@ from propulse.adapters.store import (
     StoreInputs,
     StoreJobs,
     StoreOffers,
+    StorePackageSnapshots,
     StoreRejections,
     StoreScores,
     StoreSessions,
@@ -95,6 +96,7 @@ from propulse.pipeline.stages.answers import AnswersStage
 from propulse.pipeline.stages.discover import DiscoverStage
 from propulse.pipeline.stages.score import ScoreStage
 from propulse.ports.llm import LLMGateway
+from propulse.ports.packages import PackageSnapshotRepository
 from propulse.ports.settings import SettingsRepository
 
 CONTAINER_PATH_LABEL: Final = " (a path inside the container)"
@@ -515,12 +517,24 @@ def local_endpoints(routing: ModelConfig) -> frozenset[str]:
     )
 
 
-def exported_cv(exporter: FileExporter) -> Callable[[UUID, CvDocument], str | None]:
-    """The host path of an Offer's exported CV, or ``None`` while its file does not exist."""
+def exported_cv(
+    exporter: FileExporter, snapshots: PackageSnapshotRepository
+) -> Callable[[UUID, CvDocument], str | None]:
+    """The host path of the ``.docx`` of an Offer's latest frozen version, or ``None``.
+
+    The path checked on disk is the path answered. Before the first copy, the unversioned
+    ``.docx`` an export wrote before story 3.10A is answered when it exists, named after
+    ``document``'s header; ``None`` otherwise, or while the version's file is not on disk.
+    """
 
     def found(offer_id: UUID, document: CvDocument) -> str | None:
-        exists = exporter.path(offer_id, document).is_file()
-        return exporter.host_path(offer_id, document) if exists else None
+        latest = snapshots.latest_for_offer(offer_id)
+        if latest is None:
+            return exporter.legacy_host_path(offer_id, document)
+        version, frozen = latest.package_version, latest.cv_document
+        if not exporter.exists(offer_id, version, frozen):
+            return None
+        return exporter.host_path(offer_id, version, frozen)
 
     return found
 
@@ -642,6 +656,10 @@ def wire_services(
     )
     manual = ManualOfferService(offers, on_created=worker.enqueue, on_hydrated=worker.enqueue)
     exporter = FileExporter(settings, render_docx, render_pdf)
+    drafts = StoreAnswerDrafts(sessions)
+    applications = StoreApplications(sessions)
+    answers = AnswerBook(manual.get, applications, drafts, StoreAnswerEdits(sessions), scores)
+    snapshots = StorePackageSnapshots(sessions)
     package = OfferPackage(
         manual.get,
         adapter.run,
@@ -649,8 +667,10 @@ def wire_services(
         exporter,
         cache_key=adapter.cache_key,
         rejections=rejections,
+        applications=applications,
+        answers=answers.read,
+        snapshots=snapshots,
     )
-    drafts = StoreAnswerDrafts(sessions)
     drafter = AnswersStage(
         gateway,
         drafts=drafts,
@@ -667,10 +687,7 @@ def wire_services(
         "answers": answers_stage(drafter.run),
     }
     generator = GenerationWorker(JobRunner(jobs, manual.get, stages), jobs)
-    field_values = FieldListValues(inputs.current, exported_cv(exporter))
-    answers = AnswerBook(
-        manual.get, StoreApplications(sessions), drafts, StoreAnswerEdits(sessions), scores
-    )
+    field_values = FieldListValues(inputs.current, exported_cv(exporter, snapshots))
     return Services(
         cv=cv,
         offers=manual,

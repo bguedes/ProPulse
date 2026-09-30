@@ -44,6 +44,7 @@ from tests.fixtures.brief import MemoryProducers
 from tests.fixtures.cv.fakes import MemoryInputs
 from tests.fixtures.jobs import MemoryJobs
 from tests.fixtures.offers import MemoryOffers
+from tests.fixtures.packages import MemoryPackageSnapshots
 from tests.fixtures.scoring import MemoryLedger, MemoryScores, cv_version
 
 GREEN = GateReport(
@@ -108,6 +109,13 @@ class Rig:
             page_url=page_url,
         )
         manual = ManualOfferService(self.offers)
+        self.drafts = MemoryAnswerDrafts()
+        self.edits = MemoryAnswerEdits()
+        self.applications = MemoryApplications(self.offers.applications)
+        self.answers = AnswerBook(
+            manual.get, self.applications, self.drafts, self.edits, self.scores
+        )
+        self.snapshots = MemoryPackageSnapshots()
         self.service = OfferPackage(
             manual.get,
             stage.run,
@@ -115,12 +123,9 @@ class Rig:
             self.exporter,
             cache_key=stage.cache_key,
             rejections=self.rejections,
-        )
-        self.drafts = MemoryAnswerDrafts()
-        self.edits = MemoryAnswerEdits()
-        self.applications = MemoryApplications(self.offers.applications)
-        self.answers = AnswerBook(
-            manual.get, self.applications, self.drafts, self.edits, self.scores
+            applications=self.applications,
+            answers=self.answers.read,
+            snapshots=self.snapshots,
         )
         drafting = build_answers_stage(self.gateway, self.adaptations, stage.cache_key, self.drafts)
         self.jobs = MemoryJobs()

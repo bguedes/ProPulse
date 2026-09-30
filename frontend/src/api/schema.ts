@@ -1727,6 +1727,43 @@ export interface components {
             /** Age Label */
             age_label: string;
         };
+        /**
+         * PackageFrozen
+         * @description What Copy Package answers: the block to copy and the frozen version's files.
+         *
+         *     Attributes:
+         *         block: The labelled block, in the field list's order, ending with the CV's host path.
+         *         host_path: The version's ``.docx``, on the host.
+         *         pdf_host_path: The version's ``.pdf``, on the host.
+         *         package_version: The version frozen, from 1 per Application.
+         *         created: Whether this copy froze a new version; ``false`` when it reused the latest.
+         */
+        PackageFrozen: {
+            /** Block */
+            block: string;
+            /** Host Path */
+            host_path: string;
+            /** Pdf Host Path */
+            pdf_host_path: string;
+            /** Package Version */
+            package_version: number;
+            /** Created */
+            created: boolean;
+        };
+        /**
+         * PackageFrozenEnvelope
+         * @description The envelope of ``POST /api/offers/{ref}/package``.
+         */
+        PackageFrozenEnvelope: {
+            /** Ok */
+            ok: boolean;
+            data: components["schemas"]["PackageFrozen"] | null;
+            error: components["schemas"]["ApiError"] | null;
+            /** Meta */
+            meta: {
+                [key: string]: components["schemas"]["JsonValue"];
+            };
+        };
         /** @enum {string} */
         PauseReason: "cost_cap" | "max_failures" | "precondition";
         /**
@@ -2939,16 +2976,52 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["PackageFrozenEnvelope"];
                 };
             };
-            /** @description Validation Error */
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Content */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
         };

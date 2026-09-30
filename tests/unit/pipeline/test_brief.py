@@ -39,6 +39,7 @@ from tests.fixtures.answers import (
 )
 from tests.fixtures.brief import MemoryProducers
 from tests.fixtures.cv.fakes import MemoryInputs, RecordingSink
+from tests.fixtures.packages import MemoryPackageSnapshots
 from tests.fixtures.scoring import MemoryLedger, MemoryScores, cv_version, offer
 
 GREENHOUSE = "https://boards.greenhouse.io/example/jobs/1"
@@ -84,6 +85,12 @@ class Rig:
             extractor_budget_s=300.0,
             extractor_chain_version="f" * 16,
         )
+        self.drafts = MemoryAnswerDrafts()
+        self.edits = MemoryAnswerEdits()
+        self.applications = MemoryApplications(
+            {self.offer.id: application_of(self.offer)} if hydrated else {}
+        )
+        self.book = AnswerBook(self.find, self.applications, self.drafts, self.edits, self.scores)
         self.package = OfferPackage(
             self.find,
             self.stage.run,
@@ -91,13 +98,10 @@ class Rig:
             FakeExporter(),
             cache_key=self.stage.cache_key,
             rejections=self.rejections,
+            applications=self.applications,
+            answers=self.book.read,
+            snapshots=MemoryPackageSnapshots(),
         )
-        self.drafts = MemoryAnswerDrafts()
-        self.edits = MemoryAnswerEdits()
-        self.applications = MemoryApplications(
-            {self.offer.id: application_of(self.offer)} if hydrated else {}
-        )
-        self.book = AnswerBook(self.find, self.applications, self.drafts, self.edits, self.scores)
         self.job: Job | None = None
         self.job_failure: Exception | None = None
         self.producers = MemoryProducers()

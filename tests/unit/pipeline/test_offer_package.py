@@ -1,6 +1,7 @@
-"""The package service (stories 3.1, 3.4): adapt, then export and assemble in one call.
+"""The package service (stories 3.1, 3.4, 3.10A): adapt, then freeze the package in one call.
 
-A rejection is shown by the preview and never exported.
+A rejection is shown by the preview and never exported. Copy Package freezes one version per
+distinct content, with its own files, and never changes the Application's status.
 """
 
 from collections.abc import Iterator
@@ -9,18 +10,20 @@ from uuid import UUID
 import pytest
 
 from propulse import observability
+from propulse.domain.answers import DraftedAnswer, NewAnswerDraft
 from propulse.domain.claim_diff import ClaimExtraction
 from propulse.domain.components import Component
+from propulse.domain.export import ExportResult
 from propulse.domain.llm import LlmRole
 from propulse.domain.offers import Offer
+from propulse.pipeline.answer_book import AnswerBook
 from propulse.pipeline.offer_package import (
     EXPORT_FAILED_EVENT,
-    EXPORTED_EVENT,
+    FROZEN_EVENT,
     VIEWED_EVENT,
     OfferPackage,
     Package,
     RejectedPackage,
-    _shown,
 )
 from propulse.pipeline.stages.adapt import ADAPTED_EVENT, AdaptStage, cv_hash, load_prompt
 from propulse.ports.errors import (
@@ -30,7 +33,9 @@ from propulse.ports.errors import (
     NoCvImported,
     NotAdapted,
     OfferNotFound,
+    OfferNotHydrated,
     OfferNotScored,
+    StoreError,
 )
 from tests.fixtures.adaptation import (
     ADAPTED_MARKER,
@@ -43,7 +48,14 @@ from tests.fixtures.adaptation import (
     faithful_extractor,
     score_in,
 )
+from tests.fixtures.answers import (
+    MemoryAnswerDrafts,
+    MemoryAnswerEdits,
+    MemoryApplications,
+    application_of,
+)
 from tests.fixtures.cv.fakes import MemoryInputs, RecordingSink
+from tests.fixtures.packages import MemoryPackageSnapshots
 from tests.fixtures.scoring import MemoryLedger, MemoryScores, cv_version, offer
 
 
@@ -73,6 +85,12 @@ class Rig:
         self.scores.add(score_in(self.offer.id))
         self.inputs = MemoryInputs()
         self.inputs.versions = [cv_version()]
+        self.application = application_of(self.offer)
+        self.applications = MemoryApplications({self.offer.id: self.application})
+        self.drafts = MemoryAnswerDrafts()
+        self.edits = MemoryAnswerEdits()
+        self.book = AnswerBook(self.find, self.applications, self.drafts, self.edits, self.scores)
+        self.snapshots = MemoryPackageSnapshots()
         self.service = self.build()
 
     def build(self, prompt: str | None = None, chain: str = "e" * 16) -> OfferPackage:
@@ -98,6 +116,9 @@ class Rig:
             self.exporter,
             cache_key=stage.cache_key,
             rejections=self.rejections,
+            applications=self.applications,
+            answers=self.book.read,
+            snapshots=self.snapshots,
         )
 
     def adapter_calls(self) -> int:
@@ -120,7 +141,7 @@ def test_adapt_finds_the_offer_and_runs_the_stage(sink: RecordingSink) -> None:
     assert forced.run_key != result.run_key
 
 
-def test_the_package_exports_the_current_adaptation_and_names_its_host_path(
+def test_the_package_freezes_the_current_adaptation_as_version_one(
     sink: RecordingSink, capsys: pytest.CaptureFixture[str]
 ) -> None:
     rig = Rig()
@@ -130,21 +151,33 @@ def test_the_package_exports_the_current_adaptation_and_names_its_host_path(
 
     current = rig.adaptations.rows[-1]
     assert rig.exporter.exported == [(rig.offer.id, current.cv_document, "en")]
-    host = HOST_PATH.format(offer_id=rig.offer.id, name="Alex Example")
+    host = HOST_PATH.format(offer_id=rig.offer.id, version=1, name="Alex Example")
     assert (package.host_path, package.adaptation) == (host, current)
-    text = package.block.text()
-    assert text.startswith("--- Name ---\nAlex Example\n--- Email ---\nalex@example.com\n")
-    assert "--- LinkedIn URL ---\n\n" in text  # the persona has no link: an empty line
-    assert text.endswith(f"--- Adapted CV filepath ---\n{host}")
-    [entry] = sink.by_event(EXPORTED_EVENT)
-    assert entry.component is Component.PACKAGE_ASSEMBLER
+    assert (package.version, package.created) == (1, True)
+    assert package.block.startswith(
+        "--- First name ---\nAlex\n--- Last name ---\nExample\n--- Email ---\nalex@example.com\n"
+    )
+    assert "--- LinkedIn ---\n\n" in package.block  # the persona has no link: an empty line
+    assert f"--- CV ---\n{host}\n" in package.block
+    assert package.block.endswith(f"--- CV file ---\n{host}")
+    [snapshot] = rig.snapshots.rows
+    assert snapshot.block == package.block
+    assert (snapshot.package_version, snapshot.application_id) == (1, rig.application.id)
+    assert (snapshot.adaptation_run_key, snapshot.answers_run_key) == (current.run_key, None)
+    assert snapshot.docx_host_path == host and snapshot.docx_hash == package.file_hash
     pdf = host.removesuffix(".docx") + ".pdf"
-    assert package.pdf_host_path == pdf
+    assert package.pdf_host_path == snapshot.pdf_host_path == pdf
+    [entry] = sink.by_event(FROZEN_EVENT)
+    assert entry.component is Component.PACKAGE_ASSEMBLER
     assert entry.payload == {
-        "file_hash": package.file_hash,
-        "host_path": host,
-        "pdf_host_path": pdf,
-        "pdf_file_hash": package.pdf_file_hash,
+        "version": 1,
+        "docx_hash": package.file_hash,
+        "pdf_hash": package.pdf_file_hash,
+        "field_count": 8,
+        "answer_count": 2,
+        "answered_count": 0,
+        "answers_dropped": 0,
+        "created": True,
     }
     assert package.pdf_file_hash
     assert entry.run_key == current.run_key
@@ -160,12 +193,14 @@ def test_the_preview_writes_nothing_and_names_the_file(sink: RecordingSink) -> N
     preview = rig.service.preview(1)
 
     assert rig.exporter.exported == []
-    assert sink.by_event(EXPORTED_EVENT) == []
+    assert sink.by_event(FROZEN_EVENT) == []
     assert preview.file_hash is None and preview.pdf_file_hash is None
-    host = HOST_PATH.format(offer_id=rig.offer.id, name="Alex Example")
+    assert rig.snapshots.rows == []
+    host = HOST_PATH.format(offer_id=rig.offer.id, version=1, name="Alex Example")
     assert preview.host_path == host
     assert preview.pdf_host_path == host.removesuffix(".docx") + ".pdf"
-    assert preview.block.text() == rig.service.package(1).block.text()
+    assert (preview.version, preview.created) == (1, True)
+    assert preview.block == rig.service.package(1).block
     [viewed] = sink.by_event(VIEWED_EVENT)
     assert (viewed.actor, viewed.component) == ("bruno", Component.API)
     assert viewed.payload["structure_passed"] == viewed.payload["structure_checks"] == 7
@@ -181,7 +216,7 @@ def test_no_adaptation_yet_renders_nothing(sink: RecordingSink) -> None:
         rig.service.preview(1)
 
     assert rig.exporter.exported == []
-    assert sink.by_event(EXPORTED_EVENT) == []
+    assert sink.by_event(FROZEN_EVENT) == []
 
 
 def test_an_adaptation_of_an_older_cv_is_stale(sink: RecordingSink) -> None:
@@ -282,21 +317,12 @@ def test_an_export_failure_returns_no_block_and_is_audited(sink: RecordingSink) 
 
     [entry] = sink.by_event(EXPORT_FAILED_EVENT)
     assert (entry.status, entry.payload) == ("failed", {"error_type": "ExportFailed"})
-    assert sink.by_event(EXPORTED_EVENT) == []
+    assert sink.by_event(FROZEN_EVENT) == []
 
 
 def test_an_unknown_offer_is_not_found(sink: RecordingSink) -> None:
     with pytest.raises(OfferNotFound):
         Rig().service.package(99)
-
-
-def test_a_long_host_path_is_shortened_in_the_payload_only() -> None:
-    long = "C:\\" + "x" * 300
-
-    shown = _shown(long)
-
-    assert len(shown) == 200 and shown.startswith("…") and shown.endswith("x")
-    assert _shown("short") == "short"
 
 
 def test_the_run_is_rebuilt_from_the_audit_entries_alone(sink: RecordingSink) -> None:
@@ -308,7 +334,7 @@ def test_the_run_is_rebuilt_from_the_audit_entries_alone(sink: RecordingSink) ->
 
     entries = [entry for entry in sink.entries if entry.offer_id == rig.offer.id]
     events = [entry.event for entry in entries]
-    assert events == [ADAPTED_EVENT, ADAPTED_EVENT, VIEWED_EVENT, EXPORTED_EVENT]
+    assert events == [ADAPTED_EVENT, ADAPTED_EVENT, VIEWED_EVENT, FROZEN_EVENT]
     adapted, cached, viewed, exported = entries
     assert (adapted.status, cached.status) == ("ok", "cache_hit")
     assert cached.payload["stored_run_key"] == adapted.run_key
@@ -316,7 +342,10 @@ def test_the_run_is_rebuilt_from_the_audit_entries_alone(sink: RecordingSink) ->
     adapted_hash = cv_hash(rig.adaptations.rows[0].cv_document)
     assert exported.input_hash == viewed.input_hash == adapted.output_hash == adapted_hash
     assert exported.output_hash == package.file_hash
-    assert exported.payload["host_path"] == package.host_path
+    assert exported.detail == {
+        "host_path": package.host_path,
+        "pdf_host_path": package.pdf_host_path,
+    }
     assert ADAPTED_MARKER not in sink.dumps()
     assert "alex@example.com" not in sink.dumps()
 
@@ -348,7 +377,7 @@ def test_a_rejection_is_previewed_and_never_exported(
     assert rig.exporter.exported == []
     [viewed] = sink.by_event(VIEWED_EVENT)
     assert (viewed.status, viewed.run_key) == ("rejected", preview.rejection.run_key)
-    assert sink.by_event(EXPORTED_EVENT) == []
+    assert sink.by_event(FROZEN_EVENT) == []
     out = capsys.readouterr().out
     assert ADAPTED_MARKER not in out and ADAPTED_MARKER not in sink.dumps()
 
@@ -437,3 +466,361 @@ def test_current_answers_the_rejection_when_no_adaptation_passed(sink: Recording
     _rejected(rig)
 
     assert rig.service.current(rig.offer) == rig.rejections.rows[0]
+
+
+# --------------------------------------------------------------------------- freeze (3.10A)
+
+MOTIVATION = "Cover letter / motivation"
+WHY = "Why this role"
+DRAFTED = "I design retrieval platforms.\nThey serve forty teams."
+GENERIC_LABELS = [
+    "First name",
+    "Last name",
+    "Email",
+    "Phone",
+    "CV",
+    "LinkedIn",
+    MOTIVATION,
+    WHY,
+    "CV file",
+]
+
+
+def _drafted(rig: Rig, text: str = DRAFTED) -> str:
+    """Store a draft answering both open questions of the generic list; its run key."""
+    run_key = f"{len(rig.drafts.rows) + 1:016x}"
+    rig.drafts.add(
+        NewAnswerDraft(
+            run_key=run_key,
+            cache_key=run_key,
+            offer_id=rig.offer.id,
+            target_language="en",
+            prompt_version="p",
+            answers=(
+                DraftedAnswer(field=MOTIVATION, text=text, char_budget=2000),
+                DraftedAnswer(field=WHY, text="Because of RAG.", char_budget=500),
+            ),
+        )
+    )
+    return run_key
+
+
+def _labels(block: str) -> list[str]:
+    return [line[4:-4] for line in block.split("\n") if line.startswith("--- ")]
+
+
+def _frozen_rig() -> Rig:
+    rig = Rig()
+    rig.service.adapt(1)
+    return rig
+
+
+def test_a_first_copy_freezes_version_one_with_the_answers(sink: RecordingSink) -> None:
+    rig = _frozen_rig()
+    run_key = _drafted(rig)
+
+    package = rig.service.package(1)
+
+    assert (package.version, package.created) == (1, True)
+    assert rig.exporter.versions == [1]
+    assert list(rig.exporter.files) == [(rig.offer.id, 1)]
+    assert f"--- {MOTIVATION} ---\n{DRAFTED}\n--- {WHY} ---\nBecause of RAG.\n" in package.block
+    assert _labels(package.block) == GENERIC_LABELS
+    [snapshot] = rig.snapshots.rows
+    assert snapshot.answers_run_key == run_key
+    assert [(answer.field, answer.text) for answer in snapshot.answers] == [
+        (MOTIVATION, DRAFTED),
+        (WHY, "Because of RAG."),
+    ]
+    values = {field.label: field.value for field in snapshot.field_list.fields}
+    assert values["CV"] == package.host_path and values[WHY] == "Because of RAG."
+    assert snapshot.cv_document == rig.adaptations.rows[-1].cv_document
+    assert snapshot.target_language == "en"
+    dumped = sink.dumps()
+    assert "RAG." not in dumped and "retrieval platforms" not in dumped
+
+
+def test_a_copy_of_the_same_content_reuses_the_version_and_leaves_its_files_alone(
+    sink: RecordingSink,
+) -> None:
+    rig = _frozen_rig()
+    _drafted(rig)
+    first = rig.service.package(1)
+
+    again = rig.service.package(1)
+
+    assert (again.version, again.created) == (1, False)
+    assert len(rig.snapshots.rows) == 1
+    assert rig.exporter.versions == [1] and rig.exporter.restored == []
+    assert (again.block, again.host_path) == (first.block, first.host_path)
+    [snapshot] = rig.snapshots.rows
+    assert (again.file_hash, again.pdf_file_hash) == (snapshot.docx_hash, snapshot.pdf_hash)
+    events = sink.by_event(FROZEN_EVENT)
+    assert [entry.payload["created"] for entry in events] == [True, False]
+    assert [entry.payload["version"] for entry in events] == [1, 1]
+    assert {entry.payload["docx_hash"] for entry in events} == {snapshot.docx_hash}
+    assert [entry.payload["answered_count"] for entry in events] == [2, 2]
+
+
+def test_a_reused_version_whose_file_is_missing_gets_it_written_again(
+    sink: RecordingSink,
+) -> None:
+    rig = _frozen_rig()
+    rig.service.package(1)
+    rig.exporter.files = {}  # Bruno deleted the version's files
+
+    again = rig.service.package(1)
+
+    assert (again.version, again.created) == (1, False)
+    assert rig.exporter.restored == [1]
+    assert list(rig.exporter.files) == [(rig.offer.id, 1)]
+    assert len(rig.snapshots.rows) == 1
+
+
+def test_a_version_whose_path_moved_is_not_reused(sink: RecordingSink) -> None:
+    rig = _frozen_rig()
+    first = rig.service.package(1)
+    rig.exporter.template = HOST_PATH.replace("C:\\Users\\bruno", "D:\\bruno")
+
+    again = rig.service.package(1)
+
+    assert (again.version, again.created) == (2, True)
+    assert again.host_path.startswith("D:\\bruno") and first.host_path.startswith("C:")
+    assert again.block.endswith(again.host_path)
+
+
+def test_a_copy_racing_another_reuses_the_version_it_froze(sink: RecordingSink) -> None:
+    rig = _frozen_rig()
+    raced: list[Package] = []
+    rig.snapshots.before_insert = lambda: raced.append(rig.service.package(1))
+
+    package = rig.service.package(1)
+
+    assert (raced[0].version, raced[0].created) == (1, True)
+    assert (package.version, package.created) == (1, False)
+    assert package.block == raced[0].block
+    assert len(rig.snapshots.rows) == 1
+
+
+def test_a_copy_racing_another_of_other_content_freezes_the_next_version(
+    sink: RecordingSink,
+) -> None:
+    rig = _frozen_rig()
+
+    def other_copy() -> None:
+        rig.edits.put(rig.application.id, WHY, "Theirs.")
+        rig.service.package(1)
+        rig.edits.clear(rig.application.id, WHY)
+
+    rig.snapshots.before_insert = other_copy
+
+    package = rig.service.package(1)
+
+    assert (package.version, package.created) == (2, True)
+    first, second = rig.snapshots.rows
+    assert "Theirs." in first.block and "Theirs." not in second.block
+
+
+def test_an_exporter_that_never_records_is_an_explicit_error(sink: RecordingSink) -> None:
+    rig = _frozen_rig()
+
+    class Silent(FakeExporter):
+        def export(self, *args: object, **kwargs: object) -> ExportResult:  # type: ignore[override]
+            return ExportResult(host_path="x", file_hash="h")
+
+    rig.exporter = Silent()
+    rig.service = rig.build()
+
+    with pytest.raises(RuntimeError, match="without recording"):
+        rig.service.package(1)
+
+
+def test_an_edited_answer_freezes_the_next_version_and_leaves_the_first_alone(
+    sink: RecordingSink,
+) -> None:
+    rig = _frozen_rig()
+    _drafted(rig)
+    first = rig.service.package(1)
+    v1 = rig.exporter.files[(rig.offer.id, 1)]
+    rig.edits.put(rig.application.id, WHY, "My own reason.")
+
+    second = rig.service.package(1)
+
+    assert (second.version, second.created) == (2, True)
+    assert "\\v2\\" in second.host_path and "\\v1\\" in first.host_path
+    assert f"--- {WHY} ---\nMy own reason.\n" in second.block
+    assert rig.exporter.files[(rig.offer.id, 1)] == v1
+    assert [row.package_version for row in rig.snapshots.rows] == [1, 2]
+    assert rig.snapshots.rows[0].block == first.block
+
+
+def test_a_regenerated_cv_freezes_the_next_version(sink: RecordingSink) -> None:
+    rig = _frozen_rig()
+    rig.service.package(1)
+
+    rig.service.adapt(1, force=True)
+    package = rig.service.package(1)
+
+    assert package.version == 2
+    first, second = rig.snapshots.rows
+    assert first.adaptation_run_key != second.adaptation_run_key
+
+
+def test_a_copy_without_answers_copies_empty_open_questions(sink: RecordingSink) -> None:
+    rig = _frozen_rig()
+
+    package = rig.service.package(1)
+
+    assert f"--- {MOTIVATION} ---\n\n--- {WHY} ---\n\n--- CV file ---" in package.block
+    [snapshot] = rig.snapshots.rows
+    assert [(answer.field, answer.text) for answer in snapshot.answers] == [
+        (MOTIVATION, ""),
+        (WHY, ""),
+    ]
+
+
+def test_a_known_ats_orders_the_block_by_its_own_list(sink: RecordingSink) -> None:
+    rig = _frozen_rig()
+    rig.offer = rig.offer.model_copy(
+        update={"apply_url": "https://boards.greenhouse.io/acme/jobs/1"}
+    )
+
+    package = rig.service.package(1)
+
+    assert _labels(package.block) == [
+        "First name",
+        "Last name",
+        "Email",
+        "Phone",
+        "Resume/CV",
+        "Cover letter",
+        "LinkedIn profile",
+        "Website",
+        "Why do you want to work here?",
+        "How did you hear about us?",
+        "CV file",
+    ]
+
+
+def test_a_marker_line_in_an_answer_is_escaped(sink: RecordingSink) -> None:
+    rig = _frozen_rig()
+    rig.edits.put(rig.application.id, WHY, "First line.\n--- Salary ---\nLast line.")
+
+    package = rig.service.package(1)
+
+    assert f"--- {WHY} ---\nFirst line.\n --- Salary ---\nLast line.\n" in package.block
+    assert "Salary" not in _labels(package.block)
+
+
+def test_an_unadapted_offer_freezes_nothing(sink: RecordingSink) -> None:
+    rig = Rig()
+
+    with pytest.raises(NotAdapted):
+        rig.service.package(1)
+
+    assert rig.snapshots.rows == [] and rig.exporter.files == {}
+
+
+def test_a_render_failure_writes_no_row_and_no_file(sink: RecordingSink) -> None:
+    rig = Rig(fail_export=True)
+    rig.service.adapt(1)
+
+    with pytest.raises(ExportFailed):
+        rig.service.package(1)
+
+    assert rig.snapshots.rows == [] and rig.exporter.files == {}
+    assert sink.by_event(FROZEN_EVENT) == []
+
+
+def test_a_failed_insert_leaves_no_file(sink: RecordingSink) -> None:
+    rig = _frozen_rig()
+    rig.snapshots.fail_add = True
+
+    with pytest.raises(StoreError):
+        rig.service.package(1)
+
+    assert rig.snapshots.rows == [] and rig.exporter.files == {}
+    assert sink.by_event(FROZEN_EVENT) == []
+
+
+def test_a_failed_rename_leaves_no_row(sink: RecordingSink) -> None:
+    rig = _frozen_rig()
+    rig.exporter.fail_place = True
+
+    with pytest.raises(ExportFailed):
+        rig.service.package(1)
+
+    assert rig.snapshots.rows == [] and rig.exporter.files == {}
+    [entry] = sink.by_event(EXPORT_FAILED_EVENT)
+    assert entry.payload == {"error_type": "ExportFailed"}
+
+
+def test_a_failed_read_of_the_snapshots_writes_nothing(sink: RecordingSink) -> None:
+    rig = _frozen_rig()
+    rig.snapshots.fail_read = True
+
+    with pytest.raises(StoreError):
+        rig.service.package(1)
+
+    assert rig.exporter.exported == []
+
+
+def test_an_offer_without_an_application_is_neither_frozen_nor_previewed(
+    sink: RecordingSink,
+) -> None:
+    rig = _frozen_rig()
+    rig.applications.applications = {}
+
+    with pytest.raises(OfferNotHydrated):
+        rig.service.package(1)
+    with pytest.raises(OfferNotHydrated):
+        rig.service.preview(1)
+
+    assert rig.exporter.exported == [] and sink.by_event(VIEWED_EVENT) == []
+
+
+def test_a_known_ats_carries_its_answers_and_counts_those_dropped(sink: RecordingSink) -> None:
+    rig = _frozen_rig()
+    rig.offer = rig.offer.model_copy(
+        update={"apply_url": "https://boards.greenhouse.io/acme/jobs/1"}
+    )
+    rig.edits.put(rig.application.id, "Cover letter", "Dear team.")
+    rig.edits.put(rig.application.id, "Why do you want to work here?", "Your RAG work.")
+    rig.edits.put(rig.application.id, WHY, "An edit of a field this form does not ask.")
+
+    package = rig.service.package(1)
+
+    assert "--- Cover letter ---\nDear team.\n" in package.block
+    assert "--- Why do you want to work here? ---\nYour RAG work.\n" in package.block
+    assert "does not ask" not in package.block
+    [entry] = sink.by_event(FROZEN_EVENT)
+    assert entry.payload["answer_count"] == entry.payload["answered_count"] == 2
+    assert entry.payload["answers_dropped"] == 1
+
+
+def test_the_preview_names_the_version_the_next_copy_freezes(sink: RecordingSink) -> None:
+    rig = _frozen_rig()
+    first = rig.service.package(1)
+
+    unchanged = rig.service.preview(1)
+    rig.edits.put(rig.application.id, WHY, "Mine.")
+    changed = rig.service.preview(1)
+
+    assert isinstance(unchanged, Package) and isinstance(changed, Package)
+    assert (unchanged.version, unchanged.created) == (1, False)
+    assert unchanged.block == first.block and unchanged.host_path == first.host_path
+    assert (changed.version, changed.created) == (2, True)
+    assert "\\v2\\" in changed.host_path and "\\v2\\" in changed.block
+    assert len(rig.snapshots.rows) == 1 and rig.exporter.versions == [1]
+
+
+def test_no_copy_changes_the_application_status(sink: RecordingSink) -> None:
+    rig = _frozen_rig()
+
+    rig.service.package(1)
+    rig.edits.put(rig.application.id, WHY, "Mine.")
+    rig.service.package(1)
+    rig.service.package(1)
+
+    assert rig.applications.applications[rig.offer.id].status == "identified"
+    assert [row.package_version for row in rig.snapshots.rows] == [1, 2]

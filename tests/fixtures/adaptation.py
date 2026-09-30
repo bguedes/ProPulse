@@ -26,13 +26,14 @@ from propulse.domain.offers import TargetLanguage
 from propulse.domain.scoring import NewOfferScore
 from propulse.observability import format_timestamp
 from propulse.ports.errors import ExportFailed, StoreError
+from propulse.ports.export import Record
 from tests.fixtures.cv.fakes import NoRefusals
 from tests.fixtures.cv.persona import faithful_document
 from tests.fixtures.scoring import new_score
 
 ADAPTED_MARKER: Final = "PROPULSE-ADAPTED-MARKER"
 """A string only the adapted CV holds; it must never reach stdout."""
-HOST_PATH: Final = "C:\\Users\\bruno\\ProPulse\\offers\\{offer_id}\\{name} - CV.docx"
+HOST_PATH: Final = "C:\\Users\\bruno\\ProPulse\\offers\\{offer_id}\\v{version}\\{name} - CV.docx"
 
 
 def adapted_document(*, rewrite_header: bool = False) -> CvDocument:
@@ -90,30 +91,82 @@ class MemoryAdaptations:
 
 
 class FakeExporter:
-    """Records each export; fails when told to."""
+    """Records each export and the versions whose files are placed; fails when told to.
 
-    def __init__(self, *, fail: bool = False) -> None:
+    ``fail`` fails the rendering, before any record; ``fail_place`` fails the rename, inside
+    the record. ``files`` maps each placed ``(offer_id, version)`` to its CV; ``restored`` lists
+    the versions whose missing files :meth:`restore` wrote. ``template`` is the host path form.
+    """
+
+    def __init__(self, *, fail: bool = False, fail_place: bool = False) -> None:
         self.fail = fail
+        self.fail_place = fail_place
         self.exported: list[tuple[UUID, CvDocument, TargetLanguage]] = []
+        self.versions: list[int] = []
+        self.files: dict[tuple[UUID, int], CvDocument] = {}
+        self.restored: list[int] = []
+        self.template = HOST_PATH
 
-    def host_path(self, offer_id: UUID, document: CvDocument) -> str:
-        return HOST_PATH.format(offer_id=offer_id, name=document.header.name)
+    def host_path(self, offer_id: UUID, version: int, document: CvDocument) -> str:
+        return self.template.format(offer_id=offer_id, version=version, name=document.header.name)
 
-    def pdf_host_path(self, offer_id: UUID, document: CvDocument) -> str:
-        return self.host_path(offer_id, document).removesuffix(".docx") + ".pdf"
+    def pdf_host_path(self, offer_id: UUID, version: int, document: CvDocument) -> str:
+        return self.host_path(offer_id, version, document).removesuffix(".docx") + ".pdf"
+
+    def exists(self, offer_id: UUID, version: int, document: CvDocument) -> bool:
+        return (offer_id, version) in self.files
 
     def export(
-        self, offer_id: UUID, document: CvDocument, target_language: TargetLanguage
+        self,
+        offer_id: UUID,
+        version: int,
+        document: CvDocument,
+        target_language: TargetLanguage,
+        *,
+        record: Record | None = None,
     ) -> ExportResult:
+        if record is not None and (offer_id, version) in self.files:
+            raise ValueError("a record is for a new version only")
         if self.fail:
             raise ExportFailed("the adapted CV could not be written")
-        self.exported.append((offer_id, document, target_language))
-        return ExportResult(
-            host_path=self.host_path(offer_id, document),
+        result = ExportResult(
+            host_path=self.host_path(offer_id, version, document),
             file_hash=short_hash(document.model_dump_json()),
-            pdf_host_path=self.pdf_host_path(offer_id, document),
+            pdf_host_path=self.pdf_host_path(offer_id, version, document),
             pdf_file_hash=short_hash(document.model_dump_json() + ".pdf"),
         )
+        placed: list[bool] = []
+
+        def place() -> None:
+            if self.fail_place:
+                raise ExportFailed("the adapted CV could not be written")
+            self.files = {**self.files, (offer_id, version): document}
+            placed.append(True)
+
+        try:
+            if record is None:
+                place()
+            else:
+                record(result, place)
+        except BaseException:
+            if placed and record is not None:
+                key = (offer_id, version)
+                self.files = {found: cv for found, cv in self.files.items() if found != key}
+            raise
+        self.exported.append((offer_id, document, target_language))
+        self.versions.append(version)
+        return result
+
+    def restore(
+        self, offer_id: UUID, version: int, document: CvDocument, target_language: TargetLanguage
+    ) -> int:
+        if self.fail:
+            raise ExportFailed("the adapted CV could not be written")
+        if (offer_id, version) in self.files:
+            return 0
+        self.files = {**self.files, (offer_id, version): document}
+        self.restored.append(version)
+        return 2
 
 
 class MemoryRejections:

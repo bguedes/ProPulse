@@ -308,6 +308,14 @@ class AnswerDraftsAppendOnlyViolation(StoreError):  # noqa: N818 - named like it
     """The database refused to change or delete an ``answer_drafts`` row (story 3.8)."""
 
 
+class PackageSnapshotsAppendOnlyViolation(StoreError):  # noqa: N818 - named like its siblings
+    """The database refused to change or delete a ``package_snapshots`` row (story 3.10A)."""
+
+
+class PackageVersionTaken(StoreError):  # noqa: N818 - named like the other refusals
+    """Another copy froze this package version of the Application first (story 3.10A)."""
+
+
 class AnswerFieldNotFound(OfferError):  # noqa: N818 - named like OfferNotFound
     """The field is not one of the Offer's current open questions (story 3.8)."""
 

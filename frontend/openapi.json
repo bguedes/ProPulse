@@ -1120,19 +1120,61 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/PackageFrozenEnvelope"
                 }
               }
             }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Internal Server Error"
           }
         }
       }
@@ -4162,6 +4204,89 @@
         ],
         "title": "OfferSummary",
         "description": "An Offer as ``GET /api/offers`` lists it: :class:`OfferDTO` without its text, its apply URL, its field list, its latest job and its answers (:data:`LIST_OMITTED`)."
+      },
+      "PackageFrozen": {
+        "properties": {
+          "block": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Block"
+          },
+          "host_path": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Host Path"
+          },
+          "pdf_host_path": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Pdf Host Path"
+          },
+          "package_version": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Package Version"
+          },
+          "created": {
+            "type": "boolean",
+            "title": "Created"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "block",
+          "host_path",
+          "pdf_host_path",
+          "package_version",
+          "created"
+        ],
+        "title": "PackageFrozen",
+        "description": "What Copy Package answers: the block to copy and the frozen version's files.\n\nAttributes:\n    block: The labelled block, in the field list's order, ending with the CV's host path.\n    host_path: The version's ``.docx``, on the host.\n    pdf_host_path: The version's ``.pdf``, on the host.\n    package_version: The version frozen, from 1 per Application.\n    created: Whether this copy froze a new version; ``false`` when it reused the latest."
+      },
+      "PackageFrozenEnvelope": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "title": "Ok"
+          },
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PackageFrozen"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "error": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ApiError"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "meta": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ok",
+          "data",
+          "error",
+          "meta"
+        ],
+        "title": "PackageFrozenEnvelope",
+        "description": "The envelope of ``POST /api/offers/{ref}/package``."
       },
       "PauseReason": {
         "type": "string",

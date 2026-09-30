@@ -16,7 +16,9 @@ migration ``0010``, whose messages map onto
 :class:`propulse.ports.errors.WatcherRunsAppendOnlyViolation`, and ``job_events`` from migration
 ``0019``, whose messages map onto :class:`propulse.ports.errors.JobEventsAppendOnlyViolation`,
 and ``answer_drafts`` from migration ``0020``, whose messages map onto
-:class:`propulse.ports.errors.AnswerDraftsAppendOnlyViolation`.
+:class:`propulse.ports.errors.AnswerDraftsAppendOnlyViolation`, and ``package_snapshots`` from
+migration ``0021``, whose messages map onto
+:class:`propulse.ports.errors.PackageSnapshotsAppendOnlyViolation`.
 """
 
 from typing import Final
@@ -66,6 +68,12 @@ JOB_EVENTS_REPLACE_REJECTED: Final = "job_events is append-only: an event is wri
 ANSWER_DRAFTS_UPDATE_REJECTED: Final = "answer_drafts is append-only: updates are rejected"
 ANSWER_DRAFTS_DELETE_REJECTED: Final = "answer_drafts is append-only: deletes are rejected"
 ANSWER_DRAFTS_REPLACE_REJECTED: Final = "answer_drafts is append-only: a run is written once"
+
+PACKAGE_SNAPSHOTS_UPDATE_REJECTED: Final = "package_snapshots is append-only: updates are rejected"
+PACKAGE_SNAPSHOTS_DELETE_REJECTED: Final = "package_snapshots is append-only: deletes are rejected"
+PACKAGE_SNAPSHOTS_REPLACE_REJECTED: Final = (
+    "package_snapshots is append-only: a version is written once"
+)
 
 TRIGGER_MESSAGES: Final = frozenset(
     {
@@ -134,6 +142,21 @@ ANSWER_DRAFTS_TRIGGER_MESSAGES: Final = frozenset(
 )
 """The ``answer_drafts`` messages (migration ``0020``), mapped onto
 ``AnswerDraftsAppendOnlyViolation``."""
+
+PACKAGE_SNAPSHOTS_OFFER_REJECTED: Final = (
+    "package_snapshots: the offer is not the one of the application"
+)
+
+PACKAGE_SNAPSHOTS_TRIGGER_MESSAGES: Final = frozenset(
+    {
+        PACKAGE_SNAPSHOTS_UPDATE_REJECTED,
+        PACKAGE_SNAPSHOTS_DELETE_REJECTED,
+        PACKAGE_SNAPSHOTS_REPLACE_REJECTED,
+        PACKAGE_SNAPSHOTS_OFFER_REJECTED,
+    }
+)
+"""The ``package_snapshots`` messages (migration ``0021``), mapped onto
+``PackageSnapshotsAppendOnlyViolation``."""
 
 RETENTION_CUTOFF_SQL: Final = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-90 days')"
 """The rolling 90-day cutoff, computed by SQLite itself.
