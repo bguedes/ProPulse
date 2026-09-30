@@ -1,8 +1,8 @@
 /**
  * The one toast of the app: `ToastProvider` (mounted once, in `App`) and `useToast()`.
  *
- * - `show(message)` accepts only the reserved copy (`ToastMessage`, a closed union): there is no
- *   free-text toast, and no toast for an error.
+ * - `show(message)` accepts only the reserved copy or Copy Package's typed variant
+ *   (`ToastMessage`, a closed union): there is no free-text toast, and no toast for an error.
  * - A toast dismisses itself after `TOAST_MS`; a new one replaces the current one, and restarts
  *   the delay, so two never show at once.
  * - The status region is always mounted; only its text changes, so each toast is announced.
@@ -57,7 +57,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   );
 }
 
-/** The app's toast; `show` takes reserved copy only. */
+/** The app's toast; `show` takes reserved copy or the typed Copy Package variant only. */
 export function useToast(): ToastApi {
   return useContext(ToastContext);
 }

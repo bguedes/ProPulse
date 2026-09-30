@@ -365,7 +365,7 @@ describe("the complete Brief", () => {
     expect(footer).toHaveClass("sticky", "bottom-0");
     const link = within(footer).getByRole("link", { name: "Open the package" });
     expect(link).toHaveAttribute("href", PAGE);
-    expect(within(footer).queryByRole("button")).toBeNull();
+    expect(within(footer).getAllByRole("button").map((button) => button.textContent)).toEqual(["Copy Package"]);
     await userEvent.click(link);
     await waitFor(() => expect(navigate).toHaveBeenCalledWith(PAGE));
     // The panel no longer carries its own copy of the link.
@@ -375,7 +375,8 @@ describe("the complete Brief", () => {
   it("offers no action that does not exist yet", () => {
     renderBrief(hydrated(), complete());
 
-    expect(within(theBrief()).queryByRole("button", { name: /Copy Package|Mark as submitted|Export ZIP/i })).toBeNull();
+    expect(within(theBrief()).getByRole("button", { name: "Copy Package" })).toBeInTheDocument();
+    expect(within(theBrief()).queryByRole("button", { name: /Mark as submitted|Export ZIP/i })).toBeNull();
   });
 });
 

@@ -146,3 +146,30 @@ export const BRIEF_LOADING = "Reading the Application Brief…";
 export function briefNotLoaded(reason: string): string {
   return `Application Brief not loaded: ${reason}.`;
 }
+
+// ------------------------------------------------------------------ Copy Package (story 3.10B)
+/** The footer's primary action, a glossary term. */
+export const COPY_PACKAGE = "Copy Package";
+/** The button's label for 2 s after the block reached the clipboard. */
+export const COPY_PACKAGE_DONE = "Copied";
+
+/** The footer's package version: `v3`. */
+export function packageVersion(version: number): string {
+  return `v${version}`;
+}
+
+/**
+ * The server did not freeze the package (not adapted, the export or the store failed).
+ * @errorBanner
+ */
+export function packageNotCopied(reason: string): string {
+  return `Package not copied: ${reason}.`;
+}
+
+/**
+ * The package froze, but the clipboard refused the block.
+ * @errorBanner
+ */
+export function packageFrozenNotCopied(version: number, reason: string): string {
+  return `Package ${packageVersion(version)} frozen, but not copied to the clipboard: ${reason}.`;
+}

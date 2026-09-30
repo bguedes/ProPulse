@@ -11,6 +11,7 @@ import { isAnswerView, isViolation } from "./answers";
 import { type Fetcher, isRecord, readInit, requestData, unreadable } from "./http";
 import { isOfferJob, isSummary } from "./jobs";
 import { isAtsTarget } from "./offers";
+import { isPackageVersion } from "./package";
 import type { components, paths } from "./schema";
 
 type Schemas = components["schemas"];
@@ -175,7 +176,8 @@ function isCv(value: unknown): boolean {
     listOf(value["missing_keywords"], isString) &&
     isRegularity(value["section_regularity"]) &&
     optional(value["marker"], isModelMarker) &&
-    typeof value["package_url"] === "string"
+    typeof value["package_url"] === "string" &&
+    optional(value["package_version"], isPackageVersion)
   );
 }
 

@@ -42,6 +42,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from propulse.api import guard, offers
 from propulse.api.common import (
+    APP_CLIENT_VALUE,
     CLIENT_VALUE,
     COST_CAP_EXCEEDED,
     FORBIDDEN_MESSAGE,
@@ -100,7 +101,8 @@ ADAPT_FAILED_MESSAGE: Final = (
     "the adaptation failed: check the app's output, then run offer adapt again"
 )
 PAGE_CLIENT: Final = "page"
-PACKAGE_CLIENTS: Final = frozenset({CLIENT_VALUE, PAGE_CLIENT})
+PACKAGE_CLIENTS: Final = frozenset({CLIENT_VALUE, PAGE_CLIENT, APP_CLIENT_VALUE})
+"""The CLI, the package page and the Brief's Copy Package button (story 3.10B)."""
 CROSS_SITE_MESSAGE: Final = "the package is exported only from ProPulse's own page"
 
 # The error codes of this slice, by exception type; anything else is the Offer routes' mapping.

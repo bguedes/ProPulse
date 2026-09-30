@@ -1,10 +1,11 @@
-import type { ToastMessage } from "../copy/toast";
+import { PACKAGE_COPIED_LEAD, type ToastMessage } from "../copy/toast";
 
 /**
  * The toast's live region, always mounted and empty until a success is shown, so a screen
  * reader hears each new message. The line itself (DESIGN.md `toast`): bottom-centre, ink
  * background, paper text, mono data-tag type, a 2px radius; no icon, no motion. It carries
- * reserved copy only; the provider sets and clears it.
+ * reserved copy only, or Copy Package's typed line, whose host path keeps its own case (a path
+ * is case-sensitive); the provider sets and clears it.
  */
 export function Toast({ message }: { message: ToastMessage | null }) {
   return (
@@ -14,7 +15,16 @@ export function Toast({ message }: { message: ToastMessage | null }) {
           data-part="toast"
           className="fixed bottom-6 left-1/2 z-10 -translate-x-1/2 rounded-sm bg-text-primary px-4 py-2 font-mono text-data-tag text-surface-base uppercase"
         >
-          {message}
+          {typeof message === "string" ? (
+            message
+          ) : (
+            <>
+              {PACKAGE_COPIED_LEAD}
+              <span data-part="toast-path" className="normal-case">
+                {message.hostPath}
+              </span>
+            </>
+          )}
         </p>
       )}
     </div>

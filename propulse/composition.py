@@ -708,6 +708,7 @@ def wire_services(
             ledger,
             fill=field_values.fill,
             page_url=page_url,
+            latest_package=snapshots.latest_for_offer,
             local_endpoints=local_endpoints(routing),
         ),
         settings=StoreSettings(sessions),

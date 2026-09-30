@@ -145,6 +145,7 @@ class Rig:
             self.producers,
             fill=lambda offer_id, target: target,
             page_url=page_url,
+            latest_package=self.snapshots.latest_for_offer,
         )
         app = create_app(
             lambda: gate,

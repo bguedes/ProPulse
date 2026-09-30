@@ -1954,6 +1954,18 @@
           "package_url": {
             "type": "string",
             "title": "Package Url"
+          },
+          "package_version": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Package Version"
           }
         },
         "additionalProperties": false,
@@ -1966,7 +1978,7 @@
           "package_url"
         ],
         "title": "BriefCv",
-        "description": "The current adaptation, as the package page would show it.\n\nAttributes:\n    cv_document: The adapted CV, structured.\n    target_language: The language it is written in.\n    created_at: When it was stored.\n    tone_violations: The tone rules it breaks; empty when it passed the tone gate.\n    missing_keywords: The matched keywords its opening lacks.\n    section_regularity: The standard structure checks' result.\n    marker: The CV adapter's model; ``None`` without a ledger row.\n    package_url: The package page."
+        "description": "The current adaptation, as the package page would show it.\n\nAttributes:\n    cv_document: The adapted CV, structured.\n    target_language: The language it is written in.\n    created_at: When it was stored.\n    tone_violations: The tone rules it breaks; empty when it passed the tone gate.\n    missing_keywords: The matched keywords its opening lacks.\n    section_regularity: The standard structure checks' result.\n    marker: The CV adapter's model; ``None`` without a ledger row.\n    package_url: The package page.\n    package_version: The Offer's latest frozen package version (story 3.10B); ``None``\n        before its first copy or when the snapshots cannot be read."
       },
       "BriefJob": {
         "properties": {

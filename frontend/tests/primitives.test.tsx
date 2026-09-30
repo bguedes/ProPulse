@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { GhostButton } from "../src/components/GhostButton";
 import { InlineErrorBanner } from "../src/components/InlineErrorBanner";
-import { TOAST_COPY } from "../src/copy/toast";
+import { packageCopied, TOAST_COPY, toastText } from "../src/copy/toast";
 import { TOAST_MS, ToastProvider, useToast } from "../src/toast/ToastProvider";
 
 describe("the ghost button", () => {
@@ -180,6 +180,32 @@ describe("the toast", () => {
 
     expect(typeof show).toBe("function");
     expect(typeof error).toBe("function");
+  });
+
+  it("shows Copy Package's typed variant, its host path in its own case", () => {
+    const path = "/Users/Bruno/ProPulse/offers/x/v2/Bruno Guedes - CV.docx";
+    const { result } = renderHook(() => useToast(), { wrapper });
+    const region = screen.getByRole("status");
+
+    act(() => result.current.show({ kind: "package-copied", hostPath: path }));
+
+    expect(region).toHaveTextContent(`Copied to clipboard. CV exported to ${path}`);
+    expect(region.querySelector('[data-part="toast-path"]')).toHaveClass("normal-case");
+    expect(region.querySelectorAll('[data-part="toast"]')).toHaveLength(1);
+    expect(packageCopied("/x")).toBe("Copied to clipboard. CV exported to /x");
+    expect(toastText({ kind: "package-copied", hostPath: "/x" })).toBe(packageCopied("/x"));
+    expect(toastText("Restored")).toBe("Restored");
+  });
+
+  it("accepts no other variant: an unknown kind or a free-text object fails the type-check", () => {
+    const { result } = renderHook(() => useToast(), { wrapper });
+    // @ts-expect-error -- only the package-copied kind exists.
+    const other = () => result.current.show({ kind: "free-text", hostPath: "x" });
+    // @ts-expect-error -- the typed variant carries a host path, not a message.
+    const text = () => result.current.show({ kind: "package-copied", message: "Anything" });
+
+    expect(typeof other).toBe("function");
+    expect(typeof text).toBe("function");
   });
 
   it("needs its provider", () => {

@@ -94,6 +94,19 @@ def test_a_generated_package_answers_every_part_marked(rig: Rig, sink: Recording
     assert sink.dumps() == before, "a read writes no entry"
 
 
+def test_the_cv_carries_the_package_version_null_before_a_copy_then_the_frozen_one(
+    rig: Rig,
+) -> None:
+    rig.add()
+    _generate(rig)
+    assert _brief(rig)["cv"]["package_version"] is None
+
+    response = rig.client.post("/api/offers/1/package")
+    assert response.status_code == 200, response.text
+
+    assert _brief(rig)["cv"]["package_version"] == response.json()["data"]["package_version"] == 1
+
+
 def test_a_snippet_only_offer_has_nulls_and_is_incomplete(rig: Rig) -> None:
     rig.add(hydration="snippet_only")
 

@@ -4,20 +4,22 @@
 alone: no model call, no write, no network, so the Brief works offline once generation is done.
 The Offer's Score, its current adaptation (the one the package page would show, found through
 the adapt stage's cache key by :meth:`OfferPackage.current`) or the rejection under that key,
-its merged answers (the same merge as the Offer detail's), its filled field list and its latest
-job. Each model-produced part is marked with the provider and model the cost ledger names for
-the artifact's run key and producing role (``SCORER``, ``CV_ADAPTER``, ``ANSWER_DRAFTER``).
+its merged answers (the same merge as the Offer detail's), its filled field list, its latest
+job and, beside the adaptation, its latest frozen package version (story 3.10B). Each
+model-produced part is marked with the provider and model the cost ledger names for the
+artifact's run key and producing role (``SCORER``, ``CV_ADAPTER``, ``ANSWER_DRAFTER``).
 
 The latest job is read first, then the artifacts: each read is its own transaction, and a
 stage's artifact commits before its job finishes, so a job seen finished always finds its
 artifacts.
 
 Only the Offer itself must be read: its failure is raised. Any other part that cannot be read
-(the Score, the adaptation, the answers, the job, a marker) is ``None``, and a field list that
-cannot be filled stays unfilled; each is recorded as ``offer.brief_part_failed``, a warning,
-with the part's name and the error's type only. An Offer not hydrated has no adaptation, and one
-refused by its other preconditions (not scored, no CV) is simply ``None``. A job that cannot be
-read leaves the Brief incomplete. No entry carries CV, Offer or answer text.
+(the Score, the adaptation, the answers, the job, a marker, the package version) is ``None``,
+and a field list that cannot be filled stays unfilled; each is recorded as
+``offer.brief_part_failed``, a warning, with the part's name and the error's type only. An Offer
+not hydrated has no adaptation, and one refused by its other preconditions (not scored, no CV)
+is simply ``None``. A job that cannot be read leaves the Brief incomplete. No entry carries CV,
+Offer or answer text.
 """
 
 from collections.abc import Callable, Collection
@@ -43,6 +45,7 @@ from propulse.domain.cv_structure import section_regularity
 from propulse.domain.jobs import Job
 from propulse.domain.llm import LlmRole
 from propulse.domain.offers import Offer
+from propulse.domain.packages import PackageSnapshot
 from propulse.domain.scoring import OfferScore
 from propulse.pipeline.answer_book import offer_questions
 from propulse.ports.cost import ModelProducers
@@ -59,6 +62,7 @@ type Answers = Callable[[Offer], tuple[tuple[AnswerView, ...] | None, AnswerDraf
 type LatestJob = Callable[[UUID], Job | None]
 type Fill = Callable[[UUID, AtsTarget], AtsTarget]
 type PageUrl = Callable[[int], str]
+type LatestPackage = Callable[[UUID], PackageSnapshot | None]
 
 
 class _Unread:
@@ -82,6 +86,7 @@ class BriefReader:
         *,
         fill: Fill,
         page_url: PageUrl,
+        latest_package: LatestPackage,
         local_endpoints: Collection[str] = frozenset(),
     ) -> None:
         """Wire the reader.
@@ -96,6 +101,8 @@ class BriefReader:
             producers: The cost ledger's read of which model produced a run.
             fill: Fills a field list's values from the confirmed CV.
             page_url: The package page of an Offer's number.
+            latest_package: The Offer's latest frozen package, or ``None`` before its first
+                copy (``PackageSnapshotRepository.latest_for_offer``).
             local_endpoints: The ``providers.toml`` endpoints on this machine, whose markers
                 are ``local``.
         """
@@ -107,6 +114,7 @@ class BriefReader:
         self._producers = producers
         self._fill = fill
         self._page_url = page_url
+        self._latest_package = latest_package
         self._local_endpoints = frozenset(local_endpoints)
 
     def brief(self, ref: UUID | int) -> BriefView:
@@ -192,7 +200,16 @@ class BriefReader:
             section_regularity=section_regularity(adaptation.cv_document),
             marker=self._marker(offer, adaptation.run_key, LlmRole.CV_ADAPTER),
             package_url=self._page_url(offer.display_no),
+            package_version=self._package_version(offer),
         )
+
+    def _package_version(self, offer: Offer) -> int | None:
+        try:
+            latest = self._latest_package(offer.id)
+        except Exception as err:  # the CV still shows, unversioned; only the type is recorded
+            _record(offer, "package_version", err)
+            return None
+        return None if latest is None else latest.package_version
 
     def _rejection(self, offer: Offer, rejection: Rejection) -> BriefRejection:
         return BriefRejection(

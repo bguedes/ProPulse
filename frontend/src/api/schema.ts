@@ -629,6 +629,8 @@ export interface components {
          *         section_regularity: The standard structure checks' result.
          *         marker: The CV adapter's model; ``None`` without a ledger row.
          *         package_url: The package page.
+         *         package_version: The Offer's latest frozen package version (story 3.10B); ``None``
+         *             before its first copy or when the snapshots cannot be read.
          */
         BriefCv: {
             cv_document: components["schemas"]["CvDocument"];
@@ -649,6 +651,8 @@ export interface components {
             marker?: components["schemas"]["ModelMarker"] | null;
             /** Package Url */
             package_url: string;
+            /** Package Version */
+            package_version?: number | null;
         };
         /**
          * BriefJob

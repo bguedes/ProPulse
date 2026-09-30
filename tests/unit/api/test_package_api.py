@@ -251,6 +251,15 @@ def test_the_package_route_exports_and_answers_the_block_and_the_host_path(rig: 
     assert rig.offers.applications[offer_id].status == "identified"
 
 
+def test_the_briefs_copy_package_button_may_freeze_the_package(rig: Rig) -> None:
+    _adapted(rig)
+
+    response = _post_package(rig, {"X-ProPulse-Client": "app", "Sec-Fetch-Site": "same-origin"})
+
+    assert response.status_code == 200, response.text
+    assert response.json()["data"]["package_version"] == 1
+
+
 @pytest.mark.parametrize(
     "headers",
     [
@@ -259,6 +268,7 @@ def test_the_package_route_exports_and_answers_the_block_and_the_host_path(rig: 
         {"X-ProPulse-Client": "page", "Sec-Fetch-Site": "cross-site"},
         {"X-ProPulse-Client": "page", "Sec-Fetch-Site": "same-site"},
         {"X-ProPulse-Client": "cli", "Sec-Fetch-Site": "none"},
+        {"X-ProPulse-Client": "app", "Sec-Fetch-Site": "cross-site"},
     ],
 )
 def test_the_package_route_refuses_another_site_or_a_bare_request(

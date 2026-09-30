@@ -4,6 +4,7 @@ import { type AnswersApi, SERVER_ANSWERS } from "../api/answers";
 import type { BriefCv, BriefRejection, BriefScore, BriefView } from "../api/brief";
 import { type GenerationApi, packagePath, SERVER_GENERATION } from "../api/jobs";
 import type { OfferDetail as Offer } from "../api/offers";
+import { type PackageApi, SERVER_PACKAGE } from "../api/package";
 import {
   BASELINE_ADAPTATION,
   BRIEF_LOADING,
@@ -22,6 +23,7 @@ import {
   NO_ANSWERS_YET,
   NO_TEXT_YET,
   NOT_SCORED,
+  packageVersion,
   scoreLine,
   SECTION_ANSWERS,
   SECTION_CV,
@@ -46,6 +48,7 @@ import {
   toneViolation,
 } from "../copy/offers";
 import { BriefRow, BriefSection } from "./BriefSection";
+import { CopyPackageButton, useCopyPackage } from "./CopyPackageButton";
 import { cvPlainLines, CvPreviewCard } from "./CvPreviewCard";
 import { FieldAnticipationPanel, fieldClipboardText } from "./FieldAnticipationPanel";
 import { GenerationPanel, goTo, PackageLink } from "./GenerationPanel";
@@ -218,6 +221,8 @@ interface ApplicationBriefProps {
   onGenerated?: () => void;
   refreshError?: string | null;
   answers?: AnswersApi;
+  /** Copy Package's freeze (`POST /api/offers/{ref}/package`). */
+  packageApi?: PackageApi;
   navigate?: (path: string) => void;
 }
 
@@ -228,13 +233,13 @@ interface ApplicationBriefProps {
  * 140px margin holding each section's annotations, a 1px vermillion rule, the prose), the
  * generation panel, the fit rationale, the adapted CV, the open-ended answers and the expected
  * fields, in that order; the Ensemble summary and the cover letter render nothing yet. A sticky
- * footer holds the actions that exist: `Open the package` once a CV exists (the panel keeps its
- * own link otherwise). Every model-produced section names its model in the margin; every
- * section header carries `Copy section`. The `HUMAN · IN · LOOP` stamp shows only when the
- * package is complete and the panel neither starts, reads nor follows a job. The Brief is a
- * region labelled by the Offer's title, each section a region labelled by its header. While the
- * first read is in flight a status line says so; a failed read is a banner with a retry; the
- * header and the generation panel stay.
+ * footer holds the actions that exist once a CV exists: `Copy Package` (key `C`), the package
+ * link and the latest package version (the panel keeps its own link otherwise). Every
+ * model-produced section names its model in the margin; every section header carries `Copy
+ * section`. The `HUMAN · IN · LOOP` stamp shows only when the package is complete and the panel
+ * neither starts, reads nor follows a job. The Brief is a region labelled by the Offer's title,
+ * each section a region labelled by its header. While the first read is in flight a status line
+ * says so; a failed read is a banner with a retry; the header and the generation panel stay.
  */
 export function ApplicationBrief({
   offer,
@@ -248,6 +253,7 @@ export function ApplicationBrief({
   onGenerated,
   refreshError = null,
   answers = SERVER_ANSWERS,
+  packageApi = SERVER_PACKAGE,
   navigate = goTo,
 }: ApplicationBriefProps) {
   const titleId = useId();
@@ -357,19 +363,65 @@ export function ApplicationBrief({
         </BriefRow>
         {brief === null ? null : <BriefSections brief={brief} answers={answers} navigate={navigate} />}
       </div>
-      {packageLink === null ? null : (
-        <footer
-          data-part="brief-footer"
-          className="sticky bottom-0 z-10 border-t border-rule bg-surface-base"
-        >
-          <BriefRow margin={null}>
-            <div className="flex items-baseline gap-5 py-3">
-              <PackageLink path={packageLink} navigate={navigate} />
-            </div>
-          </BriefRow>
-        </footer>
+      {packageLink === null || !present(brief?.cv) ? null : (
+        <BriefFooter
+          key={`footer-${offer.display_no}`}
+          displayNo={offer.display_no}
+          packageLink={packageLink}
+          knownVersion={brief.cv.package_version ?? null}
+          api={packageApi}
+          navigate={navigate}
+        />
       )}
     </section>
+  );
+}
+
+/**
+ * The sticky footer: `Copy Package`, the package link, and the latest package version, from
+ * the Brief read until a copy answers a newer one; a failed copy's banner under them.
+ */
+function BriefFooter({
+  displayNo,
+  packageLink,
+  knownVersion,
+  api,
+  navigate,
+}: {
+  displayNo: number;
+  packageLink: string;
+  /** The version the Brief read names; `null` before the first copy. */
+  knownVersion: number | null;
+  api: PackageApi;
+  navigate: (path: string) => void;
+}) {
+  const copy = useCopyPackage(displayNo, api);
+  // A reply is at least as recent as the read it follows; a later read may name a newer one.
+  const version =
+    copy.version !== null && knownVersion !== null
+      ? Math.max(copy.version, knownVersion)
+      : (copy.version ?? knownVersion);
+  return (
+    <footer data-part="brief-footer" className="sticky bottom-0 z-10 border-t border-rule bg-surface-base">
+      <BriefRow margin={null}>
+        <div className="py-3">
+          <div className="flex items-baseline gap-5">
+            <CopyPackageButton copy={copy} />
+            <PackageLink path={packageLink} navigate={navigate} />
+            {version === null ? null : (
+              <span data-part="package-version" className="font-mono text-row-meta text-text-annotation">
+                {packageVersion(version)}
+              </span>
+            )}
+          </div>
+          {copy.error === null ? null : (
+            <div className="mt-3 max-w-[var(--spacing-measure)]">
+              <InlineErrorBanner message={copy.error} onRetry={copy.retry} />
+            </div>
+          )}
+        </div>
+      </BriefRow>
+    </footer>
   );
 }
 

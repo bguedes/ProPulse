@@ -20,7 +20,7 @@ from ipaddress import ip_address
 from typing import Final, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from propulse.domain.answers import AnswerView
 from propulse.domain.ats import AtsTarget
@@ -130,6 +130,8 @@ class BriefCv(_Part):
         section_regularity: The standard structure checks' result.
         marker: The CV adapter's model; ``None`` without a ledger row.
         package_url: The package page.
+        package_version: The Offer's latest frozen package version (story 3.10B); ``None``
+            before its first copy or when the snapshots cannot be read.
     """
 
     cv_document: CvDocument
@@ -140,6 +142,7 @@ class BriefCv(_Part):
     section_regularity: SectionRegularity
     marker: ModelMarker | None = None
     package_url: str
+    package_version: int | None = Field(default=None, ge=1)
 
 
 class BriefRejection(_Part):

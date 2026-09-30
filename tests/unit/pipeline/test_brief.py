@@ -91,6 +91,7 @@ class Rig:
             {self.offer.id: application_of(self.offer)} if hydrated else {}
         )
         self.book = AnswerBook(self.find, self.applications, self.drafts, self.edits, self.scores)
+        self.snapshots = MemoryPackageSnapshots()
         self.package = OfferPackage(
             self.find,
             self.stage.run,
@@ -100,7 +101,7 @@ class Rig:
             rejections=self.rejections,
             applications=self.applications,
             answers=self.book.read,
-            snapshots=MemoryPackageSnapshots(),
+            snapshots=self.snapshots,
         )
         self.job: Job | None = None
         self.job_failure: Exception | None = None
@@ -115,6 +116,7 @@ class Rig:
             self.producers,
             fill=self.fill,
             page_url=lambda n: PAGE.format(n=n),
+            latest_package=self.snapshots.latest_for_offer,
         )
 
     def find(self, ref: UUID | int) -> Offer:
@@ -351,6 +353,7 @@ def test_an_offer_that_cannot_be_read_raises() -> None:
         rig.producers,
         fill=rig.fill,
         page_url=str,
+        latest_package=rig.snapshots.latest_for_offer,
     )
 
     with pytest.raises(StoreUnavailable):
@@ -419,6 +422,7 @@ def test_an_adaptation_that_cannot_be_read_is_null_and_recorded(sink: RecordingS
         rig.producers,
         fill=rig.fill,
         page_url=str,
+        latest_package=rig.snapshots.latest_for_offer,
     )
 
     view = reader.brief(rig.offer.id)
@@ -550,6 +554,7 @@ def test_the_latest_job_is_read_before_the_artifacts() -> None:
         rig.producers,
         fill=rig.fill,
         page_url=str,
+        latest_package=rig.snapshots.latest_for_offer,
     )
 
     reader.brief(rig.offer.id)
@@ -574,6 +579,7 @@ def test_a_field_list_that_cannot_be_filled_stays_unfilled_and_is_recorded(
         rig.producers,
         fill=broken,
         page_url=str,
+        latest_package=rig.snapshots.latest_for_offer,
     )
 
     view = reader.brief(rig.offer.id)
@@ -600,6 +606,7 @@ def test_an_endpoint_on_this_machine_is_marked_local() -> None:
         rig.producers,
         fill=rig.fill,
         page_url=str,
+        latest_package=rig.snapshots.latest_for_offer,
         local_endpoints=frozenset({"local-vllm"}),
     )
 
@@ -611,3 +618,43 @@ def test_an_endpoint_on_this_machine_is_marked_local() -> None:
     assert hosted is not None and hosted.marker is not None
     assert hosted.marker.locality == "hosted"
     assert rig.producers.reads[0] == (score_key, LlmRole.SCORER)
+
+
+# --------------------------------------------------------------------------- package version
+
+
+def test_before_the_first_copy_the_cv_has_no_package_version() -> None:
+    rig = Rig()
+    rig.complete()
+
+    view = rig.reader.brief(rig.offer.id)
+
+    assert view.cv is not None and view.cv.package_version is None
+
+
+def test_the_cv_carries_the_latest_frozen_package_version() -> None:
+    rig = Rig()
+    rig.complete()
+    frozen = rig.package.package(rig.offer.id)
+
+    view = rig.reader.brief(rig.offer.id)
+
+    assert frozen.version == 1
+    assert view.cv is not None and view.cv.package_version == 1
+
+
+def test_a_package_version_that_cannot_be_read_is_null_and_recorded(
+    sink: RecordingSink,
+) -> None:
+    rig = Rig()
+    rig.complete()
+    rig.package.package(rig.offer.id)
+    rig.snapshots.fail_read = True
+
+    view = rig.reader.brief(rig.offer.id)
+
+    assert view.cv is not None and view.cv.package_version is None
+    assert view.answers is not None, "the rest of the Brief still renders"
+    [entry] = sink.by_event(PART_FAILED_EVENT)
+    assert entry.level == "warning"
+    assert entry.payload == {"part": "package_version", "error_type": "StoreError"}
