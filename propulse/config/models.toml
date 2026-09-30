@@ -65,7 +65,8 @@ seed = 42
 [roles.CLAIM_EXTRACTOR]
 provider = "lmstudio"
 model = "openai/gpt-oss-20b"
-timeout_s = 120
+effort = "low"
+timeout_s = 240
 max_retries = 2
 temperature = 0.0
 seed = 42

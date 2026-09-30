@@ -24,6 +24,7 @@ from propulse.pipeline.generation import (
 from propulse.pipeline.manual_offer import ManualOfferService
 from propulse.pipeline.offer_package import OfferPackage
 from propulse.pipeline.stages.adapt import AdaptStage
+from propulse.pipeline.submission import Submission
 from tests.fixtures.adaptation import (
     FakeExporter,
     MemoryAdaptations,
@@ -40,6 +41,7 @@ from tests.fixtures.answers import (
     build_answers_stage,
     drafter,
 )
+from tests.fixtures.applications import MemoryApplicationTransitions
 from tests.fixtures.brief import MemoryProducers
 from tests.fixtures.cv.fakes import MemoryInputs
 from tests.fixtures.jobs import MemoryJobs
@@ -116,6 +118,8 @@ class Rig:
             manual.get, self.applications, self.drafts, self.edits, self.scores
         )
         self.snapshots = MemoryPackageSnapshots()
+        self.transitions = MemoryApplicationTransitions(self.offers.applications, self.snapshots)
+        self.submission = Submission(manual.get, self.applications, self.transitions)
         self.service = OfferPackage(
             manual.get,
             stage.run,
@@ -146,6 +150,8 @@ class Rig:
             fill=lambda offer_id, target: target,
             page_url=page_url,
             latest_package=self.snapshots.latest_for_offer,
+            application=self.applications.for_offer,
+            submitted=self.transitions.submitted,
         )
         app = create_app(
             lambda: gate,
@@ -155,6 +161,7 @@ class Rig:
             latest_jobs=self.generation,
             answers=self.answers,
             brief=self.brief,
+            submission=self.submission,
             ttl=0,
         )
         self.client = TestClient(app, headers=CLI)

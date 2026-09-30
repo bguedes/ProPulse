@@ -2,7 +2,8 @@
 
 It also holds the adaptations of story 3.1 and their rejections of story 3.4, the Watcher runs
 of story 2.3, Bruno's settings of story 2.5, the generation jobs of story 3.7 and the drafted
-answers and Bruno's edits of story 3.8, and the frozen packages of story 3.10A.
+answers and Bruno's edits of story 3.8, the frozen packages of story 3.10A, and the
+Applications' transitions of story 3.11.
 
 Imported only by ``propulse.main``. The database key arrives through the environment, so
 this package never imports ``keyring``, ``playwright``, ``companion``, LangGraph or LangChain.
@@ -39,6 +40,10 @@ from propulse.adapters.store.retention import Compaction, compact_audit_log
 from propulse.adapters.store.scores import OfferScoreRow, StoreScores
 from propulse.adapters.store.sessions import AuditSession, SqlAlchemyUnitOfWork, StoreSessions
 from propulse.adapters.store.settings import SettingRow, StoreSettings
+from propulse.adapters.store.transitions import (
+    ApplicationTransitionRow,
+    StoreApplicationTransitions,
+)
 from propulse.adapters.store.watcher_runs import StoreWatcherRuns, WatcherRunRow
 
 __all__ = [
@@ -46,6 +51,7 @@ __all__ = [
     "AnswerDraftRow",
     "AnswerEditRow",
     "ApplicationRow",
+    "ApplicationTransitionRow",
     "AuditArchiveRow",
     "AuditLogRow",
     "AuditSession",
@@ -66,6 +72,7 @@ __all__ = [
     "StoreAdaptations",
     "StoreAnswerDrafts",
     "StoreAnswerEdits",
+    "StoreApplicationTransitions",
     "StoreApplications",
     "StoreAuditQuery",
     "StoreAuditSink",

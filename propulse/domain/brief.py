@@ -23,6 +23,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field
 
 from propulse.domain.answers import AnswerView
+from propulse.domain.applications import ApplicationStatus
 from propulse.domain.ats import AtsTarget
 from propulse.domain.cost import Producer
 from propulse.domain.cv import CvDocument
@@ -197,6 +198,30 @@ class BriefJob(_Part):
         return cls(job_id=job.id, status=job.status, result=job.result, summary=job.summary)
 
 
+class BriefSubmitted(_Part):
+    """What Bruno recorded as submitted (story 3.11).
+
+    Attributes:
+        package_version: The frozen package version he submitted.
+        at: When he marked it; UTC ISO-8601 with a trailing ``Z``.
+    """
+
+    package_version: int = Field(ge=1)
+    at: str
+
+
+class BriefApplication(_Part):
+    """The Offer's Application, as the Brief's footer states it (story 3.11).
+
+    Attributes:
+        status: Where it stands.
+        submitted: Its ``mark_submitted`` transition; ``None`` before it was marked.
+    """
+
+    status: ApplicationStatus
+    submitted: BriefSubmitted | None = None
+
+
 class BriefView(_Part):
     """Everything the Application Brief shows, read from the store alone.
 
@@ -215,6 +240,8 @@ class BriefView(_Part):
         field_list: The fields the form is expected to ask for, filled from the confirmed CV.
         job: The latest generation job; ``None`` without one or when it cannot be read.
         complete: Whether the package is complete (:func:`is_complete`).
+        application: The Offer's Application and what was marked submitted (story 3.11);
+            ``None`` for an Offer not hydrated, or when it cannot be read.
     """
 
     display_no: int
@@ -230,6 +257,7 @@ class BriefView(_Part):
     field_list: AtsTarget
     job: BriefJob | None = None
     complete: bool = False
+    application: BriefApplication | None = None
 
 
 def is_complete(

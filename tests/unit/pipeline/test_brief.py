@@ -8,6 +8,7 @@ import pytest
 from propulse import observability
 from propulse.domain.adaptation import Adaptation, NewRejection, Rejection
 from propulse.domain.answers import AnswerDraft, AnswerView, DraftedAnswer, NewAnswerDraft
+from propulse.domain.applications import ApplicationAction, ApplicationStatus
 from propulse.domain.ats import AtsTarget
 from propulse.domain.brief import ModelMarker
 from propulse.domain.ids import uuid7
@@ -37,6 +38,7 @@ from tests.fixtures.answers import (
     MemoryApplications,
     application_of,
 )
+from tests.fixtures.applications import MemoryApplicationTransitions
 from tests.fixtures.brief import MemoryProducers
 from tests.fixtures.cv.fakes import MemoryInputs, RecordingSink
 from tests.fixtures.packages import MemoryPackageSnapshots
@@ -92,6 +94,9 @@ class Rig:
         )
         self.book = AnswerBook(self.find, self.applications, self.drafts, self.edits, self.scores)
         self.snapshots = MemoryPackageSnapshots()
+        self.transitions = MemoryApplicationTransitions(
+            self.applications.applications, self.snapshots
+        )
         self.package = OfferPackage(
             self.find,
             self.stage.run,
@@ -117,6 +122,8 @@ class Rig:
             fill=self.fill,
             page_url=lambda n: PAGE.format(n=n),
             latest_package=self.snapshots.latest_for_offer,
+            application=self.applications.for_offer,
+            submitted=self.transitions.submitted,
         )
 
     def find(self, ref: UUID | int) -> Offer:
@@ -658,3 +665,105 @@ def test_a_package_version_that_cannot_be_read_is_null_and_recorded(
     [entry] = sink.by_event(PART_FAILED_EVENT)
     assert entry.level == "warning"
     assert entry.payload == {"part": "package_version", "error_type": "StoreError"}
+
+
+# --------------------------------------------------------------------------- the Application
+
+
+def test_the_application_is_identified_and_not_submitted_before_a_mark() -> None:
+    rig = Rig()
+    rig.complete()
+
+    view = rig.reader.brief(rig.offer.id)
+
+    assert view.application is not None
+    assert view.application.status is ApplicationStatus.IDENTIFIED
+    assert view.application.submitted is None
+
+
+def test_a_marked_application_names_the_version_submitted_and_when() -> None:
+    rig = Rig()
+    rig.complete()
+    rig.package.package(rig.offer.id)
+    application = rig.applications.for_offer(rig.offer.id)
+    assert application is not None
+    marked = rig.transitions.mark(application.id, ApplicationAction.MARK_SUBMITTED)
+
+    view = rig.reader.brief(rig.offer.id)
+
+    assert view.application is not None
+    assert view.application.status is ApplicationStatus.SUBMITTED_MANUALLY
+    assert view.application.submitted is not None
+    assert view.application.submitted.package_version == 1
+    assert view.application.submitted.at == marked.at
+
+
+def test_an_offer_not_hydrated_has_no_application_part() -> None:
+    rig = Rig(hydrated=False)
+
+    assert rig.reader.brief(rig.offer.id).application is None
+
+
+def test_a_hydrated_offer_without_an_application_has_no_application_part() -> None:
+    rig = Rig()
+    rig.applications.applications.clear()
+
+    assert rig.reader.brief(rig.offer.id).application is None
+
+
+@pytest.mark.parametrize("failing", ["applications", "transitions"])
+def test_an_application_that_cannot_be_read_is_null_and_recorded(
+    sink: RecordingSink, failing: str
+) -> None:
+    rig = Rig()
+    rig.complete()
+    if failing == "applications":
+        rig.applications.fail = True
+    else:
+        rig.transitions.fail_read = True
+
+    view = rig.reader.brief(rig.offer.id)
+
+    assert view.application is None
+    assert view.cv is not None, "the rest of the Brief still renders"
+    entries = [e for e in sink.by_event(PART_FAILED_EVENT) if e.payload["part"] == "application"]
+    assert [entry.payload for entry in entries] == [
+        {"part": "application", "error_type": "StoreError"}
+    ]
+
+
+def test_without_the_application_reads_the_brief_has_no_application_part() -> None:
+    rig = Rig()
+    reader = BriefReader(
+        rig.find,
+        rig.scores,
+        rig.package.current,
+        rig.book.read,
+        rig.latest_job,
+        rig.producers,
+        fill=rig.fill,
+        page_url=lambda n: PAGE.format(n=n),
+        latest_package=rig.snapshots.latest_for_offer,
+    )
+
+    assert reader.brief(rig.offer.id).application is None
+
+
+def test_without_the_submitted_read_the_application_is_shown_unmarked() -> None:
+    rig = Rig()
+    reader = BriefReader(
+        rig.find,
+        rig.scores,
+        rig.package.current,
+        rig.book.read,
+        rig.latest_job,
+        rig.producers,
+        fill=rig.fill,
+        page_url=lambda n: PAGE.format(n=n),
+        latest_package=rig.snapshots.latest_for_offer,
+        application=rig.applications.for_offer,
+    )
+
+    view = reader.brief(rig.offer.id)
+
+    assert view.application is not None and view.application.submitted is None

@@ -6,7 +6,8 @@ precondition is green, it serves only the gate page (``GET /``), the gate report
 (``GET /api/gate``) and the health check (``GET /api/health``); every other route,
 the CV endpoints of :mod:`propulse.api.cv`, the Offer endpoints of :mod:`propulse.api.offers`,
 the criteria endpoints of :mod:`propulse.api.criteria` and the thin slice's endpoints and
-package page of :mod:`propulse.api.package` and the Watcher's endpoints of
+package page of :mod:`propulse.api.package`, the mark route of :mod:`propulse.api.applications`
+and the Watcher's endpoints of
 :mod:`propulse.api.watcher` and the cost meter's read of :mod:`propulse.api.cost` included,
 answers 503
 (``preconditions_failed`` for ``/api/*``, the gate page elsewhere). The gate and the services
@@ -48,6 +49,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from propulse.api.applications import SubmissionService, build_applications_router
 from propulse.api.brief import BriefService, build_brief_router
 from propulse.api.common import HTTP_OK, HTTP_UNAVAILABLE, NO_STORE, failure, ok
 from propulse.api.cost import CostSource, build_cost_router
@@ -198,6 +200,7 @@ def create_app(
     latest_jobs: LatestJobs | None = None,
     answers: AnswerViews | None = None,
     brief: BriefService | None = None,
+    submission: SubmissionService | None = None,
     watcher: WatcherService | None = None,
     settings: SettingsRepository | None = None,
     cost: CostSource | None = None,
@@ -231,6 +234,8 @@ def create_app(
             edits (story 3.8); without it, the detail's ``answers`` is ``null``.
         brief: Reads an Offer's Application Brief (story 3.9A), whose route then sits behind
             the guard; none in error mode.
+        submission: Marks an Offer's Application submitted (story 3.11), whose route then
+            sits behind the guard; none in error mode.
         watcher: The mailbox Watcher (story 2.3), whose routes then sit behind the guard;
             none in error mode.
         settings: Bruno's settings (story 2.5), whose routes then sit behind the guard; none
@@ -307,6 +312,8 @@ def create_app(
         app.include_router(build_criteria_router(criteria))
     if package is not None:
         app.include_router(build_package_router(package))
+    if submission is not None:
+        app.include_router(build_applications_router(submission))
     if jobs is not None:
         app.include_router(build_jobs_router(jobs))
     if watcher is not None:

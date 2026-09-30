@@ -330,6 +330,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/offers/{ref}/application/mark-submitted": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Mark Submitted */
+        post: operations["mark_submitted_api_offers__ref__application_mark_submitted_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/offers/{ref}/generate": {
         parameters: {
             query?: never;
@@ -569,6 +586,12 @@ export interface components {
             detail?: string[] | null;
         };
         /**
+         * ApplicationStatus
+         * @description Where an Application stands; closed.
+         * @enum {string}
+         */
+        ApplicationStatus: "identified" | "package_ready" | "submitted_manually" | "silent" | "interview" | "rejected" | "offer_received";
+        /**
          * AtsTarget
          * @description The form an Offer's apply URL leads to, as far as the registry can tell.
          *
@@ -615,6 +638,18 @@ export interface components {
              */
             views: components["schemas"]["AnswerView"][];
             marker?: components["schemas"]["ModelMarker"] | null;
+        };
+        /**
+         * BriefApplication
+         * @description The Offer's Application, as the Brief's footer states it (story 3.11).
+         *
+         *     Attributes:
+         *         status: Where it stands.
+         *         submitted: Its ``mark_submitted`` transition; ``None`` before it was marked.
+         */
+        BriefApplication: {
+            status: components["schemas"]["ApplicationStatus"];
+            submitted?: components["schemas"]["BriefSubmitted"] | null;
         };
         /**
          * BriefCv
@@ -732,6 +767,20 @@ export interface components {
             marker?: components["schemas"]["ModelMarker"] | null;
         };
         /**
+         * BriefSubmitted
+         * @description What Bruno recorded as submitted (story 3.11).
+         *
+         *     Attributes:
+         *         package_version: The frozen package version he submitted.
+         *         at: When he marked it; UTC ISO-8601 with a trailing ``Z``.
+         */
+        BriefSubmitted: {
+            /** Package Version */
+            package_version: number;
+            /** At */
+            at: string;
+        };
+        /**
          * BriefView
          * @description Everything the Application Brief shows, read from the store alone.
          *
@@ -750,6 +799,8 @@ export interface components {
          *         field_list: The fields the form is expected to ask for, filled from the confirmed CV.
          *         job: The latest generation job; ``None`` without one or when it cannot be read.
          *         complete: Whether the package is complete (:func:`is_complete`).
+         *         application: The Offer's Application and what was marked submitted (story 3.11);
+         *             ``None`` for an Offer not hydrated, or when it cannot be read.
          */
         BriefView: {
             /** Display No */
@@ -774,6 +825,7 @@ export interface components {
              * @default false
              */
             complete: boolean;
+            application?: components["schemas"]["BriefApplication"] | null;
         };
         /**
          * BriefViewEnvelope
@@ -1530,6 +1582,38 @@ export interface components {
         LlmRole: "SCORER" | "CV_ADAPTER" | "CLAIM_EXTRACTOR" | "ENSEMBLE_ATS" | "ENSEMBLE_RECRUITER" | "ENSEMBLE_BALANCED" | "JUDGE" | "ANSWER_DRAFTER" | "CV_IMPORTER";
         /** @enum {string} */
         Locality: "local" | "hosted";
+        /**
+         * MarkedSubmitted
+         * @description What ``mark-submitted`` answers: the new status and what was submitted.
+         *
+         *     Attributes:
+         *         status: The Application's status now: ``submitted_manually``.
+         *         from_status: Its status before.
+         *         package_version: The frozen package version recorded as submitted.
+         *         at: When it was marked; UTC ISO-8601 with a trailing ``Z``.
+         */
+        MarkedSubmitted: {
+            status: components["schemas"]["ApplicationStatus"];
+            from_status: components["schemas"]["ApplicationStatus"];
+            /** Package Version */
+            package_version: number;
+            /** At */
+            at: string;
+        };
+        /**
+         * MarkedSubmittedEnvelope
+         * @description The envelope of ``POST /api/offers/{ref}/application/mark-submitted``.
+         */
+        MarkedSubmittedEnvelope: {
+            /** Ok */
+            ok: boolean;
+            data: components["schemas"]["MarkedSubmitted"] | null;
+            error: components["schemas"]["ApiError"] | null;
+            /** Meta */
+            meta: {
+                [key: string]: components["schemas"]["JsonValue"];
+            };
+        };
         /**
          * MeterState
          * @description The cost meter's state, computed by the server (AD-17).
@@ -3057,6 +3141,73 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    mark_submitted_api_offers__ref__application_mark_submitted_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                ref: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MarkedSubmittedEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
         };

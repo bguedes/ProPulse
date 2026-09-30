@@ -316,6 +316,20 @@ class PackageVersionTaken(StoreError):  # noqa: N818 - named like the other refu
     """Another copy froze this package version of the Application first (story 3.10A)."""
 
 
+class ApplicationTransitionsAppendOnlyViolation(StoreError):  # noqa: N818 - named like its siblings
+    """The database refused to change or delete an ``application_transitions`` row (story 3.11)."""
+
+
+class NotFrozen(Exception):  # noqa: N818 - named like the other refusals
+    """No package of the Application is frozen, so it cannot be marked submitted (story 3.11)."""
+
+    def __init__(self) -> None:
+        """Build the error; the message names the remedy."""
+        super().__init__(
+            "no package of this Application is frozen: run Copy Package before marking it submitted"
+        )
+
+
 class AnswerFieldNotFound(OfferError):  # noqa: N818 - named like OfferNotFound
     """The field is not one of the Offer's current open questions (story 3.8)."""
 

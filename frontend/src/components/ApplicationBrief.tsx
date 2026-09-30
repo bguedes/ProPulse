@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 
 import { type AnswersApi, SERVER_ANSWERS } from "../api/answers";
+import { type ApplicationApi, type BriefApplication, isMarkable, SERVER_APPLICATION } from "../api/application";
 import type { BriefCv, BriefRejection, BriefScore, BriefView } from "../api/brief";
 import { type GenerationApi, packagePath, SERVER_GENERATION } from "../api/jobs";
 import type { OfferDetail as Offer } from "../api/offers";
@@ -32,10 +33,12 @@ import {
   STAMP,
   STRUCTURE_FAILED,
   structureLine,
+  submittedLine,
   targetAts,
   TONE_FLAGS_HEADING,
 } from "../copy/brief";
 import {
+  calendarDay,
   DREAM_BUTTON_NAME,
   DREAM_OFF,
   DREAM_ON,
@@ -53,6 +56,7 @@ import { cvPlainLines, CvPreviewCard } from "./CvPreviewCard";
 import { FieldAnticipationPanel, fieldClipboardText } from "./FieldAnticipationPanel";
 import { GenerationPanel, goTo, PackageLink } from "./GenerationPanel";
 import { InlineErrorBanner } from "./InlineErrorBanner";
+import { MarkSubmittedButton, useMarkSubmitted } from "./MarkSubmittedButton";
 import { MarginNote, ModelMarker } from "./ModelMarker";
 import { OpenAnswersGrid } from "./OpenAnswersGrid";
 
@@ -223,6 +227,8 @@ interface ApplicationBriefProps {
   answers?: AnswersApi;
   /** Copy Package's freeze (`POST /api/offers/{ref}/package`). */
   packageApi?: PackageApi;
+  /** Mark as submitted (`POST /api/offers/{ref}/application/mark-submitted`). */
+  applicationApi?: ApplicationApi;
   navigate?: (path: string) => void;
 }
 
@@ -234,7 +240,9 @@ interface ApplicationBriefProps {
  * generation panel, the fit rationale, the adapted CV, the open-ended answers and the expected
  * fields, in that order; the Ensemble summary and the cover letter render nothing yet. A sticky
  * footer holds the actions that exist once a CV exists: `Copy Package` (key `C`), the package
- * link and the latest package version (the panel keeps its own link otherwise). Every
+ * link, the latest package version and, once a package is frozen, `Mark as submitted` (key `M`,
+ * confirmed by a second press), replaced by `Submitted · v<N> · <date>` once the Application is
+ * marked (the panel keeps its own link otherwise). Every
  * model-produced section names its model in the margin; every section header carries `Copy
  * section`. The `HUMAN · IN · LOOP` stamp shows only when the package is complete and the panel
  * neither starts, reads nor follows a job. The Brief is a region labelled by the Offer's title,
@@ -254,6 +262,7 @@ export function ApplicationBrief({
   refreshError = null,
   answers = SERVER_ANSWERS,
   packageApi = SERVER_PACKAGE,
+  applicationApi = SERVER_APPLICATION,
   navigate = goTo,
 }: ApplicationBriefProps) {
   const titleId = useId();
@@ -369,7 +378,10 @@ export function ApplicationBrief({
           displayNo={offer.display_no}
           packageLink={packageLink}
           knownVersion={brief.cv.package_version ?? null}
+          application={brief.application ?? null}
+          onReloadBrief={onReloadBrief}
           api={packageApi}
+          applicationApi={applicationApi}
           navigate={navigate}
         />
       )}
@@ -379,38 +391,70 @@ export function ApplicationBrief({
 
 /**
  * The sticky footer: `Copy Package`, the package link, and the latest package version, from
- * the Brief read until a copy answers a newer one; a failed copy's banner under them.
+ * the Brief read until a copy answers a newer one; then `Mark as submitted` while the
+ * Application's status allows it and a package is frozen, or the submitted line once it is
+ * marked (from this footer's own mark, else the Brief read). A failed copy's or mark's banner
+ * sits under them. Copy Package stays after a mark.
  */
 function BriefFooter({
   displayNo,
   packageLink,
   knownVersion,
+  application,
+  onReloadBrief,
   api,
+  applicationApi,
   navigate,
 }: {
   displayNo: number;
   packageLink: string;
   /** The version the Brief read names; `null` before the first copy. */
   knownVersion: number | null;
+  /** The Application's status and what was marked submitted; `null` when unread or absent. */
+  application: BriefApplication | null;
+  /** Read the Brief again: after an `illegal_transition`, the mark was made elsewhere. */
+  onReloadBrief: () => void;
   api: PackageApi;
+  applicationApi: ApplicationApi;
   navigate: (path: string) => void;
 }) {
   const copy = useCopyPackage(displayNo, api);
+  const mark = useMarkSubmitted(displayNo, applicationApi, onReloadBrief);
+  const submittedRef = useRef<HTMLSpanElement>(null);
+  // Focus follows a successful mark: the pressed button is gone, the line replaces it.
+  useEffect(() => {
+    if (mark.submitted !== null) submittedRef.current?.focus();
+  }, [mark.submitted]);
   // A reply is at least as recent as the read it follows; a later read may name a newer one.
   const version =
     copy.version !== null && knownVersion !== null
       ? Math.max(copy.version, knownVersion)
       : (copy.version ?? knownVersion);
+  const submitted = mark.submitted ?? application?.submitted ?? null;
+  const markable =
+    application !== null && submitted === null && isMarkable(application.status) && version !== null;
   return (
     <footer data-part="brief-footer" className="sticky bottom-0 z-10 border-t border-rule bg-surface-base">
       <BriefRow margin={null}>
         <div className="py-3">
-          <div className="flex items-baseline gap-5">
+          <div className="flex flex-wrap items-baseline gap-5">
             <CopyPackageButton copy={copy} />
             <PackageLink path={packageLink} navigate={navigate} />
             {version === null ? null : (
               <span data-part="package-version" className="font-mono text-row-meta text-text-annotation">
                 {packageVersion(version)}
+              </span>
+            )}
+            {markable ? <MarkSubmittedButton mark={mark} /> : null}
+            {submitted === null ? null : (
+              <span
+                ref={submittedRef}
+                role="status"
+                tabIndex={-1}
+                data-part="submitted"
+                className="font-mono text-row-meta text-text-secondary"
+              >
+                {submittedLine(submitted.package_version, calendarDay(localDate(submitted.at)))}
               </span>
             )}
           </div>
@@ -419,10 +463,23 @@ function BriefFooter({
               <InlineErrorBanner message={copy.error} onRetry={copy.retry} />
             </div>
           )}
+          {mark.error === null ? null : (
+            <div className="mt-3 max-w-[var(--spacing-measure)]">
+              <InlineErrorBanner message={mark.error} />
+            </div>
+          )}
         </div>
       </BriefRow>
     </footer>
   );
+}
+
+/** The browser's local calendar date of an instant: `2026-09-30T22:30:00Z` in Paris is `2026-10-01`. */
+export function localDate(at: string): string {
+  const moment = new Date(at);
+  const month = String(moment.getMonth() + 1).padStart(2, "0");
+  const day = String(moment.getDate()).padStart(2, "0");
+  return `${moment.getFullYear()}-${month}-${day}`;
 }
 
 /** The sections fed by the Brief read, in their fixed order. */

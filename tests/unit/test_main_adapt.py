@@ -128,6 +128,12 @@ def test_one_offer_one_cv_one_pasteable_block(
         page_client = TestClient(app, headers={"X-ProPulse-Client": "page"})
         seen["package"] = page_client.post("/api/offers/1/package").json()["data"]
         seen["again"] = page_client.post("/api/offers/1/package").json()["data"]
+        seen["brief_before"] = client.get("/api/offers/1/brief").json()["data"]["application"]
+        app_client = TestClient(
+            app, headers={"X-ProPulse-Client": "app", "Sec-Fetch-Site": "same-origin"}
+        )
+        seen["mark"] = app_client.post("/api/offers/1/application/mark-submitted")
+        seen["brief_after"] = client.get("/api/offers/1/brief").json()["data"]["application"]
         seen["offer_id"] = offer["id"]
         seen["detail"] = client.get("/api/offers/1").json()["data"]
 
@@ -162,6 +168,13 @@ def test_one_offer_one_cv_one_pasteable_block(
     assert (seen["package"]["package_version"], seen["package"]["created"]) == (1, True)
     assert (seen["again"]["package_version"], seen["again"]["created"]) == (1, False)
     assert seen["again"]["block"] == block
+    assert seen["brief_before"] == {"status": "identified", "submitted": None}
+    assert seen["mark"].status_code == 200, seen["mark"].text
+    marked = seen["mark"].json()["data"]
+    assert seen["brief_after"] == {
+        "status": "submitted_manually",
+        "submitted": {"package_version": 1, "at": marked["at"]},
+    }
     assert seen["page"].status_code == 200 and "Alex Example" in seen["page"].text
     assert seen["exported_on_view"] is False  # opening the page writes nothing
     assert gateway.languages == ["fr"]

@@ -247,6 +247,7 @@ NO_MODEL_ROUTES: Final = frozenset(
         ("GET", "/api/criteria"),
         ("PUT", "/api/criteria"),
         ("POST", "/api/offers/{ref}/package"),  # exports the stored adaptation
+        ("POST", "/api/offers/{ref}/application/mark-submitted"),  # records Bruno's action
         ("GET", "/api/jobs/{job_id}"),  # reads a stored job
         ("GET", "/api/jobs/{job_id}/events"),  # streams its stored events
         ("GET", "/offers/{ref}/package"),

@@ -376,7 +376,21 @@ describe("the complete Brief", () => {
     renderBrief(hydrated(), complete());
 
     expect(within(theBrief()).getByRole("button", { name: "Copy Package" })).toBeInTheDocument();
+    // Mark as submitted needs a frozen package and a markable Application; Export ZIP is later.
     expect(within(theBrief()).queryByRole("button", { name: /Mark as submitted|Export ZIP/i })).toBeNull();
+  });
+
+  it("offers Mark as submitted once a package is frozen, and never Export ZIP", () => {
+    const brief = complete();
+    if (brief.cv === null || brief.cv === undefined) throw new Error("no CV");
+    renderBrief(hydrated(), {
+      ...brief,
+      cv: { ...brief.cv, package_version: 1 },
+      application: { status: "identified", submitted: null },
+    });
+
+    expect(within(theBrief()).getByRole("button", { name: "Mark as submitted" })).toBeInTheDocument();
+    expect(within(theBrief()).queryByRole("button", { name: /Export ZIP/i })).toBeNull();
   });
 });
 

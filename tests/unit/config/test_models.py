@@ -97,10 +97,12 @@ def test_the_shipped_file_documents_the_sampling_rule_and_the_local_model() -> N
     assert "ollama list" in SHIPPED
 
 
-def test_the_shipped_local_rows_carry_no_effort() -> None:
+def test_only_the_claim_extractor_ships_an_effort_and_it_is_low() -> None:
     config = load_model_config()
 
-    assert all(config.for_role(role).effort is None for role in LlmRole)
+    assert config.for_role(LlmRole.CLAIM_EXTRACTOR).effort == "low"
+    others = [role for role in LlmRole if role is not LlmRole.CLAIM_EXTRACTOR]
+    assert all(config.for_role(role).effort is None for role in others)
 
 
 def test_the_rows_are_read_only() -> None:

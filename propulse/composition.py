@@ -41,6 +41,7 @@ from propulse.adapters.store import (
     StoreAnswerDrafts,
     StoreAnswerEdits,
     StoreApplications,
+    StoreApplicationTransitions,
     StoreCostLedger,
     StoreCriteria,
     StoreInputs,
@@ -95,6 +96,7 @@ from propulse.pipeline.stages.adapt import AdaptStage
 from propulse.pipeline.stages.answers import AnswersStage
 from propulse.pipeline.stages.discover import DiscoverStage
 from propulse.pipeline.stages.score import ScoreStage
+from propulse.pipeline.submission import Submission
 from propulse.ports.llm import LLMGateway
 from propulse.ports.packages import PackageSnapshotRepository
 from propulse.ports.settings import SettingsRepository
@@ -437,6 +439,7 @@ class Services:
         field_values: Fills an Offer detail's expected field list from the confirmed CV.
         answers: The drafted answers merged with Bruno's edits, and his edits (story 3.8).
         brief: Reads an Offer's Application Brief from the store (story 3.9A).
+        submission: Marks an Offer's Application submitted, on Bruno's action (story 3.11).
         settings: Bruno's settings, the colour mode among them.
         frontend: The built frontend's directory, served at ``/`` (the first-run panels while
             the gate is red, the dashboard once it is green).
@@ -456,6 +459,7 @@ class Services:
     field_values: FieldListValues
     answers: AnswerBook
     brief: BriefReader
+    submission: Submission
     settings: SettingsRepository
     frontend: Path | None = field(default_factory=lambda: api_app.FRONTEND_DIST)
     discover: DiscoverStage | None = None
@@ -480,6 +484,7 @@ class Services:
             latest_jobs=self.generation,
             answers=self.answers,
             brief=self.brief,
+            submission=self.submission,
             watcher=self.discover,
             settings=self.settings,
             cost=self.cost,
@@ -660,6 +665,7 @@ def wire_services(
     applications = StoreApplications(sessions)
     answers = AnswerBook(manual.get, applications, drafts, StoreAnswerEdits(sessions), scores)
     snapshots = StorePackageSnapshots(sessions)
+    transitions = StoreApplicationTransitions(sessions)
     package = OfferPackage(
         manual.get,
         adapter.run,
@@ -709,8 +715,11 @@ def wire_services(
             fill=field_values.fill,
             page_url=page_url,
             latest_package=snapshots.latest_for_offer,
+            application=applications.for_offer,
+            submitted=transitions.submitted,
             local_endpoints=local_endpoints(routing),
         ),
+        submission=Submission(manual.get, applications, transitions),
         settings=StoreSettings(sessions),
         discover=(
             None

@@ -18,7 +18,9 @@ migration ``0010``, whose messages map onto
 and ``answer_drafts`` from migration ``0020``, whose messages map onto
 :class:`propulse.ports.errors.AnswerDraftsAppendOnlyViolation`, and ``package_snapshots`` from
 migration ``0021``, whose messages map onto
-:class:`propulse.ports.errors.PackageSnapshotsAppendOnlyViolation`.
+:class:`propulse.ports.errors.PackageSnapshotsAppendOnlyViolation`, and
+``application_transitions`` from migration ``0022``, whose messages map onto
+:class:`propulse.ports.errors.ApplicationTransitionsAppendOnlyViolation`.
 """
 
 from typing import Final
@@ -157,6 +159,26 @@ PACKAGE_SNAPSHOTS_TRIGGER_MESSAGES: Final = frozenset(
 )
 """The ``package_snapshots`` messages (migration ``0021``), mapped onto
 ``PackageSnapshotsAppendOnlyViolation``."""
+
+APPLICATION_TRANSITIONS_UPDATE_REJECTED: Final = (
+    "application_transitions is append-only: updates are rejected"
+)
+APPLICATION_TRANSITIONS_DELETE_REJECTED: Final = (
+    "application_transitions is append-only: deletes are rejected"
+)
+APPLICATION_TRANSITIONS_REPLACE_REJECTED: Final = (
+    "application_transitions is append-only: a transition is written once"
+)
+
+APPLICATION_TRANSITIONS_TRIGGER_MESSAGES: Final = frozenset(
+    {
+        APPLICATION_TRANSITIONS_UPDATE_REJECTED,
+        APPLICATION_TRANSITIONS_DELETE_REJECTED,
+        APPLICATION_TRANSITIONS_REPLACE_REJECTED,
+    }
+)
+"""The ``application_transitions`` messages (migration ``0022``), mapped onto
+``ApplicationTransitionsAppendOnlyViolation``."""
 
 RETENTION_CUTOFF_SQL: Final = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-90 days')"
 """The rolling 90-day cutoff, computed by SQLite itself.

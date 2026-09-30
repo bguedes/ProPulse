@@ -173,3 +173,22 @@ export function packageNotCopied(reason: string): string {
 export function packageFrozenNotCopied(version: number, reason: string): string {
   return `Package ${packageVersion(version)} frozen, but not copied to the clipboard: ${reason}.`;
 }
+
+// ------------------------------------------------------------------ Mark as submitted (story 3.11)
+/** The footer's ghost action: Bruno records that he submitted the Application himself. */
+export const MARK_SUBMITTED = "Mark as submitted";
+/** The same button for 3 s after a first press: a second press records it. */
+export const CONFIRM_SUBMITTED = "Confirm submitted";
+
+/** The footer once the Application is marked: `Submitted · v2 · 30 September`. */
+export function submittedLine(version: number, day: string): string {
+  return `Submitted · ${packageVersion(version)} · ${day}`;
+}
+
+/**
+ * The server did not record the mark (no package frozen yet, already submitted, the store failed).
+ * @errorBanner
+ */
+export function applicationNotMarked(reason: string): string {
+  return `Application not marked as submitted: ${reason}.`;
+}

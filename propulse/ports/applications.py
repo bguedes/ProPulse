@@ -1,14 +1,15 @@
-"""The Application port: one Application per Offer (AD-28, story 3.2).
+"""The Application ports: one Application per Offer (AD-28, story 3.2), and its transitions (3.11).
 
 The pipeline creates an Offer's Application in the unit of work of its first hydration, through
-:class:`propulse.ports.offers.OfferRepository`; this port only reads them back. No status is
-set through it: later stories add named transitions.
+:class:`propulse.ports.offers.OfferRepository`; :class:`ApplicationRepository` only reads them
+back. A status changes only through :meth:`ApplicationTransitionRepository.mark`, which applies
+one named action and records it append-only; only the mark route's service calls it.
 """
 
 from typing import Protocol
 from uuid import UUID
 
-from propulse.domain.applications import Application
+from propulse.domain.applications import Application, ApplicationAction, ApplicationTransition
 
 
 class ApplicationRepository(Protocol):
@@ -16,6 +17,34 @@ class ApplicationRepository(Protocol):
 
     def for_offer(self, offer_id: UUID) -> Application | None:
         """The Offer's Application, or ``None`` before its first hydration.
+
+        Raises:
+            StoreError: The store could not be read.
+        """
+        ...
+
+
+class ApplicationTransitionRepository(Protocol):
+    """Applies the named actions to the Applications and reads the transitions back."""
+
+    def mark(self, application_id: UUID, action: ApplicationAction) -> ApplicationTransition:
+        """Apply ``action`` to the Application in one unit of work, and record it.
+
+        The status is read, the precondition (a frozen package) and the transition table are
+        checked, the status is changed only if it is still the one read, and the transition row
+        naming the latest frozen ``package_version`` is inserted; all or nothing.
+
+        Raises:
+            NotFrozen: The Application has no frozen package; nothing was written.
+            IllegalTransition: ``action`` is not allowed from its status, a lost race included;
+                nothing was written.
+            StoreError: The store could not be read or written, or no such Application exists;
+                nothing was written.
+        """
+        ...
+
+    def submitted(self, application_id: UUID) -> ApplicationTransition | None:
+        """The Application's ``mark_submitted`` transition, or ``None`` before it was marked.
 
         Raises:
             StoreError: The store could not be read.

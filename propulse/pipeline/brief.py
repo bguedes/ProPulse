@@ -5,7 +5,8 @@ alone: no model call, no write, no network, so the Brief works offline once gene
 The Offer's Score, its current adaptation (the one the package page would show, found through
 the adapt stage's cache key by :meth:`OfferPackage.current`) or the rejection under that key,
 its merged answers (the same merge as the Offer detail's), its filled field list, its latest
-job and, beside the adaptation, its latest frozen package version (story 3.10B). Each
+job, beside the adaptation its latest frozen package version (story 3.10B), and its
+Application's status with what Bruno marked submitted (story 3.11). Each
 model-produced part is marked with the provider and model the cost ledger names for the
 artifact's run key and producing role (``SCORER``, ``CV_ADAPTER``, ``ANSWER_DRAFTER``).
 
@@ -14,7 +15,8 @@ stage's artifact commits before its job finishes, so a job seen finished always 
 artifacts.
 
 Only the Offer itself must be read: its failure is raised. Any other part that cannot be read
-(the Score, the adaptation, the answers, the job, a marker, the package version) is ``None``,
+(the Score, the adaptation, the answers, the job, a marker, the package version, the
+Application) is ``None``,
 and a field list that cannot be filled stays unfilled; each is recorded as
 ``offer.brief_part_failed``, a warning, with the part's name and the error's type only. An Offer
 not hydrated has no adaptation, and one refused by its other preconditions (not scored, no CV)
@@ -29,13 +31,16 @@ from uuid import UUID
 from propulse import observability
 from propulse.domain.adaptation import Adaptation, Rejection, is_hydrated
 from propulse.domain.answers import AnswerDraft, AnswerView
+from propulse.domain.applications import Application, ApplicationTransition
 from propulse.domain.ats import AtsTarget, anticipate
 from propulse.domain.brief import (
     BriefAnswers,
+    BriefApplication,
     BriefCv,
     BriefJob,
     BriefRejection,
     BriefScore,
+    BriefSubmitted,
     BriefView,
     ModelMarker,
     is_complete,
@@ -63,6 +68,8 @@ type LatestJob = Callable[[UUID], Job | None]
 type Fill = Callable[[UUID, AtsTarget], AtsTarget]
 type PageUrl = Callable[[int], str]
 type LatestPackage = Callable[[UUID], PackageSnapshot | None]
+type ApplicationOf = Callable[[UUID], Application | None]
+type SubmittedOf = Callable[[UUID], ApplicationTransition | None]
 
 
 class _Unread:
@@ -87,6 +94,8 @@ class BriefReader:
         fill: Fill,
         page_url: PageUrl,
         latest_package: LatestPackage,
+        application: ApplicationOf | None = None,
+        submitted: SubmittedOf | None = None,
         local_endpoints: Collection[str] = frozenset(),
     ) -> None:
         """Wire the reader.
@@ -103,6 +112,11 @@ class BriefReader:
             page_url: The package page of an Offer's number.
             latest_package: The Offer's latest frozen package, or ``None`` before its first
                 copy (``PackageSnapshotRepository.latest_for_offer``).
+            application: The Offer's Application, or ``None`` before its first hydration
+                (``ApplicationRepository.for_offer``); without it, the Brief's ``application``
+                is ``None``.
+            submitted: An Application's ``mark_submitted`` transition, or ``None``
+                (``ApplicationTransitionRepository.submitted``); without it, none is shown.
             local_endpoints: The ``providers.toml`` endpoints on this machine, whose markers
                 are ``local``.
         """
@@ -115,6 +129,8 @@ class BriefReader:
         self._fill = fill
         self._page_url = page_url
         self._latest_package = latest_package
+        self._application_of = application
+        self._submitted_of = submitted
         self._local_endpoints = frozenset(local_endpoints)
 
     def brief(self, ref: UUID | int) -> BriefView:
@@ -151,6 +167,7 @@ class BriefReader:
             and is_complete(
                 job, adapted=cv is not None, questions=questions, current_draft=current_draft
             ),
+            application=self._application(offer),
         )
 
     def _field_list(self, offer: Offer) -> AtsTarget:
@@ -210,6 +227,24 @@ class BriefReader:
             _record(offer, "package_version", err)
             return None
         return None if latest is None else latest.package_version
+
+    def _application(self, offer: Offer) -> BriefApplication | None:
+        if self._application_of is None or not is_hydrated(offer):
+            return None
+        try:
+            application = self._application_of(offer.id)
+            if application is None:
+                return None
+            marked = None if self._submitted_of is None else self._submitted_of(application.id)
+        except Exception as err:  # the footer shows no status; only the type is recorded
+            _record(offer, "application", err)
+            return None
+        submitted = (
+            None
+            if marked is None or marked.package_version is None
+            else BriefSubmitted(package_version=marked.package_version, at=marked.at)
+        )
+        return BriefApplication(status=application.status, submitted=submitted)
 
     def _rejection(self, offer: Offer, rejection: Rejection) -> BriefRejection:
         return BriefRejection(

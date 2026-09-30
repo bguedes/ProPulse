@@ -8,6 +8,7 @@
  * closed value this client does not know (a band, a locality, a language) makes it unreadable.
  */
 import { isAnswerView, isViolation } from "./answers";
+import { isBriefApplication } from "./application";
 import { type Fetcher, isRecord, readInit, requestData, unreadable } from "./http";
 import { isOfferJob, isSummary } from "./jobs";
 import { isAtsTarget } from "./offers";
@@ -219,7 +220,8 @@ export function isBriefView(value: unknown): value is BriefView {
     optional(value["answers"], isAnswers) &&
     isAtsTarget(value["field_list"]) &&
     optional(value["job"], isJob) &&
-    (value["complete"] === undefined || typeof value["complete"] === "boolean")
+    (value["complete"] === undefined || typeof value["complete"] === "boolean") &&
+    optional(value["application"], isBriefApplication)
   );
 }
 

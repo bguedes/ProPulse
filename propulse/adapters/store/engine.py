@@ -22,6 +22,7 @@ from sqlalchemy.engine import URL, ExceptionContext
 from propulse.adapters.store.append_only import (
     ADAPTATIONS_TRIGGER_MESSAGES,
     ANSWER_DRAFTS_TRIGGER_MESSAGES,
+    APPLICATION_TRANSITIONS_TRIGGER_MESSAGES,
     COST_TRIGGER_MESSAGES,
     INPUTS_TRIGGER_MESSAGES,
     JOB_EVENTS_TRIGGER_MESSAGES,
@@ -33,6 +34,7 @@ from propulse.adapters.store.append_only import (
 from propulse.ports.errors import (
     AdaptationsAppendOnlyViolation,
     AnswerDraftsAppendOnlyViolation,
+    ApplicationTransitionsAppendOnlyViolation,
     AuditAppendOnlyViolation,
     CostLedgerAppendOnlyViolation,
     InputsAppendOnlyViolation,
@@ -210,6 +212,8 @@ def _raise_append_only_violation(context: ExceptionContext) -> None:
         AnswerDraftsAppendOnlyViolation: An ``answer_drafts`` trigger aborted the statement.
         PackageSnapshotsAppendOnlyViolation: A ``package_snapshots`` trigger aborted the
             statement.
+        ApplicationTransitionsAppendOnlyViolation: An ``application_transitions`` trigger
+            aborted the statement.
     """
     original = context.original_exception
     if isinstance(original, sqlcipher3.dbapi2.IntegrityError):
@@ -232,6 +236,8 @@ def _raise_append_only_violation(context: ExceptionContext) -> None:
             raise AnswerDraftsAppendOnlyViolation(message)
         if message in PACKAGE_SNAPSHOTS_TRIGGER_MESSAGES:
             raise PackageSnapshotsAppendOnlyViolation(message)
+        if message in APPLICATION_TRANSITIONS_TRIGGER_MESSAGES:
+            raise ApplicationTransitionsAppendOnlyViolation(message)
 
 
 def build_engine(
