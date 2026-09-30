@@ -1,10 +1,11 @@
 /**
  * Mark as submitted (story 3.11): `POST /api/offers/{ref}/application/mark-submitted` records
- * that Bruno submitted the Offer's Application himself. The route is the named action: it takes
- * no body and sets no status field. The server refuses it before a package is frozen
- * (`not_frozen`) or once the Application is past `identified` and `package_ready`
- * (`illegal_transition`), and answers the new status, the status before, the frozen
- * `package_version` recorded as submitted and when.
+ * that Bruno submitted the Offer's Application himself. The route is the named action; its body,
+ * `{package_version}`, names the frozen version he pasted (the one the Brief shows as last
+ * copied), and nothing sets a status field. The server refuses it before a package is frozen
+ * (`not_frozen`), when the version sent is not the latest frozen one (`package_changed`), or once the
+ * Application is past `identified` and `package_ready` (`illegal_transition`), and answers the
+ * new status, the status before, the frozen `package_version` recorded as submitted and when.
  *
  * The request goes through `requestData`, so the client header, the deadline and the refusals
  * behave as on every other request; the answer is checked before it is used. The call is
@@ -59,12 +60,16 @@ export function isBriefSubmitted(value: unknown): value is BriefSubmitted {
   return isRecord(value) && isPackageVersion(value["package_version"]) && isDateTime(value["at"]);
 }
 
+function absentOr(value: unknown, check: (present: unknown) => boolean): boolean {
+  return value === undefined || value === null || check(value);
+}
+
 export function isBriefApplication(value: unknown): value is BriefApplication {
-  const submitted = isRecord(value) ? value["submitted"] : undefined;
   return (
     isRecord(value) &&
     isApplicationStatus(value["status"]) &&
-    (submitted === undefined || submitted === null || isBriefSubmitted(submitted))
+    absentOr(value["submitted"], isBriefSubmitted) &&
+    absentOr(value["package_version"], isPackageVersion)
   );
 }
 
@@ -78,20 +83,23 @@ export function isMarkedSubmitted(value: unknown): value is MarkedSubmitted {
   );
 }
 
-/** Record that Bruno submitted Offer `ref`'s Application, and resolve with what was recorded. */
-export async function markSubmitted(ref: number, fetcher: Fetcher = fetch): Promise<MarkedSubmitted> {
-  const data = await requestData(fetcher, markSubmittedPath(ref), writeInit("POST"));
+/**
+ * Record that Bruno submitted the frozen `version` of Offer `ref`'s package (the one he pasted),
+ * and resolve with what was recorded.
+ */
+export async function markSubmitted(ref: number, version: number, fetcher: Fetcher = fetch): Promise<MarkedSubmitted> {
+  const data = await requestData(fetcher, markSubmittedPath(ref), writeInit("POST", { package_version: version }));
   if (!isMarkedSubmitted(data)) throw unreadable();
   return data;
 }
 
 export interface ApplicationApi {
-  markSubmitted: (ref: number) => Promise<MarkedSubmitted>;
+  markSubmitted: (ref: number, version: number) => Promise<MarkedSubmitted>;
 }
 
 /** The API over `fetcher`: the only request `Mark as submitted` sends. */
 export function applicationApi(fetcher: Fetcher): ApplicationApi {
-  return { markSubmitted: (ref) => markSubmitted(ref, fetcher) };
+  return { markSubmitted: (ref, version) => markSubmitted(ref, version, fetcher) };
 }
 
 export const SERVER_APPLICATION: ApplicationApi = applicationApi((input, init) => fetch(input, init));

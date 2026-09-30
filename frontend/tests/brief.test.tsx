@@ -969,6 +969,24 @@ describe("the package link", () => {
     );
     expect(theBrief().querySelector("[data-part='brief-footer']")).toBeNull();
   });
+
+  it("moves to the footer when a job ended ok, no CV is current, but a version is frozen", async () => {
+    const done: OfferJob = { job_id: JOB_ID, status: "finished", result: "ok" };
+    const row = hydrated({ job: done });
+    const generation: GenerationApi = { ...idleGeneration(), read: () => Promise.resolve(finishedJob()) };
+    const brief: BriefView = {
+      ...briefOf(row),
+      cv: null,
+      application: { status: "identified", submitted: null, package_version: 1 },
+    };
+    renderBrief(row, brief, { generation });
+
+    await waitFor(() => expect(section("Package").querySelector("[data-part='package-ready']")).not.toBeNull());
+    expect(within(section("Package")).queryByRole("link", { name: "Open the package" })).toBeNull();
+    const footer = theBrief().querySelector<HTMLElement>("[data-part='brief-footer']");
+    if (footer === null) throw new Error("no footer");
+    expect(within(footer).getByRole("link", { name: "Open the package" })).toHaveAttribute("href", PAGE);
+  });
 });
 
 describe("the header and the stamp", () => {

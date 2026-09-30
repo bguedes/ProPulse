@@ -216,10 +216,14 @@ class BriefApplication(_Part):
     Attributes:
         status: Where it stands.
         submitted: Its ``mark_submitted`` transition; ``None`` before it was marked.
+        package_version: Its latest frozen package version, whether or not a current CV
+            exists (Epic 3 retro, S3); ``None`` before its first copy or when the snapshots
+            cannot be read.
     """
 
     status: ApplicationStatus
     submitted: BriefSubmitted | None = None
+    package_version: int | None = Field(default=None, ge=1)
 
 
 class BriefView(_Part):

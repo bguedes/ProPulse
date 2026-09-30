@@ -1294,6 +1294,29 @@
             },
             "description": "Internal Server Error"
           }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "description": "The body of ``POST /api/offers/{ref}/application/mark-submitted``.\n\nAttributes:\n    package_version: The frozen version Bruno pasted: the Brief's last copied one.",
+                "properties": {
+                  "package_version": {
+                    "minimum": 1,
+                    "title": "Package Version",
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "package_version"
+                ],
+                "title": "MarkBody",
+                "type": "object"
+              }
+            }
+          }
         }
       }
     },
@@ -2035,6 +2058,18 @@
                 "type": "null"
               }
             ]
+          },
+          "package_version": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Package Version"
           }
         },
         "additionalProperties": false,
@@ -2043,7 +2078,7 @@
           "status"
         ],
         "title": "BriefApplication",
-        "description": "The Offer's Application, as the Brief's footer states it (story 3.11).\n\nAttributes:\n    status: Where it stands.\n    submitted: Its ``mark_submitted`` transition; ``None`` before it was marked."
+        "description": "The Offer's Application, as the Brief's footer states it (story 3.11).\n\nAttributes:\n    status: Where it stands.\n    submitted: Its ``mark_submitted`` transition; ``None`` before it was marked.\n    package_version: Its latest frozen package version, whether or not a current CV\n        exists (Epic 3 retro, S3); ``None`` before its first copy or when the snapshots\n        cannot be read."
       },
       "BriefCv": {
         "properties": {

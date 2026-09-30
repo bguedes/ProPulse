@@ -3,6 +3,9 @@
  * ghost button as `Confirm submitted` for 3 s; a second press inside that window sends the named
  * action. After a mark, and on any later read, the footer reads `Submitted · v<N> · <date>` in
  * place of the button, and Copy Package stays. A refusal is an inline banner with its reason.
+ *
+ * Epic 3 retro (S3, S4): the footer needs no current CV once a version is frozen, and the mark
+ * sends the version the footer shows as last copied; `package_changed` reloads the Brief.
  */
 import { act, fireEvent, render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -102,14 +105,18 @@ const NO_COPY: PackageApi = { copy: () => new Promise(() => undefined) };
 
 interface FakeApplication extends ApplicationApi {
   calls: number[];
+  versions: number[];
 }
 
 function fakeApplication(answer: () => Promise<MarkedSubmitted> = () => Promise.resolve(marked())): FakeApplication {
   const calls: number[] = [];
+  const versions: number[] = [];
   return {
     calls,
-    markSubmitted: (ref) => {
+    versions,
+    markSubmitted: (ref, version) => {
       calls.push(ref);
+      versions.push(version);
       return answer();
     },
   };
@@ -216,6 +223,7 @@ describe("a mark", () => {
 
     await waitFor(() => expect(submittedLine()).toBe(`Submitted · v2 · ${DAY}`));
     expect(api.calls).toEqual([5]);
+    expect(api.versions).toEqual([2]);
     expect(markButton()).toBeNull();
     expect(within(footer()).getByRole("button", { name: "Copy Package" })).toBeInTheDocument();
     expect(within(footer()).queryByRole("alert")).toBeNull();
@@ -442,14 +450,14 @@ function answering(status: number, body: unknown): { fetcher: Fetcher; sent: [st
 const OK = { ok: true, error: null, meta: {} };
 
 describe("the Mark as submitted client", () => {
-  it("POSTs the named action with the client header and no body, and checks the answer", async () => {
+  it("POSTs the named action with the client header and the version pasted, and checks the answer", async () => {
     const { fetcher, sent } = answering(200, { ...OK, data: marked() });
 
-    await expect(markSubmitted(5, fetcher)).resolves.toEqual(marked());
+    await expect(markSubmitted(5, 2, fetcher)).resolves.toEqual(marked());
     const [path, init] = sent[0] ?? ["", undefined];
     expect(path).toBe("/api/offers/5/application/mark-submitted");
     expect(init?.method).toBe("POST");
-    expect(init?.body).toBeUndefined();
+    expect(JSON.parse(String(init?.body))).toEqual({ package_version: 2 });
     expect((init?.headers as Record<string, string>)[CLIENT_HEADER]).toBe(CLIENT_VALUE);
     expect(markSubmittedPath(41)).toBe("/api/offers/41/application/mark-submitted");
   });
@@ -461,7 +469,7 @@ describe("the Mark as submitted client", () => {
     ["version 0", { ...marked(), package_version: 0 }],
     ["an unreadable time", { ...marked(), at: "later" }],
   ])("refuses %s", async (_, data) => {
-    await expect(markSubmitted(5, answering(200, { ...OK, data }).fetcher)).rejects.toMatchObject({
+    await expect(markSubmitted(5, 2, answering(200, { ...OK, data }).fetcher)).rejects.toMatchObject({
       code: "unreadable",
     });
     expect(isMarkedSubmitted(data)).toBe(false);
@@ -470,7 +478,7 @@ describe("the Mark as submitted client", () => {
   it("passes a 409 refusal through", async () => {
     const refusal = { ok: false, data: null, error: { code: "not_frozen", message: "no package" }, meta: {} };
 
-    await expect(markSubmitted(5, answering(409, refusal).fetcher)).rejects.toMatchObject({
+    await expect(markSubmitted(5, 2, answering(409, refusal).fetcher)).rejects.toMatchObject({
       code: "not_frozen",
       message: "no package",
     });
@@ -486,6 +494,10 @@ describe("the Mark as submitted client", () => {
     expect(isBriefApplication({ status: "sent", submitted: null })).toBe(false);
     expect(isBriefApplication({ status: "submitted_manually", submitted: { package_version: 0, at: AT } })).toBe(false);
     expect(isBriefApplication("identified")).toBe(false);
+    expect(isBriefApplication({ status: "identified", submitted: null, package_version: 3 })).toBe(true);
+    expect(isBriefApplication({ status: "identified", submitted: null, package_version: null })).toBe(true);
+    expect(isBriefApplication({ status: "identified", submitted: null, package_version: 0 })).toBe(false);
+    expect(isBriefApplication({ status: "identified", submitted: null, package_version: "1" })).toBe(false);
     expect(isBriefView(briefWith({ status: "sent" } as unknown as BriefApplication))).toBe(false);
   });
 
@@ -523,6 +535,22 @@ describe("a mark made elsewhere", () => {
 
     await within(footer()).findByRole("alert");
     expect(onReloadBrief).toHaveBeenCalledTimes(1);
+  });
+
+  it("a package_changed refusal reloads the Brief, the banner names both versions", async () => {
+    const onReloadBrief = vi.fn();
+    const message = "the latest frozen package is v3, not v2: copy the package again, paste it, then mark it submitted";
+    const api = fakeApplication(() => Promise.reject(new ApiRequestError("package_changed", message)));
+    renderBrief(briefWith(IDENTIFIED), api, { onReloadBrief });
+
+    fireEvent.click(theMarkButton());
+    fireEvent.click(theMarkButton());
+
+    const banner = await within(footer()).findByRole("alert");
+    expect(banner).toHaveTextContent(`Application not marked as submitted: ${message}.`);
+    expect(onReloadBrief).toHaveBeenCalledTimes(1);
+    expect(api.versions).toEqual([2]);
+    expect(submittedLine()).toBeNull();
   });
 
   it("another refusal does not reload the Brief", async () => {
@@ -584,5 +612,102 @@ describe("after a first copy in this session", () => {
 
     await waitFor(() => expect(markButton()).not.toBeNull());
     expect(theMarkButton()).toHaveAccessibleName("Mark as submitted");
+  });
+});
+
+/** A Brief with no current CV (a new CV, a re-hydration, a prompt change), its Application read. */
+function briefWithoutCv(application: BriefApplication | null): BriefView {
+  return { ...briefWith(application), cv: null, complete: false };
+}
+
+describe("without a current CV", () => {
+  it("the footer still offers the mark, with Copy Package and the package link from the Offer's number", async () => {
+    const api = fakeApplication(() => Promise.resolve(marked({ package_version: 1 })));
+    renderBrief(briefWithoutCv({ ...IDENTIFIED, package_version: 1 }), api);
+
+    expect(within(footer()).getByRole("button", { name: "Copy Package" })).toBeInTheDocument();
+    expect(footer().querySelector("[data-part='package-version']")?.textContent).toBe("v1");
+    expect(within(footer()).getByRole("link")).toHaveAttribute("href", PAGE);
+
+    fireEvent.click(theMarkButton());
+    fireEvent.click(theMarkButton());
+
+    await waitFor(() => expect(submittedLine()).toBe(`Submitted · v1 · ${DAY}`));
+    expect(api.versions).toEqual([1]);
+  });
+
+  it("a marked Application still shows the submitted line", () => {
+    renderBrief(
+      briefWithoutCv({ status: "submitted_manually", submitted: { package_version: 1, at: AT }, package_version: 1 }),
+    );
+
+    expect(submittedLine()).toBe(`Submitted · v1 · ${DAY}`);
+    expect(markButton()).toBeNull();
+  });
+
+  it.each([
+    ["no Application read", null],
+    ["no version frozen", { ...IDENTIFIED, package_version: null }],
+  ])("there is no footer with %s", (_, application) => {
+    renderBrief(briefWithoutCv(application));
+
+    expect(document.querySelector("[data-part='brief-footer']")).toBeNull();
+  });
+});
+
+describe("the version sent", () => {
+  it("a new version shown while armed disarms the confirm: nothing is sent for a version never armed", async () => {
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: () => Promise.resolve() },
+    });
+    const frozen: PackageFrozen = {
+      block: "--- CV file ---\nC:/cv.docx",
+      host_path: "C:/cv.docx",
+      pdf_host_path: "C:/cv.pdf",
+      package_version: 3,
+      created: true,
+    };
+    const api = fakeApplication();
+    renderBrief(briefWith({ ...IDENTIFIED, package_version: 2 }), api, {
+      packageApi: { copy: () => Promise.resolve(frozen) },
+    });
+
+    fireEvent.click(theMarkButton());
+    expect(theMarkButton()).toHaveTextContent("Confirm submitted");
+    fireEvent.click(within(footer()).getByRole("button", { name: "Copy Package" }));
+    await waitFor(() => expect(footer().querySelector("[data-part='package-version']")?.textContent).toBe("v3"));
+
+    expect(theMarkButton()).toHaveTextContent("Mark as submitted");
+    fireEvent.click(theMarkButton());
+    await settle();
+    expect(api.calls).toEqual([]);
+    expect(theMarkButton()).toHaveTextContent("Confirm submitted");
+  });
+
+  it("is the one the footer shows as last copied: a copy's newer reply over the read", async () => {
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: () => Promise.resolve() },
+    });
+    const frozen: PackageFrozen = {
+      block: "--- CV file ---\nC:/cv.docx",
+      host_path: "C:/cv.docx",
+      pdf_host_path: "C:/cv.pdf",
+      package_version: 3,
+      created: true,
+    };
+    const api = fakeApplication(() => Promise.resolve(marked({ package_version: 3 })));
+    renderBrief(briefWith({ ...IDENTIFIED, package_version: 2 }), api, {
+      packageApi: { copy: () => Promise.resolve(frozen) },
+    });
+
+    fireEvent.click(within(footer()).getByRole("button", { name: "Copy Package" }));
+    await waitFor(() => expect(footer().querySelector("[data-part='package-version']")?.textContent).toBe("v3"));
+    fireEvent.click(theMarkButton());
+    fireEvent.click(theMarkButton());
+
+    await waitFor(() => expect(submittedLine()).toBe(`Submitted · v3 · ${DAY}`));
+    expect(api.versions).toEqual([3]);
   });
 });

@@ -10,7 +10,7 @@ from propulse.domain.applications import (
     IllegalTransition,
     transition,
 )
-from propulse.ports.errors import NotFrozen, StoreError
+from propulse.ports.errors import NotFrozen, PackageChanged, StoreError
 from tests.fixtures.answers import TICKS
 from tests.fixtures.packages import MemoryPackageSnapshots
 
@@ -40,7 +40,9 @@ class MemoryApplicationTransitions:
                 return offer_id, application
         raise StoreError("no such Application is stored")
 
-    def mark(self, application_id: UUID, action: ApplicationAction) -> ApplicationTransition:
+    def mark(
+        self, application_id: UUID, action: ApplicationAction, package_version: int
+    ) -> ApplicationTransition:
         if self.fail_mark:
             raise StoreError("the store failed to record the Application transition")
         offer_id, application = self._find(application_id)
@@ -48,6 +50,8 @@ class MemoryApplicationTransitions:
         latest = self.snapshots.latest(application_id)
         if latest is None:
             raise NotFrozen
+        if latest.package_version != package_version:
+            raise PackageChanged(package_version, latest.package_version)
         racing, self.before_mark = self.before_mark, None
         if racing is not None:
             racing()
@@ -60,7 +64,7 @@ class MemoryApplicationTransitions:
             action=action,
             from_status=application.status,
             to_status=target,
-            package_version=latest.package_version,
+            package_version=package_version,
             at=TICKS(),
         )
         self.rows = [*self.rows, marked]

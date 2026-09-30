@@ -360,6 +360,24 @@ class NotFrozen(Exception):  # noqa: N818 - named like the other refusals
         )
 
 
+class PackageChanged(Exception):  # noqa: N818 - named like the other refusals
+    """The version Bruno sent is not the latest frozen one (Epic 3 retro, S4).
+
+    Attributes:
+        sent: The version the mark named: the one the Brief showed as last copied.
+        latest: The Application's latest frozen version.
+    """
+
+    def __init__(self, sent: int, latest: int) -> None:
+        """Build the error; the message names both versions and the remedy."""
+        self.sent = sent
+        self.latest = latest
+        super().__init__(
+            f"the latest frozen package is v{latest}, not v{sent}: "
+            "copy the package again, paste it, then mark it submitted"
+        )
+
+
 class AnswerFieldNotFound(OfferError):  # noqa: N818 - named like OfferNotFound
     """The field is not one of the Offer's current open questions (story 3.8)."""
 

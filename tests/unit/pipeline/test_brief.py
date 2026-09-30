@@ -693,7 +693,7 @@ def test_a_marked_application_names_the_version_submitted_and_when() -> None:
     rig.package.package(rig.offer.id)
     application = rig.applications.for_offer(rig.offer.id)
     assert application is not None
-    marked = rig.transitions.mark(application.id, ApplicationAction.MARK_SUBMITTED)
+    marked = rig.transitions.mark(application.id, ApplicationAction.MARK_SUBMITTED, 1)
 
     view = rig.reader.brief(rig.offer.id)
 
@@ -702,6 +702,45 @@ def test_a_marked_application_names_the_version_submitted_and_when() -> None:
     assert view.application.submitted is not None
     assert view.application.submitted.package_version == 1
     assert view.application.submitted.at == marked.at
+
+
+def test_the_application_carries_the_latest_frozen_version_without_a_current_cv() -> None:
+    rig = Rig()
+    rig.complete()
+    rig.package.package(rig.offer.id)
+    rig.inputs.versions = [cv_version(), cv_version(2)]  # a new CV: the adaptation is stale
+
+    view = rig.reader.brief(rig.offer.id)
+
+    assert view.cv is None
+    assert view.application is not None
+    assert view.application.package_version == 1
+
+
+def test_the_application_has_no_version_before_the_first_copy() -> None:
+    rig = Rig()
+    rig.complete()
+
+    view = rig.reader.brief(rig.offer.id)
+
+    assert view.application is not None and view.application.package_version is None
+
+
+def test_an_unreadable_version_leaves_the_application_unversioned_recorded_once(
+    sink: RecordingSink,
+) -> None:
+    rig = Rig()
+    rig.complete()
+    rig.package.package(rig.offer.id)
+    rig.snapshots.fail_read = True
+
+    view = rig.reader.brief(rig.offer.id)
+
+    assert view.application is not None and view.application.package_version is None
+    assert view.application.status is ApplicationStatus.IDENTIFIED
+    assert [entry.payload["part"] for entry in sink.by_event(PART_FAILED_EVENT)] == [
+        "package_version"
+    ]
 
 
 def test_an_offer_not_hydrated_has_no_application_part() -> None:

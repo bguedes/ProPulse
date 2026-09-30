@@ -31,6 +31,7 @@ from propulse.domain.offers import Offer
 from propulse.ports.errors import (
     ApplicationTransitionsAppendOnlyViolation,
     NotFrozen,
+    PackageChanged,
     StoreError,
     StoreUnavailable,
 )
@@ -98,7 +99,7 @@ def test_a_mark_moves_the_status_and_records_the_latest_version(
     _freeze(sessions, stored, 1, 2)
     assert transitions.submitted(application.id) is None
 
-    marked = transitions.mark(application.id, MARK)
+    marked = transitions.mark(application.id, MARK, 2)
 
     assert marked.application_id == application.id
     assert marked.action is MARK
@@ -119,7 +120,7 @@ def test_a_mark_before_any_copy_is_not_frozen_and_writes_nothing(
     offer, application = stored
 
     with pytest.raises(NotFrozen, match="run Copy Package"):
-        transitions.mark(application.id, MARK)
+        transitions.mark(application.id, MARK, 1)
 
     assert _status(sessions, offer) is ApplicationStatus.IDENTIFIED
     assert _rows(migrated) == 0
@@ -133,10 +134,10 @@ def test_a_second_mark_is_illegal_names_the_status_and_writes_nothing(
 ) -> None:
     offer, application = stored
     _freeze(sessions, stored, 1)
-    first = transitions.mark(application.id, MARK)
+    first = transitions.mark(application.id, MARK, 1)
 
     with pytest.raises(IllegalTransition, match="it is already marked as submitted") as raised:
-        transitions.mark(application.id, MARK)
+        transitions.mark(application.id, MARK, 1)
 
     assert raised.value.current is ApplicationStatus.SUBMITTED_MANUALLY
     assert _rows(migrated) == 1
@@ -154,7 +155,7 @@ def test_a_package_ready_application_may_be_marked(
     with migrated.begin() as connection:
         connection.execute(text("UPDATE applications SET status = 'package_ready'"))
 
-    marked = transitions.mark(application.id, MARK)
+    marked = transitions.mark(application.id, MARK, 1)
 
     assert marked.from_status is ApplicationStatus.PACKAGE_READY
     assert _status(sessions, offer) is ApplicationStatus.SUBMITTED_MANUALLY
@@ -175,7 +176,7 @@ def test_two_marks_at_once_write_one_row(
         store = StoreApplicationTransitions(StoreSessions(migrated), clock=lambda: AT)
         barrier.wait()
         try:
-            store.mark(application.id, MARK)
+            store.mark(application.id, MARK, 1)
             outcomes.append("marked")
         except IllegalTransition:
             outcomes.append("illegal")
@@ -194,7 +195,7 @@ def test_an_unknown_application_is_a_store_error(
     transitions: StoreApplicationTransitions, migrated: Engine
 ) -> None:
     with pytest.raises(StoreError, match="no such Application"):
-        transitions.mark(uuid7(), MARK)
+        transitions.mark(uuid7(), MARK, 1)
 
     assert _rows(migrated) == 0
 
@@ -218,7 +219,7 @@ def test_the_transitions_are_append_only(
 ) -> None:
     _, application = stored
     _freeze(sessions, stored, 1)
-    transitions.mark(application.id, MARK)
+    transitions.mark(application.id, MARK, 1)
 
     with (
         pytest.raises(ApplicationTransitionsAppendOnlyViolation),
@@ -246,7 +247,7 @@ def test_the_database_refuses_a_row_the_domain_would_not_write(
 ) -> None:
     _, application = stored
     _freeze(sessions, stored, 1)
-    transitions.mark(application.id, MARK)
+    transitions.mark(application.id, MARK, 1)
     statement = text(COPY_ROW.format(action=action, version=version))
 
     with pytest.raises(IntegrityError, match=constraint), migrated.begin() as connection:
@@ -264,7 +265,7 @@ def test_an_unusable_store_is_unavailable(
     fresh = StoreApplicationTransitions(StoreSessions(make_engine(tmp_path / "fresh.db")))
     with pytest.raises(StoreUnavailable):
         if call == "mark":
-            fresh.mark(application.id, MARK)
+            fresh.mark(application.id, MARK, 1)
         else:
             fresh.submitted(application.id)
 
@@ -277,7 +278,7 @@ def test_an_unreadable_row_is_a_store_error(
 ) -> None:
     _, application = stored
     _freeze(sessions, stored, 1)
-    transitions.mark(application.id, MARK)
+    transitions.mark(application.id, MARK, 1)
     with migrated.begin() as connection:
         connection.execute(text("DROP TRIGGER application_transitions_no_update"))
         connection.execute(text("PRAGMA ignore_check_constraints = 1"))
@@ -296,7 +297,7 @@ def test_the_0022_downgrade_refuses_while_a_transition_is_stored(
 ) -> None:
     _, application = stored
     _freeze(sessions, stored, 1)
-    transitions.mark(application.id, MARK)
+    transitions.mark(application.id, MARK, 1)
 
     with pytest.raises(RuntimeError, match="refusing to drop"), migrated.begin() as connection:
         command.downgrade(migration_config(connection), "0021")
@@ -332,7 +333,7 @@ def test_a_lost_compare_and_set_is_illegal_and_writes_nothing(
     monkeypatch.setattr("propulse.adapters.store.transitions.to_application", read)
 
     with pytest.raises(IllegalTransition, match="it is silent"):
-        transitions.mark(application.id, MARK)
+        transitions.mark(application.id, MARK, 1)
 
     assert _status(sessions, offer) is ApplicationStatus.SILENT
     assert _rows(migrated) == 0
@@ -349,7 +350,7 @@ def test_a_non_markable_status_without_a_snapshot_is_illegal_not_unfrozen(
         connection.execute(text("UPDATE applications SET status = 'offer_received'"))
 
     with pytest.raises(IllegalTransition, match="it is offer received"):
-        transitions.mark(application.id, MARK)
+        transitions.mark(application.id, MARK, 1)
 
     assert _status(sessions, offer) is ApplicationStatus.OFFER_RECEIVED
     assert _rows(migrated) == 0
@@ -363,7 +364,7 @@ def test_the_database_holds_one_submission_per_application(
 ) -> None:
     _, application = stored
     _freeze(sessions, stored, 1)
-    transitions.mark(application.id, MARK)
+    transitions.mark(application.id, MARK, 1)
     statement = text(COPY_ROW.format(action="action", version="package_version"))
 
     with (
@@ -371,5 +372,43 @@ def test_the_database_holds_one_submission_per_application(
         migrated.begin() as connection,
     ):
         connection.execute(statement)
+
+    assert _rows(migrated) == 1
+
+
+@pytest.mark.parametrize("sent", [1, 3])
+def test_a_mark_of_another_version_than_the_latest_is_refused_and_writes_nothing(
+    transitions: StoreApplicationTransitions,
+    sessions: StoreSessions,
+    stored: tuple[Offer, Application],
+    migrated: Engine,
+    sent: int,
+) -> None:
+    offer, application = stored
+    _freeze(sessions, stored, 1, 2)
+
+    with pytest.raises(PackageChanged) as raised:
+        transitions.mark(application.id, MARK, sent)
+
+    assert (raised.value.sent, raised.value.latest) == (sent, 2)
+    assert f"v2, not v{sent}" in str(raised.value)
+    assert "copy the package again, paste it, then mark" in str(raised.value)
+    assert _status(sessions, offer) is ApplicationStatus.IDENTIFIED
+    assert _rows(migrated) == 0
+
+
+def test_a_marked_application_is_illegal_before_its_version_is_compared(
+    transitions: StoreApplicationTransitions,
+    sessions: StoreSessions,
+    stored: tuple[Offer, Application],
+    migrated: Engine,
+) -> None:
+    _, application = stored
+    _freeze(sessions, stored, 1)
+    transitions.mark(application.id, MARK, 1)
+    _freeze(sessions, stored, 2)
+
+    with pytest.raises(IllegalTransition):
+        transitions.mark(application.id, MARK, 1)
 
     assert _rows(migrated) == 1

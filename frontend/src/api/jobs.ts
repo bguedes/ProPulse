@@ -159,6 +159,11 @@ function isJobStarted(value: unknown): value is JobStarted {
   );
 }
 
+/** The package page of Offer `displayNo`: `/offers/<n>/package`, built from its number alone. */
+export function offerPackagePath(displayNo: number): string {
+  return `/offers/${displayNo}/package`;
+}
+
 /** The package page path the job's `url` names: `/offers/<n>/package`. */
 const PACKAGE_PAGE = /^\/offers\/\d+\/package$/;
 

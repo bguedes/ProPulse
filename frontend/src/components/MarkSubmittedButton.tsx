@@ -12,6 +12,10 @@ const CANCEL_KEY = "Escape";
 
 /** The refusal that means the Application moved elsewhere (another tab, the CLI). */
 export const ILLEGAL_TRANSITION = "illegal_transition";
+/** The refusal that means the version sent is not the latest frozen one. */
+export const PACKAGE_CHANGED = "package_changed";
+/** The refusals after which the Brief is read again: the server knows something the footer does not. */
+const RELOAD_ON: ReadonlySet<string> = new Set([ILLEGAL_TRANSITION, PACKAGE_CHANGED]);
 
 /** How long a first press keeps the button armed as `Confirm submitted`, in milliseconds. */
 export const CONFIRM_MS = 3000;
@@ -34,16 +38,18 @@ export interface MarkSubmitted {
 /**
  * Mark as submitted's sequence (story 3.11): the first press (a click or `M`) only arms the
  * button as `Confirm submitted` for `CONFIRM_MS`; a second press inside that window sends the
- * named action (`api.markSubmitted`, a `POST` through `requestData`). After `CONFIRM_MS`, or on
- * `cancel`, the button reverts and nothing is sent. A refusal is the banner's `error`, and the
- * button stays; a success is the recorded version and time. There is no undo. An
- * `illegal_transition` refusal also calls `onIllegal` (the Brief's reload), so a mark made
- * elsewhere replaces the button with the submitted line.
+ * named action (`api.markSubmitted`, a `POST` through `requestData`) for `version`, the one the
+ * footer shows as last copied: the one Bruno pasted. After `CONFIRM_MS`, or on `cancel`, the
+ * button reverts and nothing is sent. A refusal is the banner's `error`, and the button stays; a
+ * success is the recorded version and time. There is no undo. An `illegal_transition` or
+ * `package_changed` refusal also calls `onReload` (the Brief's reload), so a mark made elsewhere
+ * replaces the button with the submitted line, and a newer frozen version shows in the footer.
  */
 export function useMarkSubmitted(
   displayNo: number,
   api: ApplicationApi,
-  onIllegal?: () => void,
+  version: number | null,
+  onReload?: () => void,
 ): MarkSubmitted {
   const inFlight = useRef(false);
   const live = useRef(true);
@@ -66,12 +72,18 @@ export function useMarkSubmitted(
     return () => window.clearTimeout(timer);
   }, [armedSerial]);
 
+  // A confirm names the version shown when it was armed: a new version (a copy) disarms it.
+  useEffect(() => {
+    setArmedSerial(null);
+  }, [version]);
+
   const send = useCallback((): void => {
+    if (version === null) return; // the footer offers no mark before a version is known
     inFlight.current = true;
     setBusy(true);
     setError(null);
     api
-      .markSubmitted(displayNo)
+      .markSubmitted(displayNo, version)
       .then(
         (marked) => {
           if (live.current) setSubmitted({ package_version: marked.package_version, at: marked.at });
@@ -79,14 +91,14 @@ export function useMarkSubmitted(
         (err: unknown) => {
           if (!live.current) return;
           setError(applicationNotMarked(reasonOf(err)));
-          if (err instanceof ApiRequestError && err.code === ILLEGAL_TRANSITION) onIllegal?.();
+          if (err instanceof ApiRequestError && RELOAD_ON.has(err.code)) onReload?.();
         },
       )
       .finally(() => {
         inFlight.current = false;
         if (live.current) setBusy(false);
       });
-  }, [api, displayNo, onIllegal]);
+  }, [api, displayNo, version, onReload]);
 
   const press = useCallback((): void => {
     if (inFlight.current) return;

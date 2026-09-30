@@ -5,7 +5,8 @@ alone: no model call, no write, no network, so the Brief works offline once gene
 The Offer's Score, its current adaptation (the one the package page would show, found through
 the adapt stage's cache key by :meth:`OfferPackage.current`) or the rejection under that key,
 its merged answers (the same merge as the Offer detail's), its filled field list, its latest
-job, beside the adaptation its latest frozen package version (story 3.10B), and its
+job, its latest frozen package version (story 3.10B; read once, shown beside the adaptation
+and, whether or not a current adaptation exists, on the Application, Epic 3 retro S3), and its
 Application's status with what Bruno marked submitted (story 3.11). Each
 model-produced part is marked with the provider and model the cost ledger names for the
 artifact's run key and producing role (``SCORER``, ``CV_ADAPTER``, ``ANSWER_DRAFTER``).
@@ -144,7 +145,8 @@ class BriefReader:
         job = self._job(offer)  # first: artifacts commit before their job finishes
         score = self._score(offer)
         outcome = self._current(offer)
-        cv = self._cv(offer, outcome) if isinstance(outcome, Adaptation) else None
+        version = self._package_version(offer) if is_hydrated(offer) else None
+        cv = self._cv(offer, outcome, version) if isinstance(outcome, Adaptation) else None
         views, draft = self._drafted(offer)
         questions = bool(offer_questions(offer))
         current_draft = (
@@ -167,7 +169,7 @@ class BriefReader:
             and is_complete(
                 job, adapted=cv is not None, questions=questions, current_draft=current_draft
             ),
-            application=self._application(offer),
+            application=self._application(offer, version),
         )
 
     def _field_list(self, offer: Offer) -> AtsTarget:
@@ -207,7 +209,7 @@ class BriefReader:
             _record(offer, "cv", err)
             return None
 
-    def _cv(self, offer: Offer, adaptation: Adaptation) -> BriefCv:
+    def _cv(self, offer: Offer, adaptation: Adaptation, version: int | None) -> BriefCv:
         return BriefCv(
             cv_document=adaptation.cv_document,
             target_language=adaptation.target_language,
@@ -217,18 +219,18 @@ class BriefReader:
             section_regularity=section_regularity(adaptation.cv_document),
             marker=self._marker(offer, adaptation.run_key, LlmRole.CV_ADAPTER),
             package_url=self._page_url(offer.display_no),
-            package_version=self._package_version(offer),
+            package_version=version,
         )
 
     def _package_version(self, offer: Offer) -> int | None:
         try:
             latest = self._latest_package(offer.id)
-        except Exception as err:  # the CV still shows, unversioned; only the type is recorded
+        except Exception as err:  # the Brief still shows, unversioned; only the type is recorded
             _record(offer, "package_version", err)
             return None
         return None if latest is None else latest.package_version
 
-    def _application(self, offer: Offer) -> BriefApplication | None:
+    def _application(self, offer: Offer, version: int | None) -> BriefApplication | None:
         if self._application_of is None or not is_hydrated(offer):
             return None
         try:
@@ -244,7 +246,9 @@ class BriefReader:
             if marked is None or marked.package_version is None
             else BriefSubmitted(package_version=marked.package_version, at=marked.at)
         )
-        return BriefApplication(status=application.status, submitted=submitted)
+        return BriefApplication(
+            status=application.status, submitted=submitted, package_version=version
+        )
 
     def _rejection(self, offer: Offer, rejection: Rejection) -> BriefRejection:
         return BriefRejection(

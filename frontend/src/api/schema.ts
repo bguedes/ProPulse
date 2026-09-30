@@ -656,10 +656,15 @@ export interface components {
          *     Attributes:
          *         status: Where it stands.
          *         submitted: Its ``mark_submitted`` transition; ``None`` before it was marked.
+         *         package_version: Its latest frozen package version, whether or not a current CV
+         *             exists (Epic 3 retro, S3); ``None`` before its first copy or when the snapshots
+         *             cannot be read.
          */
         BriefApplication: {
             status: components["schemas"]["ApplicationStatus"];
             submitted?: components["schemas"]["BriefSubmitted"] | null;
+            /** Package Version */
+            package_version?: number | null;
         };
         /**
          * BriefCv
@@ -3189,7 +3194,14 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Package Version */
+                    package_version: number;
+                };
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {

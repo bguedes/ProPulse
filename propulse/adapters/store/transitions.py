@@ -6,9 +6,10 @@ Rows are append-only (migration ``0022`` triggers).
 
 :meth:`StoreApplicationTransitions.mark` is one ``BEGIN IMMEDIATE`` unit of work: it reads the
 Application's status, checks that :data:`~propulse.domain.applications.TRANSITIONS` allows the
-action, then that a package is frozen (the latest ``package_snapshots`` version), updates
-``applications.status`` only where it is still the status read (a compare-and-set), then inserts
-the transition row naming the frozen version. A second mark at once waits for the write lock,
+action, then that a package is frozen (the latest ``package_snapshots`` version) and that it is
+still the version Bruno pasted (else ``PackageChanged``), updates ``applications.status`` only
+where it is still the status read (a compare-and-set), then inserts the transition row naming
+that version. A second mark at once waits for the write lock,
 then reads the new status and is refused as an illegal transition; a compare-and-set that
 matches no row is refused the same way. Any refusal or failure writes nothing.
 """
@@ -37,7 +38,7 @@ from propulse.domain.applications import (
 from propulse.domain.ids import uuid7
 from propulse.observability import format_timestamp
 from propulse.ports.applications import ApplicationTransitionRepository
-from propulse.ports.errors import NotFrozen, StoreError, StoreUnavailable
+from propulse.ports.errors import NotFrozen, PackageChanged, StoreError, StoreUnavailable
 
 type Clock = Callable[[], datetime]
 
@@ -120,11 +121,20 @@ class StoreApplicationTransitions:
         self._sessions = sessions
         self._clock = clock
 
-    def mark(self, application_id: UUID, action: ApplicationAction) -> ApplicationTransition:
+    def mark(
+        self, application_id: UUID, action: ApplicationAction, package_version: int
+    ) -> ApplicationTransition:
         """Apply ``action`` to the Application and record it, in one unit of work.
+
+        Args:
+            application_id: The Application.
+            action: The named action.
+            package_version: The frozen version Bruno pasted; recorded when it is the latest.
 
         Raises:
             NotFrozen: No package of the Application is frozen; nothing was written.
+            PackageChanged: The latest frozen version is not ``package_version``; nothing was
+                written.
             IllegalTransition: ``action`` is not allowed from its status, a lost race included;
                 nothing was written.
             StoreUnavailable: The database could not be read or written.
@@ -142,6 +152,8 @@ class StoreApplicationTransitions:
                 version = _latest_version(session, key)
                 if version is None:
                     raise NotFrozen
+                if version != package_version:
+                    raise PackageChanged(package_version, version)
                 changed = cast(
                     CursorResult[Any],
                     session.execute(
@@ -170,7 +182,7 @@ class StoreApplicationTransitions:
                 marked = to_transition(stored)
                 uow.commit()
                 return marked
-        except (NotFrozen, IllegalTransition, StoreError):
+        except (NotFrozen, PackageChanged, IllegalTransition, StoreError):
             raise
         except OperationalError as err:
             raise StoreUnavailable(_WRITE_FAILED) from err

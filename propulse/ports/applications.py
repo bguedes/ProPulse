@@ -27,15 +27,20 @@ class ApplicationRepository(Protocol):
 class ApplicationTransitionRepository(Protocol):
     """Applies the named actions to the Applications and reads the transitions back."""
 
-    def mark(self, application_id: UUID, action: ApplicationAction) -> ApplicationTransition:
+    def mark(
+        self, application_id: UUID, action: ApplicationAction, package_version: int
+    ) -> ApplicationTransition:
         """Apply ``action`` to the Application in one unit of work, and record it.
 
-        The status is read, the precondition (a frozen package) and the transition table are
-        checked, the status is changed only if it is still the one read, and the transition row
-        naming the latest frozen ``package_version`` is inserted; all or nothing.
+        The status is read, the transition table and the precondition (a frozen package) are
+        checked, then that the latest frozen version is ``package_version`` (the one Bruno
+        pasted); the status is changed only if it is still the one read, and the transition row
+        naming ``package_version`` is inserted; all or nothing.
 
         Raises:
             NotFrozen: The Application has no frozen package; nothing was written.
+            PackageChanged: The latest frozen version is not ``package_version``; nothing was
+                written.
             IllegalTransition: ``action`` is not allowed from its status, a lost race included;
                 nothing was written.
             StoreError: The store could not be read or written, or no such Application exists;

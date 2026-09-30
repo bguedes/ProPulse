@@ -3,7 +3,7 @@ import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { type AnswersApi, SERVER_ANSWERS } from "../api/answers";
 import { type ApplicationApi, type BriefApplication, isMarkable, SERVER_APPLICATION } from "../api/application";
 import type { BriefCv, BriefRejection, BriefScore, BriefView } from "../api/brief";
-import { type GenerationApi, packagePath, SERVER_GENERATION } from "../api/jobs";
+import { type GenerationApi, offerPackagePath, packagePath, SERVER_GENERATION } from "../api/jobs";
 import type { OfferDetail as Offer } from "../api/offers";
 import { type PackageApi, SERVER_PACKAGE } from "../api/package";
 import {
@@ -283,6 +283,11 @@ export function ApplicationBrief({
   const score = brief === null ? offer.score : (brief.score?.score ?? null);
   const complete = brief !== null && brief.complete === true && !running;
   const packageLink = present(brief?.cv) ? packagePath(brief.cv.package_url) : null;
+  // The latest frozen version, known from the Application even without a current CV (a new CV,
+  // a re-hydration or a prompt change leaves none): he can still mark what he froze and sent.
+  const knownVersion = brief?.application?.package_version ?? brief?.cv?.package_version ?? null;
+  const showFooter =
+    brief !== null && ((present(brief.cv) && packageLink !== null) || (present(brief.application) && knownVersion !== null));
   const applyUrl = (brief === null ? offer.apply_url : brief.apply_url) ?? "";
 
   return (
@@ -350,7 +355,7 @@ export function ApplicationBrief({
             job={offer.job}
             api={generation}
             navigate={navigate}
-            showPackageLink={packageLink === null}
+            showPackageLink={!showFooter}
             onRunningChange={onRunningChange}
             {...(onGenerated === undefined ? {} : { onGenerated })}
           />
@@ -372,12 +377,12 @@ export function ApplicationBrief({
         </BriefRow>
         {brief === null ? null : <BriefSections brief={brief} answers={answers} navigate={navigate} />}
       </div>
-      {packageLink === null || !present(brief?.cv) ? null : (
+      {!showFooter ? null : (
         <BriefFooter
           key={`footer-${offer.display_no}`}
           displayNo={offer.display_no}
-          packageLink={packageLink}
-          knownVersion={brief.cv.package_version ?? null}
+          packageLink={offerPackagePath(offer.display_no)}
+          knownVersion={knownVersion}
           application={brief.application ?? null}
           onReloadBrief={onReloadBrief}
           api={packageApi}
@@ -390,11 +395,13 @@ export function ApplicationBrief({
 }
 
 /**
- * The sticky footer: `Copy Package`, the package link, and the latest package version, from
- * the Brief read until a copy answers a newer one; then `Mark as submitted` while the
- * Application's status allows it and a package is frozen, or the submitted line once it is
- * marked (from this footer's own mark, else the Brief read). A failed copy's or mark's banner
- * sits under them. Copy Package stays after a mark.
+ * The sticky footer, shown while a current CV exists or, without one, while the Application
+ * exists and a frozen version is known: `Copy Package` (the server keeps its refusals), the
+ * package link (from the Offer's number), and the latest package version, from the Brief read
+ * until a copy answers a newer one; then `Mark as submitted` while the Application's status
+ * allows it and a package is frozen, or the submitted line once it is marked (from this footer's
+ * own mark, else the Brief read). The mark sends the version shown here, the one last copied. A
+ * failed copy's or mark's banner sits under them. Copy Package stays after a mark.
  */
 function BriefFooter({
   displayNo,
@@ -408,28 +415,28 @@ function BriefFooter({
 }: {
   displayNo: number;
   packageLink: string;
-  /** The version the Brief read names; `null` before the first copy. */
+  /** The version the Brief read names (the Application's, else the CV's); `null` before the first copy. */
   knownVersion: number | null;
   /** The Application's status and what was marked submitted; `null` when unread or absent. */
   application: BriefApplication | null;
-  /** Read the Brief again: after an `illegal_transition`, the mark was made elsewhere. */
+  /** Read the Brief again: after an `illegal_transition` (marked elsewhere) or a `package_changed`. */
   onReloadBrief: () => void;
   api: PackageApi;
   applicationApi: ApplicationApi;
   navigate: (path: string) => void;
 }) {
   const copy = useCopyPackage(displayNo, api);
-  const mark = useMarkSubmitted(displayNo, applicationApi, onReloadBrief);
-  const submittedRef = useRef<HTMLSpanElement>(null);
-  // Focus follows a successful mark: the pressed button is gone, the line replaces it.
-  useEffect(() => {
-    if (mark.submitted !== null) submittedRef.current?.focus();
-  }, [mark.submitted]);
   // A reply is at least as recent as the read it follows; a later read may name a newer one.
   const version =
     copy.version !== null && knownVersion !== null
       ? Math.max(copy.version, knownVersion)
       : (copy.version ?? knownVersion);
+  const mark = useMarkSubmitted(displayNo, applicationApi, version, onReloadBrief);
+  const submittedRef = useRef<HTMLSpanElement>(null);
+  // Focus follows a successful mark: the pressed button is gone, the line replaces it.
+  useEffect(() => {
+    if (mark.submitted !== null) submittedRef.current?.focus();
+  }, [mark.submitted]);
   const submitted = mark.submitted ?? application?.submitted ?? null;
   const markable =
     application !== null && submitted === null && isMarkable(application.status) && version !== null;

@@ -3,9 +3,11 @@
 :meth:`Submission.mark_submitted` is the mark route's service, and the only caller of
 :meth:`~propulse.ports.applications.ApplicationTransitionRepository.mark`: an architecture test
 keeps every job, stage, Watcher and other pipeline module away from it. It resolves the Offer
-and its Application, then applies ``mark_submitted`` through the store's one unit of work, which
-refuses it before a package is frozen (``NotFrozen``) or from any status but ``identified`` and
-``package_ready`` (``IllegalTransition``), writing nothing.
+and its Application, then applies ``mark_submitted`` for the frozen version Bruno pasted
+through the store's one unit of work, which refuses it before a package is frozen
+(``NotFrozen``), when the version sent is not the latest frozen one (``PackageChanged``) or
+from any status but ``identified`` and ``package_ready`` (``IllegalTransition``), writing
+nothing.
 
 Entry: ``application.status_changed``, ``actor="bruno"``, its payload the action, the ``from``
 and ``to`` statuses and the frozen ``package_version`` submitted; never any package text.
@@ -47,13 +49,19 @@ class Submission:
         self._applications = applications
         self._transitions = transitions
 
-    def mark_submitted(self, ref: UUID | int) -> ApplicationTransition:
-        """Record that Bruno submitted the Offer ``ref``'s Application.
+    def mark_submitted(self, ref: UUID | int, package_version: int) -> ApplicationTransition:
+        """Record that Bruno submitted the frozen ``package_version`` of the Offer ``ref``.
+
+        Args:
+            ref: The Offer's id or number.
+            package_version: The version the Brief showed as last copied: the one he pasted.
 
         Raises:
             OfferNotFound: No Offer matches ``ref``.
             OfferNotHydrated: The Offer has no Application; nothing was written.
             NotFrozen: No package of it is frozen; nothing was written.
+            PackageChanged: Its latest frozen version is not ``package_version``; nothing was
+                written.
             IllegalTransition: Its status does not allow the action; nothing was written.
             StoreError: The store could not be read or written; nothing was written.
         """
@@ -61,7 +69,9 @@ class Submission:
         application = self._applications.for_offer(offer.id)
         if application is None:
             raise OfferNotHydrated(offer.display_no)
-        marked = self._transitions.mark(application.id, ApplicationAction.MARK_SUBMITTED)
+        marked = self._transitions.mark(
+            application.id, ApplicationAction.MARK_SUBMITTED, package_version
+        )
         observability.emit(
             STATUS_CHANGED_EVENT,
             component=Component.API,

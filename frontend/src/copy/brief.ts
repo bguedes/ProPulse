@@ -186,7 +186,8 @@ export function submittedLine(version: number, day: string): string {
 }
 
 /**
- * The server did not record the mark (no package frozen yet, already submitted, the store failed).
+ * The server did not record the mark (no package frozen yet, the version sent is not the latest
+ * frozen one, already submitted, the store failed).
  * @errorBanner
  */
 export function applicationNotMarked(reason: string): string {

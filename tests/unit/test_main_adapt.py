@@ -132,7 +132,10 @@ def test_one_offer_one_cv_one_pasteable_block(
         app_client = TestClient(
             app, headers={"X-ProPulse-Client": "app", "Sec-Fetch-Site": "same-origin"}
         )
-        seen["mark"] = app_client.post("/api/offers/1/application/mark-submitted")
+        seen["mark"] = app_client.post(
+            "/api/offers/1/application/mark-submitted",
+            json={"package_version": seen["brief_before"]["package_version"]},
+        )
         seen["brief_after"] = client.get("/api/offers/1/brief").json()["data"]["application"]
         seen["offer_id"] = offer["id"]
         seen["detail"] = client.get("/api/offers/1").json()["data"]
@@ -168,12 +171,13 @@ def test_one_offer_one_cv_one_pasteable_block(
     assert (seen["package"]["package_version"], seen["package"]["created"]) == (1, True)
     assert (seen["again"]["package_version"], seen["again"]["created"]) == (1, False)
     assert seen["again"]["block"] == block
-    assert seen["brief_before"] == {"status": "identified", "submitted": None}
+    assert seen["brief_before"] == {"status": "identified", "submitted": None, "package_version": 1}
     assert seen["mark"].status_code == 200, seen["mark"].text
     marked = seen["mark"].json()["data"]
     assert seen["brief_after"] == {
         "status": "submitted_manually",
         "submitted": {"package_version": 1, "at": marked["at"]},
+        "package_version": 1,
     }
     assert seen["page"].status_code == 200 and "Alex Example" in seen["page"].text
     assert seen["exported_on_view"] is False  # opening the page writes nothing
@@ -200,6 +204,61 @@ def test_one_offer_one_cv_one_pasteable_block(
     assert ANSWER_MARKER not in out
     assert "alex@example.com" not in out
     assert "PROPULSE-OFFER-3-1" not in out
+
+
+def _import_cv(client: TestClient) -> None:
+    draft = client.post("/api/cv/import").json()["data"]["draft_id"]
+    assert client.post(f"/api/cv/import/{draft}/confirm").status_code == 200
+
+
+def test_a_package_sent_before_a_new_cv_can_still_be_marked(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Epic 3 retro S3: after a new CV, the Brief has no current CV and still marks v1."""
+    gateway = Gateway()
+    monkeypatch.setattr(entry, "build_gateway", lambda settings, config, **wiring: gateway)
+    seen: dict[str, Any] = {}
+
+    def body(app: FastAPI) -> None:
+        client = TestClient(app, headers=CLI_HEADERS)
+        _import_cv(client)
+        assert _cli(app, ["criteria", "set"], monkeypatch, EXAMPLE.read_bytes()) == 0
+        argv = ["offer", "add", "--url", "https://jobs.example.com/1", "--title", "Architecte"]
+        assert _cli(app, [*argv, "--company", "Example"], monkeypatch, OFFER_TEXT.encode()) == 0
+        _wait_scored(app)
+        assert _cli(app, ["offer", "adapt", "1"], monkeypatch) == 0
+        page_client = TestClient(app, headers={"X-ProPulse-Client": "page"})
+        assert page_client.post("/api/offers/1/package").json()["data"]["package_version"] == 1
+        changed = docx.Document(str(DOCX_FIXTURE))  # a changed CV: a new version
+        changed.add_paragraph("PROPULSE-CV-CHANGED")
+        changed.save(str(data_dir / "inbox" / "cv.docx"))
+        _import_cv(client)
+        seen["brief_before"] = client.get("/api/offers/1/brief").json()["data"]
+        app_client = TestClient(
+            app, headers={"X-ProPulse-Client": "app", "Sec-Fetch-Site": "same-origin"}
+        )
+        seen["mark"] = app_client.post(
+            "/api/offers/1/application/mark-submitted", json={"package_version": 1}
+        )
+        seen["brief_after"] = client.get("/api/offers/1/brief").json()["data"]
+
+    assert entry.main(BodyServe(body), probe=Probe()) == entry.EXIT_OK
+
+    before = seen["brief_before"]
+    assert before["cv"] is None
+    assert before["application"] == {
+        "status": "identified",
+        "submitted": None,
+        "package_version": 1,
+    }
+    assert seen["mark"].status_code == 200, seen["mark"].text
+    marked = seen["mark"].json()["data"]
+    assert marked["package_version"] == 1
+    assert seen["brief_after"]["application"] == {
+        "status": "submitted_manually",
+        "submitted": {"package_version": 1, "at": marked["at"]},
+        "package_version": 1,
+    }
 
 
 def test_one_failing_stop_does_not_skip_the_others(capsys: pytest.CaptureFixture[str]) -> None:
