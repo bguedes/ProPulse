@@ -215,7 +215,9 @@ class CriteriaInvalid(ScoringError):  # noqa: N818 - named like OfferInputInvali
 class AdaptationError(Exception):
     """Base error for adapting a CV to an Offer and exporting it (story 3.1).
 
-    Messages name an Offer number and a command, never Offer or CV text.
+    Messages name an Offer number and a command, never Offer or CV text. Two subclasses,
+    :class:`GenerationRunning` and :class:`AnswersStale`, are raised only by
+    ``OfferPackage.package`` (Copy Package), never on a stage path.
     """
 
 
@@ -293,6 +295,34 @@ class AdaptationRejected(AdaptationError):  # noqa: N818 - named like its siblin
             f"Offer #{display_no}'s adapted CV failed {check} and cannot be exported: "
             f"see /offers/{display_no}/package, then run "
             f"`uv run python -m companion offer adapt {display_no} --force`"
+        )
+
+
+class GenerationRunning(AdaptationError):  # noqa: N818 - named like its siblings
+    """A generation job of the Offer is queued or running, so its package is changing.
+
+    Raised only by ``OfferPackage.package`` (Epic 3 retro, S2), never on a stage path.
+    """
+
+    def __init__(self, display_no: int) -> None:
+        """Build the error; the message tells Bruno to wait for the job, then copy."""
+        super().__init__(
+            f"Offer #{display_no}'s CV and answers are being generated: wait for the "
+            "generation to finish, then copy the package"
+        )
+
+
+class AnswersStale(AdaptationError):  # noqa: N818 - named like its siblings
+    """An asked answer shows a draft made for another language or other questions.
+
+    Raised only by ``OfferPackage.package`` (Epic 3 retro, S2), never on a stage path.
+    """
+
+    def __init__(self, display_no: int) -> None:
+        """Build the error; the message tells Bruno to regenerate or edit the answers first."""
+        super().__init__(
+            f"Offer #{display_no}'s answers were drafted for another language or other "
+            "questions: regenerate the answers, or edit them, then copy the package"
         )
 
 

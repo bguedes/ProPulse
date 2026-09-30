@@ -107,6 +107,8 @@ class Rig:
             applications=self.applications,
             answers=self.book.read,
             snapshots=self.snapshots,
+            latest_job=self.latest_job,
+            answers_cache_key=self.answers_key,
         )
         self.job: Job | None = None
         self.job_failure: Exception | None = None
@@ -130,6 +132,10 @@ class Rig:
         if ref in (self.offer.id, self.offer.display_no):
             return self.offer
         raise OfferNotFound("no Offer has this id or number")
+
+    def answers_key(self, _: Offer) -> str:
+        """The latest draft's own key: the Brief's drafts are current by construction."""
+        return self.drafts.rows[-1].cache_key if self.drafts.rows else ""
 
     def latest_job(self, offer_id: UUID) -> Job | None:
         if self.job_failure is not None:

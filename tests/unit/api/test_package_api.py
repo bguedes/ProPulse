@@ -40,8 +40,10 @@ from propulse.api.package_page import (
 )
 from propulse.config.models import ImportBudgetError, call_budget, load_model_config
 from propulse.domain.adaptation import Adaptation
+from propulse.domain.answers import DraftedAnswer, NewAnswerDraft
 from propulse.domain.claim_diff import ClaimExtraction
 from propulse.domain.cv import CvDocument
+from propulse.domain.jobs import JobStatus
 from propulse.domain.llm import LlmRole
 from propulse.domain.offers import Offer
 from propulse.domain.tone import MAX_MEAN_WORDS, ToneRule, ToneViolation
@@ -49,13 +51,19 @@ from propulse.pipeline.manual_offer import ManualOfferService
 from propulse.pipeline.offer_package import Package
 from propulse.pipeline.results import StageResult, StageStatus
 from propulse.pipeline.stages.adapt import MAX_ATTEMPTS
-from propulse.ports.errors import CostCapExceeded, LlmUnavailable
+from propulse.ports.errors import (
+    AnswersStale,
+    CostCapExceeded,
+    GenerationRunning,
+    LlmUnavailable,
+)
 from tests.fixtures.adaptation import (
     ADAPTED_MARKER,
     HOST_PATH,
     adapted_document,
 )
 from tests.fixtures.cv.fakes import RecordingSink
+from tests.fixtures.cv.persona import faithful_document
 from tests.fixtures.offers import MemoryOffers
 from tests.fixtures.package_rig import CLI, GREEN, PAGE_URL, RED, Rig
 from tests.fixtures.scoring import cv_version, offer
@@ -1022,3 +1030,122 @@ def test_the_package_route_declares_its_answer() -> None:
         "package_version",
         "created",
     }
+
+
+# ---------------------------------------- only what was reviewed (Epic 3 retro, S2)
+
+
+def test_a_copy_during_a_generation_is_a_conflict_and_writes_nothing(rig: Rig) -> None:
+    _adapted(rig)
+    offer_id = rig.offers.offers[0].id
+    rig.jobs.start(offer_id, 1, force=False)
+
+    status, code, message = _error(_post_package(rig))
+
+    assert (status, code) == (409, "generation_running")
+    assert message == GenerationRunning(1).args[0]
+    assert "wait for the generation to finish, then copy" in message
+    assert rig.snapshots.rows == [] and rig.exporter.files == {}
+    assert rig.offers.applications[offer_id].status == "identified"
+
+
+def test_a_copy_over_stale_answers_is_a_conflict_and_writes_nothing(rig: Rig) -> None:
+    _adapted(rig)
+    offer_id = rig.offers.offers[0].id
+    rig.drafts.add(
+        NewAnswerDraft(
+            run_key="f" * 16,
+            cache_key="f" * 16,
+            offer_id=offer_id,
+            target_language="fr",
+            prompt_version="p",
+            answers=(DraftedAnswer(field="Why this role", text="Pour le RAG.", char_budget=500),),
+        )
+    )
+
+    status, code, message = _error(_post_package(rig))
+
+    assert (status, code) == (409, "answers_stale")
+    assert message == AnswersStale(1).args[0]
+    assert "regenerate the answers, or edit them, then copy" in message
+    assert "Pour le RAG" not in message
+    assert rig.snapshots.rows == [] and rig.exporter.files == {}
+    assert rig.offers.applications[offer_id].status == "identified"
+
+
+def test_a_copy_during_a_running_generation_is_a_conflict(rig: Rig) -> None:
+    _adapted(rig)
+    offer_id = rig.offers.offers[0].id
+    job, _ = rig.jobs.start(offer_id, 1, force=False)
+    rig.jobs.jobs = {**rig.jobs.jobs, job.id: job.model_copy(update={"status": JobStatus.RUNNING})}
+
+    status, code, _ = _error(_post_package(rig))
+
+    assert (status, code) == (409, "generation_running")
+    assert rig.snapshots.rows == [] and rig.exporter.files == {}
+
+
+def test_a_failed_read_of_the_jobs_answers_store_unavailable_and_writes_nothing(
+    rig: Rig, sink: RecordingSink
+) -> None:
+    _adapted(rig)
+    rig.jobs.fail_latest = True
+
+    status, code, _ = _error(_post_package(rig))
+
+    assert (status, code) == (500, "store_unavailable")
+    assert rig.snapshots.rows == [] and rig.exporter.files == {}
+    assert sink.by_event("package.frozen") == []
+
+
+def test_the_page_renders_during_a_generation_and_over_stale_answers(rig: Rig) -> None:
+    _adapted(rig)
+    offer_id = rig.offers.offers[0].id
+    rig.jobs.start(offer_id, 1, force=False)
+    rig.drafts.add(
+        NewAnswerDraft(
+            run_key="f" * 16,
+            cache_key="f" * 16,
+            offer_id=offer_id,
+            target_language="fr",
+            prompt_version="p",
+            answers=(DraftedAnswer(field="Why this role", text="Pour le RAG.", char_budget=500),),
+        )
+    )
+
+    page = rig.client.get("/offers/1/package")
+
+    assert page.status_code == 200 and f"<script>{SCRIPT}</script>" in page.text
+    assert rig.snapshots.rows == [] and rig.exporter.files == {}
+
+
+def test_answers_drafted_for_a_previous_adaptation_are_a_conflict(rig: Rig) -> None:
+    _adapted(rig)
+    offer = rig.offers.offers[0]
+    key = rig.drafting.cache_key(offer)
+    rig.drafts.add(
+        NewAnswerDraft(
+            run_key=key,
+            cache_key=key,
+            offer_id=offer.id,
+            target_language="en",
+            prompt_version="p",
+            answers=(
+                DraftedAnswer(
+                    field="Cover letter / motivation", text="I design.", char_budget=2000
+                ),
+                DraftedAnswer(field="Why this role", text="Because of RAG.", char_budget=500),
+            ),
+        )
+    )
+    other = adapted_document().model_copy(update={"experience": faithful_document().experience})
+    rig.gateway.replies = {**rig.gateway.replies, LlmRole.CV_ADAPTER: [other]}
+    assert rig.client.post("/api/offers/1/adapt?force=true").json()["ok"] is True
+    assert rig.drafting.cache_key(offer) != key
+
+    status, code, message = _error(_post_package(rig))
+
+    assert (status, code) == (409, "answers_stale")
+    assert message == AnswersStale(1).args[0]
+    assert rig.snapshots.rows == [] and rig.exporter.files == {}
+    assert rig.offers.applications[offer.id].status == "identified"

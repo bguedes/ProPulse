@@ -31,7 +31,13 @@ from propulse.pipeline.stages.answers import (
     gate_answer,
     load_prompt,
 )
-from propulse.ports.errors import CostCapExceeded, LlmUnavailable, OfferNotHydrated, StoreError
+from propulse.ports.errors import (
+    CostCapExceeded,
+    LlmUnavailable,
+    NotAdapted,
+    OfferNotHydrated,
+    StoreError,
+)
 from tests.fixtures.adaptation import MemoryAdaptations, RoleGateway, RoleReply
 from tests.fixtures.answers import (
     ANSWER_BUDGET,
@@ -795,3 +801,14 @@ def test_a_sourced_sentence_naming_a_cloud_absent_from_the_cv_is_flagged() -> No
     assert result.artifact is not None
     reasons = {claim.reason for a in result.artifact.answers for claim in a.invented_claims}
     assert reasons == {"name_differs"}
+
+
+def test_the_cache_key_is_the_key_a_run_stores_and_needs_an_adaptation() -> None:
+    rig = StageRig()
+    key = rig.stage.cache_key(rig.offer)
+
+    first = rig.stage.run(rig.offer)
+
+    assert first.artifact is not None and first.artifact.cache_key == key
+    with pytest.raises(NotAdapted):
+        StageRig(adapted=False).stage.cache_key(rig.offer)

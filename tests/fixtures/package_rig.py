@@ -120,6 +120,10 @@ class Rig:
         self.snapshots = MemoryPackageSnapshots()
         self.transitions = MemoryApplicationTransitions(self.offers.applications, self.snapshots)
         self.submission = Submission(manual.get, self.applications, self.transitions)
+        self.jobs = MemoryJobs()
+        self.drafting = drafting = build_answers_stage(
+            self.gateway, self.adaptations, stage.cache_key, self.drafts, inputs=self.inputs
+        )
         self.service = OfferPackage(
             manual.get,
             stage.run,
@@ -130,11 +134,9 @@ class Rig:
             applications=self.applications,
             answers=self.answers.read,
             snapshots=self.snapshots,
+            latest_job=self.jobs.latest_for_offer,
+            answers_cache_key=drafting.cache_key,
         )
-        drafting = build_answers_stage(
-            self.gateway, self.adaptations, stage.cache_key, self.drafts, inputs=self.inputs
-        )
-        self.jobs = MemoryJobs()
         stages = {"adapt": adapt_stage(stage.run), "answers": answers_stage(drafting.run)}
         self.worker = GenerationWorker(
             JobRunner(self.jobs, manual.get, stages),  # type: ignore[arg-type]

@@ -337,6 +337,14 @@ describe("the failures", () => {
   it.each([
     ["export_failed", "the CV files could not be written"],
     ["store_unavailable", "the encrypted store failed"],
+    [
+      "generation_running",
+      "Offer #5's CV and answers are being generated: wait for the generation to finish, then copy the package",
+    ],
+    [
+      "answers_stale",
+      "Offer #5's answers were drafted for another language or other questions: regenerate the answers, or edit them, then copy the package",
+    ],
   ])("a %s refusal shows its reason", async (code, message) => {
     stubClipboard();
     renderBrief(adapted(), fakePackage(() => Promise.reject(new ApiRequestError(code, message))));

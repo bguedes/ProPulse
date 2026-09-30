@@ -23,9 +23,12 @@
 
 The work is done by a :class:`PackageService` the composition root injects. Errors use the
 envelope: ``offer_not_hydrated``, ``offer_not_scored``, ``no_cv_imported``, ``not_adapted``,
-``adaptation_stale``, ``claim_check_failed`` and ``language_check_failed`` (409, each naming
-its remedy), ``cost_cap_exceeded`` and ``adapt_failed`` (503; a rejection names the checks its
-last attempt failed and the page that explains them), ``export_failed`` (500),
+``adaptation_stale``, ``claim_check_failed``, ``language_check_failed``,
+``generation_running`` (a generation job of the Offer is queued or running: wait, then copy) and
+``answers_stale`` (an asked answer shows a draft made for another language or other questions:
+regenerate or edit the answers, then copy) (409, each naming its remedy; nothing is written),
+``cost_cap_exceeded`` and ``adapt_failed`` (503; a rejection names the checks its last attempt
+failed and the page that explains them), ``export_failed`` (500),
 ``store_unavailable`` (500: the snapshot could not be read or written), then those of
 :mod:`propulse.api.offers`. A 500 the service did not already record is recorded as
 ``api.request_failed`` (its error type only). The page shows the same errors inline, with the
@@ -76,7 +79,9 @@ from propulse.pipeline.results import StageResult
 from propulse.ports.errors import (
     AdaptationRejected,
     AdaptationStale,
+    AnswersStale,
     ExportFailed,
+    GenerationRunning,
     NotAdapted,
     OfferInputInvalid,
     OfferNotHydrated,
@@ -92,6 +97,8 @@ NOT_ADAPTED: Final = "not_adapted"
 ADAPTATION_STALE: Final = "adaptation_stale"
 CLAIM_CHECK_FAILED: Final = "claim_check_failed"
 LANGUAGE_CHECK_FAILED: Final = "language_check_failed"
+GENERATION_RUNNING: Final = "generation_running"
+ANSWERS_STALE: Final = "answers_stale"
 _EXPORT_MESSAGE: Final = "the adapted CV could not be exported: check the app's output"
 ADAPT_DEGRADED_MESSAGE: Final = (
     "the adaptation was not run: the cost cap refused it; check the app's output, then run "
@@ -112,6 +119,8 @@ ERRORS: Final[ErrorTable] = (
     (NotAdapted, NOT_ADAPTED, HTTP_CONFLICT),
     (AdaptationStale, ADAPTATION_STALE, HTTP_CONFLICT),
     (AdaptationRejected, CLAIM_CHECK_FAILED, HTTP_CONFLICT),
+    (GenerationRunning, GENERATION_RUNNING, HTTP_CONFLICT),
+    (AnswersStale, ANSWERS_STALE, HTTP_CONFLICT),
 )
 
 

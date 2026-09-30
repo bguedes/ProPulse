@@ -15,18 +15,22 @@ from propulse.domain.jobs import (
     NewJobEvent,
 )
 from propulse.observability import format_timestamp
-from propulse.ports.errors import StoreError
+from propulse.ports.errors import StoreError, StoreUnavailable
 
 START = datetime(2026, 9, 29, 8, 0, tzinfo=UTC)
 
 
 class MemoryJobs:
-    """An in-memory :class:`JobRepository`; ``fail_appends`` makes every append raise."""
+    """An in-memory :class:`JobRepository`; ``fail_appends`` makes every append raise.
+
+    ``fail_latest`` makes ``latest_for_offer`` raise ``StoreUnavailable``.
+    """
 
     def __init__(self) -> None:
         self.jobs: dict[UUID, Job] = {}
         self.events: dict[UUID, list[JobEvent]] = {}
         self.fail_appends = False
+        self.fail_latest = False
         self._tick = 0
 
     def _now(self) -> str:
@@ -114,6 +118,8 @@ class MemoryJobs:
         return tuple(event for event in self.events.get(job_id, []) if event.seq > seq)
 
     def latest_for_offer(self, offer_id: UUID) -> Job | None:
+        if self.fail_latest:
+            raise StoreUnavailable("the store failed to read the generation jobs")
         mine = [job for job in self.jobs.values() if job.offer_id == offer_id]
         return max(mine, key=lambda job: (job.created_at, job.id)) if mine else None
 

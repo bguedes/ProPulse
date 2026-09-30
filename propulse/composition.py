@@ -666,17 +666,7 @@ def wire_services(
     answers = AnswerBook(manual.get, applications, drafts, StoreAnswerEdits(sessions), scores)
     snapshots = StorePackageSnapshots(sessions)
     transitions = StoreApplicationTransitions(sessions)
-    package = OfferPackage(
-        manual.get,
-        adapter.run,
-        adaptations,
-        exporter,
-        cache_key=adapter.cache_key,
-        rejections=rejections,
-        applications=applications,
-        answers=answers.read,
-        snapshots=snapshots,
-    )
+    jobs = StoreJobs(sessions)
     drafter = AnswersStage(
         gateway,
         drafts=drafts,
@@ -690,7 +680,19 @@ def wire_services(
         extractor_budget_s=extract_budget_s,
         extractor_chain_version=chain_version(routing, LlmRole.CLAIM_EXTRACTOR),
     )
-    jobs = StoreJobs(sessions)
+    package = OfferPackage(
+        manual.get,
+        adapter.run,
+        adaptations,
+        exporter,
+        cache_key=adapter.cache_key,
+        rejections=rejections,
+        applications=applications,
+        answers=answers.read,
+        snapshots=snapshots,
+        latest_job=jobs.latest_for_offer,
+        answers_cache_key=drafter.cache_key,
+    )
     stages: dict[StageName, StageRun] = {
         "adapt": adapt_stage(adapter.run),
         "answers": answers_stage(drafter.run),

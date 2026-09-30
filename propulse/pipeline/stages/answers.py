@@ -99,6 +99,7 @@ from propulse.ports.errors import (
     CostCapExceeded,
     LlmError,
     NoCvImported,
+    NotAdapted,
     StoreError,
 )
 from propulse.ports.inputs import InputsRepository
@@ -498,6 +499,26 @@ class AnswersStage:
             cv_text=cv_name_text(version.cv_document),
         )
         return self._run(offer, inputs, canonical, force=force, progress=progress, started=started)
+
+    def cache_key(self, offer: Offer) -> str:
+        """The cache key a fresh run of the Offer's answers would get now.
+
+        It hashes the current adaptation's CV and language, the open questions, the Offer's
+        text, Bruno's criteria and the stage's configuration, as :meth:`run` does; Copy Package
+        compares a stored draft's ``cache_key`` with it (Epic 3 retro, S2).
+
+        Raises:
+            NotAdapted: No passed adaptation is stored under the current adapt key.
+            AdaptationError: The adapt stage's key could not be computed.
+            NoCvImported: No CV is imported.
+            StoreError: The store could not be read.
+        """
+        fields = open_questions(anticipate(offer.apply_url or offer.listing_url))
+        adaptation = self._adaptations.latest_cached(self._adapt_cache_key(offer))
+        if adaptation is None:
+            raise NotAdapted(offer.display_no)
+        inputs = self._answer_inputs(offer, fields, adaptation, self._profile())
+        return run_key(offer.id, inputs.input_hash(), self._config)
 
     def _profile(self) -> AnswerProfile:
         current = self._criteria.current()

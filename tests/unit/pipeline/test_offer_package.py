@@ -14,6 +14,7 @@ from propulse.domain.answers import DraftedAnswer, NewAnswerDraft
 from propulse.domain.claim_diff import ClaimExtraction
 from propulse.domain.components import Component
 from propulse.domain.export import ExportResult
+from propulse.domain.jobs import Job, JobStatus
 from propulse.domain.llm import LlmRole
 from propulse.domain.offers import Offer
 from propulse.pipeline.answer_book import AnswerBook
@@ -29,7 +30,9 @@ from propulse.pipeline.stages.adapt import ADAPTED_EVENT, AdaptStage, cv_hash, l
 from propulse.ports.errors import (
     AdaptationRejected,
     AdaptationStale,
+    AnswersStale,
     ExportFailed,
+    GenerationRunning,
     NoCvImported,
     NotAdapted,
     OfferNotFound,
@@ -53,8 +56,11 @@ from tests.fixtures.answers import (
     MemoryAnswerEdits,
     MemoryApplications,
     application_of,
+    build_answers_stage,
 )
 from tests.fixtures.cv.fakes import MemoryInputs, RecordingSink
+from tests.fixtures.cv.persona import faithful_document
+from tests.fixtures.jobs import MemoryJobs
 from tests.fixtures.packages import MemoryPackageSnapshots
 from tests.fixtures.scoring import MemoryLedger, MemoryScores, cv_version, offer
 
@@ -91,6 +97,7 @@ class Rig:
         self.edits = MemoryAnswerEdits()
         self.book = AnswerBook(self.find, self.applications, self.drafts, self.edits, self.scores)
         self.snapshots = MemoryPackageSnapshots()
+        self.jobs = MemoryJobs()
         self.service = self.build()
 
     def build(self, prompt: str | None = None, chain: str = "e" * 16) -> OfferPackage:
@@ -109,6 +116,9 @@ class Rig:
             prompt=prompt,
         )
         self.stage = stage
+        self.drafter = build_answers_stage(
+            self.gateway, self.adaptations, stage.cache_key, self.drafts, inputs=self.inputs
+        )
         return OfferPackage(
             self.find,
             stage.run,
@@ -119,6 +129,8 @@ class Rig:
             applications=self.applications,
             answers=self.book.read,
             snapshots=self.snapshots,
+            latest_job=self.jobs.latest_for_offer,
+            answers_cache_key=self.drafter.cache_key,
         )
 
     def adapter_calls(self) -> int:
@@ -487,12 +499,15 @@ GENERIC_LABELS = [
 
 
 def _drafted(rig: Rig, text: str = DRAFTED) -> str:
-    """Store a draft answering both open questions of the generic list; its run key."""
+    """Store a draft answering both open questions of the generic list; its run key.
+
+    It is stored under the key a fresh answers run would get now, so it is current.
+    """
     run_key = f"{len(rig.drafts.rows) + 1:016x}"
     rig.drafts.add(
         NewAnswerDraft(
             run_key=run_key,
-            cache_key=run_key,
+            cache_key=rig.drafter.cache_key(rig.offer),
             offer_id=rig.offer.id,
             target_language="en",
             prompt_version="p",
@@ -824,3 +839,219 @@ def test_no_copy_changes_the_application_status(sink: RecordingSink) -> None:
 
     assert rig.applications.applications[rig.offer.id].status == "identified"
     assert [row.package_version for row in rig.snapshots.rows] == [1, 2]
+
+
+# ---------------------------------------- only what was reviewed (Epic 3 retro, S2)
+
+
+def _french_draft(rig: Rig) -> None:
+    """Store a draft of both open questions made for French: stale for the English Offer."""
+    run_key = f"{len(rig.drafts.rows) + 1:016x}"
+    rig.drafts.add(
+        NewAnswerDraft(
+            run_key=run_key,
+            cache_key=run_key,
+            offer_id=rig.offer.id,
+            target_language="fr",
+            prompt_version="p",
+            answers=(
+                DraftedAnswer(field=MOTIVATION, text="Je conçois.", char_budget=2000),
+                DraftedAnswer(field=WHY, text="Pour le RAG.", char_budget=500),
+            ),
+        )
+    )
+
+
+def _job(rig: Rig, status: JobStatus) -> None:
+    """Store a generation job of the Offer in ``status``."""
+    job, _ = rig.jobs.start(rig.offer.id, rig.offer.display_no, force=False)
+    rig.jobs.jobs = {**rig.jobs.jobs, job.id: job.model_copy(update={"status": status})}
+
+
+def _nothing_written(rig: Rig, sink: RecordingSink) -> None:
+    assert rig.exporter.exported == [] and rig.exporter.versions == []
+    assert rig.snapshots.rows == [] and sink.by_event(FROZEN_EVENT) == []
+    assert rig.applications.applications[rig.offer.id].status == "identified"
+
+
+@pytest.mark.parametrize("status", [JobStatus.QUEUED, JobStatus.RUNNING])
+def test_a_copy_during_a_generation_is_refused_and_writes_nothing(
+    sink: RecordingSink, status: JobStatus
+) -> None:
+    rig = _frozen_rig()
+    _drafted(rig)
+    _job(rig, status)
+
+    with pytest.raises(GenerationRunning, match=r"Offer #1's .*wait for the generation"):
+        rig.service.package(1)
+
+    _nothing_written(rig, sink)
+
+
+def test_a_copy_after_the_generation_finished_freezes(sink: RecordingSink) -> None:
+    rig = _frozen_rig()
+    _drafted(rig)
+    _job(rig, JobStatus.FINISHED)
+
+    package = rig.service.package(1)
+
+    assert (package.version, package.created) == (1, True)
+
+
+class BrokenJobs(MemoryJobs):
+    """Jobs whose latest read fails, as a store failure would."""
+
+    def latest_for_offer(self, offer_id: UUID) -> Job | None:
+        raise StoreError("the store failed to read the generation jobs")
+
+
+def test_a_failed_read_of_the_jobs_writes_nothing(sink: RecordingSink) -> None:
+    rig = _frozen_rig()
+    rig.jobs = BrokenJobs()
+    rig.service = rig.build()
+
+    with pytest.raises(StoreError):
+        rig.service.package(1)
+
+    _nothing_written(rig, sink)
+
+
+def test_a_stale_draft_is_refused_and_writes_nothing(sink: RecordingSink) -> None:
+    rig = _frozen_rig()
+    _french_draft(rig)
+
+    with pytest.raises(AnswersStale, match=r"Offer #1's answers .*regenerate the answers"):
+        rig.service.package(1)
+
+    _nothing_written(rig, sink)
+
+
+def test_a_stale_draft_with_one_answer_edited_is_still_refused(sink: RecordingSink) -> None:
+    rig = _frozen_rig()
+    _french_draft(rig)
+    rig.edits.put(rig.application.id, WHY, "My own reason.")
+
+    with pytest.raises(AnswersStale):
+        rig.service.package(1)
+
+    _nothing_written(rig, sink)
+
+
+def test_a_stale_draft_whose_answers_are_all_edited_freezes_the_edits(
+    sink: RecordingSink,
+) -> None:
+    rig = _frozen_rig()
+    _french_draft(rig)
+    rig.edits.put(rig.application.id, MOTIVATION, "I design retrieval platforms.")
+    rig.edits.put(rig.application.id, WHY, "My own reason.")
+
+    package = rig.service.package(1)
+
+    assert package.version == 1
+    assert f"--- {WHY} ---\nMy own reason.\n" in package.block
+    assert "Pour le RAG" not in package.block
+
+
+def test_the_preview_of_a_stale_draft_is_not_refused(sink: RecordingSink) -> None:
+    rig = _frozen_rig()
+    _french_draft(rig)
+    _job(rig, JobStatus.RUNNING)
+
+    assert isinstance(rig.service.preview(1), Package)
+    _nothing_written(rig, sink)
+
+
+def _motivation_only_draft(rig: Rig) -> None:
+    """Store an English draft of the first open question only: stale, its labels differ."""
+    run_key = f"{len(rig.drafts.rows) + 1:016x}"
+    rig.drafts.add(
+        NewAnswerDraft(
+            run_key=run_key,
+            cache_key=run_key,
+            offer_id=rig.offer.id,
+            target_language="en",
+            prompt_version="p",
+            answers=(DraftedAnswer(field=MOTIVATION, text="I design.", char_budget=2000),),
+        )
+    )
+
+
+def test_a_draft_of_other_questions_is_refused_and_writes_nothing(sink: RecordingSink) -> None:
+    rig = _frozen_rig()
+    _motivation_only_draft(rig)
+
+    with pytest.raises(AnswersStale):
+        rig.service.package(1)
+
+    _nothing_written(rig, sink)
+
+
+def test_a_newly_asked_question_without_draft_or_edit_is_refused(sink: RecordingSink) -> None:
+    rig = _frozen_rig()
+    _motivation_only_draft(rig)
+    rig.edits.put(rig.application.id, MOTIVATION, "My own motivation.")
+
+    with pytest.raises(AnswersStale):
+        rig.service.package(1)
+
+    _nothing_written(rig, sink)
+
+
+def test_a_blank_edit_of_a_stale_answer_is_bruno_s_choice_and_freezes(
+    sink: RecordingSink,
+) -> None:
+    rig = _frozen_rig()
+    _french_draft(rig)
+    rig.edits.put(rig.application.id, MOTIVATION, "")
+    rig.edits.put(rig.application.id, WHY, "")
+
+    package = rig.service.package(1)
+
+    assert package.version == 1
+    assert f"--- {MOTIVATION} ---\n\n--- {WHY} ---\n\n--- CV file ---" in package.block
+
+
+def _readapted(rig: Rig) -> None:
+    """Run the adaptation alone again, the model answering another CV (bullets in order)."""
+    other = adapted_document().model_copy(update={"experience": faithful_document().experience})
+    rig.gateway.replies = {**rig.gateway.replies, LlmRole.CV_ADAPTER: [other]}
+    result = rig.service.adapt(1, force=True)[1]
+    assert result.status == "ok" and result.artifact is not None
+    assert result.artifact.cv_document != rig.adaptations.rows[0].cv_document
+
+
+def test_answers_drafted_for_a_previous_adaptation_are_refused(sink: RecordingSink) -> None:
+    rig = _frozen_rig()
+    _drafted(rig)
+    _readapted(rig)
+
+    with pytest.raises(AnswersStale):
+        rig.service.package(1)
+
+    _nothing_written(rig, sink)
+
+
+def test_answers_of_a_previous_adaptation_all_edited_freeze_the_edits(
+    sink: RecordingSink,
+) -> None:
+    rig = _frozen_rig()
+    _drafted(rig)
+    _readapted(rig)
+    rig.edits.put(rig.application.id, MOTIVATION, "My own motivation.")
+    rig.edits.put(rig.application.id, WHY, "My own reason.")
+
+    package = rig.service.package(1)
+
+    assert package.version == 1
+    assert f"--- {WHY} ---\nMy own reason.\n" in package.block
+
+
+def test_answers_drafted_for_the_current_adaptation_freeze(sink: RecordingSink) -> None:
+    rig = _frozen_rig()
+    _readapted(rig)
+    _drafted(rig)
+
+    package = rig.service.package(1)
+
+    assert (package.version, package.created) == (1, True)
+    assert f"--- {MOTIVATION} ---\n{DRAFTED}\n" in package.block

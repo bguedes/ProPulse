@@ -21,7 +21,12 @@ copy's, else ``latest + 1`` once more. The row is committed only once both files
 (the exporter's ``record``): a render failure writes nothing, a failed insert leaves no file, a
 failed rename leaves no row. The Application's status is never changed, and no model is called.
 Answers are not required: an open question without one is copied as its label and an empty
-value. Without an Application, both the copy and the preview are refused.
+value. Without an Application, both the copy and the preview are refused. Only what Bruno
+reviewed is frozen (Epic 3 retro, S2): a copy is refused, nothing written, while a generation
+job of the Offer is queued or running (``GenerationRunning``), and when an asked answer shows a
+stale draft, one made for another language or other questions, or stored under another key
+than the one a fresh answers run would get now (another adaptation) (``AnswersStale``); an
+edited answer is Bruno's own text and never counts. The preview is not refused.
 
 The current adaptation is the newest one stored under the run key the adaptation stage would
 use now (:meth:`AdaptStage.cache_key`), which follows the Offer's text, its current
@@ -62,6 +67,7 @@ from propulse.domain.ats import FieldKind, anticipate, with_values
 from propulse.domain.components import Component
 from propulse.domain.cv_structure import section_regularity
 from propulse.domain.export import ExportResult
+from propulse.domain.jobs import Job
 from propulse.domain.offers import Offer
 from propulse.domain.packages import (
     NewPackageSnapshot,
@@ -78,7 +84,9 @@ from propulse.ports.applications import ApplicationRepository
 from propulse.ports.errors import (
     AdaptationRejected,
     AdaptationStale,
+    AnswersStale,
     ExportFailed,
+    GenerationRunning,
     NotAdapted,
     OfferNotHydrated,
     PackageVersionTaken,
@@ -95,6 +103,8 @@ NOT_RECORDED: Final = "the exporter returned without recording the package versi
 type Find = Callable[[UUID | int], Offer]
 type Adapt = Callable[..., StageResult[Adaptation]]
 type CacheKey = Callable[[Offer], str]
+type LatestJob = Callable[[UUID], Job | None]
+type AnswersCacheKey = Callable[[Offer], str]
 type Answers = Callable[[Offer], tuple[tuple[AnswerView, ...] | None, AnswerDraft | None]]
 
 
@@ -153,6 +163,8 @@ class OfferPackage:
         applications: ApplicationRepository,
         answers: Answers,
         snapshots: PackageSnapshotRepository,
+        latest_job: LatestJob,
+        answers_cache_key: AnswersCacheKey,
     ) -> None:
         """Wire the service.
 
@@ -167,6 +179,11 @@ class OfferPackage:
             applications: The Applications, one per hydrated Offer.
             answers: ``AnswerBook.read``: the answers shown to Bruno and the draft they merge.
             snapshots: The frozen packages.
+            latest_job: The Offer's latest generation job, whatever its status, or ``None``;
+                a copy is refused while it is queued or running.
+            answers_cache_key: The answers stage's ``cache_key(offer)``: the key a fresh
+                answers run would get now; a draft stored under another key was written for
+                another adaptation (or other inputs), and its unedited answers are stale.
         """
         self._find = find
         self._adapt = adapt
@@ -177,6 +194,8 @@ class OfferPackage:
         self._applications = applications
         self._answers = answers
         self._snapshots = snapshots
+        self._latest_job = latest_job
+        self._answers_cache_key = answers_cache_key
 
     def adapt(
         self, ref: UUID | int, *, force: bool = False
@@ -214,11 +233,10 @@ class OfferPackage:
             return found
         return self._rejections.latest_cached(key)
 
-    def _outcome(self, ref: UUID | int) -> tuple[Offer, Adaptation | Rejection]:
+    def _outcome(self, offer: Offer) -> tuple[Offer, Adaptation | Rejection]:
         """The Offer and its outcome under the current key: the adaptation, else a rejection.
 
         Raises:
-            OfferNotFound: No Offer matches ``ref``.
             OfferNotHydrated: Its full text is missing.
             OfferNotScored: It has no Score.
             NoCvImported: No CV is imported.
@@ -227,7 +245,6 @@ class OfferPackage:
                 version, language, Offer text, prompt or chain.
             StoreError: The store could not be read.
         """
-        offer = self._find(ref)
         outcome = self.current(offer)
         if outcome is not None:
             return offer, outcome
@@ -235,14 +252,14 @@ class OfferPackage:
             raise NotAdapted(offer.display_no)
         raise AdaptationStale(offer.display_no)
 
-    def _current(self, ref: UUID | int) -> tuple[Offer, Adaptation]:
+    def _current(self, offer: Offer) -> tuple[Offer, Adaptation]:
         """The Offer and its gated adaptation of the current inputs, prompt and chain.
 
         Raises:
             Whatever :meth:`_outcome` raises.
             AdaptationRejected: The outcome under the current key is a rejection.
         """
-        offer, outcome = self._outcome(ref)
+        offer, outcome = self._outcome(offer)
         if isinstance(outcome, Rejection):
             raise AdaptationRejected(
                 offer.display_no,
@@ -258,11 +275,12 @@ class OfferPackage:
         Recorded as Bruno opening the package page.
 
         Raises:
+            OfferNotFound: No Offer matches ``ref``.
             Whatever :meth:`_outcome` raises.
             OfferNotHydrated: The Offer has no Application, so no copy could freeze it.
             StoreError: The answers or the snapshots could not be read.
         """
-        offer, outcome = self._outcome(ref)
+        offer, outcome = self._outcome(self._find(ref))
         if isinstance(outcome, Rejection):
             observability.emit(
                 VIEWED_EVENT,
@@ -312,23 +330,43 @@ class OfferPackage:
     def package(self, ref: UUID | int) -> Package:
         """Copy Package: freeze the Offer's current package under one version, and answer it.
 
-        When another copy froze the chosen version first, the latest is read again: reused when
-        its content equals this copy's, else this copy freezes the version after it, once.
+        Only what Bruno reviewed is frozen (Epic 3 retro, S2): the copy is refused, before
+        anything is written, while a generation job of the Offer is queued or running, and when
+        an asked answer shows a stale draft (made for another language or other questions); an
+        edited answer is Bruno's own text and never stale. When another copy froze the chosen
+        version first, the latest is read again: reused when its content equals this copy's,
+        else this copy freezes the version after it, once.
 
         Raises:
+            OfferNotFound: No Offer matches ``ref``.
+            GenerationRunning: A generation job of the Offer is queued or running.
             Whatever :meth:`_current` raises; nothing was then written.
+            AnswersStale: An asked, unedited answer shows a stale draft.
             OfferNotHydrated: The Offer has no Application.
             ExportFailed: A file could not be rendered or written; no row was written.
             StoreError: The store could not be read or written, a second lost race included;
                 no file of a new version was left.
         """
-        offer, adaptation = self._current(ref)
+        offer = self._find(ref)
+        self._refuse_while_generating(offer)
+        offer, adaptation = self._current(offer)
         application = self._application(offer)
-        content, dropped = self._content(offer, adaptation)
+        content, dropped = self._content(offer, adaptation, refuse_stale=True)
         try:
             return self._copy(offer, adaptation, application, content, dropped)
         except PackageVersionTaken:  # another copy froze that version first: read it again
             return self._copy(offer, adaptation, application, content, dropped)
+
+    def _refuse_while_generating(self, offer: Offer) -> None:
+        """Refuse the copy while a generation job of the Offer is queued or running.
+
+        Raises:
+            GenerationRunning: The Offer's latest job is in flight.
+            StoreError: The jobs could not be read; nothing was written.
+        """
+        job = self._latest_job(offer.id)
+        if job is not None and job.in_flight:
+            raise GenerationRunning(offer.display_no)
 
     def _application(self, offer: Offer) -> Application:
         """The Offer's Application; without one, no package can be frozen.
@@ -366,16 +404,28 @@ class OfferPackage:
         here = self._exporter.host_path(offer.id, version, document)
         return here == latest.docx_host_path and content_equal(content, latest)
 
-    def _content(self, offer: Offer, adaptation: Adaptation) -> tuple[PackageContent, int]:
+    def _content(
+        self, offer: Offer, adaptation: Adaptation, *, refuse_stale: bool = False
+    ) -> tuple[PackageContent, int]:
         """The package of the current adaptation and answers, and how many answers it drops.
 
         Its CV file values are ``""``. An answer is dropped when it has text but no open
         question of the field list carries its label (a field no longer asked, included).
 
+        Args:
+            offer: The Offer.
+            adaptation: Its current adaptation.
+            refuse_stale: Refuse when an asked answer shows a stale draft (Copy Package).
+
         Raises:
+            AnswersStale: ``refuse_stale`` and an asked, unedited answer shows a stale draft,
+                or a draft stored under another key than the answers stage's current one.
+            Whatever the answers stage's ``cache_key`` raises.
             StoreError: The answers could not be read.
         """
         views, draft = self._answers(offer)
+        if refuse_stale and self._stale_answers(offer, views or (), draft):
+            raise AnswersStale(offer.display_no)
         shown = {view.field: view.text for view in views or () if view.asked}
         target = anticipate(offer.apply_url or offer.listing_url)
         filled = with_values(target, adaptation.cv_document.header, "")
@@ -399,6 +449,20 @@ class OfferPackage:
             field_list=filled.model_copy(update={"fields": fields}),
         )
         return content, dropped
+
+    def _stale_answers(
+        self, offer: Offer, views: tuple[AnswerView, ...], draft: AnswerDraft | None
+    ) -> bool:
+        """Whether an asked, unedited answer shows a stale draft.
+
+        A draft is stale when made for another language or other questions (``view.stale``),
+        and when its ``cache_key`` is not the one a fresh answers run would get now: it was
+        written for another adaptation, the adaptation having run again alone.
+        """
+        if any(_stale(view) for view in views):
+            return True
+        unedited = any(view.asked and not view.edited for view in views)
+        return unedited and draft is not None and draft.cache_key != self._answers_cache_key(offer)
 
     def _freeze(
         self,
@@ -510,6 +574,14 @@ def _export_failed(offer: Offer, adaptation: Adaptation, err: ExportFailed) -> N
         status="failed",
         payload=observability.describe_error(err),
     )
+
+
+def _stale(view: AnswerView) -> bool:
+    """Whether ``view`` is an asked answer showing a stale draft.
+
+    An edit is never stale, a blank one included: an edit, even blank, is Bruno's choice.
+    """
+    return view.asked and view.stale and not view.edited
 
 
 def _next(latest: PackageSnapshot | None) -> int:
