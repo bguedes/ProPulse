@@ -154,7 +154,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     if parsed.command is None:
         parser.print_help()
         return 0
-    rest = arguments[arguments.index(parsed.command) + 1 :]
+    position = arguments.index(parsed.command)
+    dropped = [argument for argument in arguments[:position] if argument != "--"]
+    if dropped:  # the command would never see an option placed before it
+        parser.error(f"unrecognized arguments: {' '.join(dropped)}")
+    rest = arguments[position + 1 :]
     if parsed.command in PASSTHROUGH:
         return _pass_through(parsed.command, rest)
     if parsed.command == KEY:

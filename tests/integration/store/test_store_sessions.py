@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 import sqlcipher3.dbapi2
 from sqlalchemy import Engine, delete, event, select, text, update
+from sqlalchemy.exc import OperationalError, SQLAlchemyError
 from sqlalchemy.orm import Session
 from sqlalchemy.sql import Executable
 
@@ -506,3 +507,160 @@ def test_constraint_violation_is_not_store_unavailable(
 
     assert not isinstance(commit_error.value, StoreUnavailable)
     assert not isinstance(append_error.value, StoreUnavailable)
+
+
+def _sessions_whose(
+    sessions: StoreSessions, monkeypatch: pytest.MonkeyPatch, **methods: Callable[..., object]
+) -> None:
+    """Make every audit session of ``sessions`` use ``methods`` over its own, by name."""
+    factory = sessions._writer._factory
+
+    def patched() -> Session:
+        session = factory()
+        for name, make in methods.items():
+            monkeypatch.setattr(session, name, make(getattr(session, name)))
+        return session
+
+    monkeypatch.setattr(sessions._writer, "_factory", patched)
+
+
+def _failing_after(real: Callable[..., object]) -> Callable[..., object]:
+    """Run ``real``, then fail as a SQLAlchemy error that is not a lock or I/O one."""
+
+    def fail(*args: object, **kwargs: object) -> object:
+        real(*args, **kwargs)
+        raise SQLAlchemyError
+
+    return fail
+
+
+def _operational(real: Callable[..., object]) -> Callable[..., object]:
+    """Fail as SQLite's lock or I/O error, without running ``real``."""
+
+    def fail(*args: object, **kwargs: object) -> object:
+        raise OperationalError("COMMIT", {}, sqlcipher3.dbapi2.OperationalError("disk I/O"))
+
+    return fail
+
+
+def test_lost_rows_are_reported_after_the_writer_lock_is_released(
+    engine: Engine, sessions: StoreSessions, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    held: list[bool] = []
+    monkeypatch.setattr(
+        "propulse.adapters.store.sessions.report_lost_audit_rows",
+        lambda error, lost: held.append(sessions._writer._lock.locked()),
+    )
+    audit = sessions.audit()
+    audit.append(Trail(id=7, event="first"))
+
+    with pytest.raises(StoreError, match="1 deferred audit row was lost"), sessions.unit_of_work():
+        audit.append(Trail(id=7, event="clash"))
+
+    assert held == [False]
+
+
+def test_a_failed_commit_after_a_failed_row_reports_the_commit(
+    engine: Engine,
+    sessions: StoreSessions,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    audit = sessions.audit()
+    audit.append(Trail(id=7, event="first"))
+    _sessions_whose(sessions, monkeypatch, commit=_operational)
+
+    with (
+        pytest.raises(StoreError, match="3 deferred audit rows were lost") as caught,
+        sessions.unit_of_work(),
+    ):
+        audit.append(Trail(event="before"))
+        audit.append(Trail(id=7, event="duplicate id"))
+        audit.append(Trail(event="after"))
+
+    assert trail_events(engine) == ["first"]
+    [line] = [json.loads(text) for text in capsys.readouterr().out.splitlines()]
+    assert line["payload"] == {"error_type": "StoreUnavailable", "lost_count": 3}
+    cause = caught.value.__cause__
+    assert isinstance(cause, StoreUnavailable)
+    assert cause.__notes__ == ["a row had already failed: StoreError"]
+
+
+def test_a_close_failure_after_a_clean_flush_commits_and_raises_it(
+    engine: Engine,
+    sessions: StoreSessions,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _sessions_whose(sessions, monkeypatch, close=_failing_after)
+
+    with (
+        pytest.raises(StoreError, match="failed to close the audit session"),
+        sessions.unit_of_work(),
+    ):
+        sessions.audit().append(Trail(event="kept"))
+
+    assert trail_events(engine) == ["kept"]
+    assert capsys.readouterr().out == ""
+
+
+def test_a_close_failure_after_a_failed_row_is_noted_on_it(
+    engine: Engine,
+    sessions: StoreSessions,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    audit = sessions.audit()
+    audit.append(Trail(id=7, event="first"))
+    _sessions_whose(sessions, monkeypatch, close=_failing_after)
+
+    with (
+        pytest.raises(StoreError, match="1 deferred audit row was lost") as caught,
+        sessions.unit_of_work(),
+    ):
+        audit.append(Trail(id=7, event="clash"))
+        audit.append(Trail(event="kept"))
+
+    assert trail_events(engine) == ["first", "kept"]
+    cause = caught.value.__cause__
+    assert cause is not None
+    assert cause.__notes__ == ["closing the audit session also failed"]
+    [line] = [json.loads(text) for text in capsys.readouterr().out.splitlines()]
+    assert line["payload"] == {"error_type": "StoreError", "lost_count": 1}
+
+
+def test_a_lock_or_io_failure_on_a_buffered_row_stops_the_batch(
+    engine: Engine,
+    sessions: StoreSessions,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    flushed: list[str] = []
+
+    def second_row_fails(real: Callable[..., object]) -> Callable[..., object]:
+        session: Session = real.__self__  # type: ignore[attr-defined]
+
+        def flush(*args: object, **kwargs: object) -> object:
+            flushed.extend(row.event for row in session.new if isinstance(row, Trail))
+            if any(isinstance(row, Trail) and row.event == "two" for row in session.new):
+                return _operational(real)()
+            return real(*args, **kwargs)
+
+        return flush
+
+    _sessions_whose(sessions, monkeypatch, flush=second_row_fails)
+
+    with (
+        pytest.raises(StoreError, match="3 deferred audit rows were lost"),
+        sessions.unit_of_work(),
+    ):
+        audit = sessions.audit()
+        audit.append(Trail(event="one"))
+        audit.append(Trail(event="two"))
+        audit.append(Trail(event="three"))
+
+    assert "three" not in flushed  # the batch stopped at the second row
+    assert "two" in flushed
+    assert trail_events(engine) == []
+    [line] = [json.loads(text) for text in capsys.readouterr().out.splitlines()]
+    assert line["payload"] == {"error_type": "StoreUnavailable", "lost_count": 3}

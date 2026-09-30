@@ -96,7 +96,19 @@ STDERR = "stderr"
 # module -> functions that write output, whether called as ``module.fn`` or imported by name
 OUTPUT_FUNCTIONS = {
     "logging": frozenset(
-        {"getLogger", "basicConfig", "debug", "info", "warning", "error", "exception", "log"}
+        {
+            "getLogger",
+            "basicConfig",
+            "debug",
+            "info",
+            "warning",
+            "warn",
+            "error",
+            "exception",
+            "critical",
+            "fatal",
+            "log",
+        }
     ),
     "traceback": frozenset({"print_exc", "print_exception"}),
     "warnings": frozenset({"warn"}),
@@ -104,6 +116,7 @@ OUTPUT_FUNCTIONS = {
 }
 STREAMS = frozenset({"stdout", "stderr", "__stdout__", "__stderr__"})
 AUDIT_DDL = re.compile(r"\b(DROP|ALTER)\b|\bCREATE\s+TRIGGER\b", re.IGNORECASE)
+AUDIT_TABLES = re.compile(r"audit_(log|archive)", re.IGNORECASE)
 
 
 def _module_call(func: ast.expr) -> str | None:
@@ -184,6 +197,9 @@ def test_the_output_scan_sees_the_emitter_and_the_boot_remedies() -> None:
         ("logging.error('x')", "logging.error"),
         ("logging.exception('x')", "logging.exception"),
         ("logging.log(10, 'x')", "logging.log"),
+        ("logging.warn('x')", "logging.warn"),
+        ("logging.critical('x')", "logging.critical"),
+        ("logging.fatal('x')", "logging.fatal"),
         ("from logging import getLogger", "logging.getLogger"),
         ("from logging import info", "logging.info"),
         ("traceback.print_exc()", "traceback.print_exc"),
@@ -230,9 +246,9 @@ def test_the_output_rules_allow_only_their_homes() -> None:
     assert not _output_allowed(MAIN, "logging.info")
 
 
-# --------------------------------------------------------------------------- audit_log DDL
-# SQLite triggers cannot stop schema changes, so SQL text that names audit_log together with
-# DROP, ALTER or CREATE TRIGGER may appear only in the migration revisions.
+# --------------------------------------------------------------------------- audit DDL
+# SQLite triggers cannot stop schema changes, so SQL text that names audit_log or audit_archive
+# together with DROP, ALTER or CREATE TRIGGER may appear only in the migration revisions.
 
 
 def _audit_ddl_hits(root: Path) -> list[tuple[Path, int]]:
@@ -243,7 +259,7 @@ def _audit_ddl_hits(root: Path) -> list[tuple[Path, int]]:
             if (
                 isinstance(node, ast.Constant)
                 and isinstance(node.value, str)
-                and "audit_log" in node.value.lower()
+                and AUDIT_TABLES.search(node.value)
                 and AUDIT_DDL.search(node.value)
             ):
                 found.append((path, node.lineno))
@@ -265,6 +281,7 @@ def test_the_ddl_scan_sees_the_audit_log_revision() -> None:
     paths = {path for path, _ in _audit_ddl_hits(REPO_ROOT / "propulse")}
 
     assert MIGRATION_VERSIONS / "0002_audit_log.py" in paths
+    assert MIGRATION_VERSIONS / "0003_audit_archive.py" in paths
 
 
 @pytest.mark.parametrize(
@@ -277,6 +294,11 @@ def test_the_ddl_scan_sees_the_audit_log_revision() -> None:
         ("'SELECT * FROM audit_log'", False),
         ("'DROP TABLE note'", False),
         ("'CREATE INDEX ix ON audit_log (id)'", False),
+        ("'DROP TABLE audit_archive'", True),
+        ("'drop trigger audit_archive_no_delete'", True),
+        ("'ALTER TABLE audit_archive RENAME TO x'", True),
+        ("'CREATE TRIGGER t BEFORE UPDATE ON audit_archive BEGIN SELECT 1; END'", True),
+        ("'SELECT blob FROM audit_archive'", False),
     ],
 )
 def test_the_ddl_scan_catches_audit_log_ddl(tmp_path: Path, source: str, caught: bool) -> None:

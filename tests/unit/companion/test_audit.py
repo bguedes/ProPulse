@@ -306,6 +306,20 @@ def test_cli_audit_after_a_double_dash_is_still_audit(monkeypatch: pytest.Monkey
     assert received == [["--json"]]
 
 
+@pytest.mark.parametrize("command", ["audit", "start", "key"])
+def test_cli_rejects_an_option_before_the_command(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], command: str
+) -> None:
+    monkeypatch.setattr(launcher, "audit", lambda args: pytest.fail("audit must not run"))
+    monkeypatch.setattr(launcher, "start", lambda: pytest.fail("start must not run"))
+
+    with pytest.raises(SystemExit) as raised:
+        cli.main(["--foo", command, "--json"])
+
+    assert raised.value.code == 2
+    assert "unrecognized arguments: --foo" in capsys.readouterr().err
+
+
 def test_cli_start_rejects_extra_arguments() -> None:
     with pytest.raises(SystemExit) as raised:
         cli.main(["start", "--json"])

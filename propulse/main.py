@@ -16,7 +16,8 @@ With no arguments, ``main`` serves. Boot runs in a fixed order:
    ``propulse.db.<revision>.bak`` (the three newest kept; a failed copy refuses to migrate);
 4. the audit sink is wired to the store, and ``store.migrated`` records the revision pair;
 5. retention: ``audit_log`` rows older than 90 days move into one ``audit_archive`` row, and
-   ``store.audit_compacted`` records how many, when there were any;
+   ``store.audit_compacted`` records how many, when there were any; a failure is recorded
+   as ``store.audit_compaction_failed`` and the app still serves, the next boot retrying;
 6. the first-run gate: keychain, local inference, then the CV location, a failure blocking the
    checks after it; ``app.gate_evaluated`` records the three outcomes. Local inference probes
    every local server ``models.toml`` routes to (Ollama at ``OLLAMA_BASE_URL``, then LM Studio
@@ -364,10 +365,10 @@ def _serve(
         watcher_path: The Watcher's settings; the shipped ``watcher.toml`` by default.
 
     Returns:
-        0 after a clean shutdown, 3 when the data directory or the store is not usable,
-        retention included, 4 when the server could not start, 5 when the model routing,
-        the pricing or the Watcher's settings are not valid, or a role's own hosted row has no
-        key.
+        0 after a clean shutdown, 3 when the data directory or the store is not usable (a
+        retention failure is not fatal), 4 when the server could not start, 5 when the model
+        routing, the pricing or the Watcher's settings are not valid, or a role's own hosted
+        row has no key.
     """
     try:
         model_config = load_model_config(models_path, load_endpoints(providers_path))
@@ -417,8 +418,7 @@ def _serve(
                 component=Component.STORE,
                 payload={"from_revision": from_revision, "to_revision": to_revision},
             )
-            if not _compact(sessions):
-                return _refuse(DATA_DIR_REMEDY, EXIT_STORE_UNUSABLE)
+            _compact(sessions)  # a failure is recorded, never fatal: retried at the next boot
             gateway = build_gateway(
                 settings, model_config, ledger=StoreCostLedger(sessions), pricing=pricing
             )
@@ -482,30 +482,27 @@ def _stop_quietly(stop: Callable[[], None]) -> None:
         )
 
 
-def _compact(sessions: StoreSessions) -> bool:
-    """Run retention and record it.
+def _compact(sessions: StoreSessions) -> None:
+    """Run retention and record it; a failure is recorded (its type only), never raised.
 
-    Returns:
-        ``True`` once done, ``False`` after recording the failure; nothing was then archived
-        or deleted.
+    Nothing is then archived or deleted, and the app keeps serving; the next boot retries.
     """
     try:
         compaction = compact_audit_log(sessions)
-    except StoreError as err:
+    except Exception as err:  # retention must never stop the app from serving
         observability.emit(
             COMPACTION_FAILED_EVENT,
             component=Component.STORE,
             level="error",
             payload=observability.describe_error(err),
         )
-        return False
+        return
     if compaction.row_count > 0:
         observability.emit(
             COMPACTED_EVENT,
             component=Component.STORE,
             payload={"row_count": compaction.row_count, "archive_id": compaction.archive_id},
         )
-    return True
 
 
 _SCHEMA_REMEDIES: Final = {
@@ -568,7 +565,7 @@ def _gate_status(
         db_path = settings.data_dir / DB_FILE_NAME
         engine = (
             build_engine(db_path, settings.db_key.get_secret_value(), read_only=True)
-            if db_path.is_file()
+            if db_path.is_file() and db_path.stat().st_size > 0  # empty: never created
             else None
         )
         try:
@@ -598,32 +595,32 @@ def _read_only[T](
     read: Callable[[StoreSessions], T],
     *,
     malformed: bool = False,
-    name_schema: bool = False,
 ) -> tuple[T, None] | tuple[None, int]:
     """Run ``read`` on a read-only engine, disposed afterwards; nothing is migrated or emitted.
 
-    A missing database file is refused before any connection, so the reader never creates one.
-    With ``name_schema``, a store that fails the read because its schema is not at this app's
-    head is refused with the schema's remedy (start ProPulse to migrate it, or update ProPulse)
-    instead of the data-directory one.
+    A missing or empty database file is refused before any connection, with the not-created
+    remedy, so the reader never creates one. A store that fails the read because its schema
+    is not at this app's head is refused with the schema's remedy (start ProPulse to migrate
+    it, or update ProPulse) instead of the data-directory one.
 
     Returns:
         What ``read`` returned, or the exit code after one stderr remedy line: 1 when the key
         is missing, 2 when it does not open the database, 3 when the data directory or the
-        store is not usable.
+        store is not usable or not created yet.
     """
     if settings.db_key is None:
         return None, _refuse(_key_remedy(settings, malformed), EXIT_NO_KEY)
     db_path = settings.data_dir / DB_FILE_NAME
-    if not db_path.is_file():
-        return None, _refuse(DATA_DIR_REMEDY, EXIT_STORE_UNUSABLE)
+    if not db_path.is_file() or db_path.stat().st_size == 0:  # empty: never created
+        remedy = NO_STORE_REMEDY if settings.data_dir.is_dir() else DATA_DIR_REMEDY
+        return None, _refuse(remedy, EXIT_STORE_UNUSABLE)
     engine = build_engine(db_path, settings.db_key.get_secret_value(), read_only=True)
     try:
         return read(StoreSessions(engine)), None
     except StoreKeyRejected:
         return None, _refuse(KEY_REJECTED_REMEDY, EXIT_KEY_REJECTED)
     except StoreError:  # StoreUnavailable included
-        remedy = _store_remedy(lambda: schema_state(engine)) if name_schema else DATA_DIR_REMEDY
+        remedy = _store_remedy(lambda: schema_state(engine))
         return None, _refuse(remedy, EXIT_STORE_UNUSABLE)
     finally:
         engine.dispose()
@@ -696,7 +693,7 @@ def _cost(
             roles=roles,
         )
 
-    spend, refused = _read_only(settings, read, malformed=malformed, name_schema=True)
+    spend, refused = _read_only(settings, read, malformed=malformed)
     if spend is None:
         return EXIT_STORE_UNUSABLE if refused is None else refused
     return run_cost(spend)

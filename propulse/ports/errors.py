@@ -27,7 +27,11 @@ class StoreBackupFailed(StoreUnavailable):  # noqa: N818 - named like its siblin
 
 
 class AuditAppendOnlyViolation(StoreError):  # noqa: N818 - name fixed by the spec
-    """The database refused to change a recent ``audit_log`` row or any ``audit_archive`` row."""
+    """The database refused a write to ``audit_log`` or ``audit_archive``.
+
+    That is a change to a recent ``audit_log`` row or to any ``audit_archive`` row, or an
+    ``INSERT OR REPLACE`` of an existing id in either table.
+    """
 
 
 class InputsAppendOnlyViolation(StoreError):  # noqa: N818 - named like its audit sibling

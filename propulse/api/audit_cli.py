@@ -88,7 +88,7 @@ def add_audit_parser(commands: "argparse._SubParsersAction[argparse.ArgumentPars
         "--since", type=parse_moment, metavar="DATE", help="from this UTC date or time, included"
     )
     audit.add_argument(
-        "--until", type=parse_moment, metavar="DATE", help="before this UTC date or time"
+        "--until", type=parse_moment, metavar="DATE", help="before this UTC date or time, excluded"
     )
     audit.add_argument("--offer", type=_offer, metavar="UUID", help="only this offer")
     audit.add_argument(

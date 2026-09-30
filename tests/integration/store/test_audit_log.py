@@ -401,6 +401,19 @@ def _triggers(engine: Engine) -> set[str]:
         return set(rows.scalars())
 
 
+def test_the_0002_downgrade_refuses_while_the_log_holds_a_row(migrated: Engine) -> None:
+    kept = insert_aged(migrated, 1)
+
+    with pytest.raises(RuntimeError, match="refusing to drop"), migrated.begin() as connection:
+        command.downgrade(migration_config(connection), "0001")
+
+    with migrated.connect() as connection:
+        ids = connection.execute(text("SELECT id FROM audit_log")).scalars().all()
+        version = connection.execute(text("SELECT version_num FROM alembic_version")).scalar()
+    assert ids == [kept]
+    assert version == "0022"  # the whole downgrade rolled back
+
+
 def test_0002_downgrades_to_0001_and_upgrades_again(migrated: Engine) -> None:
     Note.__table__.drop(migrated)  # type: ignore[attr-defined]
     with migrated.begin() as connection:

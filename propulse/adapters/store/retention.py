@@ -5,8 +5,7 @@
 the archived rows are deleted, then both are committed together, or neither is.
 
 The cutoff is :data:`RETENTION_CUTOFF_SQL`, evaluated by SQLite: the same expression the
-``audit_log`` delete trigger uses. SQLite's ``now`` only moves forward between the select and
-the delete, so every selected row is still deletable when the delete runs.
+``audit_log`` delete trigger uses.
 
 The archive holds the full rows, every column, as JSONL in ``timestamp, id`` order, compressed
 with zlib. It sits in the encrypted database, like the log itself. There is no scheduler.

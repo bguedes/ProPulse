@@ -1,7 +1,8 @@
 """Observability ring: the single structured emitter and the audit projection.
 
 It may import only ``propulse.domain`` and ``propulse.ports``, and never an I/O library;
-``sys`` and ``json`` are fine. Persistence of audit entries goes through :class:`AuditSink`,
+``sys`` and ``json`` are fine, and ``os`` only to point the stdout descriptor at the null
+device once stdout has failed. Persistence of audit entries goes through :class:`AuditSink`,
 the ring's own outbound interface, which the store adapter implements.
 
 Components emit through ``observability.emit(...)``; the composition root calls

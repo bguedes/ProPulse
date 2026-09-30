@@ -39,6 +39,8 @@ O2 = UUID("0192f0c4-8a1e-7cc0-9d2a-3f4b5c6d7e82")
 REMEDY_LINE = f"{entry.REMEDY}\n"
 KEY_REJECTED_LINE = f"{entry.KEY_REJECTED_REMEDY}\n"
 DATA_DIR_LINE = f"{entry.DATA_DIR_REMEDY}\n"
+NO_STORE_LINE = f"{entry.NO_STORE_REMEDY}\n"
+NOT_MIGRATED_LINE = f"{entry.NOT_MIGRATED_REMEDY}\n"
 SUBPROCESS_TIMEOUT_SECONDS = 60
 BOOT = -1  # stands for the boot's own two entries in expected index lists
 BOOT_EVENTS = ["store.migrated", "app.gate_evaluated"]
@@ -411,12 +413,13 @@ def test_a_missing_store_exits_3_and_creates_nothing(
     assert _audit() == entry.EXIT_STORE_UNUSABLE
 
     captured = capsys.readouterr()
-    assert (captured.out, captured.err) == ("", DATA_DIR_LINE)
+    remedy = NO_STORE_LINE if state == "no-database" else DATA_DIR_LINE
+    assert (captured.out, captured.err) == ("", remedy)
     assert str(tmp_path) not in captured.err
     assert list(tmp_path.iterdir()) == []
 
 
-def test_an_unmigrated_database_exits_3(
+def test_an_unmigrated_database_exits_3_with_the_migration_remedy(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     _env(monkeypatch, tmp_path)
@@ -425,7 +428,21 @@ def test_an_unmigrated_database_exits_3(
     assert _audit() == entry.EXIT_STORE_UNUSABLE
 
     captured = capsys.readouterr()
-    assert (captured.out, captured.err) == ("", DATA_DIR_LINE)
+    assert (captured.out, captured.err) == ("", NOT_MIGRATED_LINE)
+
+
+def test_an_empty_database_file_exits_3_and_stays_untouched(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _env(monkeypatch, tmp_path)
+    (tmp_path / DB_FILE_NAME).write_bytes(b"")
+
+    assert _audit() == entry.EXIT_STORE_UNUSABLE
+
+    captured = capsys.readouterr()
+    assert (captured.out, captured.err) == ("", NO_STORE_LINE)
+    assert (tmp_path / DB_FILE_NAME).stat().st_size == 0
+    assert [path.name for path in tmp_path.iterdir()] == [DB_FILE_NAME]
 
 
 class _ClosedStdout:
@@ -563,19 +580,18 @@ def test_a_boot_with_nothing_old_emits_no_compaction(
     assert _archives(booted) == []
 
 
-def test_a_failed_retention_exits_3_and_changes_nothing(
+def test_a_failed_retention_is_recorded_changes_nothing_and_still_serves(
     booted: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     old = _with_engine(booted, lambda engine: insert_aged(engine, days=91))
     monkeypatch.setattr(retention, "encode_rows", lambda rows: None)  # the archive insert fails
     waited: list[bool] = []
 
-    assert entry.main(lambda app: waited.append(True)) == entry.EXIT_STORE_UNUSABLE
+    assert entry.main(lambda app: waited.append(True)) == entry.EXIT_OK
 
     captured = capsys.readouterr()
-    assert captured.err == DATA_DIR_LINE
-    assert "Traceback" not in captured.err
-    assert waited == []
+    assert captured.err == ""
+    assert waited == [True]
     assert old in _with_engine(booted, _row_ids)
     assert _archives(booted) == []
     [migrated, failed] = _stdout_events(captured.out)
@@ -584,6 +600,29 @@ def test_a_failed_retention_exits_3_and_changes_nothing(
     assert (failed["component"], failed["level"]) == ("store", "error")
     assert failed["payload"] == {"error_type": "StoreError"}
     assert failed["id"] in _with_engine(booted, _row_ids)  # recorded while the sink was wired
+
+
+def test_any_retention_failure_is_recorded_by_type_and_the_next_boot_retries(
+    booted: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    old = _with_engine(booted, lambda engine: insert_aged(engine, days=91))
+
+    def broken(sessions: object) -> None:
+        raise RuntimeError("Senior Data Architect at Acme")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(entry, "compact_audit_log", broken)
+        assert entry.main(_never_serve) == entry.EXIT_OK
+    captured = capsys.readouterr()
+    [_, failed] = _stdout_events(captured.out)
+    assert failed["event"] == entry.COMPACTION_FAILED_EVENT
+    assert failed["payload"] == {"error_type": "RuntimeError"}
+    assert "Senior Data Architect" not in captured.out + captured.err
+
+    assert entry.main(_never_serve) == entry.EXIT_OK  # the next boot compacts
+
+    assert old not in _with_engine(booted, _row_ids)
+    assert len(_archives(booted)) == 1
 
 
 def test_the_compaction_payload_carries_no_content(

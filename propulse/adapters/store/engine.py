@@ -52,6 +52,7 @@ CIPHER_LOG_LEVEL: Final = "PRAGMA cipher_log_level = NONE"
 BUSY_TIMEOUT_MS: Final = 5000
 PROBE_SQL: Final = "SELECT count(*) FROM sqlite_master"
 WAL_SQL: Final = "PRAGMA journal_mode=WAL"
+JOURNAL_MODE_SQL: Final = "PRAGMA journal_mode"
 FOREIGN_KEYS_SQL: Final = "PRAGMA foreign_keys=ON"
 QUERY_ONLY_SQL: Final = "PRAGMA query_only = 1"
 WAL: Final = "wal"
@@ -80,13 +81,14 @@ def key_statement(key: str) -> str:
 
 
 def _open_keyed(db_path: Path, key: str, busy_timeout_ms: int, read_only: bool = False) -> Any:  # noqa: ANN401 - sqlcipher3 is untyped
-    """Open a DBAPI connection, key it, probe it and switch it to WAL.
+    """Open a DBAPI connection, key it, probe it and switch it to WAL (read-only: check it).
 
     Args:
         db_path: The database file.
         key: The raw key: 64 hexadecimal characters.
         busy_timeout_ms: How long a statement waits on another connection's lock.
-        read_only: Refuse every write on this connection, after the setup statements.
+        read_only: Refuse every write on this connection, after the setup statements. The
+            journal mode is then only read, never set, so opening writes nothing to the file.
 
     Returns:
         A keyed ``sqlcipher3`` connection with WAL and foreign keys enabled, and the driver's
@@ -94,7 +96,8 @@ def _open_keyed(db_path: Path, key: str, busy_timeout_ms: int, read_only: bool =
 
     Raises:
         StoreKeyRejected: The key does not open the file, or it is not a SQLCipher database.
-        StoreUnavailable: The file cannot be opened or read, or WAL was refused.
+        StoreUnavailable: The file cannot be opened or read, or WAL was refused; read-only,
+            the file is not already in WAL journal mode (an empty file, for one).
     """
     try:
         connection = sqlcipher3.dbapi2.connect(str(db_path), check_same_thread=False)
@@ -104,7 +107,10 @@ def _open_keyed(db_path: Path, key: str, busy_timeout_ms: int, read_only: bool =
         _set_key(connection, key)
         _set_busy_timeout(connection, busy_timeout_ms)
         _probe(connection)
-        _enable_wal(connection)
+        if read_only:
+            _require_wal(connection)
+        else:
+            _enable_wal(connection)
         _enable_foreign_keys(connection)
         if read_only:
             _enable_query_only(connection)
@@ -156,6 +162,21 @@ def _enable_wal(connection: Any) -> None:  # noqa: ANN401 - sqlcipher3 is untype
     mode = str(row[0]).lower() if row else ""
     if mode != WAL:
         raise StoreUnavailable(f"the database refused WAL journal mode (got {mode!r})")
+
+
+def _require_wal(connection: Any) -> None:  # noqa: ANN401 - sqlcipher3 is untyped
+    """Read the journal mode without changing it, and fail unless it is already WAL.
+
+    Setting WAL would write the header of an empty file and create ``-wal``/``-shm``: a reader
+    must leave the file exactly as it found it.
+    """
+    try:
+        row = connection.execute(JOURNAL_MODE_SQL).fetchone()
+    except sqlcipher3.dbapi2.Error as err:
+        raise StoreUnavailable(_SETUP_FAILED) from err
+    mode = str(row[0]).lower() if row else ""
+    if mode != WAL:
+        raise StoreUnavailable(f"the database is not in WAL journal mode (got {mode!r})")
 
 
 def _enable_foreign_keys(connection: Any) -> None:  # noqa: ANN401 - sqlcipher3 is untyped
@@ -258,8 +279,9 @@ def build_engine(
         key: The raw database key: 64 hexadecimal characters. No KDF is applied.
         busy_timeout_ms: How long a statement waits on another connection's lock before
             failing with ``StoreUnavailable``; a non-negative integer.
-        read_only: Every connection also runs ``PRAGMA query_only = 1`` after its setup
-            statements, so SQLite refuses any write; for the ``audit`` command's reader.
+        read_only: Every connection only reads the journal mode, refusing a file not already
+            in WAL, and also runs ``PRAGMA query_only = 1`` after its setup statements, so
+            SQLite refuses any write; for the read-only commands' reader.
 
     Returns:
         An engine whose every pooled connection is keyed before any other statement.

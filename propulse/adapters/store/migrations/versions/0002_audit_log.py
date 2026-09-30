@@ -55,6 +55,7 @@ TIMESTAMP_SHAPE_SQL: Final = (
     "'[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9]Z'"
 )
 INDEXED: Final = ("timestamp", "component", "offer_id")
+DOWNGRADE_REFUSED: Final = "audit_log holds audit entries: refusing to drop it in a downgrade"
 TRIGGERS: Final = {
     "audit_log_no_update": (
         "CREATE TRIGGER audit_log_no_update BEFORE UPDATE ON audit_log "
@@ -104,7 +105,14 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    """Drop the triggers, the indexes and the table."""
+    """Drop the triggers, the indexes and the table; refuse while any audit row exists.
+
+    Raises:
+        RuntimeError: ``audit_log`` holds at least one row; nothing was dropped.
+    """
+    logged = op.get_bind().execute(sa.select(sa.func.count()).select_from(sa.table(TABLE)))
+    if logged.scalar_one():
+        raise RuntimeError(DOWNGRADE_REFUSED)
     for name in TRIGGERS:
         op.execute(f"DROP TRIGGER IF EXISTS {name}")
     for column in INDEXED:

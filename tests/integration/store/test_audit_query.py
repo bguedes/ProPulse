@@ -6,6 +6,7 @@ from pathlib import Path
 from uuid import UUID
 
 import pytest
+import sqlcipher3.dbapi2
 from sqlalchemy import Engine, func, select, text
 from sqlalchemy.orm import Session
 
@@ -19,7 +20,7 @@ from propulse.adapters.store import (
     run_migrations,
 )
 from propulse.adapters.store.audit_log import to_entry, to_row
-from propulse.adapters.store.engine import BUSY_TIMEOUT_MS
+from propulse.adapters.store.engine import BUSY_TIMEOUT_MS, key_statement
 from propulse.domain.components import Component
 from propulse.domain.ids import uuid7
 from propulse.observability import AuditCriteria, AuditEntry, format_timestamp
@@ -294,10 +295,34 @@ def test_query_only_follows_the_unchanged_setup_statements(
         "PRAGMA cipher_log_level = NONE",
         f"PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}",
         "SELECT count(*) FROM sqlite_master",
-        "PRAGMA journal_mode=WAL",
+        "PRAGMA journal_mode",  # read, never set: a reader leaves the file as it found it
         "PRAGMA foreign_keys=ON",
         "PRAGMA query_only = 1",
     ]
+
+
+@pytest.mark.parametrize("make_file", ["empty", "rollback-journal"])
+def test_the_read_only_engine_refuses_a_file_not_in_wal_and_leaves_it_untouched(
+    db_path: Path, key: str, make_file: str
+) -> None:
+    if make_file == "empty":
+        db_path.write_bytes(b"")
+    else:  # a keyed store never switched to WAL
+        writer = sqlcipher3.dbapi2.connect(str(db_path))
+        writer.execute(key_statement(key))
+        writer.execute("CREATE TABLE t (x)")
+        writer.commit()
+        writer.close()
+    before = db_path.read_bytes()
+    engine = build_engine(db_path, key, read_only=True)
+    try:
+        with pytest.raises(StoreUnavailable), engine.connect():
+            pass
+    finally:
+        engine.dispose()
+
+    assert db_path.read_bytes() == before
+    assert sorted(path.name for path in db_path.parent.iterdir()) == [db_path.name]
 
 
 def test_the_default_engine_is_not_query_only(spy: StatementSpy, migrated: Engine) -> None:

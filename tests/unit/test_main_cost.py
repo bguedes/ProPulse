@@ -216,7 +216,7 @@ def test_a_missing_store_exits_3_without_creating_one(
 ) -> None:
     assert entry.main(argv=["cost"]) == entry.EXIT_STORE_UNUSABLE
 
-    assert capsys.readouterr().err == f"{entry.DATA_DIR_REMEDY}\n"
+    assert capsys.readouterr().err == f"{entry.NO_STORE_REMEDY}\n"
     assert not (data_dir / DB_FILE_NAME).exists()
 
 

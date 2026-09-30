@@ -110,7 +110,8 @@ class _AuditWriter:
     One lock guards the counter, the buffer and every audit write, so no unit of work can
     open while an audit write holds SQLite's write lock, and rows reach the table in append
     order even across threads. Each row is flushed in its own savepoint, so one bad row
-    loses only itself; buffered rows that are lost are also reported on stdout.
+    loses only itself; buffered rows that are lost are also reported on stdout, once the lock
+    is released, so a blocked stdout never stalls a unit of work.
     """
 
     def __init__(self, factory: sessionmaker[Session]) -> None:
@@ -140,12 +141,12 @@ class _AuditWriter:
                 lost_count, failure = self._write(rows)
             except Exception as err:  # every failure here loses the rows, so count them
                 lost_count, failure = len(rows), err
-            if lost_count == 0 or failure is None:
-                return failure if isinstance(failure, StoreError) else None
-            report_lost_audit_rows(failure, lost_count)
-            lost = StoreError(_lost_message(lost_count))
-            lost.__cause__ = failure
-            return lost
+        if lost_count == 0 or failure is None:
+            return failure if isinstance(failure, StoreError) else None
+        report_lost_audit_rows(failure, lost_count)  # outside the lock: stdout may block
+        lost = StoreError(_lost_message(lost_count))
+        lost.__cause__ = failure
+        return lost
 
     def append(self, row: object) -> None:
         """Write ``row`` now, or buffer it while a unit of work is open.
@@ -173,15 +174,17 @@ class _AuditWriter:
         """Insert ``rows`` in order, one savepoint each, in one session, then commit.
 
         A row whose flush fails is rolled back to its savepoint and counted as lost; the
-        others are committed. A lock or I/O failure, or a failed commit, loses every row.
+        others are committed. A lock or I/O failure, or a failed commit, loses every row; a
+        failed commit is then the failure, noting the type of a row failure before it.
         The caller holds ``_lock``.
 
         Returns:
-            How many rows were lost, and the first failure (or a close failure alone).
+            How many rows were lost, and the failure that lost them (or a close failure alone).
         """
         session = self._factory()
         lost_count = 0
         failure: StoreError | None = None
+        committing = False
         try:
             for row in rows:
                 try:
@@ -193,10 +196,16 @@ class _AuditWriter:
                     failure = failure or _as_store_error(err)
                     if isinstance(err, OperationalError | StoreUnavailable):
                         raise  # the store itself is failing: stop, every row is lost
+            committing = True
             session.commit()
         except (SQLAlchemyError, StoreError) as err:
             lost_count = len(rows)
-            failure = failure or _as_store_error(err)
+            if committing:
+                row_failure, failure = failure, _as_store_error(err)
+                if row_failure is not None:
+                    failure.add_note(f"a row had already failed: {type(row_failure).__name__}")
+            else:
+                failure = failure or _as_store_error(err)
         finally:
             cleanup = _close(session, "close the audit session")
         if cleanup is not None:
