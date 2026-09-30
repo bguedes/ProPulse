@@ -118,8 +118,48 @@ def test_invalid_utf8_text_is_unreadable(tmp_path: Path) -> None:
     path = tmp_path / "voice.txt"
     path.write_bytes(b"\xff\xfe\xfa")
 
-    with pytest.raises(DocumentUnreadable, match=r"could not be read"):
+    with pytest.raises(DocumentUnreadable, match=r"^voice\.txt is not UTF-8 text: save it as"):
         extract_text(path, plain_text=True)
+
+
+def test_a_byte_order_mark_is_dropped_from_a_voice_sample(tmp_path: Path) -> None:
+    path = tmp_path / "voice.txt"
+    path.write_bytes(b"\xef\xbb\xbfShort. Direct.")
+
+    assert extract_text(path, plain_text=True) == "Short. Direct."
+
+
+def test_docx_hyphen_elements_are_read(tmp_path: Path) -> None:
+    document = docx.Document()
+    paragraph = document.add_paragraph()
+    paragraph._p.append(parse_xml(_HYPHEN_RUN))
+    path = tmp_path / "cv.docx"
+    document.save(str(path))
+
+    assert extract_text(path) == "long-term architecture"
+
+
+def test_pdf_extraction_stops_at_the_text_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    writer = pypdf.PdfWriter(clone_from=PDF_FIXTURE)
+    writer.add_page(writer.pages[0])
+    path = tmp_path / "cv.pdf"
+    writer.write(path)
+    calls: list[int] = []
+    original = pypdf.PageObject.extract_text
+
+    def counting(page: pypdf.PageObject, *args: object, **kwargs: object) -> str:
+        calls.append(1)
+        return original(page, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(pypdf.PageObject, "extract_text", counting)
+    monkeypatch.setattr(extract, "MAX_TEXT_CHARS", 10)
+
+    with pytest.raises(DocumentUnreadable, match=r"holds more than 10 characters of text"):
+        extract_text(path)
+
+    assert len(calls) == 1
 
 
 # --------------------------------------------------------------------------- encryption
@@ -165,6 +205,10 @@ _TEXT_BOX_RUN = (
     "<w:p><w:r><w:t>Inside the box</w:t></w:r></w:p>"
     "</w:txbxContent></v:textbox></w:pict></mc:Fallback>"
     "</mc:AlternateContent></w:r>"
+)
+_HYPHEN_RUN = (
+    f"<w:r {_NAMESPACES}><w:t>long</w:t><w:noBreakHyphen/>"
+    '<w:t xml:space="preserve">term archi</w:t><w:softHyphen/><w:t>tecture</w:t></w:r>'
 )
 _BLOCK_CONTROL = (
     f"<w:sdt {_NAMESPACES}><w:sdtContent>"

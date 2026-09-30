@@ -123,9 +123,16 @@ def _is_cv_pdf(name: str, docx_stems: set[str]) -> bool:
     )
 
 
+def _normal(path: Path) -> Path:
+    """``path`` with ``.`` and ``..`` resolved lexically: ``data/../etc`` is not under ``data``."""
+    return Path(os.path.normpath(path))
+
+
 def on_host(settings: Settings, path: Path) -> bool:
     """Whether :func:`host_path` can show ``path`` as a host path."""
-    return bool((settings.host_data_dir or "").strip()) and path.is_relative_to(settings.data_dir)
+    return bool((settings.host_data_dir or "").strip()) and _normal(path).is_relative_to(
+        _normal(settings.data_dir)
+    )
 
 
 def host_path(settings: Settings, path: Path) -> str:
@@ -141,10 +148,10 @@ def host_path(settings: Settings, path: Path) -> str:
         the data directory or the host data directory is unknown.
     """
     if not on_host(settings, path):
-        return path.as_posix()
+        return _normal(path).as_posix()
     host = (settings.host_data_dir or "").strip()
     separator = "\\" if _WINDOWS_PATH.match(host) else "/"
-    parts = path.relative_to(settings.data_dir).parts
+    parts = _normal(path).relative_to(_normal(settings.data_dir)).parts
     return separator.join([host.rstrip("/\\"), *parts])
 
 

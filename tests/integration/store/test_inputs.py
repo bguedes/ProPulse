@@ -271,3 +271,19 @@ def test_an_old_version_reads_back_with_the_new_claim_kinds(inputs: StoreInputs)
     assert [claim.fingerprint for claim in current.claim_set.claims][: len(old.claims)] == (
         old_fingerprints
     )
+
+
+def test_add_version_takes_the_write_lock_before_reading(migrated: Engine) -> None:
+    sessions = StoreSessions(migrated)
+    modes: list[bool] = []
+    original = sessions.unit_of_work
+
+    def recording(*, immediate: bool = False) -> object:
+        modes.append(immediate)
+        return original(immediate=immediate)
+
+    sessions.unit_of_work = recording  # type: ignore[method-assign,assignment]
+    inputs = StoreInputs(sessions, clock=lambda: datetime(2026, 9, 23, 8, 0, tzinfo=UTC))
+
+    assert inputs.add_version(_new()).created
+    assert modes == [True]

@@ -604,8 +604,8 @@ def compose_env(
     base: Mapping[str, str],
     *,
     db_key: str | None,
-    token: str,
-    port: int,
+    token: str | None,
+    port: int | None,
     host_data_dir: Path,
     status: str | None = None,
     anthropic_api_key: str | None = None,
@@ -617,8 +617,8 @@ def compose_env(
     Args:
         base: The environment to extend (normally ``os.environ``), which is not modified.
         db_key: The database key from the keychain; ``None`` when the keychain step failed.
-        token: The per-start protocol token.
-        port: The protocol server's ephemeral port.
+        token: The per-start protocol token; ``None`` in error mode, where no protocol runs.
+        port: The protocol server's ephemeral port; ``None`` with no token.
         host_data_dir: The host directory Compose bind-mounts at ``/data``.
         status: Why there is no key; given exactly when ``db_key`` is ``None``.
         anthropic_api_key: The optional cloud key from the keychain, or ``None``.
@@ -631,7 +631,8 @@ def compose_env(
         ``PROPULSE_DB_KEY``, even when ``base`` had one. ``PROPULSE_ANTHROPIC_API_KEY`` is
         present exactly when ``anthropic_api_key`` is given, never inherited from ``base``;
         likewise, the ``PROPULSE_LLM_KEY_*`` variables are exactly ``llm_keys``, and
-        ``PROPULSE_IMAP_USER`` and ``PROPULSE_IMAP_PASSWORD`` are present exactly with ``imap``.
+        ``PROPULSE_IMAP_USER`` and ``PROPULSE_IMAP_PASSWORD`` are present exactly with ``imap``,
+        and the protocol's token and URL exactly with ``token`` and ``port``.
 
     Raises:
         ValueError: ``status`` is missing without a key, given with one, or not a known code.
@@ -641,16 +642,20 @@ def compose_env(
     kept = {
         name: value
         for name, value in base.items()
-        if name not in _KEY_VARS and not is_llm_key_var(name)
+        if name not in _KEY_VARS | {TOKEN_VAR, URL_VAR} and not is_llm_key_var(name)
     }
     cloud = {} if anthropic_api_key is None else {ANTHROPIC_KEY_VAR: anthropic_api_key}
     mailbox = {} if imap is None else {IMAP_USER_VAR: imap[0], IMAP_PASSWORD_VAR: imap[1]}
     endpoints = dict(llm_keys or {})
     if any(not is_llm_key_var(name) for name in endpoints):
         raise ValueError(f"an endpoint key must be passed as {KEY_VARIABLE_PREFIX}<ENDPOINT>")
+    protocol = (
+        {}
+        if token is None or port is None
+        else {TOKEN_VAR: token, URL_VAR: f"http://{CONTAINER_HOST}:{port}"}
+    )
     companion = {
-        TOKEN_VAR: token,
-        URL_VAR: f"http://{CONTAINER_HOST}:{port}",
+        **protocol,
         HOST_DATA_DIR_VAR: str(host_data_dir),
         **cloud,
         **mailbox,
@@ -789,7 +794,8 @@ def start(
     """Start ProPulse: data directory, key, token, protocol server, then Compose.
 
     When the keychain step fails, its remedy is printed and Compose still runs, in error mode:
-    no key, and ``PROPULSE_KEYCHAIN_STATUS`` naming the failure for the app's gate page. Once
+    no key, and ``PROPULSE_KEYCHAIN_STATUS`` naming the failure for the app's gate page; no
+    token is minted and no protocol server starts, since the app serves only that page. Once
     Compose exits, ``docker compose down`` removes the stopped container, so the key does not
     stay in its settings.
 
@@ -820,14 +826,15 @@ def start(
         anthropic_api_key = _cloud_key(backend)
         llm_keys = _llm_keys(backend, providers_path)
         imap = _imap_credentials(backend)
-        token = secrets.token_urlsafe(TOKEN_BYTES)
-        server = CompanionServer(token)
-        server.start()
+        token = None if status is not None else secrets.token_urlsafe(TOKEN_BYTES)
+        if token is not None:
+            server = CompanionServer(token)
+            server.start()
         env = compose_env(
             base,
             db_key=db_key,
             token=token,
-            port=server.port,
+            port=None if server is None else server.port,
             host_data_dir=host_data_dir,
             status=status,
             anthropic_api_key=anthropic_api_key,
@@ -835,9 +842,8 @@ def start(
             imap=imap,
         )
         mode = "" if status is None else f", without a key ({status}): see {APP_URL}"
-        console.say(
-            f"propulse companion: protocol on 127.0.0.1:{server.port}; starting Compose{mode}"
-        )
+        protocol = "no protocol" if server is None else f"protocol on 127.0.0.1:{server.port}"
+        console.say(f"propulse companion: {protocol}; starting Compose{mode}")
         if llm_keys:
             override = compose_override(list(llm_keys))
             code = runner(list(COMPOSE_OVERRIDE_ARGV), env, stdin=override)

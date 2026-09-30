@@ -48,6 +48,14 @@ _UNREACHABLE_MESSAGE: Final = (
 _TIMEOUT_MESSAGE: Final = (
     "ProPulse did not answer in time: the import is still running; wait, then run `cv import` again"
 )
+_DISCARD_TIMEOUT: Final = (
+    "ProPulse did not answer in time: the draft was not discarded; it expires within 15 minutes"
+)
+_CONFIRM_TIMEOUT: Final = (
+    "ProPulse did not answer in time: the CV may not be saved; run `cv claims` to check, then "
+    "run `cv import` again if needed"
+)
+_OTHER_TIMEOUT: Final = "ProPulse did not answer in time: run the command again"
 _BAD_RESPONSE_MESSAGE: Final = "ProPulse answered with something that is not a valid envelope"
 _CLAIMS: Final = TypeAdapter(list[ClaimStatus])
 
@@ -118,16 +126,18 @@ class CvClient:
             read_timeout_s: How long to wait for the answer; see :func:`import_read_timeout`.
         """
         timeout = httpx.Timeout(CONNECT_TIMEOUT_SECONDS, read=read_timeout_s)
-        data = self._call("POST", IMPORT_PATH, timeout=timeout)
+        data = self._call("POST", IMPORT_PATH, timeout=timeout, timed_out=_TIMEOUT_MESSAGE)
         return self._parse(lambda: DraftStarted.model_validate(data))
 
     def discard(self, draft_id: UUID) -> None:
         """``DELETE /api/cv/import/{draft_id}``."""
-        self._call("DELETE", DRAFT_PATH.format(draft_id=draft_id))
+        self._call("DELETE", DRAFT_PATH.format(draft_id=draft_id), timed_out=_DISCARD_TIMEOUT)
 
     def confirm(self, draft_id: UUID) -> ConfirmResult:
         """``POST /api/cv/import/{draft_id}/confirm``."""
-        data = self._call("POST", CONFIRM_PATH.format(draft_id=draft_id))
+        data = self._call(
+            "POST", CONFIRM_PATH.format(draft_id=draft_id), timed_out=_CONFIRM_TIMEOUT
+        )
         return self._parse(lambda: ConfirmResult.model_validate(data))
 
     def claims(self) -> list[ClaimStatus]:
@@ -148,8 +158,16 @@ class CvClient:
         *,
         body: dict[str, Any] | None = None,
         timeout: httpx.Timeout | None = None,
+        timed_out: str = _OTHER_TIMEOUT,
     ) -> object:
         """Send one request and return the envelope's ``data``.
+
+        Args:
+            method: The HTTP method.
+            path: The route.
+            body: The JSON body, if any.
+            timeout: This call's timeout; the client's by default.
+            timed_out: The message of this call's ``app_timeout``.
 
         Raises:
             CvApiError: The app is unreachable, answered no envelope, or answered an error.
@@ -163,7 +181,7 @@ class CvClient:
                 timeout=httpx.USE_CLIENT_DEFAULT if timeout is None else timeout,
             )
         except httpx.TimeoutException as err:
-            raise CvApiError(TIMED_OUT, _TIMEOUT_MESSAGE) from err
+            raise CvApiError(TIMED_OUT, timed_out) from err
         except httpx.HTTPError as err:
             raise CvApiError(UNREACHABLE, _UNREACHABLE_MESSAGE) from err
         try:

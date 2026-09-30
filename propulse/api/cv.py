@@ -15,7 +15,9 @@ while it is red, in normal mode, so the first-run panel can import the CV. The w
 :class:`CvService` that the composition root injects, so this ring never imports an adapter.
 Errors use the ``{ok, data, error, meta}`` envelope with the codes below; ``cv_not_faithful``
 carries the offending strings in ``error.detail``, for Bruno's eyes only. An unexpected error is
-``source_unavailable``, with no message leaked.
+``source_unavailable``, with no message leaked. The flag's body is read after the header
+check, so a malformed body without the header is 403, and with it ``invalid_input``, both in
+the envelope.
 """
 
 import re
@@ -24,8 +26,9 @@ from typing import Any, Final, Protocol
 from uuid import UUID
 
 from fastapi import APIRouter, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, StrictBool
+from pydantic import BaseModel, ConfigDict, StrictBool, ValidationError
 
 from propulse.api import guard
 from propulse.api.common import (
@@ -38,6 +41,7 @@ from propulse.api.common import (
     HTTP_INVALID,
     HTTP_NOT_FOUND,
     HTTP_UNAVAILABLE,
+    INVALID_INPUT,
     NO_CV_IMPORTED,
     NO_STORE,
     STORE_UNAVAILABLE,
@@ -50,6 +54,7 @@ from propulse.api.common import (
 )
 from propulse.api.envelope import Envelope, envelope
 from propulse.domain.claims import ClaimStatus
+from propulse.domain.hashing import SHORT_HASH_LENGTH
 from propulse.domain.inputs import ConfirmResult, DraftStarted
 from propulse.ports.errors import (
     AmbiguousSource,
@@ -70,10 +75,12 @@ CONFIRM_PATH: Final = "/api/cv/import/{draft_id}/confirm"
 CLAIMS_PATH: Final = "/api/cv/claims"
 REQUIRED_PATH: Final = "/api/cv/claims/{fingerprint}/required"
 IMPORT_CLIENTS: Final = (APP_CLIENT_VALUE, CLIENT_VALUE)
-FINGERPRINT: Final = re.compile(r"[0-9a-f]{16}")
+FINGERPRINT: Final = re.compile(f"[0-9a-f]{{{SHORT_HASH_LENGTH}}}")
 SOURCE_FAILED: Final = "the CV source could not be handled: check the inbox and the app's output"
 SOURCE_UNAVAILABLE: Final = "source_unavailable"
-_BAD_FINGERPRINT: Final = "a fingerprint is 16 lowercase hexadecimal characters"
+_BAD_FINGERPRINT: Final = f"a fingerprint is {SHORT_HASH_LENGTH} lowercase hexadecimal characters"
+_BAD_REQUIRED_BODY: Final = 'the body must be {"required": true} or {"required": false}'
+MAX_REQUIRED_BODY_BYTES: Final = 1024
 _BAD_DRAFT_ID: Final = "the draft id is not a UUID"
 
 
@@ -107,6 +114,24 @@ class RequiredBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     required: StrictBool
+
+
+REQUIRED_BODY: Final[dict[str, Any]] = {
+    "requestBody": {
+        "required": True,
+        "content": {"application/json": {"schema": RequiredBody.model_json_schema()}},
+    }
+}
+
+
+def parse_required(raw: bytes) -> RequiredBody | None:
+    """The body in ``raw``; ``None`` unless it is exactly ``{"required": <bool>}``."""
+    if len(raw) > MAX_REQUIRED_BODY_BYTES:
+        return None
+    try:
+        return RequiredBody.model_validate_json(raw)
+    except ValidationError:  # the body is never echoed back
+        return None
 
 
 class DraftStartedEnvelope(Envelope[DraftStarted]):
@@ -225,13 +250,19 @@ def build_cv_router(service: CvService) -> APIRouter:
     def claims() -> JSONResponse:
         return _guarded(lambda: [_dump(claim) for claim in service.claims()])
 
-    @router.put(REQUIRED_PATH)
-    def set_required(request: Request, fingerprint: str, body: RequiredBody) -> JSONResponse:
+    @router.put(REQUIRED_PATH, openapi_extra=REQUIRED_BODY)
+    async def set_required(request: Request, fingerprint: str) -> JSONResponse:
         refusal = guard.refused(request, (CLIENT_VALUE,))
         if refusal is not None:
             return refusal
         if FINGERPRINT.fullmatch(fingerprint) is None:
             return error_response(ClaimNotFound(_BAD_FINGERPRINT))
-        return _guarded(lambda: _dump(service.set_required(fingerprint, body.required)))
+        body = parse_required(await request.body())
+        if body is None:
+            return failure(INVALID_INPUT, _BAD_REQUIRED_BODY, HTTP_INVALID)
+        required = body.required
+        return await run_in_threadpool(
+            _guarded, lambda: _dump(service.set_required(fingerprint, required))
+        )
 
     return router

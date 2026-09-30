@@ -14,10 +14,12 @@ from pydantic import ValidationError
 from sqlalchemy import Engine, select, text
 from sqlalchemy.orm import Session
 
+from propulse import composition
 from propulse import main as entry
 from propulse.adapters.llm.probe import ProbeResult
 from propulse.adapters.store import AuditLogRow, StoreAuditSink, StoreSessions, build_engine
 from propulse.adapters.store.migrate import migration_config
+from propulse.api import app as api_app
 from propulse.config.settings import DB_FILE_NAME, DB_KEY_ITEM, Settings
 from propulse.observability import emitter
 from propulse.ports.errors import (
@@ -26,14 +28,14 @@ from propulse.ports.errors import (
     StoreKeyRejected,
     StoreMigrationFailed,
 )
-from tests.fixtures.boot import VALID_KEY
+from tests.fixtures.boot import VALID_KEY, Probe, green_gate_env
 
 REMEDY_LINE = (
     "PROPULSE_DB_KEY is not set: start ProPulse with `uv run python -m companion start`, "
     "not `docker compose up`\n"
 )
 MALFORMED_LINE = f"{entry.MALFORMED_KEY_REMEDY}\n"
-MALFORMED = ["", "abc", "g" * 64, VALID_KEY + "0", VALID_KEY[:-1], f" {VALID_KEY[1:]}"]
+MALFORMED = ["", "xyz", "g" * 64, VALID_KEY + "0", VALID_KEY[:-1], f" {VALID_KEY[1:]}"]
 
 
 class NeverServe:
@@ -568,3 +570,113 @@ def test_boot_builds_one_store_sessions_and_the_sink_writes_through_it(
     [sink] = sinks
     assert isinstance(sink, StoreAuditSink)
     assert sink._audit._writer is sessions._writer
+
+
+# --------------------------------------------------------------------------- review lot 3 gaps
+
+KEY_CASES = [
+    pytest.param({"PROPULSE_DB_KEY": "not-a-key"}, entry.MALFORMED_KEY_REMEDY, id="malformed"),
+    *(
+        pytest.param({"PROPULSE_KEYCHAIN_STATUS": status}, remedy, id=status)
+        for status, remedy in entry.KEYCHAIN_STATUS_REMEDIES.items()
+    ),
+]
+
+
+def _keyless(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, env: dict[str, str]) -> None:
+    monkeypatch.delenv("PROPULSE_DB_KEY", raising=False)
+    monkeypatch.setenv("PROPULSE_DATA_DIR", str(tmp_path))
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+
+
+@pytest.mark.parametrize(("env", "remedy"), KEY_CASES)
+def test_audit_refuses_each_key_failure_with_its_remedy(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    env: dict[str, str],
+    remedy: str,
+) -> None:
+    _keyless(monkeypatch, tmp_path, env)
+
+    assert entry.main(NeverServe(), argv=["audit"]) == entry.EXIT_NO_KEY
+
+    captured = capsys.readouterr()
+    assert (captured.out, captured.err) == ("", f"{remedy}\n")
+    assert "not-a-key" not in captured.err
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize(("env", "remedy"), KEY_CASES)
+def test_gate_prints_each_key_failure_with_its_remedy(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    env: dict[str, str],
+    remedy: str,
+) -> None:
+    _keyless(monkeypatch, tmp_path, env)
+
+    assert entry.main(NeverServe(), argv=["gate"], probe=_no_probe) == entry.EXIT_NOT_GREEN
+
+    captured = capsys.readouterr()
+    keychain = captured.out.splitlines()[0]
+    assert keychain.startswith("keychain: fail - ")
+    assert keychain.endswith(f"; remedy: {remedy}")
+    assert "not-a-key" not in captured.out + captured.err
+    assert list(tmp_path.iterdir()) == []
+
+
+def _green_boot(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> NeverServe:
+    green_gate_env(monkeypatch, tmp_path)
+    (tmp_path / "inbox" / "cv.docx").write_bytes(b"docx")
+    serve = NeverServe()
+    assert entry.main(serve, probe=Probe()) == entry.EXIT_OK
+    return serve
+
+
+def test_an_all_green_gate_is_recorded_at_info(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    _green_boot(monkeypatch, tmp_path)
+
+    [gate] = [e for e in _stdout_entries(capsys.readouterr().out) if e["event"] == entry.GATE_EVENT]
+    assert gate["level"] == "info"
+    assert set(gate["payload"].values()) == {"pass"}  # type: ignore[union-attr]
+
+
+def test_a_raising_cv_check_fails_with_the_exception_type_only(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    def broken(*args: object) -> None:
+        raise OSError("C:/secret/cv.docx")
+
+    monkeypatch.setattr(composition, "_cv_location", broken)
+    serve = _green_boot(monkeypatch, tmp_path)
+
+    check = TestClient(serve.apps[0]).get("/api/gate").json()["data"]["checks"][2]
+    assert check["outcome"] == "fail"
+    assert (
+        check["remedy"] == "the cv_location check raised OSError: fix the cause, then check again"
+    )
+    assert "secret" not in json.dumps(check)
+
+
+def test_a_gate_change_after_boot_is_recorded(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    serve = _green_boot(monkeypatch, tmp_path)
+    monkeypatch.setattr(api_app, "GATE_TTL_SECONDS", 0.0)
+    capsys.readouterr()
+    client = TestClient(serve.apps[0])
+
+    client.get("/api/gate")
+    (tmp_path / "inbox" / "cv.docx").unlink()
+    client.get("/api/gate")
+    client.get("/api/gate")
+
+    events = [json.loads(line) for line in capsys.readouterr().out.splitlines() if "{" in line]
+    [change] = [event for event in events if event["event"] == entry.GATE_EVENT]
+    assert change["level"] == "warning"
+    assert change["payload"]["cv_location"] == "fail"

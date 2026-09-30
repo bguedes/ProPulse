@@ -28,12 +28,17 @@ from zoneinfo import ZoneInfo
 from fastapi import FastAPI
 
 from propulse.adapters.export import FileExporter, host_path, on_host
-from propulse.adapters.llm.probe import LMSTUDIO_PROBE_PATHS, OLLAMA_PROBE_PATHS, ProbeResult
+from propulse.adapters.llm.probe import (
+    LMSTUDIO_PROBE_PATHS,
+    OLLAMA_PROBE_PATHS,
+    ProbeResult,
+    probe_origin,
+)
 from propulse.adapters.mailbox.imap import ImapMailbox, tls_connect
 from propulse.adapters.mailbox.linkedin_digest import LinkedInDigestParser
 from propulse.adapters.render.docx import render_docx
 from propulse.adapters.render.extract import extract_text
-from propulse.adapters.render.inbox import Inbox, cv_candidates, resolve_cv_source
+from propulse.adapters.render.inbox import AMBIGUOUS, Inbox, cv_candidates, resolve_cv_source
 from propulse.adapters.render.pdf import render_pdf
 from propulse.adapters.scheduler import WatcherScheduler
 from propulse.adapters.store import (
@@ -127,9 +132,20 @@ def _no_cv_version() -> int | None:
 
 
 def _cv_location(settings: Settings, cv_version: CvVersion = _no_cv_version) -> CheckResult:
-    """Pass when the CV file exists, or when a CV version was imported into the store."""
+    """Pass when the CV file exists, or when a CV version was imported into the store.
+
+    Both inbox CVs at once fail with the import's own remedy, since the import refuses them.
+    """
     path = resolve_cv_source(settings)
     resolved = host_path(settings, path)
+    candidates = cv_candidates(settings)
+    if len(candidates) > 1 and all(candidate.is_file() for candidate in candidates):
+        return CheckResult(
+            precondition=Precondition.CV_LOCATION,
+            outcome=CheckOutcome.FAIL,
+            resolved=resolved,
+            remedy=AMBIGUOUS,
+        )
     if path.is_file():
         return CheckResult(
             precondition=Precondition.CV_LOCATION, outcome=CheckOutcome.PASS, resolved=resolved
@@ -142,7 +158,7 @@ def _cv_location(settings: Settings, cv_version: CvVersion = _no_cv_version) -> 
             resolved=f"CV version {version} imported",
         )
     label = "" if on_host(settings, path) else CONTAINER_PATH_LABEL
-    alternative = "" if len(cv_candidates(settings)) == 1 else " (or cv.pdf beside it)"
+    alternative = "" if len(candidates) == 1 else " (or cv.pdf beside it)"
     return CheckResult(
         precondition=Precondition.CV_LOCATION,
         outcome=CheckOutcome.FAIL,
@@ -160,6 +176,7 @@ class LocalServer:
 
     Attributes:
         url: Reads its base URL from the settings.
+        variable: The environment variable that sets it, for the remedy.
         paths: The listing paths that prove it answers.
         advice: What to do when it does not answer, for the remedy.
         missing: What to do when models are not in its listing; ``{models}`` names them.
@@ -167,6 +184,7 @@ class LocalServer:
     """
 
     url: Callable[[Settings], str]
+    variable: str
     paths: tuple[str, ...]
     advice: str
     missing: str
@@ -176,6 +194,7 @@ class LocalServer:
 LOCAL_SERVERS: Final[Mapping[Provider, LocalServer]] = {
     Provider.OLLAMA: LocalServer(
         lambda settings: settings.ollama_base_url,
+        OLLAMA_BASE_URL_VAR,
         OLLAMA_PROBE_PATHS,
         f"start Ollama on the host, or set {OLLAMA_BASE_URL_VAR}",
         "Ollama does not list {models}: pull each with `ollama pull <model>`, or edit "
@@ -185,6 +204,7 @@ LOCAL_SERVERS: Final[Mapping[Provider, LocalServer]] = {
     ),
     Provider.LMSTUDIO: LocalServer(
         lambda settings: settings.lmstudio_base_url,
+        LMSTUDIO_BASE_URL_VAR,
         LMSTUDIO_PROBE_PATHS,
         f"start LM Studio's local server on the host, or set {LMSTUDIO_BASE_URL_VAR}, or set "
         'provider = "ollama" in models.toml to use Ollama instead',
@@ -197,6 +217,16 @@ LOCAL_SERVERS: Final[Mapping[Provider, LocalServer]] = {
 NO_LOCAL_PROVIDER: Final = "no local model in models.toml"
 URL_SEPARATOR: Final = ", "
 REMEDY_SEPARATOR: Final = "; also "
+NOT_A_URL: Final = "{variable} (not an http(s) URL)"
+NOT_A_URL_REMEDY: Final = (
+    "{variable} is not an http(s) URL: set it to the server's address on the host, such as "
+    "http://host.docker.internal:<port>"
+)
+LOOPBACK_REMEDY: Final = (
+    "inside the container localhost is the container: in {variable}, use host.docker.internal "
+    "in place of {host}"
+)
+DOCKER_HOST: Final = "host.docker.internal"
 
 
 def check_local_servers(servers: Mapping[Provider, LocalServer]) -> None:
@@ -213,9 +243,16 @@ def check_local_servers(servers: Mapping[Provider, LocalServer]) -> None:
 check_local_servers(LOCAL_SERVERS)
 
 
+def _shown(server: LocalServer, url: str) -> str:
+    """What is shown of ``url``: its scheme, host and port only, never a path or credentials."""
+    origin = probe_origin(url)
+    return NOT_A_URL.format(variable=server.variable) if origin is None else str(origin)
+
+
 def _local_urls(settings: Settings, local: Sequence[Provider]) -> str:
     """Every local server's URL, in probing order; what an unexpected failure resolves to."""
-    urls = [LOCAL_SERVERS[provider].url(settings) for provider in local]
+    servers = [LOCAL_SERVERS[provider] for provider in local]
+    urls = [_shown(server, server.url(settings)) for server in servers]
     return URL_SEPARATOR.join(urls) or NO_LOCAL_PROVIDER
 
 
@@ -225,7 +262,18 @@ def _local_models(routing: ModelConfig, provider: Provider) -> tuple[str, ...]:
 
 
 def _server_failure(server: LocalServer, url: str, result: ProbeResult) -> str | None:
-    """The remedy for one server's probe, or ``None`` when it is ready."""
+    """The remedy for one server's probe, or ``None`` when it is ready.
+
+    ``url`` is shown as its origin; a URL that is not http(s), and a loopback host that did
+    not answer (inside the container, that is the container itself), get their own remedy.
+    """
+    origin = probe_origin(url)
+    if origin is None:
+        return NOT_A_URL_REMEDY.format(variable=server.variable)
+    url = str(origin)
+    if not result.answered and is_local_host(origin.host) and origin.host != DOCKER_HOST:
+        loopback = LOOPBACK_REMEDY.format(variable=server.variable, host=origin.host)
+        return f"{loopback}; ProPulse tried {url}"
     if not result.answered:
         return f"{server.advice}; ProPulse tried {url}"
     if result.unreadable:
@@ -250,7 +298,7 @@ def _local_inference(
     for provider, models in local.items():
         server = LOCAL_SERVERS[provider]
         url = server.url(settings)
-        tried.append(url)
+        tried.append(_shown(server, url))
         failure = _server_failure(server, url, probe(url, server.paths, models))
         if failure is not None:
             failures.append(failure)
@@ -362,9 +410,11 @@ def shared_gate(gate: Gate) -> Gate:
     """``gate`` behind the app's single-flight cache and TTL, for every reader in the process.
 
     The app and both background jobs read the same cache, so a busy Scorer never probes more
-    often than the TTL the app uses.
+    often than the TTL the app uses. Each later change of the outcomes is recorded as
+    ``app.gate_evaluated``; the first report is the boot's to record.
     """
-    return api_app.CachedGate(gate, api_app.GATE_TTL_SECONDS, time.monotonic).report
+    ttl = api_app.GATE_TTL_SECONDS
+    return api_app.CachedGate(gate, ttl, time.monotonic, on_change=api_app.emit_gate).report
 
 
 def watcher_ready(gate: Gate) -> Ready:

@@ -250,3 +250,27 @@ def test_a_server_that_does_not_answer_lists_nothing() -> None:
 
     assert result == NOT_ANSWERING
     assert not result.ready
+
+
+class _Drip(httpx.SyncByteStream):
+    """A listing that sends one byte per second of the fake clock, forever."""
+
+    def __init__(self, clock: Clock) -> None:
+        self.clock = clock
+
+    def __iter__(self) -> Iterator[bytes]:
+        while True:
+            self.clock.now += 1.0
+            yield b" "
+
+
+def test_a_dripping_listing_stops_at_the_deadline() -> None:
+    clock = Clock(50.0)
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, stream=_Drip(clock)))
+
+    result = probe_inference(
+        BASE, LMSTUDIO_PROBE_PATHS, ("qwen/q3",), timeout=2.0, transport=transport, clock=clock
+    )
+
+    assert result == NOT_ANSWERING
+    assert clock.now <= 53.0

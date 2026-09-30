@@ -80,15 +80,15 @@ class ClaimStatus(BaseModel):
 
     Attributes:
         fingerprint: The claim's fingerprint.
-        kind: Where it comes from.
-        text: The text, as in the CV.
+        kind: Where it comes from; ``None`` for a cleared flag that matches no current claim.
+        text: The text, as in the CV; empty for such a flag.
         required: Whether a generated document may never drop it.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     fingerprint: str
-    kind: ClaimKind
+    kind: ClaimKind | None
     text: str
     required: bool
 

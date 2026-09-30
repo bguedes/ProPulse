@@ -1,6 +1,7 @@
 """The container files carry no secret, bind loopback only, and reach the host by name."""
 
 import re
+import tomllib
 from pathlib import Path
 
 from companion import launcher
@@ -228,6 +229,19 @@ def test_ci_boots_the_image_with_a_key_on_a_bind_mount_and_stops_it_cleanly() ->
     assert "docker stop --time 30 propulse-keyed" in text
     assert """{{.State.ExitCode}}' propulse-keyed)" = "0\"""" in text
     assert 'echo "$PROPULSE_DB_KEY' not in text
+
+
+def test_every_ci_curl_has_a_deadline() -> None:
+    lines = [line for line in _lines(CI_WORKFLOW) if "curl " in line]
+
+    assert lines
+    assert all("--max-time " in line for line in lines)
+
+
+def test_ruff_excludes_the_tool_folders_without_relying_on_git() -> None:
+    ruff = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["ruff"]
+
+    assert {".claude", "_bmad", "_bmad-output"} <= set(ruff["extend-exclude"])
 
 
 def test_env_example_says_the_data_directories_do_not_belong_in_it() -> None:

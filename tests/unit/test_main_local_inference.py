@@ -366,3 +366,60 @@ def test_a_missing_server_entry_is_refused_naming_the_provider() -> None:
 
     with pytest.raises(RuntimeError, match="lmstudio"):
         entry.check_local_servers(partial)
+
+
+def test_the_url_shown_is_the_origin_never_a_path_or_credentials(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    raw = "http://bruno:secret@lmstudio.test:1234/v1"
+    monkeypatch.setenv("LMSTUDIO_BASE_URL", raw)
+    serve, probe = Serve(), Probe(down=frozenset({raw}))
+
+    entry.main(serve, probe=probe)
+
+    check = serve.inference()
+    assert probe.calls == [(raw, LMSTUDIO_PROBE_PATHS)]
+    assert check["resolved"] == LMSTUDIO
+    assert check["remedy"] == f"{LMSTUDIO_ADVICE}; ProPulse tried {LMSTUDIO}"
+    assert "secret" not in str(check) and "/v1" not in str(check)
+
+
+def test_a_url_without_a_scheme_is_named_not_a_url(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("LMSTUDIO_BASE_URL", "lmstudio.test:1234")
+    serve = Serve()
+
+    entry.main(serve, probe=Probe(down=frozenset({"lmstudio.test:1234"})))
+
+    check = serve.inference()
+    assert check["outcome"] == "fail"
+    assert check["resolved"] == "LMSTUDIO_BASE_URL (not an http(s) URL)"
+    assert check["remedy"].startswith("LMSTUDIO_BASE_URL is not an http(s) URL: ")
+    assert "start LM Studio" not in check["remedy"]
+
+
+@pytest.mark.parametrize("host", ["localhost", "127.0.0.1", "[::1]"])
+def test_a_loopback_url_that_does_not_answer_points_at_the_host(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch, host: str
+) -> None:
+    url = f"http://{host}:1234"
+    monkeypatch.setenv("LMSTUDIO_BASE_URL", url)
+    serve = Serve()
+
+    entry.main(serve, probe=Probe(down=frozenset({url})))
+
+    remedy = serve.inference()["remedy"]
+    assert remedy.startswith("inside the container localhost is the container: ")
+    assert "host.docker.internal" in remedy and remedy.endswith(f"ProPulse tried {url}")
+
+
+def test_a_loopback_url_that_answers_passes(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("LMSTUDIO_BASE_URL", "http://localhost:1234")
+    serve = Serve()
+
+    entry.main(serve, probe=Probe())
+
+    assert serve.inference()["outcome"] == "pass"

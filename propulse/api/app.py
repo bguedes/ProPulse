@@ -32,9 +32,12 @@ is created: a rebuilt frontend is served only after ProPulse restarts. The setti
 :mod:`propulse.api.settings` sit behind the guard like every other route. There is no CORS: the
 frontend is served from this origin.
 
-Every route reads the gate through one cache: a single-flight lock, so N simultaneous requests
-run the checks once, and a short TTL, ``GATE_TTL_SECONDS``, so a reload re-runs them. Checks
-never run in the background.
+Every route that needs the gate reads it through one cache: a single-flight lock, so N
+simultaneous requests run the checks once, and a short TTL, ``GATE_TTL_SECONDS``, so a reload
+re-runs them. In normal mode only the gate page, the gate report, the health check and the
+model routes read it; every other route is let through without waiting on a probe. Checks never
+run in the background. The gate page carries ``nosniff`` and a Content-Security-Policy that
+allows its inline styles only.
 """
 
 import threading
@@ -49,6 +52,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from propulse import observability
 from propulse.api.applications import SubmissionService, build_applications_router
 from propulse.api.brief import BriefService, build_brief_router
 from propulse.api.common import HTTP_OK, HTTP_UNAVAILABLE, NO_STORE, failure, ok
@@ -70,6 +74,7 @@ from propulse.api.package import PackageService, build_package_router
 from propulse.api.server import APP_URL
 from propulse.api.settings import build_settings_router
 from propulse.api.watcher import WatcherService, build_watcher_router
+from propulse.domain.components import Component
 from propulse.domain.preconditions import GateReport
 from propulse.ports.settings import SettingsRepository
 
@@ -87,6 +92,7 @@ MODEL_ACTIONS: Final = frozenset({"score", "adapt", "generate"})
 """The Offer actions that call a model: refused in normal mode while the gate is red."""
 MODEL_METHOD: Final = "POST"
 GATE_TTL_SECONDS: Final = 2.0
+GATE_EVENT: Final = "app.gate_evaluated"
 ALLOWED_HOSTS: Final = ("127.0.0.1", "localhost")
 """The ``Host`` values the app answers, any port: Compose publishes it on 127.0.0.1 only, so any
 other host is a DNS-rebound page."""
@@ -111,6 +117,15 @@ SPA_HEADERS: Final = {
     **NOSNIFF,
     "Content-Security-Policy": SPA_CONTENT_SECURITY_POLICY,
     "Referrer-Policy": "no-referrer",
+}
+GATE_PAGE_CONTENT_SECURITY_POLICY: Final = (
+    "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; "
+    "frame-ancestors 'none'"
+)
+GATE_PAGE_HEADERS: Final = {
+    **NO_STORE,
+    **NOSNIFF,
+    "Content-Security-Policy": GATE_PAGE_CONTENT_SECURITY_POLICY,
 }
 
 
@@ -142,7 +157,7 @@ def _unavailable() -> JSONResponse:
 
 def _page(report: GateReport) -> HTMLResponse:
     status = HTTP_OK if report.green else HTTP_UNAVAILABLE
-    return HTMLResponse(render_gate_page(report), status_code=status, headers=NO_STORE)
+    return HTMLResponse(render_gate_page(report), status_code=status, headers=GATE_PAGE_HEADERS)
 
 
 def load_index(frontend: Path | None) -> str | None:
@@ -165,14 +180,48 @@ def _mount_assets(app: FastAPI, frontend: Path | None) -> None:
         app.mount(ASSETS_PATH, StaticFiles(directory=frontend / ASSETS_DIR), name=ASSETS_DIR)
 
 
+def emit_gate(report: GateReport) -> None:
+    """Record the three outcomes as ``app.gate_evaluated``; no path and no URL."""
+    observability.emit(
+        GATE_EVENT,
+        component=Component.API,
+        level="info" if report.green else "warning",
+        payload={result.precondition.value: result.outcome.value for result in report.results},
+    )
+
+
+def outcomes(report: GateReport) -> tuple[tuple[str, str], ...]:
+    """Each precondition's outcome, in order: what a change of the gate is judged on."""
+    return tuple((result.precondition.value, result.outcome.value) for result in report.results)
+
+
+async def _through(request: Request, call_next: Next, path: str) -> Response:
+    """Let the request through; a bundle under ``/assets`` gets its cache and nosniff headers."""
+    response = await call_next(request)
+    if path.startswith(ASSETS_PATH + "/"):
+        response.headers.update(ASSET_HEADERS if response.status_code == HTTP_OK else NOSNIFF)
+    return response
+
+
 class CachedGate:
     """The gate behind a single-flight lock and a short TTL, shared by every route."""
 
-    def __init__(self, gate: Gate, ttl: float, clock: Callable[[], float]) -> None:
-        """Wrap ``gate``; a report is reused for ``ttl`` seconds of ``clock``."""
+    def __init__(
+        self,
+        gate: Gate,
+        ttl: float,
+        clock: Callable[[], float],
+        on_change: Callable[[GateReport], None] | None = None,
+    ) -> None:
+        """Wrap ``gate``; a report is reused for ``ttl`` seconds of ``clock``.
+
+        ``on_change`` is called with a new report whose outcomes differ from the previous
+        report's; never for the first report, which the boot records itself.
+        """
         self._gate = gate
         self._ttl = ttl
         self._clock = clock
+        self._on_change = on_change
         self._lock = threading.Lock()
         self._report: GateReport | None = None
         self._at = 0.0
@@ -180,10 +229,14 @@ class CachedGate:
     def report(self) -> GateReport:
         """Return the cached report while it is fresh, otherwise run the gate once."""
         with self._lock:
-            if self._report is not None and self._clock() - self._at < self._ttl:
-                return self._report
+            previous = self._report
+            if previous is not None and self._clock() - self._at < self._ttl:
+                return previous
             report = self._gate()
             self._report, self._at = report, self._clock()
+            changed = previous is not None and outcomes(previous) != outcomes(report)
+            if changed and self._on_change is not None:
+                self._on_change(report)
             return report
 
 
@@ -267,14 +320,12 @@ def create_app(
         path = normalise(request.url.path)
         if path in UNGUARDED:
             return await call_next(request)
+        # In normal mode only a model route needs the gate: the others never wait on a probe.
+        if normal and not model_route(request.method, path):
+            return await _through(request, call_next, path)
         report = await run_in_threadpool(cached.report)
-        if report.green or (normal and not model_route(request.method, path)):
-            response = await call_next(request)
-            if path.startswith(ASSETS_PATH + "/"):
-                response.headers.update(
-                    ASSET_HEADERS if response.status_code == HTTP_OK else NOSNIFF
-                )
-            return response
+        if report.green:
+            return await _through(request, call_next, path)
         is_api = path == API_ROOT or path.startswith(API_PREFIX)
         return _unavailable() if is_api else _page(report)
 

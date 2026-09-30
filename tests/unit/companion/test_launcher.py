@@ -45,6 +45,8 @@ class RecordingRunner:
 
     def __call__(self, argv: list[str], env: dict[str, str]) -> int:
         self.calls.append((argv, env))
+        if launcher.URL_VAR not in env:  # error mode: no protocol server to probe
+            return self.exit_code
         match = URL.fullmatch(env[launcher.URL_VAR])
         assert match is not None
         connection = http.client.HTTPConnection(LOOPBACK, int(match.group(1)), timeout=5)
@@ -156,8 +158,9 @@ def _assert_error_mode(runner: RecordingRunner, status: str) -> dict[str, str]:
     assert argv == list(launcher.COMPOSE_ARGV)
     assert launcher.DB_KEY_VAR not in env
     assert env[launcher.KEYCHAIN_STATUS_VAR] == status
-    assert env[launcher.TOKEN_VAR]
-    assert URL.fullmatch(env[launcher.URL_VAR])
+    # Error mode serves only the gate page: no token is minted and no protocol server runs.
+    assert launcher.TOKEN_VAR not in env
+    assert launcher.URL_VAR not in env
     return env
 
 
@@ -1073,3 +1076,22 @@ def test_an_unresolvable_home_names_the_data_directory_remedy(
     assert runner.calls == []
     assert memory_keyring.writes == 0
     assert "the ProPulse data directory is not usable (RuntimeError)" in capsys.readouterr().err
+
+
+def test_error_mode_mints_no_token_and_starts_no_protocol_server(
+    memory_keyring: MemoryKeyring,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def no_server(token: str) -> None:
+        raise AssertionError("error mode must not start the companion protocol server")
+
+    monkeypatch.setattr(launcher, "CompanionServer", no_server)
+    runner = RecordingRunner(exit_code=0)
+    inherited = {**BASE_ENV, launcher.TOKEN_VAR: "old", launcher.URL_VAR: "http://old:1"}
+
+    code = launcher.start(runner=runner, backend_factory=fail.Keyring, base_env=inherited)
+
+    assert code == launcher.EXIT_FAILURE
+    _assert_error_mode(runner, "unsafe_backend")
+    assert "propulse companion: no protocol; starting Compose" in capsys.readouterr().err

@@ -344,16 +344,6 @@
             }
           }
         ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/RequiredBody"
-              }
-            }
-          }
-        },
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -370,6 +360,28 @@
                 "schema": {
                   "$ref": "#/components/schemas/HTTPValidationError"
                 }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "description": "The body of ``PUT .../required``.",
+                "properties": {
+                  "required": {
+                    "title": "Required",
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "required"
+                ],
+                "title": "RequiredBody",
+                "type": "object"
               }
             }
           }
@@ -4665,21 +4677,6 @@
         ],
         "title": "Provider",
         "description": "Where a model runs: Ollama or LM Studio on the host (local), or hosted.\n\nHosted models run on Anthropic, or on an OpenAI-compatible endpoint Bruno declares in\n``config/providers.toml`` (ADR-0009)."
-      },
-      "RequiredBody": {
-        "properties": {
-          "required": {
-            "type": "boolean",
-            "title": "Required"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "required"
-        ],
-        "title": "RequiredBody",
-        "description": "The body of ``PUT .../required``."
       },
       "ScoreBand": {
         "type": "string",

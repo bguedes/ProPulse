@@ -114,7 +114,7 @@ class StoreInputs:
             StoreError: Any other failure; nothing was written.
         """
         try:
-            with self._sessions.unit_of_work() as uow:
+            with self._sessions.unit_of_work(immediate=True) as uow:  # the write lock first
                 session = uow.session
                 latest = session.scalars(_latest()).first()
                 if latest is not None and latest.source_hash == new.source_hash:

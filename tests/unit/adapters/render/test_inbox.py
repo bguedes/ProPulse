@@ -5,7 +5,13 @@ from pathlib import Path
 import pytest
 
 from propulse.adapters.render import inbox as inbox_module
-from propulse.adapters.render.inbox import AMBIGUOUS, Inbox
+from propulse.adapters.render.inbox import (
+    AMBIGUOUS,
+    MAX_VOICE_SAMPLES,
+    NO_CV,
+    TOO_MANY_VOICE,
+    Inbox,
+)
 from propulse.config.settings import Settings
 from propulse.domain.hashing import short_hash
 from propulse.ports.errors import AmbiguousSource, DocumentUnreadable
@@ -52,6 +58,7 @@ def test_a_set_source_is_never_ambiguous(data_dir: Path) -> None:
 
 
 def test_voice_files_skip_hidden_lock_and_other_files(data_dir: Path) -> None:
+    _write(data_dir / "inbox" / "cv.docx")
     for name in ("b.docx", "a.txt", "c.pdf", "notes.md", ".hidden.txt", "~$b.docx"):
         _write(data_dir / "inbox" / "voice" / name)
 
@@ -59,6 +66,50 @@ def test_voice_files_skip_hidden_lock_and_other_files(data_dir: Path) -> None:
 
     assert located.cv == data_dir / "inbox" / "cv.docx"
     assert [path.name for path in located.voice] == ["a.txt", "b.docx", "c.pdf"]
+    assert located.voice_folder
+
+
+def test_neither_inbox_cv_names_both_files(data_dir: Path) -> None:
+    with pytest.raises(DocumentUnreadable) as raised:
+        Inbox(Settings(data_dir=data_dir)).locate()
+
+    assert str(raised.value) == NO_CV
+    assert "cv.docx" in NO_CV and "cv.pdf" in NO_CV
+
+
+def test_an_empty_voice_folder_is_told_apart_from_an_absent_one(data_dir: Path) -> None:
+    _write(data_dir / "inbox" / "cv.pdf")
+    inbox = Inbox(Settings(data_dir=data_dir))
+
+    empty = inbox.locate()
+    (data_dir / "inbox" / "voice").rmdir()
+    absent = inbox.locate()
+
+    assert (empty.voice, empty.voice_folder) == ((), True)
+    assert (absent.voice, absent.voice_folder) == ((), False)
+
+
+def test_too_many_voice_samples_are_refused(data_dir: Path) -> None:
+    _write(data_dir / "inbox" / "cv.docx")
+    for index in range(MAX_VOICE_SAMPLES + 1):
+        _write(data_dir / "inbox" / "voice" / f"{index:02}.txt")
+
+    with pytest.raises(DocumentUnreadable) as raised:
+        Inbox(Settings(data_dir=data_dir)).locate()
+
+    assert str(raised.value) == TOO_MANY_VOICE
+
+
+def test_a_symbolic_link_into_the_inbox_is_kept(data_dir: Path) -> None:
+    target = _write(data_dir / "inbox" / "cv.docx")
+    link = data_dir / "link.docx"
+    try:
+        link.symlink_to(target)
+    except OSError:  # Windows without the symlink privilege
+        pytest.skip("symbolic links are not available")
+
+    assert Inbox(Settings(data_dir=data_dir)).discard(link) is False
+    assert link.is_symlink() and target.is_file()
 
 
 def test_only_files_inside_the_inbox_are_deleted(data_dir: Path) -> None:
@@ -108,3 +159,13 @@ def test_the_digest_refuses_an_oversized_file(
 def test_the_digest_of_a_missing_file_is_an_os_error(data_dir: Path) -> None:
     with pytest.raises(OSError):
         Inbox(Settings(data_dir=data_dir)).digest(data_dir / "inbox" / "cv.docx")
+
+
+def test_a_path_that_is_a_symbolic_link_is_never_unlinked(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    inside = _write(data_dir / "inbox" / "cv.docx")
+    monkeypatch.setattr(Path, "is_symlink", lambda self: self == inside)
+
+    assert Inbox(Settings(data_dir=data_dir)).discard(inside) is False
+    assert inside.is_file()

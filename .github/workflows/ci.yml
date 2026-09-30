@@ -92,7 +92,7 @@ jobs:
           docker run -d --name propulse-keyless -p 127.0.0.1:8000:8000 propulse:ci
           trap 'docker logs propulse-keyless; docker rm -f propulse-keyless > /dev/null' EXIT
           for attempt in $(seq 1 30); do
-            code="$(curl -s -o "$RUNNER_TEMP/page.html" -w '%{http_code}' http://127.0.0.1:8000/ || true)"
+            code="$(curl -s --max-time 5 -o "$RUNNER_TEMP/page.html" -w '%{http_code}' http://127.0.0.1:8000/ || true)"
             if [ "$code" != "000" ]; then break; fi
             sleep 1
           done
@@ -112,7 +112,7 @@ jobs:
           docker run -d --name propulse-keyed -e PROPULSE_DB_KEY -v "$data:/data" -p 127.0.0.1:8000:8000 propulse:ci
           trap 'docker logs propulse-keyed; docker rm -f propulse-keyed > /dev/null' EXIT
           for attempt in $(seq 1 30); do
-            code="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8000/ || true)"
+            code="$(curl -s --max-time 5 -o /dev/null -w '%{http_code}' http://127.0.0.1:8000/ || true)"
             if [ "$code" != "000" ]; then break; fi
             sleep 1
           done

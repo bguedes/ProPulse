@@ -43,6 +43,7 @@ import json
 import os
 import re
 import sys
+import unicodedata
 from collections.abc import Mapping, Sequence
 from datetime import UTC, date, datetime
 from typing import Final, TextIO
@@ -194,9 +195,13 @@ def write_report(
 
 
 def _escape(value: str) -> str:
-    """Keep printable ASCII; escape every control or non-ASCII character, so one line stays one."""
+    """Keep printable ASCII; escape every control or non-ASCII character, so one line stays one.
+
+    A backslash is escaped too, doubled, so a literal backslash and ``n`` never read as an
+    escaped newline.
+    """
     return "".join(
-        char if " " <= char <= "~" else char.encode("unicode_escape").decode("ascii")
+        char if " " <= char <= "~" and char != "\\" else char.encode("unicode_escape").decode()
         for char in value
     )
 
@@ -304,9 +309,16 @@ def _silence_stdout() -> None:
 
 
 def _display(value: str) -> str:
-    """Keep printable text, non-ASCII included; escape control characters."""
+    """Keep printable text, non-ASCII and spaces such as NBSP included; escape the rest.
+
+    Control characters and backslashes are escaped (a backslash is doubled), so a literal
+    backslash and ``n`` never read as an escaped newline; a ``Zs`` space (U+00A0, U+202F in
+    French typography) passes through.
+    """
     return "".join(
-        char if char.isprintable() else char.encode("unicode_escape").decode("ascii")
+        char
+        if (char.isprintable() or unicodedata.category(char) == "Zs") and char != "\\"
+        else char.encode("unicode_escape").decode("ascii")
         for char in value
     )
 
@@ -379,7 +391,8 @@ def render_confirm_result(result: ConfirmResult) -> list[str]:
 def render_claim(claim: ClaimStatus) -> str:
     """Render one claim: fingerprint, kind, ``required`` or ``-``, then the text."""
     flag = "required" if claim.required else MISSING
-    return f"{claim.fingerprint} {claim.kind.value} {flag} {_display(claim.text)}"
+    kind = MISSING if claim.kind is None else claim.kind.value
+    return f"{claim.fingerprint} {kind} {flag} {_display(claim.text)}"
 
 
 def render_claims(claims: Sequence[ClaimStatus]) -> list[str]:

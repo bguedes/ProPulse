@@ -173,7 +173,8 @@ def test_the_prompt_instructs_verbatim_copying_and_is_versioned() -> None:
     prompt = load_prompt()
 
     assert "verbatim" in prompt
-    assert "version 1" in prompt
+    assert "version 2" in prompt
+    assert "that position's own part of the CV only" in prompt
     assert _stage(FakeGateway()).prompt_version == cv_import.short_hash(prompt)
 
 
@@ -189,7 +190,11 @@ def test_a_fabrication_twice_is_refused_with_the_offending_strings(
     assert INVENTED not in str(raised.value)
     assert len(gateway.calls) == 2
     [rejected] = sink.by_event(REJECTED_EVENT)
-    assert rejected.payload == {"unsupported_count": 1}
+    assert rejected.payload == {
+        "prompt_version": _stage(FakeGateway()).prompt_version,
+        "unsupported_count": 1,
+    }
+    assert rejected.duration_ms == 0
     assert rejected.level == "warning"
     assert sink.by_event(DRAFTED_EVENT) == []
     assert INVENTED not in capsys.readouterr().out
@@ -305,3 +310,30 @@ def test_an_omission_lowers_the_source_coverage() -> None:
     assert partial.coverage.unmatched_lines == full.coverage.unmatched_lines + 1
     assert partial.summary().unmatched_source_lines == partial.coverage.unmatched_lines
     assert partial.coverage.percent < full.coverage.percent
+
+
+# --------------------------------------------------------------------------- per-entry fidelity
+
+
+def _moved() -> CvDocument:
+    """The persona with the second position's bullet and technology moved to the first."""
+    doc = faithful_document()
+    first, second = doc.experience
+    moved = first.model_copy(
+        update={
+            "technologies": (*first.technologies, "Spark"),
+            "bullets": (*first.bullets, *second.bullets),
+        }
+    )
+    return doc.model_copy(update={"experience": (moved, second.model_copy(update={"bullets": ()}))})
+
+
+@pytest.mark.parametrize("fixture", [DOCX_FIXTURE, PDF_FIXTURE], ids=["docx", "pdf"])
+def test_a_bullet_moved_to_another_position_is_refused(fixture: Path) -> None:
+    gateway = FakeGateway(_moved(), _moved())
+
+    with pytest.raises(CvNotFaithful) as raised:
+        _stage(gateway).run(fixture)
+
+    assert raised.value.unsupported == ("Spark", "Built streaming pipelines for sensor data.")
+    assert "Spark" in gateway.calls[1][1][-1].content  # the re-ask named it

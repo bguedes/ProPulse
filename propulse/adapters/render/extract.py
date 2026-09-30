@@ -29,7 +29,14 @@ TXT: Final = ".txt"
 DOCUMENT_SUFFIXES: Final = frozenset({PDF, DOCX})
 _W: Final = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 _PARAGRAPH: Final = f"{_W}p"
-_TEXT_TAGS: Final = {f"{_W}t": None, f"{_W}tab": "\t", f"{_W}br": "\n", f"{_W}cr": "\n"}
+_TEXT_TAGS: Final = {
+    f"{_W}t": None,
+    f"{_W}tab": "\t",
+    f"{_W}br": "\n",
+    f"{_W}cr": "\n",
+    f"{_W}noBreakHyphen": "-",
+    f"{_W}softHyphen": "",
+}
 _FALLBACK: Final = "{http://schemas.openxmlformats.org/markup-compatibility/2006}Fallback"
 
 
@@ -42,7 +49,8 @@ def extract_text(path: Path, *, plain_text: bool = False) -> str:
 
     Args:
         path: A ``.pdf`` or ``.docx`` file (case-insensitive suffix).
-        plain_text: Also accept ``.txt``, read as UTF-8; for voice samples.
+        plain_text: Also accept ``.txt``, read as UTF-8 (a byte-order mark is dropped); for
+            voice samples.
 
     Returns:
         The text: the pages of a PDF in order; for a DOCX, the section headers, then every
@@ -72,14 +80,20 @@ def extract_text(path: Path, *, plain_text: bool = False) -> str:
         elif suffix == DOCX:
             text = _docx_text(path)
         else:
-            text = path.read_text(encoding="utf-8")
+            text = path.read_text(encoding="utf-8-sig")
     except DocumentUnreadable:
         raise
+    except UnicodeDecodeError as err:
+        raise _unreadable(path, "is not UTF-8 text: save it as UTF-8, then import again") from err
     except Exception as err:  # a corrupt file raises almost anything from either parser
         raise _unreadable(path, "could not be read") from err
     if len(text) > MAX_TEXT_CHARS:
-        raise _unreadable(path, f"holds more than {MAX_TEXT_CHARS} characters of text")
+        raise _too_long(path)
     return text
+
+
+def _too_long(path: Path) -> DocumentUnreadable:
+    return _unreadable(path, f"holds more than {MAX_TEXT_CHARS} characters of text")
 
 
 def _pdf_text(path: Path) -> str:
@@ -93,7 +107,15 @@ def _pdf_text(path: Path) -> str:
             raise _unreadable(path, "is password-protected: save a copy without a password")
     if len(reader.pages) > MAX_PDF_PAGES:
         raise _unreadable(path, f"has more than {MAX_PDF_PAGES} pages")
-    return "\n".join(page.extract_text() or "" for page in reader.pages)
+    pages: list[str] = []
+    length = -1  # the joined length: each page and its newline separator, less the last one
+    for page in reader.pages:  # stop at the text cap, not after every page
+        text = page.extract_text() or ""
+        length += len(text) + 1
+        if length > MAX_TEXT_CHARS:
+            raise _too_long(path)
+        pages.append(text)
+    return "\n".join(pages)
 
 
 def _docx_text(path: Path) -> str:

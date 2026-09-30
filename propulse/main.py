@@ -103,7 +103,7 @@ from propulse.adapters.store import (
     schema_state,
 )
 from propulse.api import server
-from propulse.api.app import create_app
+from propulse.api.app import GATE_EVENT, create_app, emit_gate  # noqa: F401 - re-exported
 from propulse.api.audit_cli import (  # noqa: F401 - parse_moment and OUT_OF_RANGE re-exported
     AUDIT_COMMAND,
     OUT_OF_RANGE,
@@ -154,7 +154,7 @@ from propulse.config.watcher import DEFAULT_WATCHER_PATH, load_watcher_config
 from propulse.domain.components import Component
 from propulse.domain.cost import MonthSpend, month_of
 from propulse.domain.llm import LlmRole
-from propulse.domain.preconditions import CheckOutcome, CheckResult, GateReport
+from propulse.domain.preconditions import CheckOutcome, CheckResult
 from propulse.observability import AuditCriteria
 from propulse.observability.query import SINCE_BEFORE_UNTIL
 from propulse.ports.errors import (
@@ -232,7 +232,6 @@ EXIT_SERVER_FAILED: Final = 4
 EXIT_MODEL_CONFIG_INVALID: Final = 5
 MIGRATED_EVENT: Final = "store.migrated"
 COMPACTED_EVENT: Final = "store.audit_compacted"
-GATE_EVENT: Final = "app.gate_evaluated"
 SINCE_BEFORE_UNTIL_USAGE: Final = "--since must come before --until"
 INVALID_CRITERIA: Final = "the audit filters are not valid"
 COMPACTION_FAILED_EVENT: Final = "store.audit_compaction_failed"
@@ -294,20 +293,10 @@ def _key_remedy(settings: Settings, malformed: bool) -> str:
     return MALFORMED_KEY_REMEDY if malformed else keychain_remedy(settings.keychain_status)
 
 
-def _emit_gate(report: GateReport) -> None:
-    """Record the three outcomes; no path and no URL."""
-    observability.emit(
-        GATE_EVENT,
-        component=Component.API,
-        level="info" if report.green else "warning",
-        payload={result.precondition.value: result.outcome.value for result in report.results},
-    )
-
-
 def _start_app(gate: Gate, serve: Serve, services: Services | None = None) -> int:
     """Evaluate the gate once, record the outcomes, list what leaves the machine, then serve."""
     report = gate()
-    _emit_gate(report)
+    emit_gate(report)
     observability.write_hosted_routes(report.hosted)
     try:
         app = create_app(gate, mode=ServeMode.ERROR) if services is None else services.app(gate)

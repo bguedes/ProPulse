@@ -4,7 +4,8 @@ One ``GET`` per listing path, on the base URL's scheme, host and port only (any 
 URL is ignored, so ``http://host:1234/v1`` works). The paths depend on the server: Ollama answers
 on ``/api/tags`` or its OpenAI-compatible ``/v1/models`` (``OLLAMA_PROBE_PATHS``), LM Studio on
 ``/v1/models`` (``LMSTUDIO_PROBE_PATHS``). The first ``200`` wins. The whole probe shares one
-deadline, ``PROBE_TIMEOUT_SECONDS``: each request gets only what is left of it. It calls only
+deadline, ``PROBE_TIMEOUT_SECONDS``: each request gets only what is left of it, and reading a
+listing stops once it is spent, so a server that drips its body cannot hold the gate. It calls only
 the base URL it is given: the local inference servers of AD-5 (``OLLAMA_BASE_URL``,
 ``LMSTUDIO_BASE_URL``).
 
@@ -116,7 +117,7 @@ def probe_inference(
                     url = origin.copy_with(path=path)
                     with client.stream("GET", url, timeout=remaining) as response:
                         if response.status_code == HTTP_OK:
-                            return _check_listing(response, path, models)
+                            return _check_listing(response, path, models, (deadline, clock))
                 except httpx.HTTPError:
                     continue
     except (httpx.HTTPError, httpx.InvalidURL, ValueError):
@@ -124,25 +125,45 @@ def probe_inference(
     return NOT_ANSWERING
 
 
-def _check_listing(response: httpx.Response, path: str, models: Sequence[str]) -> ProbeResult:
+def _check_listing(
+    response: httpx.Response,
+    path: str,
+    models: Sequence[str],
+    deadline: tuple[float, Callable[[], float]],
+) -> ProbeResult:
     """The answer of a listing that returned 200: which of ``models`` it does not name.
 
+    Args:
+        response: The listing's streamed response.
+        path: The listing path, which names the listing's shape.
+        models: The models it must name.
+        deadline: The probe's deadline and the clock it is read on.
+
     Raises:
-        httpx.HTTPError: The body could not be read; the caller tries the next path.
+        httpx.HTTPError: The body could not be read before the deadline; the caller tries the
+            next path.
     """
     if not models:
         return ProbeResult(answered=True)
-    listed = _listed(_read_capped(response), path)
+    listed = _listed(_read_capped(response, *deadline), path)
     if listed is None:
         return ProbeResult(answered=True, unreadable=True)
     missing = tuple(model for model in models if not _is_listed(model, listed))
     return ProbeResult(answered=True, missing=missing)
 
 
-def _read_capped(response: httpx.Response) -> bytes | None:
-    """The body, or ``None`` past :data:`MAX_LISTING_BYTES`."""
+def _read_capped(
+    response: httpx.Response, deadline: float, clock: Callable[[], float]
+) -> bytes | None:
+    """The body, or ``None`` past :data:`MAX_LISTING_BYTES`.
+
+    Raises:
+        httpx.ReadTimeout: The deadline passed before the whole body arrived.
+    """
     body = bytearray()
     for chunk in response.iter_bytes():
+        if clock() >= deadline:
+            raise httpx.ReadTimeout("the probe's deadline passed while reading the listing")
         body.extend(chunk)
         if len(body) > MAX_LISTING_BYTES:
             return None

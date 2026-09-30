@@ -678,11 +678,12 @@ describe("the version sent", () => {
     fireEvent.click(within(footer()).getByRole("button", { name: "Copy Package" }));
     await waitFor(() => expect(footer().querySelector("[data-part='package-version']")?.textContent).toBe("v3"));
 
-    expect(theMarkButton()).toHaveTextContent("Mark as submitted");
+    // The version shows before the disarming effect has run: wait for the label.
+    await waitFor(() => expect(theMarkButton()).toHaveTextContent("Mark as submitted"));
     fireEvent.click(theMarkButton());
     await settle();
     expect(api.calls).toEqual([]);
-    expect(theMarkButton()).toHaveTextContent("Confirm submitted");
+    await waitFor(() => expect(theMarkButton()).toHaveTextContent("Confirm submitted"));
   });
 
   it("is the one the footer shows as last copied: a copy's newer reply over the read", async () => {

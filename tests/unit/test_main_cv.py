@@ -16,6 +16,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from propulse import main as entry
+from propulse.adapters.render.inbox import AMBIGUOUS
 from propulse.api.cv_cli import NOT_SAVED
 from propulse.api.cv_client import (
     MAX_IMPORT_READ_TIMEOUT_SECONDS,
@@ -142,7 +143,9 @@ def test_both_cv_files_in_the_inbox_are_refused_as_ambiguous(
     pdf_file = _drop(data_dir, PDF_FIXTURE, "cv.pdf")
 
     def scenario(client: TestClient) -> None:
-        assert _cv_check(client)["resolved"] == docx_file.as_posix()
+        check = _cv_check(client)
+        assert check["resolved"] == docx_file.as_posix()
+        assert (check["outcome"], check["remedy"]) == ("fail", AMBIGUOUS)  # as the import says
         refused = client.post("/api/cv/import")
         assert refused.status_code == 409
         assert refused.json()["error"]["code"] == "ambiguous_source"
@@ -195,12 +198,17 @@ def test_a_fabrication_is_refused_and_nothing_is_stored(
     assert source.is_file()
     out = capsys.readouterr().out
     [rejected] = [event for event in _events(out) if event["event"] == "cv.import_rejected"]
-    assert rejected["payload"] == {"unsupported_count": 1}
+    assert rejected["payload"]["unsupported_count"] == 1
+    assert len(rejected["payload"]["prompt_version"]) == 16
+    assert "cv.import_failed" not in out
     assert INVENTED not in out
 
 
 def test_an_unreadable_cv_names_the_file_only(
-    data_dir: Path, gateway: FakeGateway, monkeypatch: pytest.MonkeyPatch
+    data_dir: Path,
+    gateway: FakeGateway,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     text_cv = data_dir / "inbox" / "cv.txt"
     text_cv.write_text("Alex Example", encoding="utf-8")
@@ -213,6 +221,8 @@ def test_an_unreadable_cv_names_the_file_only(
 
     _run(scenario)
     assert gateway.calls == []
+    [failed] = [e for e in _events(capsys.readouterr().out) if e["event"] == "cv.import_failed"]
+    assert failed["payload"] == {"error_type": "DocumentUnreadable"}
 
 
 def test_a_model_that_is_down_passes_its_remedy_through(
@@ -313,7 +323,8 @@ def test_claim_errors_use_their_codes(data_dir: Path, gateway: FakeGateway) -> N
         client.post(f"/api/cv/import/{draft_id}/confirm")
         unknown = client.put("/api/cv/claims/ffffffffffffffff/required", json={"required": True})
         assert (unknown.status_code, unknown.json()["error"]["code"]) == (404, "claim_not_found")
-        assert client.put("/api/cv/claims/x/required", json={"required": "yes"}).status_code == 422
+        malformed = client.put("/api/cv/claims/ffffffffffffffff/required", json={"required": "yes"})
+        assert (malformed.status_code, malformed.json()["error"]["code"]) == (422, "invalid_input")
 
     _run(scenario)
 

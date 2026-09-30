@@ -184,6 +184,15 @@ def test_host_path_leaves_a_path_outside_the_data_dir_alone() -> None:
     assert on_host(settings, Path("/data/x"))
 
 
+def test_a_dot_dot_path_is_normalised_before_it_is_placed() -> None:
+    settings = Settings(data_dir=Path("/data"), host_data_dir="/host")
+    escaping = Path("/data/inbox/../../etc/cv.docx")
+
+    assert not on_host(settings, escaping)
+    assert host_path(settings, escaping) == "/etc/cv.docx"
+    assert host_path(settings, Path("/data/inbox/../cv.docx")) == "/host/cv.docx"
+
+
 def test_the_export_writes_the_offer_file_and_answers_its_host_path(tmp_path: Path) -> None:
     settings = Settings(data_dir=tmp_path, host_data_dir="C:\\Users\\bruno\\ProPulse")
     exporter = FileExporter(settings, render_docx, render_pdf)

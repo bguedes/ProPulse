@@ -9,6 +9,7 @@ import argparse
 from collections.abc import Callable
 from pathlib import Path
 from typing import Final
+from uuid import UUID
 
 from propulse import observability
 from propulse.api.cli_help import FORMATTER, examples
@@ -30,6 +31,10 @@ CV_REQUIRE: Final = "require"
 CV_UNREQUIRE: Final = "unrequire"
 SAVE_QUESTION: Final = "Save this CV? [y/N]"
 NOT_SAVED: Final = "not saved: the draft was discarded, the CV stays in the inbox"
+NOT_SAVED_DRAFT_KEPT: Final = (
+    "not saved: the CV stays in the inbox; the draft expires within 15 minutes"
+)
+DISCARD_FAILED_NOTE: Final = "  the draft could not be discarded: "
 NOT_FAITHFUL_PREFIX: Final = "  not in the source: "
 EXIT_OK: Final = 0
 EXIT_FAILED: Final = 1
@@ -127,14 +132,34 @@ def _written(lines: list[str]) -> int:
 
 
 def _import(client: CvClient, *, yes: bool, read_timeout_s: float) -> int:
-    """Import, show the summary, ask, then confirm; a declined draft is discarded."""
+    """Import, show the summary, ask, then confirm; a declined draft is discarded.
+
+    A summary that could not be written, or Ctrl-C at the question, discards the draft too.
+    """
     started = client.start_import(read_timeout_s)
     if not observability.write_cv_lines(observability.render_cv_summary(started)):
+        _discard(client, started.draft_id)
         return EXIT_FAILED
-    if not yes and not observability.ask_yes_no(SAVE_QUESTION):
-        client.discard(started.draft_id)
-        return _written([NOT_SAVED])
+    try:
+        save = yes or observability.ask_yes_no(SAVE_QUESTION)
+    except KeyboardInterrupt:  # Ctrl-C at the question is a no
+        save = False
+    if not save:
+        failure = _discard(client, started.draft_id)
+        if failure is None:
+            return _written([NOT_SAVED])
+        note = f"{DISCARD_FAILED_NOTE}{failure.code}: {failure.message}"
+        return _written([NOT_SAVED_DRAFT_KEPT, note])
     return _written(observability.render_confirm_result(client.confirm(started.draft_id)))
+
+
+def _discard(client: CvClient, draft_id: UUID) -> CvApiError | None:
+    """Discard the draft; return the refusal instead of raising it."""
+    try:
+        client.discard(draft_id)
+    except CvApiError as err:
+        return err
+    return None
 
 
 def run_cv(
@@ -153,8 +178,9 @@ def run_cv(
         providers_path: The hosted endpoints file that routing may name.
 
     Returns:
-        0 once done or declined; 1 when the app refused or could not be reached, the model
-        routing is not valid (import only), or stdout failed.
+        0 once done or declined (even when the declined draft could not be discarded); 1 when
+        the app refused or could not be reached, the model routing is not valid (import
+        only), or stdout failed.
     """
     read_timeout_s = 0.0
     if args.cv_command == CV_IMPORT:

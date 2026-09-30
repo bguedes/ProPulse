@@ -1,14 +1,22 @@
 """The deterministic fidelity check of a CV import: nothing the model did not copy gets in.
 
-Every string field of a :class:`CvDocument` must be a substring of the source text, once both
-sides are normalised the same way (:func:`normalise`). A paraphrase is a fabrication with extra
-steps: it would become a canonical claim that every later generation is gated against (AD-11).
-Language levels are not checked: they are often rendered as symbols or bars in a CV.
+Every string field of a :class:`CvDocument` must be found in the source text, with a word
+boundary at each edge that is a word character, once both sides are normalised the same way
+(:func:`normalise`). A paraphrase is a fabrication with extra steps: it would become a canonical
+claim that every later generation is gated against (AD-11).
+
+An experience's bullets and technologies must be found inside that experience's own span of the
+source: from its header (its employer and role, located in document order) to the next
+experience's header. A bullet or technology moved from one position to another is unsupported.
+The other fields (header, summary, the experiences' own employer, role and period, credentials,
+languages) and any global list are checked against the whole source. A language level is checked
+when the model gives one; a level the CV only draws as symbols or bars is left empty.
 """
 
+import bisect
 import re
 import unicodedata
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from typing import Final
 
 from pydantic import BaseModel, ConfigDict
@@ -25,18 +33,33 @@ _BULLETS: Final = dict.fromkeys(
     + (0x00B7, 0xF0B7, 0x27A2, 0xF0A7, 0xF0D8),
     " ",
 )
-_TRANSLATION: Final = {**_DASHES, **_SINGLE_QUOTES, **_DOUBLE_QUOTES, **_BULLETS}
+_INVISIBLE: Final = dict.fromkeys((0x00AD, 0x200B, 0x200C, 0x200D, 0x2060, 0xFEFF))
+"""Soft hyphen, zero-width space, non-joiner and joiner, word joiner, byte-order mark: dropped."""
+_TRANSLATION: Final[dict[int, str | None]] = {
+    **_DASHES,
+    **_SINGLE_QUOTES,
+    **_DOUBLE_QUOTES,
+    **_BULLETS,
+    **_INVISIBLE,
+}
 _WHITESPACE: Final = re.compile(r"\s+")
 _LINE_END_HYPHEN: Final = re.compile(r"(\w)[-­‐][ \t]*\r?\n[ \t]*(\w)")
 _WORD: Final = re.compile(r"[^\W_]{3,}")
+_WORD_CHAR: Final = re.compile(r"\w")
 _MIN_LINE_WORDS: Final = 2
+_HEADER_WINDOW: Final = 200
+"""How close, in normalised characters, an entry's employer and role must be to pair up."""
+_HEADER_FIELDS: Final = 2
+_Span = tuple[int, int]
 
 
 def normalise(text: str) -> str:
     """Normalise ``text`` for comparison.
 
     NFKC, casefold, every dash unified to ``-``, curly and angled quotes unified to ``'`` and
-    ``"``, bullet glyphs dropped, and whitespace collapsed to single spaces and trimmed.
+    ``"``, bullet glyphs dropped, invisible characters (soft hyphen, zero-width characters,
+    word joiner, byte-order mark) removed, and whitespace collapsed to single spaces and
+    trimmed.
 
     Args:
         text: Any text.
@@ -58,21 +81,17 @@ def checked_fields(doc: CvDocument) -> Iterator[str]:
     Yields:
         Header values, summary sentences, then per experience its employer, role, period,
         technologies and bullets, then each credential's title, issuer and period, then each
-        language name.
+        language's name and level.
     """
-    header = doc.header
-    yield from (header.name, header.headline, header.location_text, *header.contacts)
-    yield from doc.summary
-    for item in doc.experience:
-        yield from (item.employer, item.role, item.period_text, *item.technologies, *item.bullets)
-    for credential in (*doc.education, *doc.certifications):
-        yield from (credential.title, credential.issuer, credential.period_text)
-    for language in doc.languages:
-        yield language.name
+    yield from (value for value, _ in _scoped_fields(doc))
 
 
 def find_unsupported(doc: CvDocument, source_text: str) -> list[str]:
-    """Return every field of ``doc`` that is not a substring of ``source_text``, normalised.
+    """Return every field of ``doc`` that the normalised ``source_text`` does not hold.
+
+    A field is found when it occurs with a word boundary at each edge that is a word character:
+    ``Java`` is not found in ``JavaScript``, while ``C++``, ``C#`` and ``.NET`` are found as
+    written. An experience's bullets and technologies must occur inside its own span.
 
     Args:
         doc: The document the model produced.
@@ -82,15 +101,25 @@ def find_unsupported(doc: CvDocument, source_text: str) -> list[str]:
         The offending strings, as the model wrote them, in document order and without
         duplicates; empty when the document is faithful. An empty field is always supported.
     """
-    sources = (
-        normalise(source_text),
-        normalise(dehyphenate(source_text)),
-        normalise(dehyphenate(source_text, keep_hyphen=True)),
+    sources = tuple(
+        normalise(text)
+        for text in (
+            source_text,
+            dehyphenate(source_text),
+            dehyphenate(source_text, keep_hyphen=True),
+        )
     )
+    spans = tuple(_entry_spans(doc, source) for source in sources)
     unsupported: list[str] = []
-    for value in checked_fields(doc):
+    for value, entry in _scoped_fields(doc):
         needle = normalise(value)
-        if needle and all(needle not in source for source in sources) and value not in unsupported:
+        if not needle or value in unsupported:
+            continue
+        pattern = _pattern(needle)
+        if not any(
+            pattern.search(source, *((0, len(source)) if entry is None else entry_spans[entry]))
+            for source, entry_spans in zip(sources, spans, strict=True)
+        ):
             unsupported.append(value)
     return unsupported
 
@@ -110,6 +139,79 @@ def dehyphenate(text: str, *, keep_hyphen: bool = False) -> str:
         The text with each hyphen-and-line-break joined.
     """
     return _LINE_END_HYPHEN.sub(r"\1-\2" if keep_hyphen else r"\1\2", text)
+
+
+def _scoped_fields(doc: CvDocument) -> Iterator[tuple[str, int | None]]:
+    """Every checked field, with the experience it is scoped to (None: the whole source)."""
+    header = doc.header
+    for value in (header.name, header.headline, header.location_text, *header.contacts):
+        yield value, None
+    for value in doc.summary:
+        yield value, None
+    for index, item in enumerate(doc.experience):
+        for value in (item.employer, item.role, item.period_text):
+            yield value, None
+        for value in (*item.technologies, *item.bullets):
+            yield value, index
+    for credential in (*doc.education, *doc.certifications):
+        for value in (credential.title, credential.issuer, credential.period_text):
+            yield value, None
+    for language in doc.languages:
+        yield language.name, None
+        yield language.level, None
+
+
+def _pattern(needle: str) -> re.Pattern[str]:
+    """``needle`` literally, with a word boundary at each edge that is a word character."""
+    head = r"(?<!\w)" if _WORD_CHAR.match(needle[0]) else ""
+    tail = r"(?!\w)" if _WORD_CHAR.match(needle[-1]) else ""
+    return re.compile(head + re.escape(needle) + tail)
+
+
+def _entry_spans(doc: CvDocument, source: str) -> list[_Span]:
+    """Each experience's span of the normalised source: from its header to the next header.
+
+    Headers are located in document order, each after the previous one, so a repeated employer
+    or role anchors to its own entry; an entry out of the source's order is located from the
+    start. An entry whose header is not found at all (both fields empty or not in the source,
+    which the check reports anyway) spans the whole source.
+    """
+    starts: list[int | None] = []
+    cursor = 0
+    for item in doc.experience:
+        needles = (normalise(item.employer), normalise(item.role))
+        patterns = [_pattern(needle) for needle in needles if needle]
+        start = _header_start(patterns, source, cursor)
+        if start is None and cursor:
+            start = _header_start(patterns, source, 0)
+        starts.append(start)
+        if start is not None:
+            cursor = start + 1
+    located = sorted({start for start in starts if start is not None})
+    spans: list[_Span] = []
+    for start in starts:
+        if start is None:
+            spans.append((0, len(source)))
+            continue
+        after = bisect.bisect_right(located, start)
+        spans.append((start, located[after] if after < len(located) else len(source)))
+    return spans
+
+
+def _header_start(patterns: Sequence[re.Pattern[str]], source: str, origin: int) -> int | None:
+    """Where an entry's header starts at or after ``origin``.
+
+    The first employer with the role close by; else the first of either one.
+    """
+    if len(patterns) == _HEADER_FIELDS:
+        employer, role = patterns
+        for match in employer.finditer(source, origin):
+            low = max(origin, match.start() - _HEADER_WINDOW)
+            near = role.search(source, low, match.end() + _HEADER_WINDOW)
+            if near is not None:
+                return min(match.start(), near.start())
+    starts = [found.start() for pattern in patterns if (found := pattern.search(source, origin))]
+    return min(starts, default=None)
 
 
 class SourceCoverage(BaseModel):

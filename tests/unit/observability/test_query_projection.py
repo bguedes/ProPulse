@@ -12,10 +12,18 @@ from uuid import UUID
 import pytest
 from pydantic import ValidationError
 
+from propulse.domain.claims import ClaimKind, ClaimStatus
 from propulse.domain.components import Component
 from propulse.domain.ids import uuid7
+from propulse.domain.preconditions import CheckOutcome, CheckResult, Precondition
 from propulse.observability import AuditCriteria, AuditEntry, render_json, render_line
-from propulse.observability.projection import count_line, render_report, write_report
+from propulse.observability.projection import (
+    count_line,
+    render_claim,
+    render_gate_line,
+    render_report,
+    write_report,
+)
 
 OFFER = UUID("0192f0c4-8a1e-7cc0-9d2a-3f4b5c6d7e8f")
 D1 = datetime(2026, 9, 1, tzinfo=UTC)
@@ -215,3 +223,30 @@ def test_a_closed_pipe_leaves_nothing_on_stderr_at_exit() -> None:
     [line] = completed.stderr.splitlines()
     assert line.startswith("observability: the audit report could not be written to stdout (")
     assert "Exception ignored" not in completed.stderr
+
+
+def test_a_claim_line_keeps_french_spaces_and_escapes_a_backslash() -> None:
+    claim = ClaimStatus(
+        fingerprint="0123456789abcdef",
+        kind=ClaimKind.BULLET,
+        text="5\u00a0000\u202f€ C:\\new",
+        required=False,
+    )
+
+    assert render_claim(claim) == "0123456789abcdef bullet - 5\u00a0000\u202f€ C:\\\\new"
+
+
+def test_a_cleared_flag_matching_no_claim_prints_no_kind() -> None:
+    claim = ClaimStatus(fingerprint="0123456789abcdef", kind=None, text="", required=False)
+
+    assert render_claim(claim) == "0123456789abcdef - - "
+
+
+def test_a_gate_line_tells_a_literal_backslash_n_from_a_newline() -> None:
+    literal = CheckResult(
+        precondition=Precondition.CV_LOCATION, outcome=CheckOutcome.PASS, resolved="a\\nb"
+    )
+    newline = literal.model_copy(update={"resolved": "a\nb"})
+
+    assert render_gate_line(literal) == "cv_location: pass - a\\\\nb"
+    assert render_gate_line(newline) == "cv_location: pass - a\\nb"

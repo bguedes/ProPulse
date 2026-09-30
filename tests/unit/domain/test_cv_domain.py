@@ -31,8 +31,8 @@ from tests.fixtures.cv.persona import faithful_document
 SOURCE = """
 Alex Example
 Cloud Data Architect – Berlin, Germany
-• Designed a “retrieval” platform   serving 40 teams.
 Example Corp | Lead Data Architect | 01/2021 — today
+• Designed a “retrieval” platform   serving 40 teams.
 Tools: Python, Kubernetes
 Certified Cloud Architect (Example Cloud, 2022)
 """
@@ -123,12 +123,21 @@ def test_every_field_kind_is_checked() -> None:
     assert find_unsupported(doc, "nothing") == [f"N{index}" for index in range(1, 17)]
 
 
-def test_language_names_are_checked_but_levels_are_not() -> None:
+def test_language_names_and_levels_are_checked_and_an_empty_level_passes() -> None:
     doc = faithful_document()
     source = "\n".join(value for value in checked_fields(doc))
+    english, german = doc.languages
+    invented = doc.model_copy(
+        update={"languages": (english.model_copy(update={"level": "native"}), german)}
+    )
+    no_level = doc.model_copy(
+        update={"languages": (english.model_copy(update={"level": ""}), german)}
+    )
 
-    assert "C2" not in source.split("\n")
+    assert "C2" in source.split("\n")
     assert find_unsupported(doc, source) == []
+    assert find_unsupported(invented, source) == ["native"]
+    assert find_unsupported(no_level, source.replace("C2", "")) == []
 
 
 def test_empty_fields_and_duplicates_are_not_reported_twice() -> None:

@@ -1931,14 +1931,6 @@ export interface components {
          * @enum {string}
          */
         Provider: "ollama" | "lmstudio" | "anthropic" | "openai_compatible";
-        /**
-         * RequiredBody
-         * @description The body of ``PUT .../required``.
-         */
-        RequiredBody: {
-            /** Required */
-            required: boolean;
-        };
         /** @enum {string} */
         ScoreBand: "high" | "mid" | "low";
         /**
@@ -2515,7 +2507,10 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["RequiredBody"];
+                "application/json": {
+                    /** Required */
+                    required: boolean;
+                };
             };
         };
         responses: {

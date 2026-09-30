@@ -43,6 +43,7 @@ default-groups = ["dev", "companion"]
 [tool.ruff]
 target-version = "py313"
 line-length = 100
+extend-exclude = [".claude", "_bmad", "_bmad-output"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "N", "UP", "B", "SIM", "T20", "D", "ANN"]

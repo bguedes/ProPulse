@@ -5,7 +5,12 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from propulse.api.app import FRONTEND_DIST, SPA_CONTENT_SECURITY_POLICY, create_app
+from propulse.api.app import (
+    FRONTEND_DIST,
+    GATE_PAGE_CONTENT_SECURITY_POLICY,
+    SPA_CONTENT_SECURITY_POLICY,
+    create_app,
+)
 from propulse.domain.preconditions import CheckOutcome, GateReport
 from tests.unit.api.support import report_of
 
@@ -118,7 +123,7 @@ def test_without_a_build_a_green_gate_serves_the_ready_page(
 
     assert response.status_code == 200
     assert "ProPulse is ready" in response.text
-    assert "content-security-policy" not in response.headers
+    assert response.headers["content-security-policy"] == GATE_PAGE_CONTENT_SECURITY_POLICY
 
 
 def test_the_build_is_looked_for_beside_the_package() -> None:

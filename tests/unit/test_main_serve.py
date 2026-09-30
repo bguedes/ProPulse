@@ -868,5 +868,5 @@ def test_the_gate_line_is_ascii_and_escapes_control_and_non_ascii() -> None:
     assert line.isascii()
     assert "\n" not in line and "\t" not in line
     assert line == (
-        "cv_location: fail - C:\\Users\\Zo\\xeb\\ncv.docx; remedy: put it\\there \\u2014 now"
+        "cv_location: fail - C:\\\\Users\\\\Zo\\xeb\\ncv.docx; remedy: put it\\there \\u2014 now"
     )

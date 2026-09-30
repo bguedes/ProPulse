@@ -10,6 +10,9 @@ files: no plaintext copy of the CV stays behind. A file is deleted only when its
 hash as they did at import, and only where the injected ``discard`` allows (the inbox); any
 other file is kept and reported. Confirms are serialised, so the version read and insert
 cannot race.
+
+An import that fails for any reason but an unfaithful copy (which the stage records itself)
+emits ``cv.import_failed`` with the error's type only.
 """
 
 import threading
@@ -35,6 +38,7 @@ from propulse.domain.inputs import (
 from propulse.pipeline.cv_import import CvDraft, CvImportStage
 from propulse.ports.errors import (
     ClaimNotFound,
+    CvNotFaithful,
     DocumentUnreadable,
     DraftNotFound,
     ImportInProgress,
@@ -47,6 +51,7 @@ CONFIRMED_EVENT: Final = "cv.import_confirmed"
 DECLINED_EVENT: Final = "cv.import_declined"
 EXPIRED_EVENT: Final = "cv.import_expired"
 REQUIREMENT_EVENT: Final = "cv.claim_requirement_changed"
+IMPORT_FAILED_EVENT: Final = "cv.import_failed"
 _NO_DRAFT: Final = "no pending CV import has this id: it expired, was confirmed, or never existed"
 _NO_CV: Final = "no CV has been imported yet: run `uv run python -m companion cv import`"
 _NO_CLAIM: Final = "the current CV version has no claim with this fingerprint"
@@ -128,23 +133,41 @@ class CvInputsService:
             LlmError: No model produced a document.
         """
         self._sweep()
+        try:
+            draft, source, digests = self._run_import()
+        except CvNotFaithful:  # the stage recorded cv.import_rejected
+            raise
+        except Exception as err:
+            observability.emit(
+                IMPORT_FAILED_EVENT,
+                component=Component.CV_ADAPTER,
+                level="warning",
+                status="failed",
+                payload=observability.describe_error(err),
+            )
+            raise
+        draft_id = uuid7()
+        with self._lock:
+            pending = _Pending(draft, source, digests, self._clock())
+            self._drafts = {**self._drafts, draft_id: pending}
+        return DraftStarted(draft_id=draft_id, summary=draft.summary())
+
+    def _run_import(self) -> tuple[CvDraft, CvSource, dict[Path, str]]:
+        """One import at a time: locate, fingerprint and convert the source files."""
         if not self._importing.acquire(blocking=False):
             raise ImportInProgress(_BUSY)
         try:
             source = self._locate()
             digests = {path: self._digest_or_unreadable(path) for path in source.files()}
             current = self._repository.current()
-            carried = current.voice_samples if current is not None and not source.voice else ()
+            # an absent voice folder carries the samples forward, an empty one drops them
+            carried = () if current is None or source.voice_folder else current.voice_samples
             draft = self._stage.run(
                 source.cv, source.voice, source_digest=digests[source.cv], carried_voice=carried
             )
         finally:
             self._importing.release()
-        draft_id = uuid7()
-        with self._lock:
-            pending = _Pending(draft, source, digests, self._clock())
-            self._drafts = {**self._drafts, draft_id: pending}
-        return DraftStarted(draft_id=draft_id, summary=draft.summary())
+        return draft, source, digests
 
     def confirm(self, draft_id: UUID) -> ConfirmResult:
         """Persist the draft, then delete its unchanged source files; the id is then spent.
@@ -166,9 +189,9 @@ class CvInputsService:
             if pending is None:
                 raise DraftNotFound(_NO_DRAFT)
             previous = self._repository.current()
+            flags = self._repository.requirements()  # read first: once written, the id is spent
             outcome = self._repository.add_version(pending.draft.as_version())
             self._drafts = {key: value for key, value in self._drafts.items() if key != draft_id}
-            flags = self._repository.requirements()
         removed, kept = self._discard_all(pending)
         result = _result(outcome, previous, flags, removed, kept)
         observability.emit(
@@ -243,25 +266,32 @@ class CvInputsService:
             fingerprint: The claim's fingerprint.
             required: The new flag.
 
+        A flag that matches no claim of the current version (an orphan a new version left
+        behind) may be cleared, never set.
+
         Returns:
-            The claim with its new flag.
+            The claim with its new flag; a cleared orphan has no kind and no text.
 
         Raises:
             NoCvImported: No version exists.
-            ClaimNotFound: The current version has no such claim.
+            ClaimNotFound: The current version has no such claim, and no flag to clear.
         """
         self._sweep()
         current = self._current()
         matches = [claim for claim in current.claim_set.claims if claim.fingerprint == fingerprint]
-        if not matches:
+        orphan = not matches
+        if orphan and (required or fingerprint not in self._repository.requirements()):
             raise ClaimNotFound(_NO_CLAIM)
         self._repository.set_required(fingerprint, required)
         observability.emit(
             REQUIREMENT_EVENT,
             component=Component.CV_ADAPTER,
             actor="bruno",
-            payload={"fingerprint": fingerprint, "required": required, "version": current.version},
+            payload={"required": required, "version": current.version, "orphan": orphan},
+            detail={"fingerprint": fingerprint},
         )
+        if orphan:
+            return ClaimStatus(fingerprint=fingerprint, kind=None, text="", required=False)
         claim = matches[0]
         return ClaimStatus(
             fingerprint=claim.fingerprint, kind=claim.kind, text=claim.text, required=required
@@ -317,6 +347,8 @@ class CvInputsService:
         try:
             if self._digest(path) != digest:
                 return "changed"
+        except DocumentUnreadable:  # grew past the size limit since the import read it
+            return "changed"
         except FileNotFoundError:
             return "gone"
         except OSError:

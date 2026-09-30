@@ -9,7 +9,14 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from propulse.api.app import GATE_TTL_SECONDS, PRECONDITIONS_FAILED, CachedGate, create_app
+from propulse.api.app import (
+    GATE_PAGE_CONTENT_SECURITY_POLICY,
+    GATE_TTL_SECONDS,
+    PRECONDITIONS_FAILED,
+    CachedGate,
+    create_app,
+)
+from propulse.api.gate import ServeMode
 from propulse.api.gate_page import RELOAD_NOTE, RESTART_NOTE, render_gate_page
 from propulse.api.server import APP_URL, PORT
 from propulse.domain.preconditions import (
@@ -261,3 +268,36 @@ def test_creating_the_app_runs_no_check() -> None:
 def test_no_interactive_docs_are_served(green_client: TestClient) -> None:
     for path in ("/docs", "/redoc", "/openapi.json"):
         assert green_client.get(path).status_code == 404
+
+
+def test_the_gate_page_forbids_scripts_framing_and_sniffing(blocked_client: TestClient) -> None:
+    headers = blocked_client.get("/").headers
+
+    assert headers["content-security-policy"] == GATE_PAGE_CONTENT_SECURITY_POLICY
+    assert "default-src 'none'" in headers["content-security-policy"]
+    assert "frame-ancestors 'none'" in headers["content-security-policy"]
+    assert headers["x-content-type-options"] == "nosniff"
+
+
+def test_in_normal_mode_only_the_model_routes_read_the_gate() -> None:
+    gate = Gate(INFERENCE_DOWN)
+    with TestClient(create_app(gate, mode=ServeMode.NORMAL, ttl=0)) as client:
+        assert client.get("/api/applications").status_code == 404
+        assert client.get("/api/offers/abc").status_code == 404
+        assert gate.calls == 0
+        response = client.post("/api/offers/abc/adapt")
+        assert gate.calls == 1
+
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == PRECONDITIONS_FAILED
+
+
+def test_a_changed_gate_is_reported_once_per_change() -> None:
+    changes: list[GateReport] = []
+    gate = Gate(GREEN, GREEN, INFERENCE_DOWN, INFERENCE_DOWN, GREEN)
+    cached = CachedGate(gate, ttl=0, clock=Clock(100.0), on_change=changes.append)
+
+    for _ in range(5):
+        cached.report()
+
+    assert changes == [INFERENCE_DOWN, GREEN]

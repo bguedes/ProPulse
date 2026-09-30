@@ -36,9 +36,10 @@ DRAFTED_EVENT: Final = "cv.import_drafted"
 REJECTED_EVENT: Final = "cv.import_rejected"
 SOURCE_SEPARATOR: Final = "\x1e"  # ASCII record separator: never inside extracted text
 REASK: Final = (
-    "These strings are not copied verbatim from the CV text:\n{offending}\n"
+    "These strings are not copied verbatim from the CV text, or a bullet or technology is not "
+    "in the part of the CV of the position it is listed under:\n{offending}\n"
     "Answer again with the whole document. Replace each of them with the exact text from the "
-    "CV, or leave it out. Change nothing else."
+    "CV, move it to its own position, or leave it out. Change nothing else."
 )
 BUDGET_SPENT: Final = (
     "the {budget:g}s budget for {role} was spent: raise timeout_s for {role} in models.toml, "
@@ -189,7 +190,7 @@ class CvImportStage:
         read = tuple(self._extractor(path, plain_text=True) for path in voice)
         samples = read if voice else tuple(carried_voice)
         digest = source_hash(short_hash(text) if source_digest is None else source_digest, samples)
-        document = self._convert(text, digest)
+        document = self._convert(text, digest, started)
         claims = derive_claims(document)
         draft = CvDraft(
             document=document,
@@ -215,7 +216,7 @@ class CvImportStage:
         )
         return draft
 
-    def _convert(self, text: str, digest: str) -> CvDocument:
+    def _convert(self, text: str, digest: str, started: float) -> CvDocument:
         """Ask for the document, re-ask once with the unsupported strings, then give up."""
         messages = [
             ChatMessage(role="system", content=self._prompt),
@@ -243,7 +244,11 @@ class CvImportStage:
             level="warning",
             input_hash=digest,
             status="not_faithful",
-            payload={"unsupported_count": len(unsupported)},
+            duration_ms=self._elapsed_ms(started),
+            payload={
+                "prompt_version": self.prompt_version,
+                "unsupported_count": len(unsupported),
+            },
         )
         raise CvNotFaithful(unsupported)
 

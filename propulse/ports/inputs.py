@@ -21,10 +21,13 @@ class CvSource:
     Attributes:
         cv: The master CV file.
         voice: The voice sample files, in name order.
+        voice_folder: Whether the voice folder exists: an empty one drops the current
+            version's samples, an absent one carries them forward.
     """
 
     cv: Path
     voice: tuple[Path, ...] = ()
+    voice_folder: bool = False
 
     def files(self) -> tuple[Path, ...]:
         """Every file the import reads."""

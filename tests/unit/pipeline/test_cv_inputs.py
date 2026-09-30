@@ -17,15 +17,18 @@ from propulse.pipeline.cv_inputs import (
     DRAFT_TTL_SECONDS,
     EXPIRED_EVENT,
     HAND_OVER_FAILED_EVENT,
+    IMPORT_FAILED_EVENT,
     REQUIREMENT_EVENT,
     CvInputsService,
     CvSource,
 )
 from propulse.ports.errors import (
     ClaimNotFound,
+    CvNotFaithful,
     DocumentUnreadable,
     DraftNotFound,
     ImportInProgress,
+    LlmUnavailable,
     NoCvImported,
     StoreError,
 )
@@ -67,6 +70,7 @@ class Harness:
             sample.parent.mkdir()
             sample.write_text("Short. Direct.", encoding="utf-8")
             self.voice = (sample,)
+        self.voice_folder = voice
         self.gateway = FakeGateway()
         self.repository = MemoryInputs()
         self.clock = Clock()
@@ -75,7 +79,7 @@ class Harness:
         self.service = CvInputsService(
             CvImportStage(self.gateway, extract_text, self.clock, call_budget_s=CALL_BUDGET_S),
             self.repository,
-            lambda: CvSource(cv=self.cv, voice=self.voice),
+            lambda: CvSource(cv=self.cv, voice=self.voice, voice_folder=self.voice_folder),
             self.discard,
             digest,
             clock=self.clock,
@@ -222,10 +226,13 @@ def test_claims_need_an_imported_cv(tmp_path: Path) -> None:
         harness.service.set_required("0123456789abcdef", True)
 
 
-def test_a_flag_is_set_by_fingerprint_and_audited(tmp_path: Path, sink: RecordingSink) -> None:
+def test_a_flag_is_set_by_fingerprint_and_audited(
+    tmp_path: Path, sink: RecordingSink, capsys: pytest.CaptureFixture[str]
+) -> None:
     harness = Harness(tmp_path)
     harness.service.confirm(harness.start())
     target = harness.service.claims()[0]
+    capsys.readouterr()
 
     changed = harness.service.set_required(target.fingerprint, True)
 
@@ -233,7 +240,9 @@ def test_a_flag_is_set_by_fingerprint_and_audited(tmp_path: Path, sink: Recordin
     assert [claim.required for claim in harness.service.claims()][:2] == [True, False]
     [event] = sink.by_event(REQUIREMENT_EVENT)
     assert event.actor == "bruno"
-    assert event.payload == {"fingerprint": target.fingerprint, "required": True, "version": 1}
+    assert event.payload == {"required": True, "version": 1, "orphan": False}
+    assert event.detail == {"fingerprint": target.fingerprint}
+    assert target.fingerprint not in capsys.readouterr().out  # the stdout line omits detail
     assert target.text not in sink.dumps()
 
 
@@ -366,6 +375,7 @@ def test_the_current_voice_samples_carry_forward_so_the_same_cv_is_unchanged(
     harness.service.confirm(harness.start())
     harness.cv.write_bytes(DOCX_FIXTURE.read_bytes())
     harness.voice = ()
+    harness.voice_folder = False  # the folder itself was removed
 
     result = harness.service.confirm(harness.start())
 
@@ -414,3 +424,141 @@ def test_a_created_version_is_handed_over_and_a_failing_hook_is_only_emitted(
     assert calls == ["called"]
     [failed] = sink.by_event(HAND_OVER_FAILED_EVENT)
     assert failed.payload == {"error_type": "RuntimeError"}
+
+
+# --------------------------------------------------------------------------- final review, lot 3
+
+
+def test_a_confirm_retried_after_a_store_failure_succeeds(tmp_path: Path) -> None:
+    harness = Harness(tmp_path)
+    draft_id = harness.start()
+    working = harness.repository.add_version
+
+    def failing(new: NewInputVersion) -> AddOutcome:
+        raise StoreError("the store failed to write the imported CV")
+
+    harness.repository.add_version = failing  # type: ignore[method-assign]
+    with pytest.raises(StoreError):
+        harness.service.confirm(draft_id)
+    harness.repository.add_version = working  # type: ignore[method-assign]
+
+    result = harness.service.confirm(draft_id)
+
+    assert (result.status, result.version) == ("created", 1)
+    assert not harness.cv.exists()
+
+
+def test_the_flags_are_read_before_the_version_is_written(tmp_path: Path) -> None:
+    harness = Harness(tmp_path)
+    draft_id = harness.start()
+    working = harness.repository.requirements
+
+    def failing() -> dict[str, bool]:
+        raise StoreError("the store could not read the flags")
+
+    harness.repository.requirements = failing  # type: ignore[method-assign]
+    with pytest.raises(StoreError):
+        harness.service.confirm(draft_id)
+
+    assert harness.repository.versions == []
+    assert harness.cv.is_file()
+    harness.repository.requirements = working  # type: ignore[method-assign]
+    assert harness.service.confirm(draft_id).version == 1
+
+
+def test_a_source_grown_past_the_size_limit_is_kept_as_changed(tmp_path: Path) -> None:
+    harness = Harness(tmp_path)
+    draft_id = harness.start()
+
+    def too_large(path: Path) -> str:
+        raise DocumentUnreadable(f"{path.name} is larger than 10 MB")
+
+    harness.service._digest = too_large
+
+    result = harness.service.confirm(draft_id)
+
+    assert result.version == 1
+    assert [(item.name, item.reason) for item in result.kept] == [("cv.docx", "changed")]
+    assert harness.cv.is_file()
+
+
+def test_an_empty_voice_folder_drops_the_current_samples(tmp_path: Path) -> None:
+    harness = Harness(tmp_path, voice=True)
+    harness.service.confirm(harness.start())
+    harness.cv.write_bytes(DOCX_FIXTURE.read_bytes())
+    harness.voice = ()  # the folder is still there, empty
+
+    result = harness.service.confirm(harness.start())
+
+    assert (result.status, result.version) == ("created", 2)
+    assert harness.repository.versions[-1].voice_samples == ()
+
+
+@pytest.mark.parametrize("cause", ["unreadable", "busy", "model", "store"])
+def test_a_failed_import_is_audited_with_the_error_type_only(
+    tmp_path: Path, sink: RecordingSink, cause: str
+) -> None:
+    harness = Harness(tmp_path)
+    expected = {
+        "unreadable": "DocumentUnreadable",
+        "busy": "ImportInProgress",
+        "model": "LlmUnavailable",
+        "store": "StoreError",
+    }[cause]
+    if cause == "unreadable":
+        harness.cv.unlink()
+    elif cause == "busy":
+        harness.service._importing.acquire()
+    elif cause == "model":
+        harness.gateway.script(LlmUnavailable("the local model did not answer"))
+    else:
+
+        def failing() -> None:
+            raise StoreError("the store could not read the current version")
+
+        harness.repository.current = failing  # type: ignore[method-assign,assignment]
+
+    with pytest.raises(Exception, match=".") as raised:
+        harness.service.start_import()
+
+    assert type(raised.value).__name__ == expected
+    [failed] = sink.by_event(IMPORT_FAILED_EVENT)
+    assert (failed.level, failed.status) == ("warning", "failed")
+    assert failed.payload == {"error_type": expected}
+    assert str(raised.value) not in sink.dumps()
+
+
+def test_an_unfaithful_import_is_not_also_recorded_as_failed(
+    tmp_path: Path, sink: RecordingSink
+) -> None:
+    harness = Harness(tmp_path)
+    invented = faithful_document().model_copy(update={"summary": ("Invented sentence.",)})
+    harness.gateway.script(invented, invented)
+
+    with pytest.raises(CvNotFaithful):
+        harness.service.start_import()
+
+    assert sink.by_event(IMPORT_FAILED_EVENT) == []
+
+
+def test_an_orphaned_required_flag_can_be_cleared_but_never_set(
+    tmp_path: Path, sink: RecordingSink
+) -> None:
+    harness = Harness(tmp_path)
+    harness.service.confirm(harness.start())
+    orphan = "0123456789abcdef"
+    harness.repository.flags = {orphan: True}
+
+    with pytest.raises(ClaimNotFound):
+        harness.service.set_required(orphan, True)
+    cleared = harness.service.set_required(orphan, False)
+
+    assert (cleared.fingerprint, cleared.kind, cleared.text, cleared.required) == (
+        orphan,
+        None,
+        "",
+        False,
+    )
+    assert harness.repository.flags == {orphan: False}
+    [event] = sink.by_event(REQUIREMENT_EVENT)
+    assert event.payload == {"required": False, "version": 1, "orphan": True}
