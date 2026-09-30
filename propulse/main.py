@@ -12,7 +12,8 @@ With no arguments, ``main`` serves. Boot runs in a fixed order:
    not reach the container, one line per role naming the ``companion key set`` command; an
    invalid ``config/watcher.toml`` exits 5 the same way;
 2. the keyed engine on ``<data_dir>/propulse.db``;
-3. schema migrations to ``head``, in-process (AD-22);
+3. schema migrations to ``head``, in-process (AD-22), once a database that is behind is copied to
+   ``propulse.db.<revision>.bak`` (the three newest kept; a failed copy refuses to migrate);
 4. the audit sink is wired to the store, and ``store.migrated`` records the revision pair;
 5. retention: ``audit_log`` rows older than 90 days move into one ``audit_archive`` row, and
    ``store.audit_compacted`` records how many, when there were any;
@@ -35,7 +36,7 @@ With no arguments, ``main`` serves. Boot runs in a fixed order:
 Error mode: a missing or malformed key, or one the database rejects, no longer exits. One
 stderr line names the remedy, and the app serves the gate page with keychain ``fail`` and the
 other checks ``blocked``, without opening or creating any store. A store that cannot be used
-still exits 3.
+still exits 3, as does a failed backup or migration, each with its own remedy.
 
 ``audit [--component NAME] [--since DATE] [--until DATE] [--offer UUID] [--json]`` is the
 read-only query command, run inside the container where the key already is. It reads through
@@ -94,6 +95,7 @@ from propulse.adapters.store import (
     StoreCostLedger,
     StoreInputs,
     StoreSessions,
+    backup_before_migration,
     build_engine,
     compact_audit_log,
     run_migrations,
@@ -146,7 +148,7 @@ from propulse.config.models import (
 )
 from propulse.config.pricing import DEFAULT_PRICING_PATH, load_pricing
 from propulse.config.providers import DEFAULT_PROVIDERS_PATH, load_endpoints
-from propulse.config.settings import DB_FILE_NAME, Settings
+from propulse.config.settings import DB_FILE_NAME, DB_KEY_ITEM, Settings
 from propulse.config.watcher import DEFAULT_WATCHER_PATH, load_watcher_config
 from propulse.domain.components import Component
 from propulse.domain.cost import MonthSpend, month_of
@@ -154,18 +156,32 @@ from propulse.domain.llm import LlmRole
 from propulse.domain.preconditions import CheckOutcome, CheckResult, GateReport
 from propulse.observability import AuditCriteria
 from propulse.observability.query import SINCE_BEFORE_UNTIL
-from propulse.ports.errors import StoreError, StoreKeyRejected
+from propulse.ports.errors import (
+    StoreBackupFailed,
+    StoreError,
+    StoreKeyRejected,
+    StoreMigrationFailed,
+)
 
 REMEDY: Final = (
     "PROPULSE_DB_KEY is not set: start ProPulse with `uv run python -m companion start`, "
     "not `docker compose up`"
 )
 KEY_REJECTED_REMEDY: Final = (
-    "the database key does not open propulse.db: restore the original propulse/db-key keychain "
-    "item; ProPulse will not replace it"
+    f"the database key does not open {DB_FILE_NAME}: restore the original {DB_KEY_ITEM} "
+    f"keychain item, or, if {DB_FILE_NAME} is not a ProPulse database, move it aside; ProPulse "
+    "will not replace the key"
 )
 DATA_DIR_REMEDY: Final = (
     "the data directory /data is not usable: start ProPulse with `uv run python -m companion start`"
+)
+_RESTART: Final = "then start ProPulse again with `uv run python -m companion start`"
+MIGRATION_FAILED_REMEDY: Final = (
+    f"the schema migration of {DB_FILE_NAME} failed and was undone: update ProPulse, {_RESTART}"
+)
+BACKUP_FAILED_REMEDY: Final = (
+    f"{DB_FILE_NAME} could not be backed up before its schema migration, so none ran: free space "
+    f"in the data directory and make sure you may write to it, {_RESTART}"
 )
 MALFORMED_KEY_REMEDY: Final = (
     "PROPULSE_DB_KEY is not a 64-character hexadecimal key: do not set it by hand; start "
@@ -188,7 +204,6 @@ PORT_REMEDY: Final = (
     f"port {server.PORT} is not available inside the container: stop whatever else listens "
     "on it, then start ProPulse again with `uv run python -m companion start`"
 )
-_RESTART: Final = "then start ProPulse again with `uv run python -m companion start`"
 # Keyed by the companion's PROPULSE_KEYCHAIN_STATUS codes; a test keeps the two in sync.
 KEYCHAIN_STATUS_REMEDIES: Final = {
     "unavailable": (
@@ -200,8 +215,8 @@ KEYCHAIN_STATUS_REMEDIES: Final = {
         f"remove any PYTHON_KEYRING_BACKEND or keyringrc.cfg override, {_RESTART}"
     ),
     "key_missing_for_existing_db": (
-        "the keychain has no propulse/db-key item, but a database exists: restore the original "
-        "propulse/db-key keychain item; ProPulse will not create a new key over an existing "
+        f"the keychain has no {DB_KEY_ITEM} item, but a database exists: restore the original "
+        f"{DB_KEY_ITEM} keychain item; ProPulse will not create a new key over an existing "
         "database"
     ),
 }
@@ -378,12 +393,18 @@ def _serve(
     missing = missing_key_lines(settings, model_config)  # names the role and endpoint only
     if missing:
         return _refuse("\n".join(missing), EXIT_MODEL_CONFIG_INVALID)
-    engine = build_engine(settings.data_dir / DB_FILE_NAME, settings.db_key.get_secret_value())
+    db_path = settings.data_dir / DB_FILE_NAME
+    engine = build_engine(db_path, settings.db_key.get_secret_value())
     try:
         try:
+            backup_before_migration(engine, db_path)  # only when a migration is pending
             from_revision, to_revision = run_migrations(engine)
         except StoreKeyRejected:
             key_rejected = True  # served below, once the engine is released; the file is untouched
+        except StoreBackupFailed:
+            return _refuse(BACKUP_FAILED_REMEDY, EXIT_STORE_UNUSABLE)
+        except StoreMigrationFailed:
+            return _refuse(MIGRATION_FAILED_REMEDY, EXIT_STORE_UNUSABLE)
         except StoreError:  # StoreUnavailable included
             return _refuse(DATA_DIR_REMEDY, EXIT_STORE_UNUSABLE)
         else:

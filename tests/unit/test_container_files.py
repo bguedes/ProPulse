@@ -207,3 +207,33 @@ def test_the_server_port_matches_compose_ci_and_every_message() -> None:
     assert server.APP_URL == launcher.APP_URL == f"http://127.0.0.1:{port}"
     assert server.APP_URL in PRECONDITIONS_MESSAGE
     assert f"port {port} " in PORT_REMEDY
+
+
+def test_the_image_user_has_a_pinned_uid_that_ci_makes_the_mount_writable_for() -> None:
+    text = DOCKERFILE.read_text(encoding="utf-8")
+    uid = re.search(r"useradd [^\n]*--uid (\d+)", text)
+    gid = re.search(r"groupadd [^\n]*--gid (\d+)", text)
+
+    assert uid is not None
+    assert gid is not None
+    assert int(uid.group(1)) >= 10000  # clear of the host's own users
+    assert f"chown {uid.group(1)}:{gid.group(1)} " in CI_WORKFLOW.read_text(encoding="utf-8")
+
+
+def test_ci_boots_the_image_with_a_key_on_a_bind_mount_and_stops_it_cleanly() -> None:
+    text = CI_WORKFLOW.read_text(encoding="utf-8")
+
+    assert '-e PROPULSE_DB_KEY -v "$data:/data"' in text
+    assert 'PROPULSE_DB_KEY="$(openssl rand -hex 32)"' in text
+    assert "docker stop --time 30 propulse-keyed" in text
+    assert """{{.State.ExitCode}}' propulse-keyed)" = "0\"""" in text
+    assert 'echo "$PROPULSE_DB_KEY' not in text
+
+
+def test_env_example_says_the_data_directories_do_not_belong_in_it() -> None:
+    comments = " ".join(line for line in _lines(ENV_EXAMPLE) if line.startswith("#"))
+    names = [line.partition("=")[0] for line in _content(ENV_EXAMPLE)]
+
+    assert "PROPULSE_DATA_DIR and PROPULSE_HOST_DATA_DIR do not belong here" in comments
+    assert "PROPULSE_DATA_DIR" not in names
+    assert "PROPULSE_HOST_DATA_DIR" not in names

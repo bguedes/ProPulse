@@ -9,8 +9,10 @@ from pathlib import Path
 import pytest
 from sqlalchemy import Engine
 
+import propulse.adapters.store.engine as store_engine
 from propulse.adapters.store import build_engine
 from propulse.adapters.store.engine import BUSY_TIMEOUT_MS
+from propulse.config import settings
 from propulse.ports.errors import StoreError, StoreKeyRejected, StoreUnavailable
 from tests.integration.store.support import (
     MARKER,
@@ -64,8 +66,9 @@ def test_connection_setup_runs_in_order(
     with engine.connect():
         pass
 
-    setup = [statement.strip() for statement in spy.connections[0][2:6]]
+    setup = [statement.strip() for statement in spy.connections[0][2:7]]
     assert setup == [
+        "PRAGMA cipher_log_level = NONE",
         f"PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}",
         "SELECT count(*) FROM sqlite_master",
         "PRAGMA journal_mode=WAL",
@@ -117,6 +120,26 @@ def test_disposed_pool_reconnects_keyed(
 
     assert len(spy.connections) == 2
     _assert_keyed_first(spy, key)
+
+
+def test_a_wrong_key_writes_nothing_on_stderr(
+    make_engine: Callable[..., Engine], db_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    make_engine().connect().close()
+    other_key = secrets.token_hex(32)
+    capfd.readouterr()
+
+    with pytest.raises(StoreKeyRejected):
+        make_engine(db_path, other_key).connect()
+
+    captured = capfd.readouterr()
+    assert captured.err == ""
+    assert captured.out == ""
+
+
+def test_the_engine_uses_the_settings_key_pattern() -> None:
+    assert store_engine.DB_KEY_PATTERN is settings.DB_KEY_PATTERN
+    assert not hasattr(store_engine, "KEY_PATTERN")
 
 
 def test_journal_mode_is_wal_on_a_fresh_file(make_engine: Callable[..., Engine]) -> None:

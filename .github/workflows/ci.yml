@@ -101,6 +101,31 @@ jobs:
           grep -F 'PROPULSE_DB_KEY is not set: start ProPulse with `uv run python -m companion start`, not `docker compose up`' "$RUNNER_TEMP/page.html"
           test "$(docker inspect -f '{{.State.Running}}' propulse-keyless)" = "true"
 
+      - name: container with a key migrates on a bind mount, stops on SIGTERM with 0, and encrypts the store
+        shell: bash
+        run: |
+          data="$RUNNER_TEMP/propulse-data"
+          mkdir -p "$data"
+          sudo chown 10001:10001 "$data"  # the image user's pinned uid and gid
+          PROPULSE_DB_KEY="$(openssl rand -hex 32)"  # a throwaway key, never echoed
+          export PROPULSE_DB_KEY
+          docker run -d --name propulse-keyed -e PROPULSE_DB_KEY -v "$data:/data" -p 127.0.0.1:8000:8000 propulse:ci
+          trap 'docker logs propulse-keyed; docker rm -f propulse-keyed > /dev/null' EXIT
+          for attempt in $(seq 1 30); do
+            code="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8000/ || true)"
+            if [ "$code" != "000" ]; then break; fi
+            sleep 1
+          done
+          echo "HTTP $code"
+          test "$code" != "000"
+          docker stop --time 30 propulse-keyed
+          test "$(docker inspect -f '{{.State.ExitCode}}' propulse-keyed)" = "0"
+          sudo test -s "$data/propulse.db"
+          if sudo head -c 16 "$data/propulse.db" | grep -aq 'SQLite format 3'; then
+            echo "propulse.db must be encrypted" >&2
+            exit 1
+          fi
+
       - name: keyring is not importable in the image
         shell: bash
         run: |

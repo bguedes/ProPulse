@@ -94,6 +94,8 @@ COMPOSE_OVERRIDE_ARGV: Final = (
     *("docker", "compose", "-f", COMPOSE_FILE, "-f", "-"),
     *COMPOSE_ARGV[2:],
 )
+# Run once Compose exits: a stopped container keeps the key in its Config.Env until removed.
+DOWN_ARGV: Final = ("docker", "compose", "down")
 RUNNING_ARGV: Final = ("docker", "compose", "ps", "--status", "running", "-q", "propulse")
 # -T: no TTY, so the report pipes cleanly and the command's own exit code comes back. stdin
 # stays attached: Compose's exec keeps it open by default, and run_compose never redirects it.
@@ -147,6 +149,10 @@ _DATA_DIR_FIX: Final = (
 
 _DOCKER_FIX: Final = "start Docker Desktop and make sure you may run docker, then try again"
 
+_DOWN_FIX: Final = (
+    "delete the stopped propulse container in Docker Desktop, or start and stop ProPulse again"
+)
+
 type ComposeRunner = Callable[[list[str], dict[str, str]], int]
 
 
@@ -185,24 +191,65 @@ def resolve_host_data_dir(env: Mapping[str, str]) -> Path:
     return Path(override).expanduser().resolve()
 
 
-def prepare_host_data_dir(path: Path) -> bool:
-    """Create the host data directory if needed; nothing is written inside it.
+def _database_exists(path: Path) -> bool:
+    """Whether the database file exists; only ``FileNotFoundError`` means it does not.
 
-    Args:
-        path: The resolved host data directory.
+    ``Path.exists`` answers ``False`` on any error, so a database that cannot be seen (a drive
+    not ready, a synced folder not mounted) would look absent and get a new key minted over it.
 
-    Returns:
-        ``True`` when it exists, ``False`` after writing a remedy when it could not be created.
+    Raises:
+        OSError: The file's presence could not be established.
+        ValueError: The path holds a NUL byte.
     """
     try:
-        path.mkdir(parents=True, exist_ok=True)
-    except OSError as error:
-        console.remedy(
-            f"the ProPulse data directory could not be created ({type(error).__name__})",
-            _DATA_DIR_FIX,
-        )
+        os.stat(path)
+    except FileNotFoundError:
         return False
     return True
+
+
+def prepare_host_data_dir(env: Mapping[str, str]) -> tuple[Path, bool] | None:
+    """Resolve and create the host data directory, then tell whether a database is in it.
+
+    Nothing is written inside the directory. Any failure (the directory cannot be created or
+    read, a NUL byte in the override, a home directory that cannot be resolved) is named with
+    the data-directory remedy.
+
+    Args:
+        env: The companion's environment.
+
+    Returns:
+        The directory and whether ``propulse.db`` exists in it; ``None`` after writing a remedy.
+    """
+    try:
+        path = resolve_host_data_dir(env)
+        path.mkdir(parents=True, exist_ok=True)
+        return path, _database_exists(path / DB_FILE_NAME)
+    except (OSError, ValueError, RuntimeError) as error:
+        console.remedy(
+            f"the ProPulse data directory is not usable ({type(error).__name__})", _DATA_DIR_FIX
+        )
+        return None
+
+
+def compose_down(stopper: ComposeRunner, env: dict[str, str]) -> None:
+    """Remove the stopped container, whose ``Config.Env`` still holds the database key.
+
+    A failure is named on stderr and never changes the start's exit code.
+
+    Args:
+        stopper: Runs ``docker compose down`` with an argv list and a child environment.
+        env: The environment Compose ran with, so its interpolation succeeds again.
+    """
+    try:
+        code = stopper(list(DOWN_ARGV), env)
+    except (OSError, KeyboardInterrupt) as error:
+        problem = f"Docker Compose could not remove the stopped container ({type(error).__name__})"
+    else:
+        if code == 0:
+            return
+        problem = f"Docker Compose could not remove the stopped container (exit code {code})"
+    console.remedy(f"{problem}; it still holds the database key in its settings", _DOWN_FIX)
 
 
 def run_compose(argv: list[str], env: dict[str, str], *, stdin: str | None = None) -> int:
@@ -735,37 +782,44 @@ def start(
     *,
     backend_factory: BackendFactory = keyring.get_keyring,
     runner: StartRunner = run_compose,
+    stopper: ComposeRunner = run_compose,
     base_env: Mapping[str, str] | None = None,
     providers_path: Path = DEFAULT_PROVIDERS_PATH,
 ) -> int:
     """Start ProPulse: data directory, key, token, protocol server, then Compose.
 
     When the keychain step fails, its remedy is printed and Compose still runs, in error mode:
-    no key, and ``PROPULSE_KEYCHAIN_STATUS`` naming the failure for the app's gate page.
+    no key, and ``PROPULSE_KEYCHAIN_STATUS`` naming the failure for the app's gate page. Once
+    Compose exits, ``docker compose down`` removes the stopped container, so the key does not
+    stay in its settings.
 
     Args:
         backend_factory: Resolves the keyring backend; ``keyring.get_keyring`` by default.
         runner: Runs Compose with an argv list, a child environment and, when provider keys
             are passed, the names-only override on stdin.
+        stopper: Runs ``docker compose down`` once Compose exits, with the same environment.
         base_env: The environment the child inherits; ``os.environ`` by default.
         providers_path: The endpoints file whose keys are passed; the shipped one by default.
 
     Returns:
         The process exit code: Compose's own, 1 when the companion refuses to start or when
-        Compose ran in error mode and exited 0, or 130 when interrupted.
+        Compose ran in error mode and exited 0, or 130 when interrupted. A failing
+        ``docker compose down`` is named on stderr and leaves the code unchanged.
     """
     server: CompanionServer | None = None
+    exited_env: dict[str, str] | None = None
     try:
         base = os.environ if base_env is None else base_env
-        host_data_dir = resolve_host_data_dir(base)
-        # A new key could never open an existing database, so one is minted only when none exists.
-        database_exists = (host_data_dir / DB_FILE_NAME).exists()
+        # The directory is confirmed before key custody: a new key could never open an existing
+        # database, so one is minted only when the database is known to be absent.
+        prepared = prepare_host_data_dir(base)
+        if prepared is None:
+            return EXIT_FAILURE
+        host_data_dir, database_exists = prepared
         db_key, status, backend = _custody(backend_factory, may_create=not database_exists)
         anthropic_api_key = _cloud_key(backend)
         llm_keys = _llm_keys(backend, providers_path)
         imap = _imap_credentials(backend)
-        if not prepare_host_data_dir(host_data_dir):
-            return EXIT_FAILURE
         token = secrets.token_urlsafe(TOKEN_BYTES)
         server = CompanionServer(token)
         server.start()
@@ -789,6 +843,7 @@ def start(
             code = runner(list(COMPOSE_OVERRIDE_ARGV), env, stdin=override)
         else:
             code = runner(list(COMPOSE_ARGV), env)
+        exited_env = env
         # An error-mode run never counts as a success, even after a clean stop.
         return code if status is None or code != 0 else EXIT_FAILURE
     except FileNotFoundError:
@@ -805,6 +860,8 @@ def start(
     except KeyboardInterrupt:
         return EXIT_INTERRUPTED
     finally:
+        if exited_env is not None:
+            compose_down(stopper, exited_env)
         if server is not None:
             server.stop()
             console.say("propulse companion: stopped")

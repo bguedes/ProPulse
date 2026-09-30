@@ -5,8 +5,8 @@ codebase, bound to the one keyed engine.
 
 SQLite admits one writer, WAL included. An audit append made while a unit of work from the
 same :class:`StoreSessions` is open would wait on that unit of work's write lock, so it is
-buffered instead and written in its own session right after the unit of work exits, whether
-it committed or rolled back. That ordering is also why a failure record survives a rollback.
+buffered instead and written in its own session right after the last open unit of work exits,
+whether it committed or rolled back. That ordering is also why a failure record survives a rollback.
 """
 
 import threading

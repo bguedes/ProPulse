@@ -28,3 +28,15 @@ class Recorder:
     def run(self, argv: list[str], env: dict[str, str]) -> int:
         self.runs.append((argv, env))
         return self.exec_code
+
+
+class DownRecorder:
+    """Stands in for ``docker compose down``: records each call and returns ``exit_code``."""
+
+    def __init__(self) -> None:
+        self.exit_code = 0
+        self.calls: list[tuple[list[str], dict[str, str]]] = []
+
+    def __call__(self, argv: list[str], env: dict[str, str]) -> int:
+        self.calls.append((argv, env))
+        return self.exit_code

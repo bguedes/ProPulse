@@ -17,6 +17,8 @@ from propulse.domain.scoring import DEFAULT_THRESHOLD, MAX_SCORE
 
 DB_KEY_PATTERN: Final = re.compile(r"[0-9a-fA-F]{64}")
 DB_FILE_NAME: Final = "propulse.db"
+# The keychain item the companion keeps the key in; companion.keys SERVICE/DB_KEY_ACCOUNT.
+DB_KEY_ITEM: Final = "propulse/db-key"
 DEFAULT_DATA_DIR: Final = Path("/data")
 DEFAULT_CV_SOURCE: Final = DEFAULT_DATA_DIR / "inbox" / "cv.docx"
 DEFAULT_OLLAMA_BASE_URL: Final = "http://host.docker.internal:11434"

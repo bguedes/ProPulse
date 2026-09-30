@@ -4,8 +4,8 @@ The unit of work owns transaction boundaries. Nothing is committed unless ``comm
 called explicitly; leaving the context without it rolls back.
 
 The audit log only ever appends. SQLite admits one writer, WAL included, so an append made
-while a unit of work is open is deferred and written right after that unit of work exits,
-whether it committed or rolled back.
+while any unit of work is open is deferred and written right after the last open unit of work
+exits, whether each committed or rolled back.
 """
 
 from types import TracebackType
@@ -61,7 +61,7 @@ class AuditLog(Protocol):
         """Append one new row.
 
         With no unit of work open, the row is committed before this returns. Otherwise it is
-        buffered and written right after the unit of work exits, in append order.
+        buffered and written right after the last open unit of work exits, in append order.
 
         Args:
             row: A new, never-persisted record.

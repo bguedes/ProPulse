@@ -12,10 +12,16 @@ from alembic import command
 from alembic.config import Config
 from alembic.script import ScriptDirectory
 from sqlalchemy import Engine, inspect, text
+from sqlalchemy.exc import OperationalError
 
 from propulse.adapters.store import run_migrations
 from propulse.adapters.store.migrate import MIGRATIONS_DIR
-from propulse.ports.errors import StoreError, StoreKeyRejected, StoreUnavailable
+from propulse.ports.errors import (
+    StoreError,
+    StoreKeyRejected,
+    StoreMigrationFailed,
+    StoreUnavailable,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 ALEMBIC_INI = REPO_ROOT / "propulse" / "adapters" / "store" / "alembic.ini"
@@ -170,7 +176,7 @@ def test_a_failed_migration_leaves_no_plaintext(
     scripts = _scripts_with_failing_revision(tmp_path)
     engine = make_engine()
 
-    with pytest.raises(StoreUnavailable):
+    with pytest.raises(StoreMigrationFailed):
         run_migrations(engine, script_location=scripts)
     with engine.connect():
         _assert_encrypted(db_path.parent)
@@ -190,7 +196,7 @@ def test_a_failed_revision_on_a_migrated_database_rolls_back_its_ddl(
 
     for _ in range(2):  # the next boot fails the same way, never with "already exists"
         engine = make_engine()
-        with pytest.raises(StoreUnavailable) as raised:
+        with pytest.raises(StoreMigrationFailed) as raised:
             run_migrations(engine, script_location=scripts)
         assert "already exists" not in str(raised.value.__cause__)
         assert "half_done" not in _tables(engine)
@@ -205,7 +211,7 @@ def test_a_revision_raising_a_plain_exception_is_a_store_error(
     run_migrations(engine)
     scripts = _scripts_with_failing_revision(tmp_path, PYTHON_FAILURE)
 
-    with pytest.raises(StoreError) as raised:
+    with pytest.raises(StoreMigrationFailed) as raised:
         run_migrations(engine, script_location=scripts)
 
     assert isinstance(raised.value.__cause__, ValueError)
@@ -266,6 +272,35 @@ def test_a_missing_directory_is_unavailable(
         run_migrations(engine)
 
     assert not (tmp_path / "missing").exists()
+
+
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [
+        ("SQLITE_IOERR_WRITE", StoreUnavailable),
+        ("SQLITE_FULL", StoreUnavailable),
+        ("SQLITE_READONLY", StoreUnavailable),
+        ("SQLITE_ERROR", StoreMigrationFailed),
+    ],
+)
+def test_only_file_errors_are_unavailable_and_the_rest_a_migration_failure(
+    make_engine: Callable[..., Engine],
+    monkeypatch: pytest.MonkeyPatch,
+    code: str,
+    expected: type[StoreError],
+) -> None:
+    class DriverError(Exception):
+        sqlite_errorname = code
+
+    def fail(config: Config, revision: str) -> None:
+        raise OperationalError("CREATE TABLE t (id INTEGER)", {}, DriverError())
+
+    monkeypatch.setattr(command, "upgrade", fail)
+
+    with pytest.raises(StoreError) as raised:
+        run_migrations(make_engine())
+
+    assert type(raised.value) is expected
 
 
 def test_a_broken_script_directory_is_a_store_error(

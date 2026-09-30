@@ -26,8 +26,9 @@ ENV UV_COMPILE_BYTECODE=1 \
 
 WORKDIR /app
 
-RUN groupadd --system propulse \
-    && useradd --system --gid propulse --no-create-home --home-dir /app propulse
+# A pinned uid and gid, so a bind-mounted data directory can be made writable for this user.
+RUN groupadd --system --gid 10001 propulse \
+    && useradd --system --uid 10001 --gid propulse --no-create-home --home-dir /app propulse
 
 COPY pyproject.toml uv.lock ./
 RUN uv sync --locked --no-default-groups --no-install-project

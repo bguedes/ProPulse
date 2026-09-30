@@ -1,10 +1,13 @@
 """Without a well-formed key the app serves only its error page, and never makes a key up."""
 
 import json
+import os
+import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
 import pytest
+from alembic import command
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
@@ -14,9 +17,15 @@ from sqlalchemy.orm import Session
 from propulse import main as entry
 from propulse.adapters.llm.probe import ProbeResult
 from propulse.adapters.store import AuditLogRow, StoreAuditSink, StoreSessions, build_engine
-from propulse.config.settings import DB_FILE_NAME, Settings
+from propulse.adapters.store.migrate import migration_config
+from propulse.config.settings import DB_FILE_NAME, DB_KEY_ITEM, Settings
 from propulse.observability import emitter
-from propulse.ports.errors import StoreError, StoreKeyRejected
+from propulse.ports.errors import (
+    StoreBackupFailed,
+    StoreError,
+    StoreKeyRejected,
+    StoreMigrationFailed,
+)
 from tests.fixtures.boot import VALID_KEY
 
 REMEDY_LINE = (
@@ -157,8 +166,11 @@ def test_bare_compose_boot_writes_nothing_and_records_the_gate(
 OTHER_KEY = "fedcba9876543210" * 4
 KEY_REJECTED_LINE = (
     "the database key does not open propulse.db: restore the original propulse/db-key "
-    "keychain item; ProPulse will not replace it\n"
+    "keychain item, or, if propulse.db is not a ProPulse database, move it aside; ProPulse will "
+    "not replace the key\n"
 )
+MIGRATION_FAILED_LINE = f"{entry.MIGRATION_FAILED_REMEDY}\n"
+BACKUP_FAILED_LINE = f"{entry.BACKUP_FAILED_REMEDY}\n"
 DATA_DIR_LINE = (
     "the data directory /data is not usable: start ProPulse with "
     "`uv run python -m companion start`\n"
@@ -289,6 +301,102 @@ def test_any_other_store_error_exits_3(
 
     assert serve.calls == 0
     assert capsys.readouterr().err == DATA_DIR_LINE
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or os.geteuid() == 0,
+    reason="needs POSIX permissions, which root ignores",
+)
+def test_a_read_only_data_dir_exits_3_with_the_data_dir_remedy(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    data_dir = tmp_path / "read-only"
+    data_dir.mkdir()
+    data_dir.chmod(0o555)
+    try:
+        _boot(monkeypatch, data_dir)
+        serve = NeverServe()
+
+        assert entry.main(serve) == entry.EXIT_STORE_UNUSABLE
+
+        assert serve.calls == 0
+        captured = capsys.readouterr()
+        assert captured.err == DATA_DIR_LINE
+        assert str(tmp_path) not in captured.err
+        assert list(data_dir.iterdir()) == []
+    finally:
+        data_dir.chmod(0o755)
+
+
+def test_a_failed_migration_exits_3_with_its_own_remedy(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    def fail(engine: object) -> None:
+        raise StoreMigrationFailed("the schema migration failed")
+
+    monkeypatch.setattr(entry, "run_migrations", fail)
+    _boot(monkeypatch, tmp_path)
+    serve = NeverServe()
+
+    assert entry.main(serve) == entry.EXIT_STORE_UNUSABLE
+
+    assert serve.calls == 0
+    captured = capsys.readouterr()
+    assert captured.err == MIGRATION_FAILED_LINE
+    assert MIGRATION_FAILED_LINE != DATA_DIR_LINE
+    assert str(tmp_path) not in captured.err
+
+
+def _behind_database(data_dir: Path, revision: str = "0021") -> None:
+    engine = build_engine(data_dir / DB_FILE_NAME, VALID_KEY)
+    try:
+        with engine.begin() as connection:
+            command.upgrade(migration_config(connection), revision)
+    finally:
+        engine.dispose()
+
+
+def test_a_pending_migration_is_backed_up_before_it_runs(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _behind_database(tmp_path)
+    before = (tmp_path / DB_FILE_NAME).read_bytes()
+    _boot(monkeypatch, tmp_path)
+
+    assert entry.main(NeverServe()) == entry.EXIT_OK
+
+    backup = tmp_path / f"{DB_FILE_NAME}.0021.bak"
+    assert backup.read_bytes() == before
+    assert not before.startswith(b"SQLite format 3\x00")
+
+
+def test_a_failed_backup_refuses_to_migrate(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    migrated: list[object] = []
+
+    def fail(engine: object, db_path: Path) -> None:
+        raise StoreBackupFailed("the database could not be backed up before its migration")
+
+    monkeypatch.setattr(entry, "backup_before_migration", fail)
+    monkeypatch.setattr(entry, "run_migrations", migrated.append)
+    _boot(monkeypatch, tmp_path)
+    serve = NeverServe()
+
+    assert entry.main(serve) == entry.EXIT_STORE_UNUSABLE
+
+    assert migrated == []
+    assert serve.calls == 0
+    captured = capsys.readouterr()
+    assert captured.err == BACKUP_FAILED_LINE
+    assert str(tmp_path) not in captured.err
+
+
+def test_the_key_remedies_are_built_from_the_shared_names() -> None:
+    assert f"does not open {DB_FILE_NAME}" in entry.KEY_REJECTED_REMEDY
+    assert f"restore the original {DB_KEY_ITEM} keychain item" in entry.KEY_REJECTED_REMEDY
+    assert "not a ProPulse database, move it aside" in entry.KEY_REJECTED_REMEDY
+    assert DB_KEY_ITEM in entry.KEYCHAIN_STATUS_REMEDIES["key_missing_for_existing_db"]
 
 
 class BoomError(Exception):

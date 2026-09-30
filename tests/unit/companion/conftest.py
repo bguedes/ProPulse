@@ -9,6 +9,7 @@ from keyring.backend import KeyringBackend
 from keyring_double import MemoryKeyring
 
 from companion import keys, launcher
+from tests.unit.companion.support import DownRecorder
 
 type AllowBackend = Callable[[type[KeyringBackend]], None]
 
@@ -40,3 +41,13 @@ def default_host_data_dir(
     target = tmp_path_factory.mktemp("platformdirs") / "ProPulse"
     monkeypatch.setattr(launcher, "default_host_data_dir", lambda: target)
     return target
+
+
+@pytest.fixture(autouse=True)
+def compose_down(monkeypatch: pytest.MonkeyPatch) -> DownRecorder:
+    """Replace ``start``'s default ``docker compose down``, so no test ever runs Docker."""
+    recorder = DownRecorder()
+    defaults = launcher.start.__kwdefaults__
+    assert defaults is not None
+    monkeypatch.setitem(defaults, "stopper", recorder)
+    return recorder

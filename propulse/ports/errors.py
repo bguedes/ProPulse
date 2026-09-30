@@ -18,6 +18,14 @@ class StoreUnavailable(StoreError):  # noqa: N818 - name fixed by the spec
     """The store cannot be used: WAL was refused, or the file could not be read or written."""
 
 
+class StoreMigrationFailed(StoreError):  # noqa: N818 - named like its siblings
+    """A schema revision failed while upgrading the store; its transaction was rolled back."""
+
+
+class StoreBackupFailed(StoreUnavailable):  # noqa: N818 - named like its siblings
+    """The database could not be copied before a pending migration, so none was run."""
+
+
 class AuditAppendOnlyViolation(StoreError):  # noqa: N818 - name fixed by the spec
     """The database refused to change a recent ``audit_log`` row or any ``audit_archive`` row."""
 

@@ -287,10 +287,11 @@ def test_query_only_follows_the_unchanged_setup_statements(
         engine.dispose()
 
     statements = spy.connections[-1]
-    setup = [statement.strip() for statement in statements[:7]]
+    setup = [statement.strip() for statement in statements[:8]]
     assert setup == [
         f"PRAGMA key = \"x'{key}'\"",
         "PRAGMA cipher_compatibility = 4",
+        "PRAGMA cipher_log_level = NONE",
         f"PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}",
         "SELECT count(*) FROM sqlite_master",
         "PRAGMA journal_mode=WAL",

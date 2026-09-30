@@ -5,7 +5,7 @@ from collections.abc import Callable
 
 import pytest
 from keyring.backend import KeyringBackend
-from keyring.backends import chainer, fail, null
+from keyring.backends import Windows, chainer, fail, macOS, null
 from keyring.errors import KeyringError, PasswordSetError
 from keyring_double import MemoryKeyring
 
@@ -193,6 +193,11 @@ def test_os_keychains_are_allowlisted_by_module_and_name(module: str, qualname: 
     assert f"{module}.{qualname}" in keys.SAFE_BACKENDS
 
 
+def test_the_real_os_keychain_classes_are_allowlisted() -> None:
+    for kind in (Windows.WinVaultKeyring, macOS.Keyring):
+        assert f"{kind.__module__}.{kind.__qualname__}" in keys.SAFE_BACKENDS
+
+
 @pytest.mark.parametrize("kind", ERROR_DOUBLES, ids=lambda kind: kind.__name__)
 def test_keyring_error_is_refused_with_a_remedy(kind: type[KeyringBackend]) -> None:
     with pytest.raises(KeychainUnavailableError) as raised:
@@ -201,6 +206,10 @@ def test_keyring_error_is_refused_with_a_remedy(kind: type[KeyringBackend]) -> N
     assert raised.value.remedy
     assert "secret-detail" not in str(raised.value)
     assert "PyWinTypesError" in str(raised.value) or not kind.__name__.startswith("Win")
+
+
+def test_db_key_item_matches_the_container_side() -> None:
+    assert f"{SERVICE}/{DB_KEY_ACCOUNT}" == settings.DB_KEY_ITEM
 
 
 def test_db_key_pattern_matches_the_container_side() -> None:

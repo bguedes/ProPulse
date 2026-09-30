@@ -11,7 +11,6 @@ emits ``BEGIN`` itself on every transaction start. Without it the driver runs DD
 transaction, so a failed migration would leave half its schema behind.
 """
 
-import re
 from pathlib import Path
 from typing import Any, Final
 
@@ -31,6 +30,7 @@ from propulse.adapters.store.append_only import (
     TRIGGER_MESSAGES,
     WATCHER_RUNS_TRIGGER_MESSAGES,
 )
+from propulse.config.settings import DB_KEY_PATTERN
 from propulse.ports.errors import (
     AdaptationsAppendOnlyViolation,
     AnswerDraftsAppendOnlyViolation,
@@ -46,8 +46,9 @@ from propulse.ports.errors import (
     WatcherRunsAppendOnlyViolation,
 )
 
-KEY_PATTERN: Final = re.compile(r"[0-9a-fA-F]{64}")
 CIPHER_COMPATIBILITY: Final = "PRAGMA cipher_compatibility = 4"
+# SQLCipher logs a wrong key's "hmac check failed" on stderr; the typed error names it instead.
+CIPHER_LOG_LEVEL: Final = "PRAGMA cipher_log_level = NONE"
 BUSY_TIMEOUT_MS: Final = 5000
 PROBE_SQL: Final = "SELECT count(*) FROM sqlite_master"
 WAL_SQL: Final = "PRAGMA journal_mode=WAL"
@@ -115,10 +116,15 @@ def _open_keyed(db_path: Path, key: str, busy_timeout_ms: int, read_only: bool =
 
 
 def _set_key(connection: Any, key: str) -> None:  # noqa: ANN401 - sqlcipher3 is untyped
-    """Key the connection, then pin the cipher parameters; nothing runs before the key."""
+    """Key the connection, pin the cipher parameters and silence SQLCipher's own log.
+
+    Nothing runs before the key. Without the log level, a wrong key would print SQLCipher's
+    ``hmac check failed`` lines on stderr ahead of the one remedy line.
+    """
     try:
         connection.execute(key_statement(key))
         connection.execute(CIPHER_COMPATIBILITY)
+        connection.execute(CIPHER_LOG_LEVEL)
     except sqlcipher3.dbapi2.Error as err:
         raise StoreUnavailable(_SETUP_FAILED) from err
 
@@ -262,7 +268,7 @@ def build_engine(
         StoreKeyRejected: The key is not 64 hexadecimal characters.
         ValueError: ``busy_timeout_ms`` is negative.
     """
-    if KEY_PATTERN.fullmatch(key) is None:
+    if DB_KEY_PATTERN.fullmatch(key) is None:
         raise StoreKeyRejected(_KEY_MALFORMED)
     if busy_timeout_ms < 0:
         raise ValueError("busy_timeout_ms must not be negative")

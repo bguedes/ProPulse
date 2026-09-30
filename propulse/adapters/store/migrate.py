@@ -17,13 +17,26 @@ from alembic.util.exc import CommandError
 from sqlalchemy import Connection, Engine
 from sqlalchemy.exc import OperationalError
 
-from propulse.ports.errors import StoreError, StoreUnavailable
+from propulse.ports.errors import StoreError, StoreMigrationFailed, StoreUnavailable
 
 MIGRATIONS_DIR: Final = Path(__file__).resolve().parent / "migrations"
 HEAD: Final = "head"
 CONNECTION_ATTRIBUTE: Final = "connection"
 _FAILED: Final = "the schema migration failed"
 _READ_FAILED: Final = "the schema revision could not be read"
+# The SQLite result codes that mean the file or its directory is at fault, not a revision.
+_UNAVAILABLE_CODES: Final = frozenset(
+    {
+        "SQLITE_BUSY",
+        "SQLITE_CANTOPEN",
+        "SQLITE_FULL",
+        "SQLITE_IOERR",
+        "SQLITE_LOCKED",
+        "SQLITE_NOTADB",
+        "SQLITE_PERM",
+        "SQLITE_READONLY",
+    }
+)
 
 type SchemaState = Literal["at_head", "behind", "ahead"]
 
@@ -50,6 +63,12 @@ def _current_revision(connection: Connection) -> str | None:
     return MigrationContext.configure(connection).get_current_revision()
 
 
+def _is_unavailable(error: OperationalError) -> bool:
+    """Whether the driver error names the file or its directory, rather than a revision."""
+    name = str(getattr(error.orig, "sqlite_errorname", ""))
+    return "_".join(name.split("_")[:2]) in _UNAVAILABLE_CODES  # SQLITE_IOERR_WRITE: IOERR
+
+
 def run_migrations(
     engine: Engine, *, script_location: Path = MIGRATIONS_DIR
 ) -> tuple[str | None, str | None]:
@@ -66,8 +85,8 @@ def run_migrations(
     Raises:
         StoreKeyRejected: The key does not open the database.
         StoreUnavailable: The database file cannot be opened, read or written.
-        StoreError: Any other failure, from Alembic, SQLAlchemy or a revision itself;
-            nothing was committed.
+        StoreMigrationFailed: Any other failure, from Alembic, SQLAlchemy or a revision
+            itself (a missing table, a bad statement); nothing was committed.
     """
     try:
         with engine.begin() as connection:
@@ -77,9 +96,11 @@ def run_migrations(
     except StoreError:
         raise
     except OperationalError as err:
-        raise StoreUnavailable(_FAILED) from err
+        if _is_unavailable(err):
+            raise StoreUnavailable(_FAILED) from err
+        raise StoreMigrationFailed(_FAILED) from err
     except Exception as err:  # Alembic, SQLAlchemy, or anything a revision itself raises
-        raise StoreError(_FAILED) from err
+        raise StoreMigrationFailed(_FAILED) from err
     return from_revision, to_revision
 
 

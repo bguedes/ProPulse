@@ -29,6 +29,7 @@ from companion.protocol import LOOPBACK
 from propulse.api import server
 from propulse.config.settings import DB_FILE_NAME, Settings
 from propulse.main import KEYCHAIN_STATUS_REMEDIES
+from tests.unit.companion.support import DownRecorder
 
 URL = re.compile(r"http://host\.docker\.internal:(\d+)")
 BASE_ENV = {"PATH": "/usr/bin", "UNRELATED": "kept"}
@@ -531,6 +532,7 @@ def test_uncreatable_host_data_dir_never_invokes_compose(
     assert launcher.HOST_DATA_DIR_VAR in err
     assert str(tmp_path) not in err
     assert "stopped" not in err
+    assert memory_keyring.writes == 0
 
 
 def test_an_error_mode_run_keeps_a_non_zero_compose_code(memory_keyring: MemoryKeyring) -> None:
@@ -965,3 +967,109 @@ def test_a_broken_override_pipe_names_the_docker_remedy_and_waits(
     err = capsys.readouterr().err
     assert "did not read the provider key names on its stdin" in err
     assert "Remedy: start Docker Desktop" in err
+
+
+def test_compose_down_runs_once_compose_exits_with_the_same_environment(
+    memory_keyring: MemoryKeyring, compose_down: DownRecorder, capsys: pytest.CaptureFixture[str]
+) -> None:
+    runner = RecordingRunner(exit_code=17)
+
+    assert _start(runner) == 17
+
+    [(_, up_env)] = runner.calls
+    [(argv, env)] = compose_down.calls
+    assert type(argv) is list
+    assert argv == ["docker", "compose", "down"]
+    assert env == up_env
+    assert memory_keyring.items[(SERVICE, DB_KEY_ACCOUNT)] not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("failure", [5, FileNotFoundError("docker"), KeyboardInterrupt()], ids=repr)
+def test_a_failing_compose_down_is_named_and_keeps_the_exit_code(
+    memory_keyring: MemoryKeyring,
+    capsys: pytest.CaptureFixture[str],
+    failure: int | BaseException,
+) -> None:
+    def stopper(argv: list[str], env: dict[str, str]) -> int:
+        if isinstance(failure, BaseException):
+            raise failure
+        return failure
+
+    code = launcher.start(runner=RecordingRunner(exit_code=0), stopper=stopper, base_env=BASE_ENV)
+
+    assert code == 0
+    err = capsys.readouterr().err
+    assert "could not remove the stopped container" in err
+    assert "Remedy: delete the stopped propulse container in Docker Desktop" in err
+    assert memory_keyring.items[(SERVICE, DB_KEY_ACCOUNT)] not in err
+    assert err.rstrip().endswith("propulse companion: stopped")
+
+
+def test_compose_down_never_runs_when_compose_never_started(
+    memory_keyring: MemoryKeyring, compose_down: DownRecorder
+) -> None:
+    assert _start(RaisingRunner(FileNotFoundError("docker"))) == launcher.EXIT_FAILURE
+
+    assert compose_down.calls == []
+
+
+def test_a_database_that_cannot_be_seen_refuses_and_never_mints_a_key(
+    memory_keyring: MemoryKeyring,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    real_stat = os.stat
+
+    def stat(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:  # noqa: ANN401
+        if Path(path).name == DB_FILE_NAME:
+            raise PermissionError("the drive is not ready")
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(launcher.os, "stat", stat)
+    runner = RecordingRunner()
+
+    code = launcher.start(
+        runner=runner, base_env={**BASE_ENV, launcher.HOST_DATA_DIR_VAR: str(tmp_path / "data")}
+    )
+
+    assert code == launcher.EXIT_FAILURE
+    assert runner.calls == []
+    assert memory_keyring.writes == 0
+    err = capsys.readouterr().err
+    assert "the ProPulse data directory is not usable (PermissionError)" in err
+    assert launcher.HOST_DATA_DIR_VAR in err
+    assert "companion protocol" not in err
+
+
+def test_a_nul_byte_in_the_override_names_the_data_directory_remedy(
+    memory_keyring: MemoryKeyring, capsys: pytest.CaptureFixture[str]
+) -> None:
+    runner = RecordingRunner()
+
+    code = launcher.start(runner=runner, base_env={**BASE_ENV, launcher.HOST_DATA_DIR_VAR: "a\0b"})
+
+    assert code == launcher.EXIT_FAILURE
+    assert runner.calls == []
+    assert memory_keyring.writes == 0
+    err = capsys.readouterr().err
+    assert "the ProPulse data directory is not usable" in err
+    assert "Traceback" not in err
+
+
+def test_an_unresolvable_home_names_the_data_directory_remedy(
+    memory_keyring: MemoryKeyring,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def unresolvable(env: object) -> Path:
+        raise RuntimeError("Could not determine home directory.")
+
+    monkeypatch.setattr(launcher, "resolve_host_data_dir", unresolvable)
+    runner = RecordingRunner()
+
+    assert _start(runner) == launcher.EXIT_FAILURE
+
+    assert runner.calls == []
+    assert memory_keyring.writes == 0
+    assert "the ProPulse data directory is not usable (RuntimeError)" in capsys.readouterr().err

@@ -2,8 +2,9 @@
 
 It also holds the adaptations of story 3.1 and their rejections of story 3.4, the Watcher runs
 of story 2.3, Bruno's settings of story 2.5, the generation jobs of story 3.7 and the drafted
-answers and Bruno's edits of story 3.8, the frozen packages of story 3.10A, and the
-Applications' transitions of story 3.11.
+answers and Bruno's edits of story 3.8, the frozen packages of story 3.10A, the
+Applications' transitions of story 3.11, and the copy of the database taken before a pending
+migration.
 
 Imported only by ``propulse.main``. The database key arrives through the environment, so
 this package never imports ``keyring``, ``playwright``, ``companion``, LangGraph or LangChain.
@@ -28,6 +29,7 @@ from propulse.adapters.store.audit_log import (
     StoreAuditQuery,
     StoreAuditSink,
 )
+from propulse.adapters.store.backup import backup_before_migration
 from propulse.adapters.store.cost_ledger import CostLedgerRow, StoreCostLedger
 from propulse.adapters.store.criteria import CriteriaVersionRow, StoreCriteria
 from propulse.adapters.store.engine import build_engine
@@ -88,6 +90,7 @@ __all__ = [
     "StoreSettings",
     "StoreWatcherRuns",
     "WatcherRunRow",
+    "backup_before_migration",
     "build_engine",
     "compact_audit_log",
     "run_migrations",
