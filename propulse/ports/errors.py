@@ -435,3 +435,11 @@ class WatcherBusy(Exception):  # noqa: N818 - named like the other refusals
 
 class WatcherSinceInvalid(Exception):  # noqa: N818 - named like the other refusals
     """A manual run named a first day in the future or beyond the look-back limit."""
+
+
+class ResolutionsAppendOnlyViolation(StoreError):  # noqa: N818 - named like its siblings
+    """The database refused to change or delete a resolution attempt or candidate (story 8.3b)."""
+
+
+class PostingReadsAppendOnlyViolation(StoreError):  # noqa: N818 - named like its siblings
+    """The database refused to change or delete a posting read (story 8.4a)."""

@@ -78,6 +78,7 @@ def test_the_shipped_example_loads_the_five_measured_employers(tmp_path: Path) -
     accenture = registry.employers[1]
     assert accenture.kind is AtsKind.WORKDAY
     assert accenture.tenant == "accenture"
+    assert accenture.aliases == ("Accenture", "Accenture France")  # the digests' spelling
     assert accenture.sites == ("AccentureCareers", "AccentureLeadershipCareers")
     assert registry.employers[4].sitemaps == (
         "https://careers.thalesgroup.com/fr/fr/sitemap_index.xml",

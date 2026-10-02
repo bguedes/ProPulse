@@ -310,7 +310,7 @@ def test_the_0022_downgrade_drops_the_empty_table(migrated: Engine) -> None:
         command.downgrade(migration_config(connection), "0021")
 
     assert "application_transitions" not in inspect(migrated).get_table_names()
-    assert run_migrations(migrated) == ("0021", "0022")
+    assert run_migrations(migrated) == ("0021", "0024")
 
 
 def test_a_lost_compare_and_set_is_illegal_and_writes_nothing(

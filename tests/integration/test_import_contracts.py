@@ -23,7 +23,8 @@ COMPANION_ONLY = "Keyring and Playwright are companion-only"
 NO_COMPANION = "ProPulse never imports the companion"
 STORE_OWNS_DRIVERS = "The store owns the database drivers"
 MODEL_CLIENTS = "Model clients live in the LLM adapter"
-CONTRACT_COUNT = 11
+HTML_PARSING = "HTML parsing lives in the careers adapter"
+CONTRACT_COUNT = 12
 LINT_TIMEOUT_SECONDS = 120
 IGNORED_SUFFIX = re.compile(r" \(\d+ ignored imports?\)$")
 
@@ -365,5 +366,29 @@ def test_llm_adapter_may_import_model_clients_and_main_may_import_it(tmp_path: P
         "propulse/adapters/llm/extra.py": "import anthropic\nimport httpx2\nimport ollama\n",
         "propulse/main.py": "\nfrom propulse.adapters.llm import extra\n",
     }
+
+    _assert_clean(_lint(tmp_path, additions))
+
+
+@pytest.mark.parametrize(
+    ("path", "importer"),
+    [
+        ("propulse/adapters/careers/postings.py", "propulse.adapters.careers.postings"),
+        ("propulse/api/x.py", "propulse.api.x"),
+        ("companion/x.py", "companion.x"),
+    ],
+)
+def test_html_parsing_outside_html_text_breaks_its_contract(
+    tmp_path: Path, path: str, importer: str
+) -> None:
+    result = _lint(tmp_path, {path: "\nfrom html.parser import HTMLParser\n"})
+
+    _assert_broken(result, HTML_PARSING, importer)
+
+
+def test_html_text_may_parse_html_and_the_root_may_import_the_careers_adapter(
+    tmp_path: Path,
+) -> None:
+    additions = {"propulse/adapters/careers/html_text.py": "\nimport html.parser\n"}
 
     _assert_clean(_lint(tmp_path, additions))

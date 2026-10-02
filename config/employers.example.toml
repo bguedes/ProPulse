@@ -27,7 +27,7 @@ sitemaps = ["https://careers.capgemini.com/sitemap.xml"]
 
 [[employer]]
 name = "Accenture"
-aliases = ["Accenture"]
+aliases = ["Accenture", "Accenture France"]
 kind = "workday"
 host = "accenture.wd103.myworkdayjobs.com"
 tenant = "accenture"

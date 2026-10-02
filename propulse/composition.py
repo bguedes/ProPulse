@@ -13,13 +13,16 @@ stage, whose new Offers join the Scorer's queue, and its schedule; and Bruno's s
 built frontend (2.5); and the cost meter's read (2.7): the ledger, the pricing's cap and the
 gateway meter's refusal record; and the generation jobs (3.7): their store, the runner of their
 stages and the one worker that runs them; and the drafted answers (3.8): the answers stage, its
-drafts, and Bruno's edits beside them; and the Application Brief's read (3.9A).
+drafts, and Bruno's edits beside them; and the Application Brief's read (3.9A); and resolution
+(8.3b): the careers fetcher over the employer registry, the resolve stage and its worker, fed by
+the Scorer's ``on_scored`` hook, and the read of the top candidate's posting (8.4a).
 """
 
 import os
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Final
 from uuid import UUID
@@ -27,6 +30,13 @@ from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI
 
+from propulse.adapters.careers import (
+    HttpCareersFetcher,
+    careers_cache_dir,
+    index_employer,
+    read_posting,
+    search_workday,
+)
 from propulse.adapters.export import FileExporter, host_path, on_host
 from propulse.adapters.llm.probe import (
     LMSTUDIO_PROBE_PATHS,
@@ -53,7 +63,9 @@ from propulse.adapters.store import (
     StoreJobs,
     StoreOffers,
     StorePackageSnapshots,
+    StorePostingReads,
     StoreRejections,
+    StoreResolutions,
     StoreScores,
     StoreSessions,
     StoreSettings,
@@ -63,6 +75,7 @@ from propulse.api import app as api_app
 from propulse.api.cost import CostSource, RefusalRecord
 from propulse.api.gate import FirstRunSource, ServeMode
 from propulse.api.package import page_url
+from propulse.config.careers import CareersConfig
 from propulse.config.hosted import HasKey, hosted_routes, key_presence, missing_keys
 from propulse.config.models import ModelConfig, chain_version
 from propulse.config.pricing import Pricing
@@ -70,6 +83,7 @@ from propulse.config.settings import LMSTUDIO_BASE_URL_VAR, OLLAMA_BASE_URL_VAR,
 from propulse.config.watcher import WatcherConfig
 from propulse.domain.brief import is_local_host
 from propulse.domain.cv import CvDocument
+from propulse.domain.employers import EMPTY_REGISTRY, EmployerRegistry
 from propulse.domain.jobs import StageName
 from propulse.domain.llm import LlmRole, Provider
 from propulse.domain.offers import Offer
@@ -96,17 +110,21 @@ from propulse.pipeline.generation import (
 from propulse.pipeline.manual_offer import ManualOfferService
 from propulse.pipeline.offer_package import OfferPackage
 from propulse.pipeline.offer_scoring import OfferScoring
+from propulse.pipeline.resolution import ResolutionWorker, ResolveStage
 from propulse.pipeline.scoring_worker import ScoringWorker
 from propulse.pipeline.stages.adapt import AdaptStage
 from propulse.pipeline.stages.answers import AnswersStage
 from propulse.pipeline.stages.discover import DiscoverStage
 from propulse.pipeline.stages.score import ScoreStage
 from propulse.pipeline.submission import Submission
+from propulse.ports.careers import CareersFetcher
 from propulse.ports.llm import LLMGateway
 from propulse.ports.packages import PackageSnapshotRepository
 from propulse.ports.settings import SettingsRepository
 
 CONTAINER_PATH_LABEL: Final = " (a path inside the container)"
+PACKAGE_NAME: Final = "propulse"
+UNKNOWN_VERSION: Final = "0+unknown"
 KEYCHAIN_RESOLVED: Final = "PROPULSE_DB_KEY, from the propulse/db-key keychain item"
 
 type Probe = Callable[[str, Sequence[str], Sequence[str]], ProbeResult]
@@ -496,6 +514,7 @@ class Services:
         discover: The mailbox Watcher's stage; ``None`` when no Watcher settings were given.
         watcher: The Watcher's settings, for its schedule; ``None`` likewise.
         cost: The cost meter's source; ``None`` when no pricing and meter were given.
+        resolver: The resolution worker (story 8.3b); started and stopped by the root.
     """
 
     cv: CvInputsService
@@ -515,6 +534,14 @@ class Services:
     discover: DiscoverStage | None = None
     watcher: WatcherConfig | None = None
     cost: CostSource | None = None
+    resolver: ResolutionWorker | None = None
+
+    def start_resolver(self) -> Callable[[], None]:
+        """Start the resolution worker, if any; return what stops it (a no-op without one)."""
+        if self.resolver is None:
+            return _no_stop
+        self.resolver.start()
+        return self.resolver.stop
 
     def app(self, gate: Gate) -> FastAPI:
         """The app around ``gate``, serving every service, in normal mode (story 2.8).
@@ -628,6 +655,61 @@ def wire_watcher(
     )
 
 
+def _no_stop() -> None:
+    """Nothing to stop."""
+
+
+def propulse_version() -> str:
+    """ProPulse's installed version, for the careers fetcher's user agent."""
+    try:
+        return version(PACKAGE_NAME)
+    except PackageNotFoundError:
+        return UNKNOWN_VERSION
+
+
+def wire_resolver(
+    settings: Settings,
+    sessions: StoreSessions,
+    employers: EmployerRegistry,
+    careers: CareersConfig,
+    fetcher: CareersFetcher | None = None,
+) -> ResolutionWorker:
+    """Build the resolution worker on the careers fetcher over the employer registry (8.3b).
+
+    The stage reads the top candidate's posting after a resolution finds candidates (8.4a).
+
+    It is not started. An empty registry makes a worker that never queues anything.
+
+    Args:
+        settings: The settings: the score threshold and the data directory.
+        sessions: The store's one :class:`StoreSessions`.
+        employers: The validated employer registry.
+        careers: The careers fetcher's settings.
+        fetcher: The careers fetcher; the HTTP one over the registry by default.
+    """
+    if fetcher is None:
+        fetcher = HttpCareersFetcher(
+            employers, careers, careers_cache_dir(settings.data_dir), version=propulse_version()
+        )
+    resolutions = StoreResolutions(sessions)
+    stage = ResolveStage(
+        employers,
+        fetcher,
+        resolutions,
+        index=index_employer,
+        search=search_workday,
+        postings=StorePostingReads(sessions),
+        read=read_posting,
+    )
+    return ResolutionWorker(
+        stage.run,
+        employers,
+        threshold=settings.score_threshold,
+        offers=StoreOffers(sessions),
+        resolutions=resolutions,
+    )
+
+
 def wire_services(
     settings: Settings,
     sessions: StoreSessions,
@@ -642,6 +724,9 @@ def wire_services(
     watcher: WatcherConfig | None = None,
     pricing: Pricing | None = None,
     refusals: RefusalRecord | None = None,
+    employers: EmployerRegistry = EMPTY_REGISTRY,
+    careers: CareersConfig | None = None,
+    careers_fetcher: CareersFetcher | None = None,
 ) -> Services:
     """Build the serving services on the open store.
 
@@ -660,9 +745,13 @@ def wire_services(
         pricing: The loaded pricing, for the cost meter's cap.
         refusals: The gateway meter's refusal record; without it or ``pricing`` the app has
             no cost meter.
+        employers: The validated employer registry; empty by default.
+        careers: The careers fetcher's settings; without them the app has no resolution
+            worker and the Scorer hands nothing over.
+        careers_fetcher: The careers fetcher; the HTTP one over ``employers`` by default.
 
     Returns:
-        The services; neither worker nor the Watcher's schedule is started.
+        The services; no worker nor the Watcher's schedule is started.
     """
     inputs = StoreInputs(sessions)
     inbox = Inbox(settings)
@@ -678,7 +767,17 @@ def wire_services(
         call_budget_s=score_budget_s,
         chain_version=chain_version(routing, LlmRole.SCORER),
     )
-    worker = ScoringWorker(stage.run, offers, scores)
+    resolver = (
+        None
+        if careers is None
+        else wire_resolver(settings, sessions, employers, careers, careers_fetcher)
+    )
+    worker = ScoringWorker(
+        stage.run,
+        offers,
+        scores,
+        on_scored=None if resolver is None else resolver.enqueue_if_eligible,
+    )
     cv = CvInputsService(
         CvImportStage(gateway, extract_text, call_budget_s=cv_budget_s),
         inputs,
@@ -787,4 +886,5 @@ def wire_services(
             if pricing is None or refusals is None
             else CostSource(ledger, pricing.cap_micro_eur, refusals)
         ),
+        resolver=resolver,
     )

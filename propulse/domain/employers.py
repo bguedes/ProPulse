@@ -4,7 +4,8 @@ An :class:`Employer` is one registry entry: its name, the company aliases digest
 kind and the identifiers that kind needs. The hosts are never written separately: they are
 derived, by :func:`employer_hosts`, from the sitemap URLs and the Workday tenant host, and
 :func:`permitted_hosts` adds the three public ATS API hosts. The AD-5 contract test pins that
-derivation. Nothing here fetches, and no alias is matched against an offer yet (story 8.3).
+derivation. Nothing here fetches. :meth:`EmployerRegistry.employer_for` matches a digest's
+company against the aliases (story 8.3b).
 """
 
 from collections.abc import Iterable
@@ -12,7 +13,9 @@ from dataclasses import dataclass
 from enum import StrEnum, unique
 from typing import Final
 
+from propulse.domain.hashing import short_hash
 from propulse.domain.hosts import host_of
+from propulse.domain.resolution import normalise_name
 
 GREENHOUSE_API_HOST: Final = "boards-api.greenhouse.io"
 LEVER_API_HOST: Final = "api.lever.co"
@@ -76,8 +79,31 @@ class EmployerRegistry:
         """:func:`permitted_hosts` of this registry."""
         return permitted_hosts(self.employers)
 
+    def employer_for(self, company: str) -> Employer | None:
+        """The first entry with an alias equal to ``company`` once both are normalised.
+
+        Normalised by :func:`~propulse.domain.resolution.normalise_name`: NFKC, casefold,
+        punctuation dropped, whitespace collapsed. A company that normalises to nothing
+        matches no entry.
+
+        Returns:
+            The entry, or ``None`` when no alias matches.
+        """
+        wanted = normalise_name(company)
+        if not wanted:
+            return None
+        for entry in self.employers:
+            if any(normalise_name(alias) == wanted for alias in entry.aliases):
+                return entry
+        return None
+
 
 EMPTY_REGISTRY: Final = EmployerRegistry()
+
+
+def entry_hash(entry: Employer) -> str:
+    """A stable short hash of everything ``entry`` declares; it changes with any edit."""
+    return short_hash(repr(entry))
 
 
 def employer_hosts(entry: Employer) -> frozenset[str]:

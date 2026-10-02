@@ -1,8 +1,10 @@
-"""Careers adapter: the GET-only fetcher of declared employer careers hosts (ADR-0010).
+"""Careers adapter: the fetcher of declared employer careers hosts and its readers (ADR-0010).
 
 Imported only by the composition root. It is the one place outside the form driver allowed to
-reach an employer or ATS host, and only by GET. Never imports LangGraph, LangChain, ``keyring``,
-``playwright`` or ``companion``.
+reach an employer or ATS host, only by GET, but for the Workday ``/wday/cxs`` search's POST. The
+readers (:mod:`.indexes`) turn sitemaps, ATS board APIs and that search into posting lists, and
+:mod:`.postings` reads one candidate's posting, its text and its apply URL (story 8.4a).
+Never imports LangGraph, LangChain, ``keyring``, ``playwright`` or ``companion``.
 """
 
 from propulse.adapters.careers.fetcher import (
@@ -11,5 +13,15 @@ from propulse.adapters.careers.fetcher import (
     careers_cache_dir,
     user_agent,
 )
+from propulse.adapters.careers.indexes import index_employer, search_workday
+from propulse.adapters.careers.postings import read_posting
 
-__all__ = ["HttpCareersFetcher", "HttpCareersRun", "careers_cache_dir", "user_agent"]
+__all__ = [
+    "HttpCareersFetcher",
+    "HttpCareersRun",
+    "careers_cache_dir",
+    "index_employer",
+    "read_posting",
+    "search_workday",
+    "user_agent",
+]

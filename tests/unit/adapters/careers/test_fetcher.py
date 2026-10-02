@@ -289,6 +289,24 @@ def test_two_requests_to_one_host_are_spaced_but_two_hosts_do_not_wait_on_each_o
     assert time.pauses == [1.0, 1.0]
 
 
+def test_spacing_holds_from_one_run_to_the_next(
+    site: Site, time: FakeTime, tmp_path: Path, sink: RecordingSink
+) -> None:
+    _ready(site)
+    site.reply(PAGE, 200, BODY)
+    shared = fetcher(site, tmp_path)
+
+    with shared.run(RUN_KEY) as run:
+        run.get(PAGE)  # robots, wait 1 s, PAGE
+    with shared.run(RUN_KEY) as run:
+        run.get(PAGE)  # robots again (per run), but a second after the last PAGE
+
+    sent = site.sent_at
+    assert len(sent) == 4
+    assert all(later - earlier >= 1.0 for earlier, later in zip(sent, sent[1:], strict=False))
+    assert time.pauses == [1.0, 1.0, 1.0]
+
+
 def test_no_pause_when_the_interval_already_elapsed(
     site: Site, time: FakeTime, tmp_path: Path, sink: RecordingSink
 ) -> None:
@@ -749,3 +767,75 @@ def test_a_robots_redirect_to_another_hosts_robots_is_followed(
 
     with fetcher(site, tmp_path).run(RUN_KEY) as run:
         assert run.get(PAGE).status is FetchStatus.ROBOTS_DISALLOWED
+
+
+# --------------------------------------------------------------------------- accept (8.4a)
+
+
+def test_a_get_may_accept_json_and_names_no_other_header(
+    site: Site, tmp_path: Path, sink: RecordingSink
+) -> None:
+    _ready(site)
+    site.reply(PAGE, 200, b"{}")
+
+    with fetcher(site, tmp_path).run(RUN_KEY) as run:
+        result = run.get(PAGE, accept="application/json")
+        plain = run.get(PAGE)
+
+    assert result.ok
+    assert plain.ok
+    json_request, plain_request = site.requests[1], site.requests[2]
+    assert json_request.headers["Accept"] == "application/json"
+    assert plain_request.headers["Accept"] == "*/*"  # httpx's default, nothing named
+    assert "Cookie" not in json_request.headers
+    assert "Authorization" not in json_request.headers
+
+
+@pytest.mark.parametrize("accept", ["text/html", "application/json, */*", ""])
+def test_any_other_accept_is_refused_before_anything_is_sent(
+    accept: str, site: Site, tmp_path: Path, sink: RecordingSink
+) -> None:
+    _ready(site)
+
+    with fetcher(site, tmp_path).run(RUN_KEY) as run, pytest.raises(ValueError, match="accept"):
+        run.get(PAGE, accept=accept)
+
+    assert site.requests == []
+
+
+def test_a_redirected_json_get_keeps_its_accept_on_every_hop(
+    site: Site, tmp_path: Path, sink: RecordingSink
+) -> None:
+    _ready(site)
+    site.reply(PAGE, 302, Location="/jobs/43")
+    site.reply(f"https://{HOST}/jobs/43", 200, b"{}")
+
+    with fetcher(site, tmp_path).run(RUN_KEY) as run:
+        assert run.get(PAGE, accept="application/json").ok
+
+    first, second = site.requests[1], site.requests[2]
+    assert str(second.url) == f"https://{HOST}/jobs/43"
+    assert first.headers["Accept"] == "application/json"
+    assert second.headers["Accept"] == "application/json"
+
+
+def test_a_redirected_sitemap_sends_its_validators_on_the_first_hop_only(
+    site: Site, time: FakeTime, tmp_path: Path, sink: RecordingSink
+) -> None:
+    _ready(site)
+    moved = f"https://{HOST}/sitemap-2.xml"
+    site.reply(SITEMAP, 200, b"<urlset/>", ETag='"v1"')
+    careers = fetcher(site, tmp_path)
+    with careers.run(RUN_KEY) as run:
+        run.get_sitemap(SITEMAP)
+    time.advance_wall(25)
+    site.reply(SITEMAP, 302, Location="/sitemap-2.xml")
+    site.reply(moved, 200, b"<urlset/>")
+
+    with careers.run(RUN_KEY) as run:
+        assert run.get_sitemap(SITEMAP).ok
+
+    first, second = site.requests[-2], site.requests[-1]
+    assert first.headers["If-None-Match"] == '"v1"'
+    assert "If-None-Match" not in second.headers
+    assert second.headers["Accept"] == "*/*"

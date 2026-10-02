@@ -26,6 +26,8 @@ from propulse.adapters.store.append_only import (
     INPUTS_TRIGGER_MESSAGES,
     JOB_EVENTS_TRIGGER_MESSAGES,
     PACKAGE_SNAPSHOTS_TRIGGER_MESSAGES,
+    POSTING_READS_TRIGGER_MESSAGES,
+    RESOLUTIONS_TRIGGER_MESSAGES,
     SCORING_TRIGGER_MESSAGES,
     TRIGGER_MESSAGES,
     WATCHER_RUNS_TRIGGER_MESSAGES,
@@ -40,6 +42,8 @@ from propulse.ports.errors import (
     InputsAppendOnlyViolation,
     JobEventsAppendOnlyViolation,
     PackageSnapshotsAppendOnlyViolation,
+    PostingReadsAppendOnlyViolation,
+    ResolutionsAppendOnlyViolation,
     ScoringAppendOnlyViolation,
     StoreKeyRejected,
     StoreUnavailable,
@@ -220,11 +224,12 @@ def _raise_append_only_violation(context: ExceptionContext) -> None:
     Only the append-only trigger messages of ``audit_log``, ``audit_archive``,
     ``input_versions``, ``cost_ledger``, ``criteria_versions``, ``offer_scores``,
     ``adaptations``, ``adaptation_rejections``, ``watcher_runs``, ``job_events``,
-    ``answer_drafts`` and ``package_snapshots`` are recognised; every other error passes through
-    untouched. The raised error carries the trigger's message, which holds no SQL and no row
-    data. SQLAlchemy builds its SQL-bearing wrapper before calling this listener, but does not
-    chain it to the raised error: the chain holds only the bare driver error, whose text is that
-    same trigger message.
+    ``answer_drafts``, ``package_snapshots``, ``application_transitions``,
+    ``resolution_attempts``, ``resolution_candidates`` and ``posting_reads`` are recognised;
+    every other error passes through untouched. The raised error carries the trigger's message,
+    which holds no SQL and no row data. SQLAlchemy builds its SQL-bearing wrapper before calling
+    this listener, but does not chain it to the raised error: the chain holds only the bare
+    driver error, whose text is that same trigger message.
 
     Raises:
         AuditAppendOnlyViolation: An audit table's append-only trigger aborted the statement.
@@ -241,6 +246,9 @@ def _raise_append_only_violation(context: ExceptionContext) -> None:
             statement.
         ApplicationTransitionsAppendOnlyViolation: An ``application_transitions`` trigger
             aborted the statement.
+        ResolutionsAppendOnlyViolation: A ``resolution_attempts`` or ``resolution_candidates``
+            trigger aborted the statement.
+        PostingReadsAppendOnlyViolation: A ``posting_reads`` trigger aborted the statement.
     """
     original = context.original_exception
     if isinstance(original, sqlcipher3.dbapi2.IntegrityError):
@@ -265,6 +273,10 @@ def _raise_append_only_violation(context: ExceptionContext) -> None:
             raise PackageSnapshotsAppendOnlyViolation(message)
         if message in APPLICATION_TRANSITIONS_TRIGGER_MESSAGES:
             raise ApplicationTransitionsAppendOnlyViolation(message)
+        if message in RESOLUTIONS_TRIGGER_MESSAGES:
+            raise ResolutionsAppendOnlyViolation(message)
+        if message in POSTING_READS_TRIGGER_MESSAGES:
+            raise PostingReadsAppendOnlyViolation(message)
 
 
 def build_engine(

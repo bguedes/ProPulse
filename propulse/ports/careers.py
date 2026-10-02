@@ -3,7 +3,8 @@
 A :class:`CareersFetcher` opens one :class:`CareersRun` per run. A run refuses every host outside
 :meth:`CareersFetcher.permitted_hosts`, obeys ``robots.txt``, spaces and caps its requests per
 host, and writes one audit entry when it ends, even when it raised. It returns raw bodies with a
-named status and parses nothing.
+named status and parses nothing. Its one request that is not a GET is the Workday ``/wday/cxs``
+search, ADR-0010's named exception (story 8.3a).
 """
 
 from contextlib import AbstractContextManager
@@ -13,17 +14,22 @@ from propulse.domain.careers import FetchResult
 
 
 class CareersRun(Protocol):
-    """One run's reads; every request it sends is a GET."""
+    """One run's reads; every request it sends is a GET, but the Workday search's POST."""
 
-    def get(self, url: str) -> FetchResult:
+    def get(self, url: str, *, accept: str | None = None) -> FetchResult:
         """Read ``url``.
 
         Args:
             url: An ``https://`` URL on a permitted host.
+            accept: ``application/json`` to send it as the ``Accept`` header (story 8.4a); no
+                other value, and no other header, may be sent.
 
         Returns:
             The body with status ``ok``, or the named reason there is none; never raises for a
             refused host, a ``robots.txt`` rule, the cap, a redirect, an HTTP or network error.
+
+        Raises:
+            ValueError: ``accept`` is another value; nothing is sent.
         """
         ...
 
@@ -37,6 +43,33 @@ class CareersRun(Protocol):
 
         Returns:
             As :meth:`get`, with ``from_cache`` set when the body came from the cache.
+        """
+        ...
+
+    def post_workday_search(
+        self, host: str, tenant: str, site: str, text: str, offset: int
+    ) -> FetchResult:
+        """POST one page of Workday's ``/wday/cxs`` search: ADR-0010's one non-GET exception.
+
+        Undocumented and fragile. The run builds the URL,
+        ``https://<host>/wday/cxs/<tenant>/<site>/jobs``, and the fixed JSON body
+        ``{"appliedFacets": {}, "limit": 20, "offset": offset, "searchText": text}``; it sends
+        nothing unless the registry declares ``host``, ``tenant`` and ``site`` together for one
+        Workday employer. ``robots.txt``, spacing, the cap and the audit apply as for a GET, and
+        a redirect is never followed.
+
+        Args:
+            host: The registry Workday tenant host.
+            tenant: Its tenant.
+            site: One of its career sites.
+            text: The search text, at most 200 printable characters.
+            offset: The page's first posting: 0, 20, 40, 60 or 80.
+
+        Returns:
+            As :meth:`get`; ``host_refused`` for an undeclared host, tenant or site.
+
+        Raises:
+            ValueError: ``text`` or ``offset`` is outside those bounds; nothing is sent.
         """
         ...
 

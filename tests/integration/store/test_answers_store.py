@@ -231,7 +231,7 @@ def test_the_0020_downgrade_drops_both_empty_tables(migrated: Engine) -> None:
 
     names = inspect(migrated).get_table_names()
     assert "answer_drafts" not in names and "answer_edits" not in names
-    assert run_migrations(migrated) == ("0019", "0022")
+    assert run_migrations(migrated) == ("0019", "0024")
 
 
 @pytest.mark.parametrize(

@@ -1,0 +1,20 @@
+{
+  "total": 2,
+  "jobPostings": [
+    {
+      "title": "AI Architect",
+      "externalPath": "/job/Paris/AI-Architect_R00333731",
+      "locationsText": "Paris",
+      "postedOn": "Posted 2 Days Ago",
+      "bulletFields": ["R00333731"]
+    },
+    {
+      "title": "Generative AI Solution Architect",
+      "externalPath": "/job/Paris/Generative-AI-Solution-Architect_R00340099",
+      "locationsText": "2 Locations",
+      "postedOn": "Posted Today",
+      "bulletFields": ["R00340099"]
+    }
+  ],
+  "facets": []
+}

@@ -1,0 +1,12 @@
+{
+  "id": "5b1f0e2a-0000-4000-8000-000000000001",
+  "text": "AI Solutions Architect",
+  "categories": {"location": "Remote - Europe"},
+  "descriptionPlain": "Acme helps teams ship AI.\n\nYou will lead pre-sales architecture.",
+  "lists": [
+    {"text": "What you will do", "content": "<li>Design RAG systems</li><li>Run workshops</li>"},
+    {"text": "About you", "content": "<li>Cloud architecture</li>"}
+  ],
+  "hostedUrl": "https://jobs.lever.co/acme/5b1f0e2a-0000-4000-8000-000000000001",
+  "applyUrl": "https://jobs.lever.co/acme/5b1f0e2a-0000-4000-8000-000000000001/apply"
+}

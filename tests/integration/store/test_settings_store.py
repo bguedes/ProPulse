@@ -166,4 +166,4 @@ def test_the_0012_downgrade_drops_the_empty_table(migrated: Engine) -> None:
         command.downgrade(migration_config(connection), "0011")
 
     assert "settings" not in inspect(migrated).get_table_names()
-    assert run_migrations(migrated) == ("0011", "0022")
+    assert run_migrations(migrated) == ("0011", "0024")

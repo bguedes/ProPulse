@@ -20,7 +20,11 @@ and ``answer_drafts`` from migration ``0020``, whose messages map onto
 migration ``0021``, whose messages map onto
 :class:`propulse.ports.errors.PackageSnapshotsAppendOnlyViolation`, and
 ``application_transitions`` from migration ``0022``, whose messages map onto
-:class:`propulse.ports.errors.ApplicationTransitionsAppendOnlyViolation`.
+:class:`propulse.ports.errors.ApplicationTransitionsAppendOnlyViolation`, and
+``resolution_attempts`` and ``resolution_candidates`` from migration ``0023``, whose messages
+map onto :class:`propulse.ports.errors.ResolutionsAppendOnlyViolation`, and ``posting_reads``
+from migration ``0024``, whose messages map onto
+:class:`propulse.ports.errors.PostingReadsAppendOnlyViolation`.
 """
 
 from typing import Final
@@ -179,6 +183,48 @@ APPLICATION_TRANSITIONS_TRIGGER_MESSAGES: Final = frozenset(
 )
 """The ``application_transitions`` messages (migration ``0022``), mapped onto
 ``ApplicationTransitionsAppendOnlyViolation``."""
+
+RESOLUTION_ATTEMPTS_UPDATE_REJECTED: Final = (
+    "resolution_attempts is append-only: updates are rejected"
+)
+RESOLUTION_ATTEMPTS_DELETE_REJECTED: Final = (
+    "resolution_attempts is append-only: deletes are rejected"
+)
+RESOLUTION_ATTEMPTS_REPLACE_REJECTED: Final = (
+    "resolution_attempts is append-only: an attempt is written once"
+)
+RESOLUTION_CANDIDATES_UPDATE_REJECTED: Final = (
+    "resolution_candidates is append-only: updates are rejected"
+)
+RESOLUTION_CANDIDATES_DELETE_REJECTED: Final = (
+    "resolution_candidates is append-only: deletes are rejected"
+)
+RESOLUTION_CANDIDATES_REPLACE_REJECTED: Final = (
+    "resolution_candidates is append-only: a candidate is written once"
+)
+
+RESOLUTIONS_TRIGGER_MESSAGES: Final = frozenset(
+    {
+        RESOLUTION_ATTEMPTS_UPDATE_REJECTED,
+        RESOLUTION_ATTEMPTS_DELETE_REJECTED,
+        RESOLUTION_ATTEMPTS_REPLACE_REJECTED,
+        RESOLUTION_CANDIDATES_UPDATE_REJECTED,
+        RESOLUTION_CANDIDATES_DELETE_REJECTED,
+        RESOLUTION_CANDIDATES_REPLACE_REJECTED,
+    }
+)
+"""The ``resolution_attempts`` and ``resolution_candidates`` messages (migration ``0023``),
+mapped onto ``ResolutionsAppendOnlyViolation``."""
+
+POSTING_READS_UPDATE_REJECTED: Final = "posting_reads is append-only: updates are rejected"
+POSTING_READS_DELETE_REJECTED: Final = "posting_reads is append-only: deletes are rejected"
+POSTING_READS_REPLACE_REJECTED: Final = "posting_reads is append-only: a read is written once"
+
+POSTING_READS_TRIGGER_MESSAGES: Final = frozenset(
+    {POSTING_READS_UPDATE_REJECTED, POSTING_READS_DELETE_REJECTED, POSTING_READS_REPLACE_REJECTED}
+)
+"""The ``posting_reads`` messages (migration ``0024``), mapped onto
+``PostingReadsAppendOnlyViolation``."""
 
 RETENTION_CUTOFF_SQL: Final = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-90 days')"
 """The rolling 90-day cutoff, computed by SQLite itself.

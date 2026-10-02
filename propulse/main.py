@@ -370,8 +370,8 @@ def _serve(
         pricing = load_pricing(pricing_path)
         pricing.require_models(model_config)
         watcher = load_watcher_config(watcher_path)
-        load_employers(settings.employers_path)  # validated only: the watcher (8.3) takes it
-        load_careers_config(careers_path)  # validated only, as the registry
+        employers = load_employers(settings.employers_path)
+        careers = load_careers_config(careers_path)
     except ModelConfigError as err:  # Pricing, Watcher, Employers and CareersConfigError too
         return _refuse(str(err), EXIT_MODEL_CONFIG_INVALID)
     try:
@@ -433,6 +433,8 @@ def _serve(
                     watcher=watcher,
                     pricing=pricing,
                     refusals=gateway.meter,
+                    employers=employers,
+                    careers=careers,
                 )
                 gate = build_gate(
                     settings,
@@ -448,6 +450,7 @@ def _serve(
                     )
                 )
                 stops = []
+                resolver_stop = services.start_resolver()  # fed by the Scorer: stopped after it
                 try:
                     services.generator.start(generator_ready(cached))  # resumes unfinished jobs
                     stops.append(services.start_watcher(watcher_ready(cached)))
@@ -455,7 +458,8 @@ def _serve(
                 finally:
                     # The Watcher first: it may still be adding Offers. One failing stop must
                     # not skip the others.
-                    for stop in (*stops, services.generator.stop, services.worker.stop):
+                    after = (services.generator.stop, services.worker.stop, resolver_stop)
+                    for stop in (*stops, *after):
                         _stop_quietly(stop)
             finally:
                 gateway.close()

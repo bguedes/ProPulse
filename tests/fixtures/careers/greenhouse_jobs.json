@@ -1,0 +1,18 @@
+{
+  "jobs": [
+    {
+      "id": 4012345,
+      "title": "Senior Solutions Architect, GenAI",
+      "location": {"name": "Paris, France"},
+      "absolute_url": "https://boards.greenhouse.io/acme/jobs/4012345",
+      "updated_at": "2026-09-29T10:00:00-04:00"
+    },
+    {
+      "id": 4012346,
+      "title": "Data Platform Engineer",
+      "location": {"name": ""},
+      "absolute_url": "https://boards.greenhouse.io/acme/jobs/4012346"
+    }
+  ],
+  "meta": {"total": 2}
+}

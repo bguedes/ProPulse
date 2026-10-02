@@ -1,0 +1,15 @@
+[
+  {
+    "id": "5b1f0e2a-0000-4000-8000-000000000001",
+    "text": "AI Solutions Architect",
+    "categories": {"location": "Remote - Europe", "team": "Pre-sales"},
+    "hostedUrl": "https://jobs.lever.co/acme/5b1f0e2a-0000-4000-8000-000000000001",
+    "applyUrl": "https://jobs.lever.co/acme/5b1f0e2a-0000-4000-8000-000000000001/apply"
+  },
+  {
+    "id": "5b1f0e2a-0000-4000-8000-000000000002",
+    "text": "Office Manager",
+    "categories": {},
+    "hostedUrl": "https://jobs.lever.co/acme/5b1f0e2a-0000-4000-8000-000000000002"
+  }
+]

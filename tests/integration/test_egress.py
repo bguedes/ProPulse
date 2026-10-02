@@ -14,7 +14,11 @@ The careers fetcher's hosts (ADR-0010, a fifth destination class) are, from the 
 public ATS API hosts, every sitemap over HTTPS, and never LinkedIn or any job board. The
 fetcher's runtime set equals that declared set, and every request it sends, recorded through a
 mock transport, is a ``GET`` over HTTPS to one of them, with no cookie, no credential and a user
-agent naming ProPulse, from a client that trusts no proxy and follows no redirect by itself.
+agent naming ProPulse, from a client that trusts no proxy and follows no redirect by itself. The
+one exception (story 8.3a) is Workday's search: a ``POST`` to exactly
+``/wday/cxs/<registry tenant>/<registry site>/jobs`` on the registry Workday host, as JSON, with
+the fixed body keys. Reading a candidate's posting (story 8.4a) sends only GETs, and names no
+header but ``Accept: application/json``, on a Workday ``/wday/cxs`` posting path alone.
 """
 
 import json
@@ -29,7 +33,13 @@ import httpx2
 import pytest
 from pydantic import BaseModel
 
-from propulse.adapters.careers import HttpCareersFetcher, careers_cache_dir
+from propulse.adapters.careers import (
+    HttpCareersFetcher,
+    careers_cache_dir,
+    index_employer,
+    read_posting,
+    search_workday,
+)
 from propulse.adapters.llm import build_gateway
 from propulse.adapters.llm.anthropic_provider import AnthropicProvider
 from propulse.adapters.llm.lmstudio_provider import LmStudioProvider
@@ -42,9 +52,16 @@ from propulse.config.pricing import load_pricing
 from propulse.config.providers import DEFAULT_PROVIDERS_PATH, EndpointConfig, load_endpoints
 from propulse.config.settings import Settings
 from propulse.domain.careers import FetchStatus
-from propulse.domain.employers import ATS_API_HOSTS, GREENHOUSE_API_HOST
+from propulse.domain.employers import (
+    ATS_API_HOSTS,
+    GREENHOUSE_API_HOST,
+    AtsKind,
+    Employer,
+    EmployerRegistry,
+)
 from propulse.domain.job_boards import JOB_BOARD_DOMAINS, job_board_of
 from propulse.domain.llm import ChatMessage, Provider
+from propulse.domain.resolution import Candidate
 from tests.unit.adapters.llm.support import InMemoryLedger, ignore_usage
 
 ANTHROPIC_HOST = "api.anthropic.com"
@@ -334,3 +351,134 @@ def test_the_careers_fetcher_sends_only_anonymous_gets_to_its_declared_hosts(
     assert all(kwargs.get("trust_env", True) is False for kwargs in clients)  # no proxy, .netrc
     assert all(kwargs.get("follow_redirects", True) is False for kwargs in clients)
     assert all(kwargs.get("timeout") == settings.timeout_seconds for kwargs in clients)
+
+
+WORKDAY_SEARCH_KEYS = frozenset({"appliedFacets", "limit", "offset", "searchText"})
+
+
+def _registry_search_paths(registry: EmployerRegistry) -> set[tuple[str, str]]:
+    """``(host, /wday/cxs/<tenant>/<site>/jobs)`` for every Workday site the registry declares."""
+    return {
+        (entry.host, f"/wday/cxs/{entry.tenant}/{site}/jobs")
+        for entry in registry.employers
+        if entry.kind is AtsKind.WORKDAY and entry.host
+        for site in entry.sites
+    }
+
+
+def test_the_careers_readers_send_gets_and_only_the_registry_workday_search_as_a_post(
+    tmp_path: Path,
+) -> None:
+    seen: list[httpx.Request] = []
+
+    def site(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.url.path == "/robots.txt":
+            return httpx.Response(200, text="User-agent: *\nAllow: /\n")
+        if request.method == "POST":
+            return httpx.Response(200, json={"total": 0, "jobPostings": []})
+        return httpx.Response(200, content=b"<urlset/>")
+
+    path = tmp_path / "config" / "employers.toml"
+    path.parent.mkdir()
+    shutil.copyfile(EMPLOYERS_EXAMPLE, path)
+    registry = load_employers(path)
+    careers = HttpCareersFetcher(
+        registry,
+        load_careers_config(),
+        careers_cache_dir(tmp_path / "data"),
+        version="0.1.0",
+        transport=httpx.MockTransport(site),
+        pause=lambda seconds: None,
+    )
+    with careers.run("0123456789abcdef") as run:
+        for entry in registry.employers:
+            index_employer(run, entry)
+            search_workday(run, entry, "AI Architect")
+        refused = run.post_workday_search(
+            "accenture.wd103.myworkdayjobs.com", "accenture", "NotDeclared", "AI", 0
+        )
+    assert refused.status is FetchStatus.HOST_REFUSED
+
+    allowed = _registry_search_paths(registry)
+    posts = [request for request in seen if request.method == "POST"]
+    assert len(posts) == len(allowed) >= 4  # the contract is not vacuous
+    assert {request.method for request in seen} == {"GET", "POST"}
+    for request in seen:
+        assert request.url.scheme == "https"
+        assert request.url.host in careers.permitted_hosts()
+        assert "Cookie" not in request.headers
+        assert "Authorization" not in request.headers
+    for request in posts:
+        assert (request.url.host, request.url.path) in allowed
+        assert request.url.query == b""
+        assert request.headers["Content-Type"] == "application/json"
+        body = json.loads(request.content)
+        assert set(body) == WORKDAY_SEARCH_KEYS
+        assert body["appliedFacets"] == {}
+        assert body["limit"] == 20
+        assert body["offset"] in range(0, 100, 20)
+        assert isinstance(body["searchText"], str)
+
+
+BOARD_EMPLOYERS = (
+    Employer(name="GH", aliases=("GH",), kind=AtsKind.GREENHOUSE, board="acme"),
+    Employer(name="LV", aliases=("LV",), kind=AtsKind.LEVER, board="acme"),
+    Employer(name="AB", aliases=("AB",), kind=AtsKind.ASHBY, board="acme"),
+)
+BOARD_POSTINGS = {
+    AtsKind.GREENHOUSE: "https://boards.greenhouse.io/acme/jobs/4012345",
+    AtsKind.LEVER: "https://jobs.lever.co/acme/5b1f0e2a-0000-4000-8000-000000000001",
+    AtsKind.ASHBY: "https://jobs.ashbyhq.com/acme/0d2c6c1e-0000-4000-8000-000000000001",
+}
+
+
+def _candidate_url(entry: Employer) -> str:
+    """A posting URL as an index of ``entry`` would list it."""
+    if entry.kind in BOARD_POSTINGS:
+        return BOARD_POSTINGS[entry.kind]
+    if entry.kind is AtsKind.WORKDAY:
+        return f"https://{entry.host}/{entry.sites[0]}/job/Paris/AI-Architect_R1"
+    host = urlsplit(entry.sitemaps[0]).hostname
+    return f"https://{host}/job/R1/AI-Architect"
+
+
+def test_reading_postings_sends_only_gets_and_accepts_json_on_workday_alone(
+    tmp_path: Path,
+) -> None:
+    seen: list[httpx.Request] = []
+
+    def site(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.url.path == "/robots.txt":
+            return httpx.Response(200, text="User-agent: *\nAllow: /\n")
+        return httpx.Response(200, content=b"{}")
+
+    path = tmp_path / "config" / "employers.toml"
+    path.parent.mkdir()
+    shutil.copyfile(EMPLOYERS_EXAMPLE, path)
+    registry = EmployerRegistry((*load_employers(path).employers, *BOARD_EMPLOYERS))
+    careers = HttpCareersFetcher(
+        registry,
+        load_careers_config(),
+        careers_cache_dir(tmp_path / "data"),
+        version="0.1.0",
+        transport=httpx.MockTransport(site),
+        pause=lambda seconds: None,
+    )
+    with careers.run("0123456789abcdef") as run:
+        for entry in registry.employers:
+            top = Candidate(1, "AI Architect", None, _candidate_url(entry), 1000)
+            read_posting(run, entry, top)
+
+    postings = [request for request in seen if request.url.path != "/robots.txt"]
+    assert len(postings) == len(registry.employers)  # the contract is not vacuous
+    for request in seen:
+        assert request.method == "GET"
+        assert request.url.scheme == "https"
+        assert request.url.host in careers.permitted_hosts()
+        assert "Cookie" not in request.headers
+        assert "Authorization" not in request.headers
+        assert "Content-Type" not in request.headers
+        on_cxs = request.url.path.startswith("/wday/cxs/") and "/job/" in request.url.path
+        assert request.headers["Accept"] == ("application/json" if on_cxs else "*/*")

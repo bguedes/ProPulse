@@ -3,8 +3,8 @@
 It also holds the adaptations of story 3.1 and their rejections of story 3.4, the Watcher runs
 of story 2.3, Bruno's settings of story 2.5, the generation jobs of story 3.7 and the drafted
 answers and Bruno's edits of story 3.8, the frozen packages of story 3.10A, the
-Applications' transitions of story 3.11, and the copy of the database taken before a pending
-migration.
+Applications' transitions of story 3.11, the resolution attempts of story 8.3b, the posting
+reads of story 8.4a, and the copy of the database taken before a pending migration.
 
 Imported only by ``propulse.main``. The database key arrives through the environment, so
 this package never imports ``keyring``, ``playwright``, ``companion``, LangGraph or LangChain.
@@ -38,6 +38,12 @@ from propulse.adapters.store.jobs import JobEventRow, JobRow, StoreJobs
 from propulse.adapters.store.migrate import SchemaState, run_migrations, schema_state
 from propulse.adapters.store.offers import OfferRow, StoreOffers
 from propulse.adapters.store.packages import PackageSnapshotRow, StorePackageSnapshots
+from propulse.adapters.store.postings import PostingReadRow, StorePostingReads
+from propulse.adapters.store.resolutions import (
+    ResolutionAttemptRow,
+    ResolutionCandidateRow,
+    StoreResolutions,
+)
 from propulse.adapters.store.retention import Compaction, compact_audit_log
 from propulse.adapters.store.scores import OfferScoreRow, StoreScores
 from propulse.adapters.store.sessions import AuditSession, SqlAlchemyUnitOfWork, StoreSessions
@@ -67,7 +73,10 @@ __all__ = [
     "OfferRow",
     "OfferScoreRow",
     "PackageSnapshotRow",
+    "PostingReadRow",
     "RejectionRow",
+    "ResolutionAttemptRow",
+    "ResolutionCandidateRow",
     "SchemaState",
     "SettingRow",
     "SqlAlchemyUnitOfWork",
@@ -84,7 +93,9 @@ __all__ = [
     "StoreJobs",
     "StoreOffers",
     "StorePackageSnapshots",
+    "StorePostingReads",
     "StoreRejections",
+    "StoreResolutions",
     "StoreScores",
     "StoreSessions",
     "StoreSettings",

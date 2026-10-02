@@ -38,12 +38,14 @@ from propulse.domain.offers import (
     RawOffer,
     snippet,
 )
+from propulse.domain.postings import MAX_DESCRIPTION_LENGTH
 from propulse.ports.errors import OfferInputInvalid, OfferNotFound
 from propulse.ports.offers import OfferRepository
 
 MAX_URL_LENGTH: Final = 2048
 MAX_FIELD_LENGTH: Final = 300
-MAX_TEXT_LENGTH: Final = 100_000
+MAX_TEXT_LENGTH: Final = MAX_DESCRIPTION_LENGTH
+"""A pasted posting's cap, the one a posting read from the employer's page has (8.4a)."""
 SCHEMES: Final = frozenset({"http", "https"})
 UTM_PREFIX: Final = "utm_"
 CREATED_EVENT: Final = "offer.created"

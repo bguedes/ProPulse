@@ -31,6 +31,10 @@ this month, why, and when each will be tried again; one parked in an earlier mon
 (the next sweep releases it, so it reads as queued).
 A sweep that queues anything emits ``offer.score_requeued`` with the count and the reason.
 
+After an ``ok`` result, the optional ``on_scored`` hook receives the Offer and its result (story
+8.3b hands it to the resolution worker). It runs isolated: whatever it raises is emitted as
+``offer.score_hook_failed`` and never touches scoring, its failure counts or its parks.
+
 Nothing the worker meets is raised to the adder: a missing precondition is emitted as
 ``offer.score_skipped``, any other error as ``offer.score_worker_failed``, by type name only.
 The stage emits its own outcomes.
@@ -61,6 +65,7 @@ WORKER_FAILED_EVENT: Final = "offer.score_worker_failed"
 STOP_TIMEOUT_EVENT: Final = "offer.score_worker_stop_timeout"
 REQUEUED_EVENT: Final = "offer.score_requeued"
 PARKED_EVENT: Final = "offer.score_parked"
+HOOK_FAILED_EVENT: Final = "offer.score_hook_failed"
 STOP_TIMEOUT_S: Final = 5.0
 GATE_POLL_S: Final = 15.0
 QUEUE_POLL_S: Final = 0.5
@@ -68,6 +73,7 @@ STALE_SWEEP_S: Final = 3600.0
 MAX_FAILURES: Final = MAX_SCORE_FAILURES
 
 type Scorer = Callable[[Offer], StageResult[OfferScore]]
+type OnScored = Callable[[Offer, StageResult[OfferScore]], object]
 type Ready = Callable[[], bool]
 type Monotonic = Callable[[], float]
 type WallClock = Callable[[], datetime]
@@ -95,6 +101,7 @@ class ScoringWorker:
         sweep_s: float = STALE_SWEEP_S,
         clock: Monotonic = time.monotonic,
         now: WallClock = _utc_now,
+        on_scored: OnScored | None = None,
     ) -> None:
         """Wire the worker.
 
@@ -107,6 +114,8 @@ class ScoringWorker:
             sweep_s: How often the loop sweeps for unscored Offers, in seconds.
             clock: A monotonic clock, in seconds; it times the sweeps.
             now: The wall clock, timezone-aware; its UTC month releases the parked Offers.
+            on_scored: Called with the Offer and its result after each ``ok`` result; what it
+                raises is emitted, never propagated.
         """
         self._score = score
         self._offers = offers
@@ -127,6 +136,7 @@ class ScoringWorker:
         self._failures: dict[UUID, int] = {}
         self._last_sweep = clock()
         self._month = month_of(now())
+        self._on_scored = on_scored
 
     def start(self, ready: Ready = _always) -> None:
         """Enqueue every unscored or stale Offer, then start the thread.
@@ -302,12 +312,23 @@ class ScoringWorker:
             if offer is not None:
                 result = self._score(offer)
                 self._settle(offer_id, result.status, result.reason)
+                if result.status == "ok":
+                    self._hand_over(offer, result)
         except (CriteriaMissing, NoCvImported) as err:
             self._report(SKIPPED_EVENT, offer_id, err, level="warning")
             self._park(offer_id, "precondition")
         except Exception as err:  # the worker must outlive any one Offer
             self._report(WORKER_FAILED_EVENT, offer_id, err)
             self._settle(offer_id, "failed", None)  # a raise may follow a paid call: count it
+
+    def _hand_over(self, offer: Offer, result: StageResult[OfferScore]) -> None:
+        """Call ``on_scored``; whatever it raises is emitted and goes no further."""
+        if self._on_scored is None:
+            return
+        try:
+            self._on_scored(offer, result)
+        except Exception as err:  # the hook must never affect scoring
+            self._report(HOOK_FAILED_EVENT, offer.id, err)
 
     def _settle(self, offer_id: UUID, status: StageStatus, reason: str | None) -> None:
         """Count a failure, park a cap refusal or an Offer failed ``MAX_FAILURES`` times."""

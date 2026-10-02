@@ -16,12 +16,23 @@
   conditional GET;
 - writes one ``careers.fetch.run`` audit entry when it ends, even when it raised.
 
+The one verb that is not GET is ADR-0010's named exception, Workday's ``/wday/cxs`` search
+(story 8.3a): :meth:`HttpCareersRun.post_workday_search` POSTs to exactly
+``https://<host>/wday/cxs/<tenant>/<site>/jobs`` for a host, tenant and site the registry
+declares together, with the fixed JSON body ``{"appliedFacets": {}, "limit": 20, "offset": n,
+"searchText": s}``, no cookie, the same ``robots.txt``, spacing, cap and audit as a GET, and
+never follows a redirect. The path and the body are built here, never taken from the caller.
+
+A GET may name one header, ``Accept: application/json`` (story 8.4a, Workday's posting JSON);
+any other value is refused before anything is sent.
+
 Each request goes through a fresh ``httpx.Client`` built with ``trust_env=False`` and
 ``follow_redirects=False``, so no proxy or ``.netrc`` is honoured and no cookie outlives its
 response. No ``Authorization`` or ``Cookie`` header is ever set. Bodies are returned raw and
 never logged; nothing is parsed here.
 """
 
+import json
 import re
 import time
 from collections.abc import Callable, Iterator, Mapping
@@ -29,8 +40,9 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import MappingProxyType
 from typing import Final
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import quote, urljoin, urlsplit
 
 import httpx
 
@@ -40,7 +52,7 @@ from propulse.adapters.careers.robots import ROBOTS_PATH, UNAVAILABLE, RobotsPol
 from propulse.config.careers import CareersConfig
 from propulse.domain.careers import FetchResult, FetchStatus, HostTally
 from propulse.domain.components import Component
-from propulse.domain.employers import EmployerRegistry
+from propulse.domain.employers import AtsKind, EmployerRegistry
 from propulse.domain.job_boards import job_board_of
 from propulse.ports.careers import CareersFetcher, CareersRun
 
@@ -62,6 +74,24 @@ STATUS_OK: Final = "ok"
 STATUS_RAISED: Final = "raised"
 SEND_ERRORS: Final = (httpx.HTTPError, httpx.InvalidURL, httpx.StreamError)
 """A timeout, a refused or reset connection, an undecodable body, an unusable URL."""
+GET: Final = "GET"
+POST: Final = "POST"
+WORKDAY_PAGE_SIZE: Final = 20
+"""The ``limit`` of every Workday search request: the fixed body's page size."""
+WORKDAY_MAX_PAGES: Final = 5
+"""A Workday search reads at most this many pages, offsets 0 to 80."""
+MAX_SEARCH_TEXT: Final = 200
+"""The longest ``searchText`` a Workday search sends."""
+JSON_HEADERS: Final = MappingProxyType(
+    {"Content-Type": "application/json", "Accept": "application/json"}
+)
+JSON_TYPE: Final = "application/json"
+ACCEPT_TYPES: Final = frozenset({JSON_TYPE})
+_NO_HEADERS: Final[Mapping[str, str]] = MappingProxyType({})
+"""The only ``Accept`` a GET may name (story 8.4a, Workday's posting JSON); no other header."""
+
+type WorkdaySite = tuple[str, str, str]
+"""A registry Workday ``(host, tenant, site)``, the host casefolded."""
 
 
 def user_agent(version: str) -> str:
@@ -76,6 +106,37 @@ def careers_cache_dir(data_dir: Path) -> Path:
 
 def _utc_now() -> datetime:
     return datetime.now(UTC)
+
+
+def workday_search_url(host: str, tenant: str, site: str) -> str:
+    """``https://<host>/wday/cxs/<tenant>/<site>/jobs``, the only URL a run ever POSTs to."""
+    return f"https://{host}/wday/cxs/{quote(tenant, safe='')}/{quote(site, safe='')}/jobs"
+
+
+def workday_search_body(text: str, offset: int) -> bytes:
+    """The fixed search body, ``{"appliedFacets": {}, "limit": 20, "offset": n, "searchText": s}``.
+
+    Raises:
+        ValueError: ``offset`` is not a page start within :data:`WORKDAY_MAX_PAGES`, or ``text``
+            is longer than :data:`MAX_SEARCH_TEXT` or holds a control character.
+    """
+    pages = range(0, WORKDAY_PAGE_SIZE * WORKDAY_MAX_PAGES, WORKDAY_PAGE_SIZE)
+    if isinstance(offset, bool) or not isinstance(offset, int) or offset not in pages:
+        raise ValueError("a Workday search offset is 0, 20, 40, 60 or 80")
+    if len(text) > MAX_SEARCH_TEXT or not text.isprintable():
+        raise ValueError(f"a Workday search text is at most {MAX_SEARCH_TEXT} printable characters")
+    body = {"appliedFacets": {}, "limit": WORKDAY_PAGE_SIZE, "offset": offset, "searchText": text}
+    return json.dumps(body).encode("utf-8")
+
+
+def registry_workday_sites(registry: EmployerRegistry) -> frozenset[WorkdaySite]:
+    """Every ``(host, tenant, site)`` the registry declares together for a Workday employer."""
+    return frozenset(
+        (entry.host.casefold(), entry.tenant, site)
+        for entry in registry.employers
+        if entry.kind is AtsKind.WORKDAY and entry.host and entry.tenant
+        for site in entry.sites
+    )
 
 
 @dataclass(frozen=True)
@@ -128,6 +189,7 @@ class HttpCareersFetcher:
             now: The timezone-aware wall clock, for the cache's freshness.
         """
         self._hosts = frozenset(h for h in registry.permitted_hosts if job_board_of(h) is None)
+        self._workday_sites = registry_workday_sites(registry)
         self._config = config
         self._cache = SitemapCache(cache_dir)
         self._agent = user_agent(version)
@@ -135,6 +197,8 @@ class HttpCareersFetcher:
         self._clock = clock
         self._pause = pause
         self._now = now
+        self._last_sent: dict[str, float] = {}
+        """When each host was last sent a request, across runs: runs are opened one at a time."""
 
     def permitted_hosts(self) -> frozenset[str]:
         """Every host a run may read: the registry's hosts and the public ATS API hosts."""
@@ -151,6 +215,7 @@ class HttpCareersFetcher:
             raise ValueError("a careers run key is 16 lowercase hex characters")
         run = HttpCareersRun(
             hosts=self._hosts,
+            workday_sites=self._workday_sites,
             config=self._config,
             cache=self._cache,
             agent=self._agent,
@@ -158,6 +223,7 @@ class HttpCareersFetcher:
             clock=self._clock,
             pause=self._pause,
             now=self._now,
+            last_sent=self._last_sent,
         )
         started = self._clock()
         raised: BaseException | None = None
@@ -208,6 +274,7 @@ class HttpCareersRun:
         self,
         *,
         hosts: frozenset[str],
+        workday_sites: frozenset[WorkdaySite],
         config: CareersConfig,
         cache: SitemapCache,
         agent: str,
@@ -215,9 +282,16 @@ class HttpCareersRun:
         clock: Clock,
         pause: Pause,
         now: WallClock,
+        last_sent: dict[str, float] | None = None,
     ) -> None:
-        """Bind the run; the fetcher builds it."""
+        """Bind the run; the fetcher builds it.
+
+        ``last_sent`` is the fetcher's own record of when each host was last sent a request,
+        shared by its runs (one caller at a time) so the spacing holds from one run to the
+        next; the cap and ``robots.txt`` stay per run.
+        """
         self._hosts = hosts
+        self._workday_sites = workday_sites
         self._config = config
         self._cache = cache
         self._agent = agent
@@ -227,7 +301,7 @@ class HttpCareersRun:
         self._now = now
         self._tallies: dict[str, HostTally] = {}
         self._robots: dict[str, RobotsPolicy] = {}
-        self._last_sent: dict[str, float] = {}
+        self._last_sent: dict[str, float] = {} if last_sent is None else last_sent
         self._cache_write_errors = 0
         self._closed = False
 
@@ -250,13 +324,16 @@ class HttpCareersRun:
         """End the run; any later read raises."""
         self._closed = True
 
-    def get(self, url: str) -> FetchResult:
+    def get(self, url: str, *, accept: str | None = None) -> FetchResult:
         """Read ``url``; see ``CareersRun.get``."""
         self._require_open()
+        if accept is not None and accept not in ACCEPT_TYPES:
+            raise ValueError("a careers GET may only accept application/json")
         host = self._permitted_host(url)
         if host is None:
             return self._finish(url, FetchResult(url, FetchStatus.HOST_REFUSED))
-        return self._finish(url, self._fetch(url, {}).result)
+        kept = {} if accept is None else {"Accept": accept}
+        return self._finish(url, self._fetch(url, {}, kept).result)
 
     def get_sitemap(self, url: str) -> FetchResult:
         """Read the sitemap at ``url``, cached for ``sitemap_ttl_hours``; see the port."""
@@ -290,6 +367,37 @@ class HttpCareersRun:
             )
             self._store(fresh)
         return self._finish(url, outcome.result)
+
+    def post_workday_search(
+        self, host: str, tenant: str, site: str, text: str, offset: int
+    ) -> FetchResult:
+        """POST one Workday ``/wday/cxs`` search page; see ``CareersRun.post_workday_search``."""
+        self._require_open()
+        body = workday_search_body(text, offset)
+        key = (host.casefold().rstrip("."), tenant, site)
+        if key not in self._workday_sites:
+            refused = f"https://{key[0]}/"
+            return self._finish(refused, FetchResult(refused, FetchStatus.HOST_REFUSED))
+        url = workday_search_url(*key)
+        if self._permitted_host(url) is None:
+            return self._finish(url, FetchResult(url, FetchStatus.HOST_REFUSED))
+        return self._finish(url, self._post(url, key[0], body))
+
+    def _post(self, url: str, host: str, body: bytes) -> FetchResult:
+        """One POST, after ``robots.txt`` and the cap; a redirect is never followed."""
+        refusal = self._robots_refusal(url, host)
+        if refusal is not None:
+            return FetchResult(url, refusal)
+        if self._capped(host):
+            return FetchResult(url, FetchStatus.CAP_REACHED)
+        response = self._send(host, url, JSON_HEADERS, method=POST, content=body)
+        if isinstance(response, FetchStatus):
+            return FetchResult(url, response, final_url=url)
+        if response.status in REDIRECT_CODES:
+            return FetchResult(
+                url, FetchStatus.REDIRECT_REFUSED, final_url=url, http_status=response.status
+            )
+        return _result(url, response)
 
     def _require_open(self) -> None:
         if self._closed:
@@ -361,11 +469,24 @@ class HttpCareersRun:
             return FetchStatus.ROBOTS_DISALLOWED
         return None
 
-    def _fetch(self, url: str, headers: Mapping[str, str]) -> _Outcome:
-        return self._exchange(url, headers, check_robots=True)
+    def _fetch(
+        self, url: str, headers: Mapping[str, str], kept: Mapping[str, str] = _NO_HEADERS
+    ) -> _Outcome:
+        return self._exchange(url, headers, check_robots=True, kept=kept)
 
-    def _exchange(self, url: str, headers: Mapping[str, str], *, check_robots: bool) -> _Outcome:
-        """GET ``url``, following at most three permitted redirects by hand."""
+    def _exchange(
+        self,
+        url: str,
+        headers: Mapping[str, str],
+        *,
+        check_robots: bool,
+        kept: Mapping[str, str] = _NO_HEADERS,
+    ) -> _Outcome:
+        """GET ``url``, following at most three permitted redirects by hand.
+
+        ``headers`` (a sitemap's conditional validators) go with the first hop only; ``kept``
+        (the ``Accept`` a GET names) goes with every hop.
+        """
         current = url
         for hop in range(MAX_REDIRECTS + 1):
             host = _host_key(current)
@@ -377,7 +498,7 @@ class HttpCareersRun:
                     return _Outcome(FetchResult(url, FetchStatus.REDIRECT_REFUSED))
             if self._capped(host):
                 return _Outcome(FetchResult(url, FetchStatus.CAP_REACHED))
-            response = self._send(host, current, headers if hop == 0 else {})
+            response = self._send(host, current, {**kept, **(headers if hop == 0 else {})})
             if isinstance(response, FetchStatus):
                 return _Outcome(FetchResult(url, response, final_url=current))
             target = self._redirect_target(response)
@@ -419,8 +540,19 @@ class HttpCareersRun:
                 self._pause(wait)
         self._last_sent[host] = self._clock()
 
-    def _send(self, host: str, url: str, headers: Mapping[str, str]) -> _Response | FetchStatus:
-        """One GET, spaced and counted; a fresh client, so no cookie survives it."""
+    def _send(
+        self,
+        host: str,
+        url: str,
+        headers: Mapping[str, str],
+        *,
+        method: str = GET,
+        content: bytes | None = None,
+    ) -> _Response | FetchStatus:
+        """One request, spaced and counted; a fresh client, so no cookie survives it.
+
+        ``method`` is GET, or POST for the Workday search alone (:meth:`post_workday_search`).
+        """
         self._space(host)
         tally = self._tallies.get(host, HostTally(host))
         self._tallies[host] = tally.with_request()
@@ -434,7 +566,7 @@ class HttpCareersRun:
                     trust_env=False,  # no proxy or .netrc from the environment
                     headers={"User-Agent": self._agent},
                 ) as client,
-                client.stream("GET", url, headers=dict(headers)) as response,
+                client.stream(method, url, headers=dict(headers), content=content) as response,
             ):
                 return self._read(url, response, started)
         except SEND_ERRORS:

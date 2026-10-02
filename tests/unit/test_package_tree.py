@@ -73,7 +73,7 @@ DB_DRIVERS = frozenset({"sqlalchemy", "sqlcipher3", "sqlite3", "alembic"})
 STORE_CONTRACT = "The store owns the database drivers"
 MODEL_CLIENTS_CONTRACT = "Model clients live in the LLM adapter"
 MODEL_CLIENTS = frozenset({"ollama", "anthropic", "httpx2"})
-CONTRACT_COUNT = 11
+CONTRACT_COUNT = 12
 
 
 def _contracts() -> list[dict[str, Any]]:
@@ -122,7 +122,7 @@ def test_adapter_children_are_exactly_the_namespace_map() -> None:
     assert children == {*ADAPTERS, *ADAPTER_MODULES}
 
 
-def test_there_are_eleven_uniquely_named_contracts() -> None:
+def test_there_are_twelve_uniquely_named_contracts() -> None:
     names = [contract["name"] for contract in _contracts()]
 
     assert len(names) == CONTRACT_COUNT
@@ -170,3 +170,16 @@ def test_ring_contract_forbids_exactly_the_io_list(name: str) -> None:
 
     assert contract["type"] == "forbidden"
     assert external == IO
+
+
+def test_html_parsing_lives_in_the_careers_adapter() -> None:
+    contract = _contract("HTML parsing lives in the careers adapter")
+
+    assert contract["type"] == "forbidden"
+    assert set(contract["source_modules"]) == PROJECT_ROOTS
+    assert contract["forbidden_modules"] == ["html"]
+    assert set(contract["ignore_imports"]) == {
+        "propulse.adapters.careers.html_text -> html",
+        "propulse.api.gate_page -> html",
+        "propulse.api.package_page -> html",
+    }

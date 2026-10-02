@@ -1,0 +1,497 @@
+"""Resolution: a scored digest offer finds its posting, as a candidate (ADR-0010, story 8.3b).
+
+:class:`ResolveStage` resolves one Offer whose company matches a registry alias: in one careers
+fetcher run, keyed by :func:`~propulse.domain.resolution.resolution_run_key`, it indexes the
+employer's postings (for a Workday employer, its sitemaps and the ``/wday/cxs`` search for the
+Offer's title, merged), ranks them against the Offer, and appends the attempt and its
+candidates. An attempt already stored under the run key short-circuits: nothing is fetched and
+nothing is written; but an ``employer_unreachable`` latest attempt never does, its retry is
+keyed with a suffix (:func:`~propulse.domain.resolution.retry_run_key`). Candidates are
+proposals: the Offer's hydration, description and apply URL are never touched.
+
+Story 8.4a: right after an attempt finds candidates, in the same careers run, the top
+candidate's posting is read with the reader for the employer's ATS kind and appended as a
+posting read (``offer.posting_read`` emits its status, host and description length, never its
+text). An attempt that short-circuits is read in a run of its own when its top candidate has
+no ``ok`` read: never read, or last read ``unreachable`` longer than ``RETRY_AFTER`` ago. A
+read that is ``unparseable`` or ``empty_description`` is not retried; ranks 2 and 3 are never
+read here (story 8.4b, on a rejection).
+
+:class:`ResolutionWorker` is the FIFO thread that drains the Offers to resolve.
+:meth:`ResolutionWorker.enqueue_if_eligible` queues an Offer the Scorer hands over only when
+its Score is at or above the threshold and its company matches a registry alias, so no other
+Offer ever causes a request. That queue is only a fast path: at start and every ``sweep_s``,
+the worker sweeps the store (``ResolutionRepository.due``) for every Offer whose latest Score
+reaches the threshold and whose company matches an alias, with no attempt yet or an
+``employer_unreachable`` one older than :data:`~propulse.domain.resolution.RETRY_AFTER`, or
+with candidates whose top one still needs reading (story 8.4a). An
+Offer scored before the resolver existed, or still queued at a stop, is found again. The
+worker never dies on one Offer: an error is emitted as ``offer.resolve_failed``, by type name
+only, and the next Offer is resolved.
+
+Offer text is never emitted: the ``offer.resolved`` entry carries the title's hash, the
+employer's registry name, the status, the index's cause and the counts.
+"""
+
+import queue
+import threading
+import time
+from collections.abc import Callable, Mapping
+from datetime import UTC, datetime
+from types import MappingProxyType
+from typing import Final
+from uuid import UUID
+
+from propulse import observability
+from propulse.domain.careers import IndexResult, merge_index_results
+from propulse.domain.components import Component
+from propulse.domain.employers import AtsKind, Employer, EmployerRegistry, entry_hash
+from propulse.domain.hashing import short_hash
+from propulse.domain.hosts import host_of
+from propulse.domain.offers import Offer
+from propulse.domain.postings import (
+    TOP_RANK,
+    PostingRead,
+    ReadStatus,
+    StoredPostingRead,
+    posting_read_run_key,
+)
+from propulse.domain.resolution import (
+    RETRY_AFTER,
+    Candidate,
+    NewResolutionAttempt,
+    ResolutionAttempt,
+    ResolutionStatus,
+    rank_candidates,
+    resolution_input_hash,
+    resolution_outcome,
+    resolution_run_key,
+    retry_run_key,
+)
+from propulse.domain.scoring import OfferScore
+from propulse.pipeline.results import StageResult
+from propulse.ports.careers import CareersFetcher, CareersRun
+from propulse.ports.offers import OfferRepository
+from propulse.ports.postings import PostingReadRepository
+from propulse.ports.resolution import ResolutionRepository
+
+RESOLVED_EVENT: Final = "offer.resolved"
+POSTING_READ_EVENT: Final = "offer.posting_read"
+UNKNOWN_HOST: Final = "-"
+FAILED_EVENT: Final = "offer.resolve_failed"
+STOP_TIMEOUT_EVENT: Final = "offer.resolve_worker_stop_timeout"
+MAX_PAYLOAD_TEXT: Final = 200
+STOP_TIMEOUT_S: Final = 5.0
+QUEUE_POLL_S: Final = 0.5
+SWEEP_S: Final = 3600.0
+SWEEP_FAILED_EVENT: Final = "offer.resolve_sweep_failed"
+PARKED_EVENT: Final = "offer.resolve_parked"
+MAX_FAILURES: Final = 3
+"""Consecutive raising resolves after which an Offer is set aside until the next start."""
+
+type IndexReader = Callable[[CareersRun, Employer], IndexResult]
+type WorkdaySearch = Callable[[CareersRun, Employer, str], IndexResult]
+type Resolver = Callable[[Offer], ResolutionAttempt | None]
+type PostingReader = Callable[[CareersRun, Employer, Candidate], PostingRead]
+type Monotonic = Callable[[], float]
+type WallClock = Callable[[], datetime]
+
+
+def _utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+class ResolveStage:
+    """Resolves one Offer against its registry employer's published postings."""
+
+    def __init__(
+        self,
+        registry: EmployerRegistry,
+        fetcher: CareersFetcher,
+        resolutions: ResolutionRepository,
+        *,
+        index: IndexReader,
+        search: WorkdaySearch,
+        postings: PostingReadRepository | None = None,
+        read: PostingReader | None = None,
+        now: WallClock = _utc_now,
+    ) -> None:
+        """Wire the stage.
+
+        Args:
+            registry: The validated employer registry.
+            fetcher: Opens the careers run every read goes through.
+            resolutions: The attempts, appended and checked by run key.
+            index: Reads an employer's posting index through a run.
+            search: Asks a Workday employer's ``/wday/cxs`` search through a run.
+            postings: The posting reads, appended and checked; with ``read``, without which no
+                posting is read.
+            read: Reads one candidate's posting through a run (story 8.4a).
+            now: The timezone-aware wall clock, for the retry delays.
+        """
+        self._now = now
+        self._postings = postings
+        self._read_posting = read
+        self._registry = registry
+        self._fetcher = fetcher
+        self._resolutions = resolutions
+        self._index = index
+        self._search = search
+
+    def run(self, offer: Offer) -> ResolutionAttempt | None:
+        """Resolve ``offer``; nothing is sent for a company the registry does not declare.
+
+        Returns:
+            The stored attempt; ``None`` when no alias matches, an attempt under the same run
+            key is already stored, or the latest attempt with the same inputs is an
+            ``employer_unreachable`` younger than ``RETRY_AFTER``: nothing is fetched then.
+
+        Raises:
+            StoreError: The attempts could not be read or written.
+        """
+        employer = self._registry.employer_for(offer.company)
+        if employer is None:
+            return None
+        input_hash = resolution_input_hash(offer, entry_hash(employer))
+        run_key = self._run_key(offer, input_hash, resolution_run_key(offer, entry_hash(employer)))
+        if run_key is None:
+            return None
+        if self._resolutions.exists(run_key):
+            self._read_stored(offer, employer, input_hash)
+            return None
+        with self._fetcher.run(run_key) as run:
+            index = self._read(run, employer, offer.title)
+            candidates = rank_candidates(offer, index.postings)
+            status, cause = resolution_outcome(index, candidates)
+            attempt = self._resolutions.add_attempt(
+                NewResolutionAttempt(
+                    offer_id=offer.id,
+                    run_key=run_key,
+                    input_hash=input_hash,
+                    employer=employer.name,
+                    status=status,
+                    cause=cause,
+                    postings_seen=len(index.postings),
+                ),
+                candidates,
+            )
+            observability.emit(
+                RESOLVED_EVENT,
+                component=Component.CAREERS,
+                offer_id=offer.id,
+                run_key=run_key,
+                input_hash=attempt.input_hash,
+                status=status.value,
+                payload={
+                    "employer": employer.name[:MAX_PAYLOAD_TEXT],
+                    "title_hash": short_hash(offer.title),
+                    "candidates": len(candidates),
+                    "postings": len(index.postings),
+                    "index_status": index.status.value,
+                    **({"cause": cause} if cause else {}),
+                },
+            )
+            if status is ResolutionStatus.CANDIDATES_FOUND:
+                self._read_top(run, employer, attempt)
+        return attempt
+
+    def _reading(self) -> tuple[PostingReadRepository, PostingReader] | None:
+        """The posting reads and the reader, when both are wired."""
+        if self._postings is None or self._read_posting is None:
+            return None
+        return self._postings, self._read_posting
+
+    def _read_stored(self, offer: Offer, employer: Employer, input_hash: str) -> None:
+        """Read the top candidate of the Offer's latest attempt when it still needs it.
+
+        Only when that attempt has the same inputs (``input_hash``) and found candidates,
+        whatever its run key (a retry's included), and its top candidate has no ``ok`` read
+        and either was never read or was last read ``unreachable`` before ``RETRY_AFTER``.
+        The read is keyed by that attempt's run key and goes through a run of its own.
+        """
+        reading = self._reading()
+        if reading is None:
+            return
+        latest = self._resolutions.latest_for_offer(offer.id)
+        if (
+            latest is None
+            or latest.input_hash != input_hash
+            or latest.status is not ResolutionStatus.CANDIDATES_FOUND
+            or not self._read_due(reading[0], offer.id, latest.run_key)
+        ):
+            return
+        with self._fetcher.run(posting_read_run_key(latest.run_key)) as run:
+            self._read_top(run, employer, latest)
+
+    def _read_due(self, postings: PostingReadRepository, offer_id: UUID, run_key: str) -> bool:
+        """Whether the attempt's top candidate has no ``ok`` read and may be read again."""
+        if postings.latest_ok_for(offer_id, run_key, TOP_RANK) is not None:
+            return False
+        last = postings.latest_for(offer_id, run_key, TOP_RANK)
+        if last is None:
+            return True
+        retry_before = observability.format_timestamp(self._now() - RETRY_AFTER)
+        return last.read.status is ReadStatus.UNREACHABLE and last.read_at < retry_before
+
+    def _read_top(
+        self, run: CareersRun, employer: Employer, attempt: ResolutionAttempt
+    ) -> StoredPostingRead | None:
+        """Read the attempt's top candidate through ``run``, append the read and emit it."""
+        reading = self._reading()
+        top = next((c for c in attempt.candidates if c.rank == TOP_RANK), None)
+        if reading is None or top is None:
+            return None
+        postings, read_posting = reading
+        read = read_posting(run, employer, top)
+        stored = postings.add(attempt.offer_id, attempt.run_key, top.rank, read)
+        observability.emit(
+            POSTING_READ_EVENT,
+            component=Component.CAREERS,
+            offer_id=attempt.offer_id,
+            run_key=attempt.run_key,
+            status=read.status.value,
+            payload={
+                "employer": employer.name[:MAX_PAYLOAD_TEXT],
+                "host": (host_of(top.url) or UNKNOWN_HOST)[:MAX_PAYLOAD_TEXT],
+                "rank": top.rank,
+                "description_length": read.description_length,
+                **({"description_hash": short_hash(read.description)} if read.description else {}),
+                **({"cause": read.cause[:MAX_PAYLOAD_TEXT]} if read.cause else {}),
+            },
+        )
+        return stored
+
+    def _run_key(self, offer: Offer, input_hash: str, base: str) -> str | None:
+        """The base run key; a retry key after an old ``employer_unreachable`` latest attempt.
+
+        Such an attempt never short-circuits a later run once ``RETRY_AFTER`` has passed: its
+        retry chains a suffix on it. Before that, whatever asks (the sweep or the Scorer's
+        hand-over), the answer is ``None``: no fetch, no row.
+        """
+        latest = self._resolutions.latest_for_offer(offer.id)
+        if (
+            latest is None
+            or latest.input_hash != input_hash
+            or latest.status is not ResolutionStatus.EMPLOYER_UNREACHABLE
+        ):
+            return base
+        retry_before = observability.format_timestamp(self._now() - RETRY_AFTER)
+        if latest.created_at >= retry_before:
+            return None
+        return retry_run_key(base, latest.run_key)
+
+    def _read(self, run: CareersRun, employer: Employer, title: str) -> IndexResult:
+        """The employer's index; a Workday one merged with its search for ``title``."""
+        index = self._index(run, employer)
+        if employer.kind is not AtsKind.WORKDAY:
+            return index
+        return merge_index_results(employer.name, (index, self._search(run, employer, title)))
+
+
+class ResolutionWorker:
+    """A FIFO queue of Offers to resolve, the store sweep that refills it, and its one thread."""
+
+    def __init__(  # noqa: PLR0913 - the worker's whole wiring, bound once
+        self,
+        resolve: Resolver,
+        registry: EmployerRegistry,
+        *,
+        threshold: int,
+        offers: OfferRepository | None = None,
+        resolutions: ResolutionRepository | None = None,
+        queue_poll_s: float = QUEUE_POLL_S,
+        sweep_s: float = SWEEP_S,
+        clock: Monotonic = time.monotonic,
+        now: WallClock = _utc_now,
+    ) -> None:
+        """Wire the worker.
+
+        Args:
+            resolve: Resolves one Offer (the stage's ``run``).
+            registry: The employer registry, to refuse an Offer no alias matches.
+            threshold: The Score at or above which an Offer is resolved.
+            offers: The Offer store, to read the Offers a sweep finds; with ``resolutions``,
+                without which the worker never sweeps.
+            resolutions: The attempts, asked which Offers are due.
+            queue_poll_s: How long to wait for a queued Offer before looking at ``stop``.
+            sweep_s: How often the loop sweeps the store, in seconds.
+            clock: A monotonic clock, in seconds; it times the sweeps.
+            now: The timezone-aware wall clock, for the retry delay.
+        """
+        self._resolve = resolve
+        self._registry = registry
+        self._threshold = threshold
+        self._offers = offers
+        self._resolutions = resolutions
+        self._queue_poll_s = queue_poll_s
+        self._sweep_s = sweep_s
+        self._clock = clock
+        self._now = now
+        self._last_sweep = clock()
+        self._queue: queue.Queue[Offer] = queue.Queue()
+        self._lock = threading.Lock()
+        self._waiting: frozenset[UUID] = frozenset()
+        self._failures: Mapping[UUID, int] = MappingProxyType({})
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def enqueue_if_eligible(self, offer: Offer, score: StageResult[OfferScore]) -> bool:
+        """Queue ``offer`` when its Score reaches the threshold and its company is declared.
+
+        The dream flag plays no part. An Offer already waiting is not queued twice.
+
+        Returns:
+            Whether it was queued.
+        """
+        artifact = score.artifact
+        if score.status != "ok" or artifact is None or artifact.score < self._threshold:
+            return False
+        return self._put(offer)
+
+    def enqueue_due(self) -> int:
+        """Queue every Offer the store says is due whose company is declared; never raises.
+
+        Returns:
+            How many Offers were queued; 0 without a store or on a failure (emitted).
+        """
+        self._last_sweep = self._clock()
+        if self._offers is None or self._resolutions is None:
+            return 0
+        retry_before = observability.format_timestamp(self._now() - RETRY_AFTER)
+        try:
+            due = self._resolutions.due(self._threshold, retry_before)
+        except Exception as err:  # reported by type name; the loop must go on
+            self._sweep_failed(None, err)
+            return 0
+        offers = self._offers
+        return sum(1 for offer_id in due if self._put_stored(offers, offer_id))
+
+    def _put_stored(self, offers: OfferRepository, offer_id: UUID) -> bool:
+        """Read one due Offer and queue it; a failure is emitted and the sweep goes on."""
+        try:
+            offer = offers.get(offer_id)
+        except Exception as err:  # one unreadable Offer must not end the sweep
+            self._sweep_failed(offer_id, err)
+            return False
+        return offer is not None and self._put(offer)
+
+    @staticmethod
+    def _sweep_failed(offer_id: UUID | None, err: BaseException) -> None:
+        observability.emit(
+            SWEEP_FAILED_EVENT,
+            component=Component.CAREERS,
+            level="error",
+            offer_id=offer_id,
+            status="failed",
+            payload=observability.describe_error(err),
+        )
+
+    def sweep(self) -> int:
+        """Sweep the store if ``sweep_s`` has passed since the last sweep.
+
+        Returns:
+            How many Offers were queued; 0 when no sweep was due.
+        """
+        if self._clock() - self._last_sweep < self._sweep_s:
+            return 0
+        return self.enqueue_due()
+
+    def start(self) -> None:
+        """Sweep the store, then start the thread; a running thread is left alone."""
+        if self._thread is not None and self._thread.is_alive():
+            return
+        self._stop.clear()
+        self.enqueue_due()
+        thread = threading.Thread(target=self._loop, name="propulse-resolver", daemon=True)
+        self._thread = thread
+        thread.start()
+
+    def stop(self, timeout_s: float = STOP_TIMEOUT_S) -> None:
+        """End the thread after its current Offer; wait up to ``timeout_s``, never raise."""
+        thread, self._thread = self._thread, None
+        self._stop.set()
+        if thread is None:
+            return
+        thread.join(timeout_s)
+        if thread.is_alive():
+            observability.emit(
+                STOP_TIMEOUT_EVENT,
+                component=Component.CAREERS,
+                level="warning",
+                status="still_running",
+                payload={"timeout_s": timeout_s},
+            )
+
+    def pending(self) -> int:
+        """How many Offers are queued."""
+        return self._queue.qsize()
+
+    def run_pending(self) -> int:
+        """Resolve every queued Offer in this thread, until the queue is empty; for tests.
+
+        Returns:
+            How many Offers were taken from the queue.
+        """
+        done = 0
+        while True:
+            try:
+                offer = self._queue.get_nowait()
+            except queue.Empty:
+                return done
+            self._process(offer)
+            done += 1
+
+    def _put(self, offer: Offer) -> bool:
+        if self._registry.employer_for(offer.company) is None:
+            return False
+        with self._lock:
+            if offer.id in self._waiting or self._failures.get(offer.id, 0) >= MAX_FAILURES:
+                return False
+            self._waiting = self._waiting | {offer.id}
+        self._queue.put(offer)
+        return True
+
+    def _loop(self) -> None:
+        while not self._stop.is_set():
+            try:
+                offer = self._queue.get(timeout=self._queue_poll_s)
+            except queue.Empty:
+                self.sweep()
+                continue
+            self._process(offer)
+
+    def _process(self, offer: Offer) -> None:
+        with self._lock:
+            self._waiting = self._waiting - {offer.id}
+        try:
+            self._resolve(offer)
+        except Exception as err:  # the worker must outlive any one Offer
+            observability.emit(
+                FAILED_EVENT,
+                component=Component.CAREERS,
+                level="error",
+                offer_id=offer.id,
+                status="failed",
+                payload=observability.describe_error(err),
+            )
+            self._count_failure(offer.id)
+            return
+        with self._lock:
+            self._failures = MappingProxyType(
+                {k: v for k, v in self._failures.items() if k != offer.id}
+            )
+
+    def _count_failure(self, offer_id: UUID) -> None:
+        """Count a raising resolve; the :data:`MAX_FAILURES`-th parks the Offer, emitted once."""
+        with self._lock:
+            count = self._failures.get(offer_id, 0) + 1
+            self._failures = MappingProxyType({**self._failures, offer_id: count})
+        if count == MAX_FAILURES:
+            observability.emit(
+                PARKED_EVENT,
+                component=Component.CAREERS,
+                level="warning",
+                offer_id=offer_id,
+                status="parked",
+                payload={"failures": count},
+            )
