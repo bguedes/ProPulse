@@ -10,7 +10,8 @@ With no arguments, ``main`` serves. Boot runs in a fixed order:
    hosted model without pricing, exits 5 with one remedy line naming the entry, role, key or
    model, before any store is opened; so does a role whose own row is hosted when its key did
    not reach the container, one line per role naming the ``companion key set`` command; an
-   invalid ``config/watcher.toml`` exits 5 the same way;
+   invalid ``config/watcher.toml`` or ``config/careers.toml``, or an invalid employer registry
+   (``employers.toml``, absent meaning empty), exits 5 the same way;
 2. the keyed engine on ``<data_dir>/propulse.db``;
 3. schema migrations to ``head``, in-process (AD-22), once a database that is behind is copied to
    ``propulse.db.<revision>.bak`` (the three newest kept; a failed copy refuses to migrate);
@@ -48,7 +49,8 @@ nothing. Bad arguments are argparse's usage error (exit 2) and open no store.
 all are green, 1 otherwise; the keychain line also reports a store that is missing, behind or
 ahead of this app. The roles that leave the machine follow. It opens the store read-only and
 emits nothing. It reads ``models.toml`` to know which local servers to probe; an invalid
-routing, or a hosted role without its key, exits 5 before anything else.
+routing, an invalid employer registry, or a hosted role without its key, exits 5 before
+anything else.
 
 The CV location check passes when the CV file exists, or when a CV version was imported. With
 ``PROPULSE_CV_SOURCE`` unset, the CV is ``inbox/cv.docx`` or ``inbox/cv.pdf`` in the data
@@ -138,6 +140,8 @@ from propulse.composition import (  # noqa: F401 - the gate names are re-exporte
     watcher_ready,
     wire_services,
 )
+from propulse.config.careers import DEFAULT_CAREERS_PATH, load_careers_config
+from propulse.config.employers import load_employers
 from propulse.config.models import (
     DEFAULT_MODELS_PATH,
     ImportBudgetError,
@@ -335,6 +339,7 @@ def _serve(
     pricing_path: Path = DEFAULT_PRICING_PATH,
     providers_path: Path = DEFAULT_PROVIDERS_PATH,
     watcher_path: Path = DEFAULT_WATCHER_PATH,
+    careers_path: Path = DEFAULT_CAREERS_PATH,
 ) -> int:
     """Check the model routing and pricing, open, migrate and compact the store, then serve.
 
@@ -352,19 +357,22 @@ def _serve(
         pricing_path: The pricing file; the shipped ``pricing.toml`` by default.
         providers_path: The hosted endpoints file; the shipped ``providers.toml`` by default.
         watcher_path: The Watcher's settings; the shipped ``watcher.toml`` by default.
+        careers_path: The careers fetcher's settings; the shipped ``careers.toml`` by default.
 
     Returns:
         0 after a clean shutdown, 3 when the data directory or the store is not usable (a
         retention failure is not fatal), 4 when the server could not start, 5 when the model
-        routing, the pricing or the Watcher's settings are not valid, or a role's own hosted
-        row has no key.
+        routing, the pricing, the Watcher's or the careers fetcher's settings are not valid,
+        or a role's own hosted row has no key.
     """
     try:
         model_config = load_model_config(models_path, load_endpoints(providers_path))
         pricing = load_pricing(pricing_path)
         pricing.require_models(model_config)
         watcher = load_watcher_config(watcher_path)
-    except ModelConfigError as err:  # PricingError and WatcherConfigError included
+        load_employers(settings.employers_path)  # validated only: the watcher (8.3) takes it
+        load_careers_config(careers_path)  # validated only, as the registry
+    except ModelConfigError as err:  # Pricing, Watcher, Employers and CareersConfigError too
         return _refuse(str(err), EXIT_MODEL_CONFIG_INVALID)
     try:
         budgets = (
@@ -537,11 +545,12 @@ def _gate_status(
         providers_path: The hosted endpoints file the routing may name.
 
     Returns:
-        0 when all are green, 1 otherwise or when stdout failed, 5 when the model routing is
-        not valid or a role's own hosted row has no key.
+        0 when all are green, 1 otherwise or when stdout failed, 5 when the model routing or
+        the employer registry is not valid, or a role's own hosted row has no key.
     """
     try:
         routing = load_model_config(models_path, load_endpoints(providers_path))
+        load_employers(settings.employers_path)
     except ModelConfigError as err:  # it names an entry, a role or a key only
         return _refuse(str(err), EXIT_MODEL_CONFIG_INVALID)
     missing = missing_key_lines(settings, routing)

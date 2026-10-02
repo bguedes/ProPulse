@@ -13,7 +13,8 @@ class Component(StrEnum):
 
     ``generator`` (story 3.7) tags the generation jobs' own entries (``job.*``); each stage a
     job runs keeps tagging its entries with its own component. ``answer_drafter`` (story 3.8)
-    tags the answers stage's entries and Bruno's answer edits.
+    tags the answers stage's entries and Bruno's answer edits. ``careers`` (story 8.2) tags
+    the careers fetcher's run entries.
     """
 
     WATCHER = "watcher"
@@ -30,3 +31,4 @@ class Component(StrEnum):
     LAUNCHER = "launcher"
     GENERATOR = "generator"
     ANSWER_DRAFTER = "answer_drafter"
+    CAREERS = "careers"

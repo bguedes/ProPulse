@@ -22,7 +22,7 @@ RINGS = (
     "observability",
     "config",
 )
-ADAPTERS = ("mailbox", "llm", "store", "export", "render", "driver")
+ADAPTERS = ("mailbox", "llm", "store", "export", "render", "driver", "careers")
 ADAPTER_MODULES = ("scheduler",)  # the Watcher's schedule (story 2.3): one module, no package
 NAMESPACE_MAP = (
     *(f"propulse.{ring}" for ring in RINGS),

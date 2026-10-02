@@ -8,9 +8,17 @@ them. A proxy set in the environment is ignored: every endpoint client is built 
 ``trust_env=False``, and so is the default Anthropic client (the test injects a mock one for its
 requests, so the default is pinned by its own test). The local clients (LM Studio, Ollama, the
 probe) never trust the environment either. No network is used.
+
+The careers fetcher's hosts (ADR-0010, a fifth destination class) are, from the shipped
+``employers.example.toml``, exactly its sitemap hosts and Workday tenant hosts plus the three
+public ATS API hosts, every sitemap over HTTPS, and never LinkedIn or any job board. The
+fetcher's runtime set equals that declared set, and every request it sends, recorded through a
+mock transport, is a ``GET`` over HTTPS to one of them, with no cookie, no credential and a user
+agent naming ProPulse, from a client that trusts no proxy and follows no redirect by itself.
 """
 
 import json
+import shutil
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
@@ -21,15 +29,21 @@ import httpx2
 import pytest
 from pydantic import BaseModel
 
+from propulse.adapters.careers import HttpCareersFetcher, careers_cache_dir
 from propulse.adapters.llm import build_gateway
 from propulse.adapters.llm.anthropic_provider import AnthropicProvider
 from propulse.adapters.llm.lmstudio_provider import LmStudioProvider
 from propulse.adapters.llm.ollama_provider import OllamaProvider
 from propulse.adapters.llm.probe import probe_inference
+from propulse.config.careers import load_careers_config
+from propulse.config.employers import DEFAULT_EMPLOYERS_PATH, load_employers
 from propulse.config.models import ModelConfig, load_model_config
 from propulse.config.pricing import load_pricing
 from propulse.config.providers import DEFAULT_PROVIDERS_PATH, EndpointConfig, load_endpoints
 from propulse.config.settings import Settings
+from propulse.domain.careers import FetchStatus
+from propulse.domain.employers import ATS_API_HOSTS, GREENHOUSE_API_HOST
+from propulse.domain.job_boards import JOB_BOARD_DOMAINS, job_board_of
 from propulse.domain.llm import ChatMessage, Provider
 from tests.unit.adapters.llm.support import InMemoryLedger, ignore_usage
 
@@ -227,3 +241,96 @@ def test_with_nothing_declared_the_only_hosted_host_is_anthropic() -> None:
 
     assert gateway.hosted_hosts() == {ANTHROPIC_HOST}
     gateway.close()
+
+
+EMPLOYERS_EXAMPLE = DEFAULT_EMPLOYERS_PATH.with_name("employers.example.toml")
+CAREERS_HOSTS = frozenset(
+    {
+        "careers.capgemini.com",
+        "accenture.wd103.myworkdayjobs.com",
+        "careers.bcg.com",
+        "careers.thalesgroup.com",
+    }
+)
+
+
+def test_the_careers_hosts_are_the_declared_registry_hosts_plus_the_three_api_hosts(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "config" / "employers.toml"
+    path.parent.mkdir()
+    shutil.copyfile(EMPLOYERS_EXAMPLE, path)
+    registry = load_employers(path)
+    assert len(registry.employers) >= 4  # the contract is not vacuous
+
+    sitemaps = [url for entry in registry.employers for url in entry.sitemaps]
+    declared = {urlsplit(url).hostname for url in sitemaps} | {
+        entry.host for entry in registry.employers if entry.host is not None
+    }
+    assert {"boards-api.greenhouse.io", "api.lever.co", "api.ashbyhq.com"} == ATS_API_HOSTS
+    assert registry.permitted_hosts == declared | ATS_API_HOSTS
+    assert registry.permitted_hosts == CAREERS_HOSTS | ATS_API_HOSTS
+    assert all(urlsplit(url).scheme == "https" for url in sitemaps)
+    assert not any(job_board_of(host) for host in registry.permitted_hosts)
+    assert not any(host.endswith("linkedin.com") for host in registry.permitted_hosts)
+    assert "linkedin.com" in JOB_BOARD_DOMAINS
+
+
+def test_the_careers_fetcher_sends_only_anonymous_gets_to_its_declared_hosts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for variable in ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY"):  # never honoured: trust_env off
+        monkeypatch.setenv(variable, PROXY)
+    clients: list[dict[str, Any]] = []
+
+    class RecordingClient(httpx.Client):
+        def __init__(self, **kwargs: Any) -> None:  # noqa: ANN401 - httpx.Client's own kwargs
+            clients.append(kwargs)
+            super().__init__(**kwargs)
+
+    monkeypatch.setattr(httpx, "Client", RecordingClient)
+    seen: list[httpx.Request] = []
+
+    def site(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.url.path == "/robots.txt":
+            return httpx.Response(200, text="User-agent: *\nAllow: /\n")
+        return httpx.Response(
+            200, content=b"<urlset/>", headers={"Set-Cookie": "session=1; Path=/"}
+        )
+
+    path = tmp_path / "config" / "employers.toml"
+    path.parent.mkdir()
+    shutil.copyfile(EMPLOYERS_EXAMPLE, path)
+    registry = load_employers(path)
+    settings = load_careers_config()
+    careers = HttpCareersFetcher(
+        registry,
+        settings,
+        careers_cache_dir(tmp_path / "data"),
+        version="0.1.0",
+        transport=httpx.MockTransport(site),
+        pause=lambda seconds: None,
+    )
+    assert careers.permitted_hosts() == registry.permitted_hosts  # runtime set = declared set
+
+    sitemaps = [url for entry in registry.employers for url in entry.sitemaps]
+    with careers.run("0123456789abcdef") as run:
+        for url in sitemaps:
+            assert run.get_sitemap(url).status is FetchStatus.OK
+        assert run.get(f"https://{GREENHOUSE_API_HOST}/v1/boards/acme/jobs").ok
+        for refused in ("https://www.linkedin.com/jobs/view/1", "https://lnkd.in/x"):
+            assert run.get(refused).status is FetchStatus.HOST_REFUSED
+
+    assert len(seen) >= len(sitemaps) + 1  # the contract is not vacuous
+    assert {request.method for request in seen} == {"GET"}
+    assert {request.url.scheme for request in seen} == {"https"}
+    assert {request.url.host for request in seen} <= careers.permitted_hosts()
+    for request in seen:
+        assert "Cookie" not in request.headers
+        assert "Authorization" not in request.headers
+        assert request.headers["User-Agent"].startswith("ProPulse/")
+    assert clients
+    assert all(kwargs.get("trust_env", True) is False for kwargs in clients)  # no proxy, .netrc
+    assert all(kwargs.get("follow_redirects", True) is False for kwargs in clients)
+    assert all(kwargs.get("timeout") == settings.timeout_seconds for kwargs in clients)

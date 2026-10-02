@@ -3,6 +3,8 @@
 .env.*
 !.env.example
 *.user.toml
+# The employer registry is user configuration; only the example is committed (story 8.1)
+config/employers.toml
 
 # Personal data (CVs, encrypted store, generated documents)
 data/

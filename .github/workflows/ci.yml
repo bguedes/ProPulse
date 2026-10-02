@@ -57,7 +57,7 @@ jobs:
         run: uv run --locked ruff format --check .
 
       - name: mypy
-        run: uv run --locked mypy --strict propulse/domain propulse/pipeline propulse/ensemble companion propulse/config propulse/main.py propulse/adapters/store propulse/adapters/llm propulse/adapters/render propulse/ports propulse/observability propulse/api
+        run: uv run --locked mypy --strict propulse/domain propulse/pipeline propulse/ensemble companion propulse/config propulse/main.py propulse/adapters/store propulse/adapters/llm propulse/adapters/careers propulse/adapters/render propulse/ports propulse/observability propulse/api
 
       - name: import-linter
         run: uv run --locked lint-imports

@@ -36,6 +36,9 @@ services:
       # The encrypted store lives in the host data directory the companion resolves and creates.
       # A single bind mount, no named volume; a bare `docker compose up` stops here with a remedy.
       - "${PROPULSE_HOST_DATA_DIR:?start ProPulse with uv run python -m companion start}:/data"
+      # The employer registry, config/employers.toml, read-only; absent means an empty registry
+      # (ADR-0010, story 8.1). Only employers.example.toml is committed in that folder.
+      - "./config:/app/config:ro"
     ports:
       # Loopback only: the app has no authentication because nothing else can reach it (AD-25).
       - "127.0.0.1:8000:8000"

@@ -1,0 +1,20 @@
+# The careers fetcher's request discipline (ADR-0010, story 8.2): tunables only.
+#
+# The hosts it may read are never written here: they derive from config/employers.toml, plus
+# boards-api.greenhouse.io, api.lever.co and api.ashbyhq.com. Every request is a GET with an
+# honest user agent, no cookie and no credential, and robots.txt is fetched and obeyed.
+# Boot exits 5 when this file is not valid.
+#
+#   max_requests_per_host  requests one run may send to one host, robots.txt included (1 to 10000)
+#   min_interval_seconds   the least time between two requests to one host, at least 1.0 (to 60);
+#                          a larger Crawl-delay in the host's robots.txt wins
+#   timeout_seconds        one request's timeout (above 0, to 120)
+#   max_body_bytes         the largest body read; a larger one is refused as too_large
+#   sitemap_ttl_hours      how long a cached sitemap is served without a request (1 to 168);
+#                          a stale one is revalidated with a conditional GET
+
+max_requests_per_host = 60
+min_interval_seconds = 1.0
+timeout_seconds = 20
+max_body_bytes = 20_000_000
+sitemap_ttl_hours = 24

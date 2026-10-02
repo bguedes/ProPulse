@@ -1,7 +1,8 @@
 """Unit-test isolation for the first-run gate's settings.
 
 The host's own ``OLLAMA_BASE_URL``, ``LMSTUDIO_BASE_URL``, CV source and companion variables
-never reach a test, and the CV source points at a file that does not exist. The inference
+never reach a test, and the CV source points at a file that does not exist; so does the
+employer registry, so a local ``config/employers.toml`` never reaches a test either. The inference
 probe's refusing default transport is set for every test by ``tests/conftest.py``. A local
 frontend build never reaches a test either: the served app looks for it in a directory that
 does not exist, unless a test points it at one. The app also admits ``testserver``, the host
@@ -36,6 +37,7 @@ def isolated_gate_env(
         monkeypatch.delenv(name, raising=False)
     missing = tmp_path_factory.mktemp("no-cv") / "cv.docx"
     monkeypatch.setenv("PROPULSE_CV_SOURCE", str(missing))
+    monkeypatch.setenv("PROPULSE_EMPLOYERS_PATH", str(missing.with_name("employers.toml")))
     return missing
 
 

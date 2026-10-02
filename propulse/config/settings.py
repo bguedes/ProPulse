@@ -13,6 +13,7 @@ from typing import Final
 from pydantic import AliasChoices, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from propulse.config.employers import DEFAULT_EMPLOYERS_PATH
 from propulse.domain.scoring import DEFAULT_THRESHOLD, MAX_SCORE
 
 DB_KEY_PATTERN: Final = re.compile(r"[0-9a-fA-F]{64}")
@@ -55,6 +56,9 @@ class Settings(BaseSettings):
             ``propulse/imap-user`` keychain item; ``None`` leaves the Watcher unconfigured.
         imap_password: Its Google app password (``PROPULSE_IMAP_PASSWORD``), from the
             ``propulse/imap-password`` keychain item; ``None`` leaves the Watcher unconfigured.
+        employers_path: The employer registry (``PROPULSE_EMPLOYERS_PATH``);
+            ``config/employers.toml`` at the project root by default, mounted read-only at
+            ``/app/config`` in the container. An absent file is an empty registry.
     """
 
     model_config = SettingsConfigDict(
@@ -76,6 +80,7 @@ class Settings(BaseSettings):
     score_threshold: int = Field(default=DEFAULT_THRESHOLD, ge=0, le=MAX_SCORE)
     imap_user: str | None = None
     imap_password: SecretStr | None = None
+    employers_path: Path = DEFAULT_EMPLOYERS_PATH
 
     @field_validator("db_key")
     @classmethod

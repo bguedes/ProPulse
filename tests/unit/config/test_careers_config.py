@@ -1,0 +1,128 @@
+"""``careers.toml``: the shipped file holds the decided tunables; an invalid one names the key."""
+
+from pathlib import Path
+
+import pytest
+
+from propulse.config.careers import (
+    DEFAULT_CAREERS_PATH,
+    CareersConfigError,
+    load_careers_config,
+)
+from propulse.config.providers import ModelConfigError
+
+VALID = """\
+max_requests_per_host = 60
+min_interval_seconds = 1.0
+timeout_seconds = 20
+max_body_bytes = 20_000_000
+sitemap_ttl_hours = 24
+"""
+
+
+def _write(tmp_path: Path, text: str) -> Path:
+    path = tmp_path / "careers.toml"
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def _replace(key: str, value: str) -> str:
+    lines = [
+        f"{key} = {value}" if line.startswith(f"{key} =") else line for line in VALID.splitlines()
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def test_the_shipped_file_holds_the_decided_settings() -> None:
+    config = load_careers_config(DEFAULT_CAREERS_PATH)
+
+    assert config.max_requests_per_host == 60
+    assert config.min_interval_seconds == 1.0
+    assert config.timeout_seconds == 20
+    assert config.max_body_bytes == 20_000_000
+    assert config.sitemap_ttl_hours == 24
+
+
+def test_the_shipped_file_names_no_host() -> None:
+    text = DEFAULT_CAREERS_PATH.read_text(encoding="utf-8")
+    keys = {line.split("=")[0].strip() for line in text.splitlines() if "=" in line[:40]}
+
+    assert "https://" not in text
+    assert keys == {
+        "max_requests_per_host",
+        "min_interval_seconds",
+        "timeout_seconds",
+        "max_body_bytes",
+        "sitemap_ttl_hours",
+    }
+
+
+def test_a_careers_config_error_exits_like_a_model_config_error() -> None:
+    assert issubclass(CareersConfigError, ModelConfigError)
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "fragment"),
+    [
+        ("max_requests_per_host", "0", "'max_requests_per_host' is not valid"),
+        ("max_requests_per_host", '"60"', "'max_requests_per_host' is not valid"),
+        ("max_requests_per_host", "60.0", "'max_requests_per_host' is not valid"),
+        ("max_requests_per_host", "10001", "'max_requests_per_host' is not valid"),
+        ("min_interval_seconds", "0.5", "'min_interval_seconds' is not valid"),
+        ("min_interval_seconds", '"1"', "'min_interval_seconds' is not valid"),
+        ("min_interval_seconds", "61", "'min_interval_seconds' is not valid"),
+        ("timeout_seconds", "0", "'timeout_seconds' is not valid"),
+        ("timeout_seconds", "121", "'timeout_seconds' is not valid"),
+        ("max_body_bytes", "0", "'max_body_bytes' is not valid"),
+        ("max_body_bytes", "100_000_001", "'max_body_bytes' is not valid"),
+        ("sitemap_ttl_hours", "0", "'sitemap_ttl_hours' is not valid"),
+        ("sitemap_ttl_hours", "169", "'sitemap_ttl_hours' is not valid"),
+        ("sitemap_ttl_hours", "true", "'sitemap_ttl_hours' is not valid"),
+    ],
+)
+def test_an_invalid_value_names_its_key(
+    key: str, value: str, fragment: str, tmp_path: Path
+) -> None:
+    with pytest.raises(CareersConfigError) as raised:
+        load_careers_config(_write(tmp_path, _replace(key, value)))
+
+    assert fragment in str(raised.value)
+    assert str(raised.value).startswith("careers.toml: ")
+
+
+def test_a_whole_number_interval_is_accepted(tmp_path: Path) -> None:
+    config = load_careers_config(_write(tmp_path, _replace("min_interval_seconds", "2")))
+
+    assert config.min_interval_seconds == 2.0
+
+
+def test_a_missing_key_is_named(tmp_path: Path) -> None:
+    text = "\n".join(line for line in VALID.splitlines() if not line.startswith("timeout"))
+
+    with pytest.raises(CareersConfigError, match="'timeout_seconds' is required"):
+        load_careers_config(_write(tmp_path, text))
+
+
+def test_an_unknown_key_is_named(tmp_path: Path) -> None:
+    with pytest.raises(CareersConfigError, match="unknown key 'hosts': remove it"):
+        load_careers_config(_write(tmp_path, VALID + 'hosts = ["www.linkedin.com"]\n'))
+
+
+@pytest.mark.parametrize(
+    ("content", "fragment"),
+    [
+        (b"max_requests_per_host = ", "is not valid TOML"),
+        (b"max_requests_per_host = 60 # \xff\n", "is not UTF-8"),
+    ],
+)
+def test_an_unreadable_file_is_named(content: bytes, fragment: str, tmp_path: Path) -> None:
+    path = tmp_path / "careers.toml"
+    path.write_bytes(content)
+
+    with pytest.raises(CareersConfigError, match=fragment):
+        load_careers_config(path)
+
+
+def test_a_missing_file_is_named(tmp_path: Path) -> None:
+    with pytest.raises(CareersConfigError, match="could not be read"):
+        load_careers_config(tmp_path / "careers.toml")

@@ -7,6 +7,7 @@ from pathlib import Path
 from companion import launcher
 from propulse.api import server
 from propulse.api.app import PRECONDITIONS_MESSAGE
+from propulse.config.employers import DEFAULT_EMPLOYERS_PATH
 from propulse.config.settings import DEFAULT_DATA_DIR, Settings
 from propulse.main import PORT_REMEDY
 
@@ -118,6 +119,7 @@ def test_compose_drops_capabilities_and_privilege_escalation() -> None:
 HOST_DATA_MOUNT = (
     '- "${PROPULSE_HOST_DATA_DIR:?start ProPulse with uv run python -m companion start}:/data"'
 )
+CONFIG_MOUNT = '- "./config:/app/config:ro"'
 
 
 def test_compose_bind_mounts_the_host_data_dir_at_data() -> None:
@@ -126,7 +128,27 @@ def test_compose_bind_mounts_the_host_data_dir_at_data() -> None:
     mounts = [line for line in volumes if line.startswith("- ") and ":/" in line]
 
     assert lines.count("volumes:") == 1
-    assert mounts == [HOST_DATA_MOUNT]
+    assert mounts == [HOST_DATA_MOUNT, CONFIG_MOUNT]
+
+
+def test_the_employer_registry_is_mounted_read_only_where_the_settings_look() -> None:
+    lines = _content(DOCKERFILE)
+
+    # /app is the image's WORKDIR and the package is copied to /app/propulse, so the default
+    # path, config/ at the project root, is /app/config/employers.toml in the container.
+    assert "WORKDIR /app" in lines
+    assert "COPY propulse ./propulse" in lines
+    assert DEFAULT_EMPLOYERS_PATH == REPO_ROOT / "config" / "employers.toml"
+    assert Settings.model_fields["employers_path"].default == DEFAULT_EMPLOYERS_PATH
+    assert CONFIG_MOUNT in _content(COMPOSE)
+    assert not any("config" in line for line in _content(DOCKERIGNORE))  # never in the image
+
+
+def test_git_ignores_the_real_registry_and_keeps_the_example() -> None:
+    lines = _content(REPO_ROOT / ".gitignore")
+
+    assert "config/employers.toml" in lines
+    assert (REPO_ROOT / "config" / "employers.example.toml").is_file()
 
 
 MOUNT_PATTERN = re.compile(r'- "\$\{(?P<name>\w+):\?[^}]+\}:(?P<target>/[^"]*)"')

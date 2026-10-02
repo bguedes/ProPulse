@@ -1,0 +1,57 @@
+# The employers I target, declared once (ADR-0010, story 8.1).
+#
+# Copy this file to config/employers.toml (gitignored) and edit it there. ProPulse validates it
+# at boot and refuses to start, with one line naming the entry and the fix, when it is not
+# valid. Without config/employers.toml the registry is empty and ProPulse starts normally.
+#
+# One [[employer]] table per employer:
+#   name     the entry's name, unique
+#   aliases  the company names as they appear in the job-alert digests, unique across entries
+#            (compared case-insensitively)
+#   kind     where the employer publishes its postings, and the identifiers that kind needs:
+#     phenom, successfactors, generic  sitemaps = ["https://..."]  (sitemaps listed in robots.txt)
+#     workday                          host = "<tenant>.wdN.myworkdayjobs.com", tenant = "...",
+#                                      sites = ["..."]
+#     greenhouse, lever, ashby         board = "<slug>"  (read through the public ATS API)
+#
+# The hosts ProPulse may read are derived from these identifiers, never written separately:
+# the sitemap URLs' hosts, each Workday host, plus boards-api.greenhouse.io, api.lever.co and
+# api.ashbyhq.com. Only https:// is accepted, and LinkedIn or any job board is refused by name.
+# Identifiers measured on 2026-09-30.
+
+[[employer]]
+name = "Capgemini"
+aliases = ["Capgemini", "Capgemini Invent", "Capgemini Engineering"]
+kind = "successfactors"
+sitemaps = ["https://careers.capgemini.com/sitemap.xml"]
+
+[[employer]]
+name = "Accenture"
+aliases = ["Accenture"]
+kind = "workday"
+host = "accenture.wd103.myworkdayjobs.com"
+tenant = "accenture"
+sites = ["AccentureCareers", "AccentureLeadershipCareers"]
+
+[[employer]]
+name = "Avanade"
+aliases = ["Avanade"]
+kind = "workday"
+host = "accenture.wd103.myworkdayjobs.com"
+tenant = "accenture"
+sites = ["AvanadeCareers", "AvanadeLeadershipCareers"]
+
+[[employer]]
+name = "BCG"
+aliases = ["Boston Consulting Group (BCG)", "Boston Consulting Group", "BCG", "BCG X"]
+kind = "phenom"
+sitemaps = ["https://careers.bcg.com/global/en/sitemap_index.xml"]
+
+[[employer]]
+name = "Thales"
+aliases = ["Thales", "Thales Group"]
+kind = "phenom"
+sitemaps = [
+    "https://careers.thalesgroup.com/fr/fr/sitemap_index.xml",
+    "https://careers.thalesgroup.com/global/en/sitemap_index.xml",
+]

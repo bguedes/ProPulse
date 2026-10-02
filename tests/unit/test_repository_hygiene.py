@@ -1,4 +1,6 @@
-"""No CV document is tracked in git, except the synthetic persona's fixtures."""
+"""No CV document is tracked in git, except the synthetic persona's fixtures; nor is the real
+employer registry, only its example.
+"""
 
 import shutil
 import subprocess
@@ -52,3 +54,9 @@ def test_the_rule_catches_a_document_outside_the_fixture_folder(
     paths: list[str], expected: list[str]
 ) -> None:
     assert offending(paths) == expected
+
+
+def test_only_the_example_employer_registry_is_tracked_under_config() -> None:
+    tracked = [path for path in _tracked() if PurePosixPath(path).parts[0] == "config"]
+
+    assert set(tracked) <= {"config/employers.example.toml"}
