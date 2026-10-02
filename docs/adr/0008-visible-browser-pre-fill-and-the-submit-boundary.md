@@ -1,6 +1,6 @@
 # ADR-0008 — A visible browser may fill the form. Only a hand may submit it.
 
-- **Status:** Accepted
+- **Status:** Accepted. **Amended by [ADR-0010](0010-employer-postings-are-read-where-employers-publish-them.md) on 2026-09-30:** posting reads move from the driver to a GET-only careers fetcher. The driver keeps `read_form` and `fill_form`.
 - **Date:** 2026-09-22
 - **Binds:** FR-3, FR-6, FR-8, FR-13 · **Spine invariants:** AD-5, AD-6, AD-7, AD-29, AD-30
 - **Supersedes:** [ADR-0004](0004-propulse-never-connects-to-a-recruiter-system.md)

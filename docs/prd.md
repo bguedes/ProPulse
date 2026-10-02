@@ -98,6 +98,17 @@ The Watcher can, on a schedule and on-demand, poll configured Sources, retrieve 
 
 _Backlog origin: 1.1_
 
+#### FR-1a: Resolution and hydration from the employer's published sources
+
+*Added 2026-09-30 ([ADR-0010](adr/0010-employer-postings-are-read-where-employers-publish-them.md)).* For Offers above the score threshold whose company is in Bruno's target-employer registry, ProPulse can find the same posting on the employer's own careers site and read its full description and apply URL. It reads with GET requests only, and only from sources published for machines: sitemaps listed in `robots.txt`, JSON-LD `JobPosting`, public ATS APIs. Each match is a candidate that Bruno confirms before generation. An unmatched Offer keeps the paste path. Realizes UJ-1.
+
+**Consequences (testable):**
+- Given 17 digest Offers from registry employers (the 2026-09-30 measurement corpus), at least 12 reach `fetched` with the correct posting after the overnight run.
+- Given a `fetched` Offer that Bruno has not confirmed, FR-4, FR-5 and FR-6 refuse to run.
+- Given any request the fetcher issues, its host is in the declared set (registry hosts plus three public ATS API hosts), its verb is GET, and it carries no cookie or credential.
+
+**Out of Scope:** LinkedIn and every job board, for every purpose; any form endpoint; any browser.
+
 #### FR-2: Relevance Scoring
 
 The Scorer can compute a Relevance Score for each collected Offer, using Bruno's canonical profile and stated criteria (location: Paris region, hybrid, or remote in Europe; working language: English or French; seniority, GenAI/architecture fit, sector). Realizes UJ-1.
@@ -312,7 +323,7 @@ _Backlog origin: derived from Constraints §Privacy (previously implicit — sur
 ## 5. Non-Goals (Explicit)
 
 - **No automated submission on any recruiter site.** The app never submits on Bruno's behalf. **Amended 2026-09-22:** it may now *fill* a form — MVP submission model is **A2 on employer ATS hosts** (a visible browser Bruno watches pre-fills the fields, then stops) with **A1 (Copy Package) as the fallback** everywhere else. The Submit click is Bruno's, on the recruiter's own domain, under both models. A modal "Send?" inside ProPulse (model A3) stays rejected.
-- **No hidden automation, and no LinkedIn automation.** The driven browser is always visible. No headless session, no CAPTCHA bypass, no credential filling, no account creation. LinkedIn Easy Apply is excluded from the driver by name — automating the account Bruno job-hunts with is the risk this project already refused for discovery.
+- **No hidden automation, and no LinkedIn automation.** The driven browser is always visible. No headless session, no CAPTCHA bypass, no credential filling, no account creation. LinkedIn Easy Apply is excluded from the driver by name — automating the account Bruno job-hunts with is the risk this project already refused for discovery. **Amended 2026-09-30 ([ADR-0010](adr/0010-employer-postings-are-read-where-employers-publish-them.md)):** "hidden" means automation acting *as Bruno*: a session, an identity, a form. Declared read-only GETs of machine-published employer sources (FR-1a) are not a session and carry no identity. They are permitted on registry hosts only, under an honest user agent and `robots.txt`.
 - **No agents-everywhere architecture.** ProPulse is a deterministic pipeline with a single justified agentic component (the Ensemble, FR-5). Any proposal to add an agent outside FR-5 requires a new ADR that explicitly overrides the current one (FR-11). "Add an agent to scoring / to scraping / to answer drafting" is a rejected pattern by default.
 - **No motivational-psychology tricks.** No streaks, gamification, nudges, motivational notifications, behavioral-design mechanics, or "you've applied to N jobs this week!" affordances. Friction reduction is the sole intended mechanism; motivational scaffolding is out of scope forever, not just for MVP. If Bruno has a bad day and even the one-click validation is a bottleneck, that is accepted residual risk, not a design surface.
 - **No multi-tenant / no public product / no SaaS.** ProPulse is a single-user personal application. There is no account system, no per-user isolation, no billing, no invite flow, no hosted deployment.
@@ -349,6 +360,7 @@ _Backlog origin: derived from Constraints §Privacy (previously implicit — sur
 
 - **Prefer official APIs, partner programs, RSS, or email digests wherever they exist.** ~~For LinkedIn in particular, the acceptable-access-strategy decision is Open Question 1; the answer directly shapes the Watcher implementation.~~ **Open Question 1 resolved 2026-09-22:** research confirmed there is no public or self-serve LinkedIn job-search API in 2026 and the partner programme is closed to new partners, so option (a) does not exist. The Watcher reads **job-alert email digests from Bruno's own mailbox over IMAP, read-only** (option b). Option (c), an authenticated LinkedIn session, is declined — for discovery and for form filling alike. See [ADR-0003](adr/0003-offer-discovery-via-job-alert-email-digests.md).
 - **The A2 driver operates only on employer ATS hosts, and only in the open.** Public application forms on Greenhouse, Lever, Ashby, SmartRecruiters and Workday, in a visible browser window, at human pace, with no CAPTCHA bypass and no authentication. It stops at any wall rather than working around it. Nothing touches LinkedIn.
+- **Employer careers sites are read, never driven, and only where they publish for machines.** *(Added 2026-09-30, [ADR-0010](adr/0010-employer-postings-are-read-where-employers-publish-them.md).)* Sitemaps listed in `robots.txt`, JSON-LD `JobPosting`, documented public ATS APIs, and one named undocumented exception, Workday `/wday/cxs`, which is declared fragile. GET only, no cookies, rate-limited, on registry hosts only. LinkedIn stays excluded by name.
 - **If scraping is unavoidable, do it as a legitimate authenticated Bruno.** Bruno's own account, conservative rate limits, respect for `robots.txt`, no bot-user-agent masquerading, no distributed access, no headless-and-hidden pattern designed to evade detection.
 - **Never resell, share, or exfiltrate collected data.** Data collected from Sources stays on Bruno's machine and is used only for Bruno's own applications.
 - **The v1.1 A2 submission model must operate as a legitimate authenticated user session.** Playwright headless-visible is acceptable *because* it is transparent (a real browser window Bruno can see and interact with); a hidden headless pattern designed to imitate a human without being one is rejected.

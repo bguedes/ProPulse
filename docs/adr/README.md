@@ -15,6 +15,7 @@ If you only read one, read [ADR-0001](0001-agents-live-in-exactly-one-place.md).
 | [0007](0007-structured-cv-with-deterministic-quality-gates.md) | Structured CV, deterministic gates | The central artifact had no defined shape, and two of the Judge's five criteria were facts being scored as opinions |
 | [0008](0008-visible-browser-pre-fill-and-the-submit-boundary.md) | A browser may fill the form, only a hand may submit it | A static registry cannot know an employer's custom questions; a watched, visible browser can — and the submit capability is absent from the interface, not guarded by a flag |
 | [0009](0009-any-role-may-run-on-a-hosted-model-the-user-chooses.md) | Any role may run on a hosted model the user chooses | Weak hardware made local-only unworkable; any role may go to a hosted model by explicit choice, under the same cap, and the app lists what leaves the machine at every start |
+| [0010](0010-employer-postings-are-read-where-employers-publish-them.md) | Employer postings are read where employers publish them | Two pastes per offer were one too many; a GET-only fetcher reads declared employers' machine-published postings overnight, the user confirms each match, and LinkedIn stays untouched |
 
 ## How these are written
 
