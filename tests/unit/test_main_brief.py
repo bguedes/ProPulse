@@ -81,7 +81,12 @@ def _role(schema: type[BaseModel], messages: Sequence[ChatMessage]) -> LlmRole:
 
 
 def _real_gateway(
-    settings: object, config: ModelConfig, *, ledger: CostLedger, pricing: Pricing
+    settings: object,
+    config: ModelConfig,
+    *,
+    ledger: CostLedger,
+    pricing: Pricing,
+    on_call: object = None,
 ) -> RealGateway:
     server = LocalServer()
     clients = {

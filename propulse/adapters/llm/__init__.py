@@ -12,7 +12,7 @@ import httpx
 import httpx2
 
 from propulse.adapters.llm.anthropic_provider import AnthropicProvider
-from propulse.adapters.llm.gateway import Gateway, ProviderClient
+from propulse.adapters.llm.gateway import Gateway, OnCall, ProviderClient
 from propulse.adapters.llm.lmstudio_provider import LmStudioProvider
 from propulse.adapters.llm.metering import CostMeter
 from propulse.adapters.llm.ollama_provider import OllamaProvider
@@ -35,6 +35,7 @@ def build_gateway(
     anthropic_http_client: httpx2.Client | None = None,
     endpoint_transport: httpx.BaseTransport | None = None,
     environ: Mapping[str, str] | None = None,
+    on_call: OnCall | None = None,
 ) -> Gateway:
     """Build the gateway ``main`` injects: Ollama, LM Studio, Anthropic and the endpoints.
 
@@ -58,6 +59,8 @@ def build_gateway(
         endpoint_transport: The endpoints' HTTP transport; the network by default, a fake in
             tests.
         environ: Where the endpoint keys are read; the process environment by default.
+        on_call: Receives one record per call (story 4.8, the opt-in tracing); ``None`` by
+            default.
 
     Returns:
         The gateway.
@@ -93,6 +96,7 @@ def build_gateway(
         pricing=rates,
         ledger=ledger,
         on_close=cloud.close,
+        on_call=on_call,
     )
 
 
@@ -102,6 +106,7 @@ __all__ = [
     "Gateway",
     "LmStudioProvider",
     "OllamaProvider",
+    "OnCall",
     "OpenAICompatibleProvider",
     "ProviderClient",
     "build_gateway",

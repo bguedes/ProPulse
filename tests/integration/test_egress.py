@@ -19,6 +19,12 @@ one exception (story 8.3a) is Workday's search: a ``POST`` to exactly
 ``/wday/cxs/<registry tenant>/<registry site>/jobs`` on the registry Workday host, as JSON, with
 the fixed body keys. Reading a candidate's posting (story 8.4a) sends only GETs, and names no
 header but ``Accept: application/json``, on a Workday ``/wday/cxs`` posting path alone.
+
+The trace collector (ADR-0011, a sixth destination class, story 4.8): the runtime trace
+destination set equals ``{host of PROPULSE_TRACES_URL}``, and is empty when it is unset. Every
+export, recorded at the OTLP exporter's HTTP transport, is a ``POST`` of protobuf to exactly
+``<url>/v1/traces`` with the Basic authorization, and the LangSmith client's own API URL is the
+collector too, so nothing reaches LangSmith's hosted platform.
 """
 
 import json
@@ -482,3 +488,60 @@ def test_reading_postings_sends_only_gets_and_accepts_json_on_workday_alone(
         assert "Content-Type" not in request.headers
         on_cxs = request.url.path.startswith("/wday/cxs/") and "/job/" in request.url.path
         assert request.headers["Accept"] == ("application/json" if on_cxs else "*/*")
+
+
+TRACES_URL = "http://host.docker.internal:3000/api/public/otel"
+
+
+def test_with_tracing_off_there_is_no_trace_destination() -> None:
+    from propulse.adapters.tracing import configure  # noqa: PLC0415 - the adapter under test
+
+    assert configure(Settings(), environ={}) is None  # so the destination set is empty
+
+
+def test_the_trace_destination_is_exactly_the_collector_over_otlp_post(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from langsmith import traceable  # noqa: PLC0415 - imported only for this contract
+    from opentelemetry.exporter.http.transport import _urllib3  # noqa: PLC0415
+    from pydantic import SecretStr  # noqa: PLC0415
+
+    from propulse.adapters.tracing import configure  # noqa: PLC0415
+
+    for variable in ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY"):  # never honoured by urllib3
+        monkeypatch.setenv(variable, PROXY)
+    sent: list[tuple[str, str, dict[str, str]]] = []
+
+    def record(
+        self: object, method: str, url: str, *, headers: dict[str, str] | None = None, **_: object
+    ) -> _urllib3.Urllib3HTTPResult:
+        sent.append((method, url, dict(headers or {})))
+        return _urllib3.Urllib3HTTPResult(status_code=200, reason="OK")
+
+    monkeypatch.setattr(_urllib3.Urllib3HTTPTransport, "request", record)
+    settings = Settings(
+        traces_url=TRACES_URL,
+        langfuse_public_key=SecretStr("pk-lf-egress"),
+        langfuse_secret_key=SecretStr("sk-lf-egress"),
+    )
+    tracing = configure(settings, environ={})
+    assert tracing is not None
+    try:
+        assert tracing.destination_hosts() == {urlsplit(TRACES_URL).hostname}
+
+        @traceable(name="egress", client=tracing.client)  # type: ignore[attr-defined]
+        def traced() -> int:
+            return 1
+
+        traced()
+        tracing.flush()
+        assert urlsplit(tracing.client.api_url).hostname == "host.docker.internal"  # type: ignore[attr-defined]
+    finally:
+        tracing.shutdown()
+
+    assert sent  # the contract is not vacuous
+    assert {(method, url) for method, url, _ in sent} == {("POST", f"{TRACES_URL}/v1/traces")}
+    for _, _, headers in sent:
+        named = {name.lower(): value for name, value in headers.items()}
+        assert named["content-type"] == "application/x-protobuf"
+        assert named["authorization"].startswith("Basic ")

@@ -31,9 +31,10 @@ With no arguments, ``main`` serves. Boot runs in a fixed order:
    (story 2.3); each waits only for the checks it needs (retro A4: the Watcher for the
    keychain, a hosted Scorer for the keychain and the CV, a local one for the whole gate); the
    roles that leave the machine are printed on stdout; then the API server runs, through the
-   injected ``serve``, until SIGTERM or SIGINT;
-8. on the way out the Watcher's schedule, the Scorer and the gateway are stopped, the sink is
-   unwired, then the engine is disposed.
+   injected ``serve``, until SIGTERM or SIGINT. Opt-in tracing (story 4.8) wraps the gateway
+   the services receive, and its collector is listed; off, nothing of it is imported or built;
+8. on the way out the Watcher's schedule, the Scorer, the gateway and tracing are stopped, the
+   sink is unwired, then the engine is disposed.
 
 Error mode: a missing or malformed key, or one the database rejects, no longer exits. One
 stderr line names the remedy, and the app serves the gate page with keychain ``fail`` and the
@@ -104,6 +105,8 @@ from propulse.adapters.store import (
     run_migrations,
     schema_state,
 )
+from propulse.adapters.tracing import Tracing
+from propulse.adapters.tracing import configure as configure_tracing
 from propulse.api import server
 from propulse.api.app import GATE_EVENT, create_app, emit_gate  # noqa: F401 - re-exported
 from propulse.api.audit_cli import (  # noqa: F401 - parse_moment and OUT_OF_RANGE re-exported
@@ -137,6 +140,7 @@ from propulse.composition import (  # noqa: F401 - the gate names are re-exporte
     missing_key_lines,
     scorer_ready,
     shared_gate,
+    stop_quietly,
     watcher_ready,
     wire_services,
 )
@@ -239,7 +243,6 @@ COMPACTED_EVENT: Final = "store.audit_compacted"
 SINCE_BEFORE_UNTIL_USAGE: Final = "--since must come before --until"
 INVALID_CRITERIA: Final = "the audit filters are not valid"
 COMPACTION_FAILED_EVENT: Final = "store.audit_compaction_failed"
-STOP_FAILED_EVENT: Final = "app.stop_failed"
 
 type Serve = Callable[[FastAPI], None]
 
@@ -301,7 +304,7 @@ def _start_app(gate: Gate, serve: Serve, services: Services | None = None) -> in
     """Evaluate the gate once, record the outcomes, list what leaves the machine, then serve."""
     report = gate()
     emit_gate(report)
-    observability.write_hosted_routes(report.hosted)
+    observability.write_hosted_routes(report.hosted, collector=report.trace_collector)
     try:
         app = create_app(gate, mode=ServeMode.ERROR) if services is None else services.app(gate)
         serve(app)
@@ -393,6 +396,7 @@ def _serve(
         return _refuse("\n".join(missing), EXIT_MODEL_CONFIG_INVALID)
     db_path = settings.data_dir / DB_FILE_NAME
     engine = build_engine(db_path, settings.db_key.get_secret_value())
+    tracing: Tracing | None = None
     try:
         try:
             backup_before_migration(engine, db_path)  # only when a migration is pending
@@ -416,14 +420,19 @@ def _serve(
                 payload={"from_revision": from_revision, "to_revision": to_revision},
             )
             _compact(sessions)  # a failure is recorded, never fatal: retried at the next boot
+            tracing = configure_tracing(settings)  # None, importing nothing, when off
             gateway = build_gateway(
-                settings, model_config, ledger=StoreCostLedger(sessions), pricing=pricing
+                settings,
+                model_config,
+                ledger=StoreCostLedger(sessions),
+                pricing=pricing,
+                on_call=None if tracing is None else tracing.record,
             )
             try:
                 services = wire_services(
                     settings,
                     sessions,
-                    gateway,
+                    gateway if tracing is None else tracing.wrap(gateway),
                     model_config,
                     cv_budget_s=budgets[0],
                     score_budget_s=budgets[1],
@@ -442,6 +451,7 @@ def _serve(
                     probe,
                     routing=model_config,
                     cv_version=services.cv_version,
+                    collector=None if tracing is None else tracing.collector,
                 )
                 cached = shared_gate(gate)  # the app and the background jobs share one cache
                 services.worker.start(
@@ -460,27 +470,15 @@ def _serve(
                     # not skip the others.
                     after = (services.generator.stop, services.worker.stop, resolver_stop)
                     for stop in (*stops, *after):
-                        _stop_quietly(stop)
+                        stop_quietly(stop)
             finally:
-                gateway.close()
+                stop_quietly(gateway.close)
     finally:
+        if tracing is not None:
+            tracing.shutdown()  # never raises; before the sink goes, so its count is recorded
         observability.configure(None)
         engine.dispose()
     return _serve_error_mode(settings, KEY_REJECTED_REMEDY, serve, probe, model_config)
-
-
-def _stop_quietly(stop: Callable[[], None]) -> None:
-    """Run one background job's stop; a failure is recorded, never raised."""
-    try:
-        stop()
-    except Exception as err:  # the other stops must still run
-        observability.emit(
-            STOP_FAILED_EVENT,
-            component=Component.LAUNCHER,
-            level="error",
-            status="failed",
-            payload=observability.describe_error(err),
-        )
 
 
 def _compact(sessions: StoreSessions) -> None:

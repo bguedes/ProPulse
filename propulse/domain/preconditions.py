@@ -66,12 +66,15 @@ class GateReport(BaseModel):
         results: One result per precondition, in ``ORDER``.
         hosted: Every route a role's input may take off the machine (ADR-0009); it is shown
             beside the checks and never changes :attr:`green`.
+        trace_collector: The trace collector's host when tracing is on (story 4.8,
+            ADR-0011), shown with the hosted routes; ``None`` when tracing is off.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     results: tuple[CheckResult, ...]
     hosted: tuple[HostedRoute, ...] = ()
+    trace_collector: str | None = None
 
     @property
     def green(self) -> bool:
@@ -109,13 +112,16 @@ def blocked(precondition: Precondition, by: Precondition) -> CheckResult:
 
 
 def evaluate(
-    checks: Mapping[Precondition, Check], hosted: tuple[HostedRoute, ...] = ()
+    checks: Mapping[Precondition, Check],
+    hosted: tuple[HostedRoute, ...] = (),
+    trace_collector: str | None = None,
 ) -> GateReport:
     """Run the checks in the fixed order; after the first failure, the rest are blocked.
 
     Args:
         checks: One callable per precondition. A blocked check is never called.
         hosted: The roles that leave the machine, carried into the report unchanged.
+        trace_collector: The trace collector's host, or ``None``; carried unchanged.
 
     Returns:
         The report, in ``ORDER``.
@@ -141,4 +147,4 @@ def evaluate(
         if result.outcome is CheckOutcome.FAIL:
             failed = precondition
         results.append(result)
-    return GateReport(results=tuple(results), hosted=hosted)
+    return GateReport(results=tuple(results), hosted=hosted, trace_collector=trace_collector)

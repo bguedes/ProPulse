@@ -273,3 +273,16 @@ def test_env_example_says_the_data_directories_do_not_belong_in_it() -> None:
     assert "PROPULSE_DATA_DIR and PROPULSE_HOST_DATA_DIR do not belong here" in comments
     assert "PROPULSE_DATA_DIR" not in names
     assert "PROPULSE_HOST_DATA_DIR" not in names
+
+
+def test_compose_passes_the_tracing_settings_by_name_and_never_the_langfuse_keys() -> None:
+    lines = _content(COMPOSE)
+
+    for name in ("PROPULSE_TRACES_URL", "PROPULSE_TRACES_CONTENT"):
+        assert f"- {name}" in lines
+        assert not any(re.search(rf"\b{name}\s*[=:]", line) for line in lines)
+    for secret in launcher.LANGFUSE_KEY_VARS:  # the companion's stdin override names them
+        assert not any(secret in line for line in lines)
+    names = [line.partition("=")[0] for line in _content(ENV_EXAMPLE)]
+    assert {"PROPULSE_TRACES_URL", "PROPULSE_TRACES_CONTENT"} <= set(names)
+    assert not launcher.LANGFUSE_KEY_VARS & set(names)

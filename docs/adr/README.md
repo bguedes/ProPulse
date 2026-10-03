@@ -16,6 +16,7 @@ If you only read one, read [ADR-0001](0001-agents-live-in-exactly-one-place.md).
 | [0008](0008-visible-browser-pre-fill-and-the-submit-boundary.md) | A browser may fill the form, only a hand may submit it | A static registry cannot know an employer's custom questions; a watched, visible browser can — and the submit capability is absent from the interface, not guarded by a flag |
 | [0009](0009-any-role-may-run-on-a-hosted-model-the-user-chooses.md) | Any role may run on a hosted model the user chooses | Weak hardware made local-only unworkable; any role may go to a hosted model by explicit choice, under the same cap, and the app lists what leaves the machine at every start |
 | [0010](0010-employer-postings-are-read-where-employers-publish-them.md) | Employer postings are read where employers publish them | Two pastes per offer were one too many; a GET-only fetcher reads declared employers' machine-published postings overnight, the user confirms each match, and LinkedIn stays untouched |
+| [0011](0011-traces-stay-on-the-users-machine.md) | Traces stay on the user's machine | Every model call can be traced through the LangSmith SDK in OpenTelemetry mode to a self-hosted Langfuse, opt-in, metadata only by default; the cost is no LangSmith platform features |
 
 ## How these are written
 
@@ -29,4 +30,4 @@ A record is never edited to say something different. Superseding it means writin
 
 ## Where the full contract lives
 
-These records carry the reasoning. The enforceable rules they refer to — the numbered invariants `AD-1` through `AD-31` — live in the architecture spine at [`docs/architecture-spine.md`](../architecture-spine.md), alongside the decision log that produced them.
+These records carry the reasoning. The enforceable rules they refer to — the numbered invariants `AD-1` through `AD-32` — live in the architecture spine at [`docs/architecture-spine.md`](../architecture-spine.md), alongside the decision log that produced them.

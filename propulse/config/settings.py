@@ -9,6 +9,7 @@ variable counts as unset, so a copied ``.env.example`` changes nothing.
 import re
 from pathlib import Path
 from typing import Final
+from urllib.parse import urlsplit
 
 from pydantic import AliasChoices, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -26,6 +27,11 @@ DEFAULT_OLLAMA_BASE_URL: Final = "http://host.docker.internal:11434"
 OLLAMA_BASE_URL_VAR: Final = "OLLAMA_BASE_URL"
 DEFAULT_LMSTUDIO_BASE_URL: Final = "http://host.docker.internal:1234"
 LMSTUDIO_BASE_URL_VAR: Final = "LMSTUDIO_BASE_URL"
+TRACES_URL_VAR: Final = "PROPULSE_TRACES_URL"
+TRACES_CONTENT_VAR: Final = "PROPULSE_TRACES_CONTENT"
+LANGFUSE_PUBLIC_KEY_VAR: Final = "PROPULSE_LANGFUSE_PUBLIC_KEY"
+LANGFUSE_SECRET_KEY_VAR: Final = "PROPULSE_LANGFUSE_SECRET_KEY"
+TRACES_URL_SCHEMES: Final = frozenset({"http", "https"})
 
 
 class Settings(BaseSettings):
@@ -59,6 +65,16 @@ class Settings(BaseSettings):
         employers_path: The employer registry (``PROPULSE_EMPLOYERS_PATH``);
             ``config/employers.toml`` at the project root by default, mounted read-only at
             ``/app/config`` in the container. An absent file is an empty registry.
+        traces_url: The trace collector (``PROPULSE_TRACES_URL``, story 4.8, ADR-0011): an
+            http or https URL, such as Langfuse's ``http://host.docker.internal:3000/api/public/otel``;
+            ``None``, the default (or a blank value), leaves tracing off and constructs nothing.
+            Only a host on this machine is used (:func:`propulse.adapters.tracing.configure`).
+        traces_content: Whether spans also carry the messages and the output
+            (``PROPULSE_TRACES_CONTENT=1``); off by default: metadata and hashes only (AD-32).
+        langfuse_public_key: The Langfuse public key (``PROPULSE_LANGFUSE_PUBLIC_KEY``), from
+            the ``propulse/langfuse-public-key`` keychain item.
+        langfuse_secret_key: The Langfuse secret key (``PROPULSE_LANGFUSE_SECRET_KEY``), from
+            the ``propulse/langfuse-secret-key`` keychain item.
     """
 
     model_config = SettingsConfigDict(
@@ -81,6 +97,27 @@ class Settings(BaseSettings):
     imap_user: str | None = None
     imap_password: SecretStr | None = None
     employers_path: Path = DEFAULT_EMPLOYERS_PATH
+    traces_url: str | None = None
+    traces_content: bool = False
+    langfuse_public_key: SecretStr | None = None
+    langfuse_secret_key: SecretStr | None = None
+
+    @field_validator("traces_url")
+    @classmethod
+    def _traces_url_is_http(cls, value: str | None) -> str | None:
+        url = (value or "").strip()
+        if not url:  # unset, empty or whitespace-only: tracing off
+            return None
+        try:
+            parts = urlsplit(url)
+            host = parts.hostname
+            _ = parts.port  # a malformed port raises only when read
+        except ValueError:  # a malformed port or bracket; the value is never echoed
+            raise ValueError("must be an http or https URL") from None
+        extras = parts.query or parts.fragment or parts.username or parts.password
+        if parts.scheme not in TRACES_URL_SCHEMES or not host or extras:
+            raise ValueError("must be an http or https URL with a host and nothing else")
+        return url.rstrip("/")
 
     @field_validator("db_key")
     @classmethod

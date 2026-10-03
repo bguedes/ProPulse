@@ -24,7 +24,8 @@ NO_COMPANION = "ProPulse never imports the companion"
 STORE_OWNS_DRIVERS = "The store owns the database drivers"
 MODEL_CLIENTS = "Model clients live in the LLM adapter"
 HTML_PARSING = "HTML parsing lives in the careers adapter"
-CONTRACT_COUNT = 12
+TRACING = "Tracing lives in the tracing adapter"
+CONTRACT_COUNT = 13
 LINT_TIMEOUT_SECONDS = 120
 IGNORED_SUFFIX = re.compile(r" \(\d+ ignored imports?\)$")
 
@@ -390,5 +391,32 @@ def test_html_text_may_parse_html_and_the_root_may_import_the_careers_adapter(
     tmp_path: Path,
 ) -> None:
     additions = {"propulse/adapters/careers/html_text.py": "\nimport html.parser\n"}
+
+    _assert_clean(_lint(tmp_path, additions))
+
+
+@pytest.mark.parametrize(
+    ("path", "statement", "importer", "also_broken"),
+    [
+        ("propulse/adapters/llm/trace.py", "import langsmith\n", "propulse.adapters.llm.trace", ()),
+        ("propulse/api/x.py", "import opentelemetry.trace\n", "propulse.api.x", ()),
+        ("companion/x.py", "import langsmith\n", "companion.x", ()),
+        ("propulse/pipeline/x.py", "import langsmith\n", "propulse.pipeline.x", (PIPELINE,)),
+    ],
+)
+def test_a_tracing_sdk_outside_the_tracing_adapter_breaks_its_contract(
+    tmp_path: Path, path: str, statement: str, importer: str, also_broken: tuple[str, ...]
+) -> None:
+    result = _lint(tmp_path, {path: statement})
+
+    # langsmith and opentelemetry are also on the rings' I/O list (story 4.8).
+    _assert_broken(result, TRACING, importer, also_broken)
+
+
+def test_the_tracing_adapter_may_import_the_sdks_and_main_may_import_it(tmp_path: Path) -> None:
+    additions = {
+        "propulse/adapters/tracing/extra.py": "import langsmith\nimport opentelemetry.trace\n",
+        "propulse/main.py": "\nfrom propulse.adapters.tracing import extra\n",
+    }
 
     _assert_clean(_lint(tmp_path, additions))

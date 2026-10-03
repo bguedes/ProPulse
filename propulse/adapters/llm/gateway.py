@@ -38,6 +38,11 @@ hashes of the input and output, the caller's ``run_key``, the actual ``cost_micr
 every request the call sent (0 when all were local), and ``{role, attempts, fallback_used}``
 (plus ``error_type`` for an unexpected exception); a hosted row adds its ``endpoint_host``, and
 an OpenAI-compatible row its ``endpoint``. Never a prompt, an output or a key.
+
+The optional ``on_call`` hook (story 4.8) receives the same facts once per call, as a frozen
+:class:`~propulse.domain.llm_calls.LlmCallRecord` built beside that audit entry, plus the token
+usage summed over the call's requests. The opt-in tracing adapter reads it; the gateway knows
+nothing of tracing. A hook that raises is ignored: it never changes the call's outcome.
 """
 
 import contextlib
@@ -59,6 +64,7 @@ from propulse.domain.components import Component
 from propulse.domain.cost import TokenUsage
 from propulse.domain.hashing import short_hash
 from propulse.domain.llm import ChatMessage, LlmRole, Provider
+from propulse.domain.llm_calls import LlmCallRecord
 from propulse.ports.cost import CostLedger
 from propulse.ports.errors import (
     CostCapExceeded,
@@ -86,6 +92,8 @@ ANTHROPIC_NO_KEY: Final = "no Anthropic API key in the keychain item propulse/an
 ENDPOINT_NO_KEY: Final = "no API key in {variable}"
 ENDPOINT: Final = "endpoint"
 ENDPOINT_HOST: Final = "endpoint_host"
+
+type OnCall = Callable[[LlmCallRecord], None]
 
 
 class ProviderClient(Protocol):
@@ -191,6 +199,7 @@ class _Call:
         self.attempts = 0
         self.fallback_used = False
         self.cost_micro_eur = 0
+        self.usage = TokenUsage()
         self.row: ModelRow | None = None
         self.counts: dict[str, int] = {}
         self.first_error: LlmError | None = None
@@ -224,6 +233,7 @@ class Gateway:
         clock: Callable[[], float] = time.monotonic,
         now: Now | None = None,
         on_close: Callable[[], None] | None = None,
+        on_call: OnCall | None = None,
     ) -> None:
         """Build the gateway.
 
@@ -236,6 +246,8 @@ class Gateway:
             clock: A monotonic clock, in seconds; for tests.
             now: The wall clock deciding the ledger month; UTC now by default.
             on_close: Releases the providers' connections; called by :meth:`close`.
+            on_call: Receives one record per ``complete`` call, at its end; ``None`` by
+                default. It is called in the calling thread; what it raises is ignored.
 
         Raises:
             PricingError: A hosted row's model has no rates.
@@ -263,6 +275,7 @@ class Gateway:
         )
         self._clock = clock
         self._on_close = on_close
+        self._on_call = on_call
 
     @property
     def meter(self) -> CostMeter:
@@ -481,6 +494,7 @@ class Gateway:
             nonlocal reported
             reported = True
             if usage is not None:
+                call.usage = call.usage.plus(usage)
                 cost = self._meter.record(call.role, row, call.run_key, usage, reservation)
             elif reservation is not None:  # sent, no usage: the projection stands in
                 cost = self._meter.record_estimate(
@@ -573,6 +587,7 @@ class Gateway:
             extra[ENDPOINT_HOST] = host
         if row is not None and row.endpoint is not None:
             extra[ENDPOINT] = row.endpoint
+        self._notify(call, status, output_hash, duration_ms, host, error_type)
         observability.emit(
             event,
             component=Component.GATEWAY,
@@ -592,6 +607,39 @@ class Gateway:
                 **extra,
             },
         )
+
+    def _notify(
+        self,
+        call: _Call,
+        status: str,
+        output_hash: str | None,
+        duration_ms: int,
+        host: str | None,
+        error_type: str | None,
+    ) -> None:
+        """Hand the call's final record to ``on_call``; whatever it raises is ignored."""
+        if self._on_call is None:
+            return
+        row = call.row
+        record = LlmCallRecord(
+            role=call.role.value,
+            status=status,
+            duration_ms=duration_ms,
+            attempts=call.attempts,
+            fallback_used=call.fallback_used,
+            cost_micro_eur=call.cost_micro_eur,
+            input_hash=call.input_hash,
+            usage=call.usage,
+            provider=None if row is None else row.provider.value,
+            model=None if row is None else row.model,
+            endpoint=None if row is None else row.endpoint,
+            endpoint_host=host,
+            run_key=call.run_key,
+            output_hash=output_hash,
+            error_type=error_type,
+        )
+        with contextlib.suppress(Exception):  # tracing must never change a call's outcome
+            self._on_call(record)
 
     def _emit_completed(self, call: _Call, result: BaseModel) -> None:
         digest = short_hash(result.model_dump_json())

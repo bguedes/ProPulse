@@ -11,6 +11,10 @@ No message carries a key.
 ``key set imap`` (story 2.3) asks for the job-alert mailbox's Gmail address, echoed, then for
 its Google app password with :func:`getpass.getpass`; they are stored under
 ``propulse/imap-user`` and ``propulse/imap-password``. ``key list`` shows ``imap`` too.
+
+``key set langfuse`` (story 4.8, ADR-0011) asks for the Langfuse public key, then the secret
+key, both with :func:`getpass.getpass`; they are stored under ``propulse/langfuse-public-key``
+and ``propulse/langfuse-secret-key``, for the opt-in tracing. ``key list`` shows ``langfuse``.
 """
 
 import argparse
@@ -26,12 +30,15 @@ from companion import console
 from companion.keys import (
     ANTHROPIC_KEY_NAME,
     IMAP_KEY_NAME,
+    LANGFUSE_KEY_NAME,
     CustodyError,
     LlmKeyRejectedError,
     ensure_safe_backend,
     imap_state,
+    langfuse_state,
     llm_key_state,
     store_imap_credentials,
+    store_langfuse_keys,
     store_llm_key,
 )
 from propulse.api.cli_help import FORMATTER, HOST_COMMAND, examples
@@ -52,6 +59,9 @@ STORED: Final = "key stored for {name}"
 IMAP_USER_PROMPT: Final = "Gmail address of the job-alert mailbox: "
 IMAP_PASSWORD_PROMPT: Final = "Google app password for it (input hidden): "
 IMAP_STORED: Final = "mailbox address and app password stored for imap"
+LANGFUSE_PUBLIC_PROMPT: Final = "Langfuse public key, pk-lf-... (input hidden): "
+LANGFUSE_SECRET_PROMPT: Final = "Langfuse secret key, sk-lf-... (input hidden): "
+LANGFUSE_STORED: Final = "public and secret keys stored for langfuse"
 
 type BackendFactory = Callable[[], KeyringBackend]
 type ReadSecret = Callable[[str], str]
@@ -68,10 +78,11 @@ def parser() -> argparse.ArgumentParser:
     command = argparse.ArgumentParser(
         prog=f"{HOST_COMMAND} {KEY_COMMAND}",
         description=(
-            "Store a hosted provider's API key, or the job-alert mailbox's credentials, in the "
-            "OS keychain, or list which are set. It runs on the host; the app need not run."
+            "Store a hosted provider's API key, the job-alert mailbox's credentials, or the "
+            "Langfuse keys for tracing, in the OS keychain, or list which are set. It runs on "
+            "the host; the app need not run."
         ),
-        epilog=examples("key list", "key set anthropic", "key set imap"),
+        epilog=examples("key list", "key set anthropic", "key set imap", "key set langfuse"),
         formatter_class=FORMATTER,
     )
     actions = command.add_subparsers(dest="action", required=True, metavar="ACTION")
@@ -79,17 +90,18 @@ def parser() -> argparse.ArgumentParser:
         SET,
         help="store a key; it is read without echo, never as an argument",
         description=(
-            "Store the key of one endpoint: a providers.toml endpoint, anthropic, or imap (the "
-            "mailbox's Gmail address, then its Google app password). A secret is typed at a "
-            "hidden prompt, never passed as an argument."
+            "Store the key of one endpoint: a providers.toml endpoint, anthropic, imap (the "
+            "mailbox's Gmail address, then its Google app password), or langfuse (the public "
+            "key, then the secret key, for tracing). A secret is typed at a hidden prompt, "
+            "never passed as an argument."
         ),
-        epilog=examples("key set anthropic", "key set imap"),
+        epilog=examples("key set anthropic", "key set imap", "key set langfuse"),
         formatter_class=FORMATTER,
     )
-    store.add_argument("endpoint", help="a providers.toml endpoint, anthropic, or imap")
+    store.add_argument("endpoint", help="a providers.toml endpoint, anthropic, imap or langfuse")
     actions.add_parser(
         LIST,
-        help="say, for each endpoint, anthropic and imap, whether a key is set",
+        help="say, for each endpoint, anthropic, imap and langfuse, whether a key is set",
         description="Say, for each endpoint, whether its key is set, missing or invalid.",
         epilog=examples("key list"),
         formatter_class=FORMATTER,
@@ -98,13 +110,14 @@ def parser() -> argparse.ArgumentParser:
 
 
 def _names(providers_path: Path) -> tuple[str, ...] | None:
-    """The declared endpoints, ``anthropic`` and ``imap``; ``None`` once the failure is named."""
+    """The declared endpoints, ``anthropic``, ``imap``, ``langfuse``; ``None`` after a failure."""
     try:
         declared = load_endpoints(providers_path).endpoints
     except ModelConfigError as error:  # it names the entry and the fix, never a key
         console.say(f"propulse companion: {error}")
         return None
-    return tuple(dict.fromkeys((*declared, ANTHROPIC_KEY_NAME, IMAP_KEY_NAME)))  # each once
+    fixed = (ANTHROPIC_KEY_NAME, IMAP_KEY_NAME, LANGFUSE_KEY_NAME)
+    return tuple(dict.fromkeys((*declared, *fixed)))  # each once
 
 
 def _safe_backend(backend_factory: BackendFactory) -> KeyringBackend | None:
@@ -142,6 +155,26 @@ def _set_imap(backend: KeyringBackend, read_secret: ReadSecret, read_line: ReadL
     return EXIT_OK
 
 
+def _set_langfuse(backend: KeyringBackend, read_secret: ReadSecret) -> int:
+    """Ask for the Langfuse public key, then the secret key, both hidden; then store both."""
+    try:
+        public_key = read_secret(LANGFUSE_PUBLIC_PROMPT)
+        secret_key = read_secret(LANGFUSE_SECRET_PROMPT)
+    except (EOFError, KeyboardInterrupt):
+        console.say("propulse companion: nothing was read; nothing was stored")
+        return EXIT_FAILURE
+    try:
+        store_langfuse_keys(backend, public_key, secret_key)
+    except LlmKeyRejectedError as error:  # LangfuseKeysRejectedError: names the rule only
+        console.say(f"propulse companion: nothing was stored: {error}")
+        return EXIT_USAGE
+    except CustodyError as error:
+        console.remedy(error.problem, error.remedy)
+        return EXIT_FAILURE
+    console.say(LANGFUSE_STORED)
+    return EXIT_OK
+
+
 def key_set(
     name: str,
     *,
@@ -153,7 +186,7 @@ def key_set(
     """Store the key for ``name``, read without echo; for ``imap``, the address then the password.
 
     Args:
-        name: A declared endpoint's name, ``anthropic``, or ``imap``.
+        name: A declared endpoint's name, ``anthropic``, ``imap`` or ``langfuse``.
         backend_factory: Resolves the keyring backend; ``keyring.get_keyring`` by default.
         read_secret: Reads the key after a prompt, without echo; ``getpass.getpass`` by default.
         read_line: Reads the mailbox address after a prompt, echoed; ``input`` by default.
@@ -176,6 +209,8 @@ def key_set(
         return EXIT_FAILURE
     if name == IMAP_KEY_NAME:
         return _set_imap(backend, read_secret, read_line)
+    if name == LANGFUSE_KEY_NAME:
+        return _set_langfuse(backend, read_secret)
     try:
         key = read_secret(PROMPT.format(name=name))
     except (EOFError, KeyboardInterrupt):
@@ -213,12 +248,21 @@ def key_list(
     width = max(len(name) for name in names)
     for name in names:
         try:
-            state = imap_state(backend) if name == IMAP_KEY_NAME else llm_key_state(backend, name)
+            state = _state(backend, name)
         except CustodyError as error:
             console.remedy(error.problem, error.remedy)
             return EXIT_FAILURE
         console.say(f"{name.ljust(width)}  {state}")
     return EXIT_OK
+
+
+def _state(backend: KeyringBackend, name: str) -> str:
+    """The state of ``name``'s keychain items: ``set``, ``missing`` or ``invalid``."""
+    if name == IMAP_KEY_NAME:
+        return imap_state(backend)
+    if name == LANGFUSE_KEY_NAME:
+        return langfuse_state(backend)
+    return llm_key_state(backend, name)
 
 
 def key(

@@ -5,7 +5,8 @@ The commands: ``start``, ``help``, ``key``, ``audit``, ``gate``, ``cost``, ``cv`
 ``criteria`` or ``watch`` is first parsed on the host by the container's own parser (its help
 and usage errors are printed there), then handed, verbatim, to the same ``propulse.main`` command
 inside the running container, which parses it again; the companion never acts on it.
-``key set <endpoint>`` (``key set imap`` for the job-alert mailbox) and ``key list`` are the
+``key set <endpoint>`` (``key set imap`` for the job-alert mailbox, ``key set langfuse`` for the
+tracing keys) and ``key list`` are the
 companion's own: they store and list keys in the OS keychain, on the host. ``help`` and every
 ``--help`` are answered on the host too (see :mod:`companion.help_command`), so they work while
 the app is stopped.
@@ -76,8 +77,9 @@ def _parser() -> argparse.ArgumentParser:
     )
     commands.add_parser(
         KEY,
-        help="store a provider's API key (`key set <endpoint>`) or the job-alert mailbox's "
-        "credentials (`key set imap`) in the OS keychain, or `key list`",
+        help="store a provider's API key (`key set <endpoint>`), the job-alert mailbox's "
+        "credentials (`key set imap`) or the tracing keys (`key set langfuse`) in the OS "
+        "keychain, or `key list`",
         add_help=False,
     )
     commands.add_parser(AUDIT, help="query the audit log of the running app", add_help=False)

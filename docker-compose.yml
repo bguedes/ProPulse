@@ -27,7 +27,14 @@ services:
       - PROPULSE_IMAP_PASSWORD
       # Each hosted endpoint's key, PROPULSE_LLM_KEY_<ENDPOINT>, is not listed here: the
       # companion adds those names (never a value) in a second compose file piped on stdin,
-      # `-f -`, for the endpoints whose key is in the keychain (story 2.12).
+      # `-f -`, for the endpoints whose key is in the keychain (story 2.12). The Langfuse keys,
+      # PROPULSE_LANGFUSE_PUBLIC_KEY and PROPULSE_LANGFUSE_SECRET_KEY, travel the same way, and
+      # only when PROPULSE_TRACES_URL is set (story 4.8, ADR-0011).
+      # Opt-in tracing, non-secret: the collector URL (unset means tracing off), for example
+      # Langfuse at http://host.docker.internal:3000/api/public/otel, and PROPULSE_TRACES_CONTENT=1
+      # to add prompts and outputs to the spans (AD-32).
+      - PROPULSE_TRACES_URL
+      - PROPULSE_TRACES_CONTENT
       # Non-secret first-run settings; unset means the defaults (story 1.7).
       - OLLAMA_BASE_URL
       - LMSTUDIO_BASE_URL

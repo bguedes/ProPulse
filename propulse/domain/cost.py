@@ -74,6 +74,15 @@ class TokenUsage(BaseModel):
         """Every input token, cached or not; what the ledger shows as input."""
         return self.input_tokens + self.cache_read_tokens + self.cache_write_tokens
 
+    def plus(self, other: "TokenUsage") -> "TokenUsage":
+        """A new usage summing this one and ``other``, field by field."""
+        return TokenUsage(
+            input_tokens=self.input_tokens + other.input_tokens,
+            output_tokens=self.output_tokens + other.output_tokens,
+            cache_read_tokens=self.cache_read_tokens + other.cache_read_tokens,
+            cache_write_tokens=self.cache_write_tokens + other.cache_write_tokens,
+        )
+
 
 def project_cost(
     rates: ModelRates, eur_per_usd: Decimal, input_tokens: int, max_output_tokens: int

@@ -9,12 +9,14 @@ row's key is present. Neither reads a key's value beyond that, and neither calls
 - :func:`hosted_routes`: every role whose own row is hosted, plus every hosted fallback row in a
   role's chain whose key is present (a fallback without a key cannot be reached, so it cannot
   leave). The gate page, the ``gate`` report and every start list them.
+- :func:`langfuse_keys` (story 4.8, ADR-0011): the two Langfuse keys tracing needs, or ``None``.
 """
 
 from collections.abc import Callable, Mapping
 from typing import Final
 
 from propulse.config.models import ModelConfig, ModelRow
+from propulse.config.settings import Settings
 from propulse.domain.llm import HostedRoute, LlmRole, Provider
 
 ANTHROPIC_KEY_NAME: Final = "anthropic"
@@ -103,3 +105,14 @@ def hosted_routes(config: ModelConfig, has_key: HasKey) -> tuple[HostedRoute, ..
                 )
             )
     return tuple(routes)
+
+
+def langfuse_keys(settings: Settings) -> tuple[str, str] | None:
+    """The Langfuse public and secret keys, stripped; ``None`` when either is absent or blank."""
+    public = settings.langfuse_public_key
+    secret = settings.langfuse_secret_key
+    pair = (
+        "" if public is None else public.get_secret_value().strip(),
+        "" if secret is None else secret.get_secret_value().strip(),
+    )
+    return pair if all(pair) else None

@@ -22,7 +22,7 @@ RINGS = (
     "observability",
     "config",
 )
-ADAPTERS = ("mailbox", "llm", "store", "export", "render", "driver", "careers")
+ADAPTERS = ("mailbox", "llm", "store", "export", "render", "driver", "careers", "tracing")
 ADAPTER_MODULES = ("scheduler",)  # the Watcher's schedule (story 2.3): one module, no package
 NAMESPACE_MAP = (
     *(f"propulse.{ring}" for ring in RINGS),
@@ -60,6 +60,8 @@ IO = frozenset(
         "pypdf",
         "reportlab",
         "weasyprint",
+        "langsmith",
+        "opentelemetry",
     }
 )
 RING_CONTRACTS = (
@@ -73,7 +75,9 @@ DB_DRIVERS = frozenset({"sqlalchemy", "sqlcipher3", "sqlite3", "alembic"})
 STORE_CONTRACT = "The store owns the database drivers"
 MODEL_CLIENTS_CONTRACT = "Model clients live in the LLM adapter"
 MODEL_CLIENTS = frozenset({"ollama", "anthropic", "httpx2"})
-CONTRACT_COUNT = 12
+TRACING_CONTRACT = "Tracing lives in the tracing adapter"
+TRACING_SDKS = frozenset({"langsmith", "opentelemetry"})
+CONTRACT_COUNT = 13
 
 
 def _contracts() -> list[dict[str, Any]]:
@@ -122,7 +126,7 @@ def test_adapter_children_are_exactly_the_namespace_map() -> None:
     assert children == {*ADAPTERS, *ADAPTER_MODULES}
 
 
-def test_there_are_twelve_uniquely_named_contracts() -> None:
+def test_there_are_thirteen_uniquely_named_contracts() -> None:
     names = [contract["name"] for contract in _contracts()]
 
     assert len(names) == CONTRACT_COUNT
@@ -150,6 +154,22 @@ def test_model_clients_live_in_the_llm_adapter() -> None:
     assert set(contract["source_modules"]) == PROJECT_ROOTS
     assert set(contract["forbidden_modules"]) == MODEL_CLIENTS
     assert ignored == {(importer, client) for importer in exempt for client in MODEL_CLIENTS}
+
+
+def test_tracing_lives_in_the_tracing_adapter_and_later_the_ensemble() -> None:
+    contract = _contract(TRACING_CONTRACT)
+    exempt = {
+        "propulse.adapters.tracing",
+        "propulse.adapters.tracing.**",
+        "propulse.ensemble",
+        "propulse.ensemble.**",
+    }
+    ignored = {tuple(rule.split(" -> ")) for rule in contract["ignore_imports"]}
+
+    assert contract["type"] == "forbidden"
+    assert set(contract["source_modules"]) == PROJECT_ROOTS
+    assert set(contract["forbidden_modules"]) == TRACING_SDKS
+    assert ignored == {(importer, sdk) for importer in exempt for sdk in TRACING_SDKS}
 
 
 def test_every_ring_but_ensemble_is_a_langgraph_containment_source() -> None:

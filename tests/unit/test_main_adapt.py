@@ -268,7 +268,7 @@ def test_one_failing_stop_does_not_skip_the_others(capsys: pytest.CaptureFixture
         raise RuntimeError("secret detail")
 
     for stop in (broken, lambda: ran.append("next")):
-        entry._stop_quietly(stop)
+        entry.stop_quietly(stop)
 
     assert ran == ["next"]
     out = capsys.readouterr().out

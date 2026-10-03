@@ -1,5 +1,6 @@
 """The gateway: routing, validation, retries, fallback, typed errors, one audit entry a call."""
 
+import dataclasses
 import json
 from collections.abc import Callable, Iterator
 
@@ -21,11 +22,14 @@ from propulse.adapters.llm.gateway import (
 )
 from propulse.adapters.llm.lmstudio_provider import LmStudioProvider
 from propulse.adapters.llm.ollama_provider import OllamaProvider
-from propulse.config.models import ModelRow, load_model_config
-from propulse.config.pricing import load_pricing
+from propulse.config.models import ModelConfig, ModelRow, load_model_config
+from propulse.config.pricing import Pricing, load_pricing
+from propulse.config.providers import Endpoint
 from propulse.config.settings import Settings
+from propulse.domain.cost import TokenUsage
 from propulse.domain.hashing import short_hash
 from propulse.domain.llm import ChatMessage, LlmRole, Provider
+from propulse.domain.llm_calls import LlmCallRecord
 from propulse.ports.errors import LlmBudgetSpent, LlmRefused, LlmSchemaViolation, LlmUnavailable
 from propulse.ports.llm import LLMGateway
 from tests.fixtures.cv.fakes import Clock, RecordingSink
@@ -603,3 +607,111 @@ def test_a_badly_shaped_conversation_never_reaches_a_local_row(sink: RecordingSi
     assert local.calls == []
     [entry] = sink.entries
     assert (entry.event, entry.status) == (FAILED_EVENT, "invalid_request")
+
+
+# --------------------------------------------------------------------------- story 4.8 hook
+
+
+class HostedScripted(ScriptedProvider):
+    """A scripted hosted provider: it names the one host it sends to."""
+
+    def __init__(self, *replies: Reply, host: str, usage: object = None) -> None:
+        super().__init__(*replies, usage=usage)  # type: ignore[arg-type]
+        self.host = host
+
+
+def test_build_gateway_forwards_the_on_call_hook(monkeypatch: pytest.MonkeyPatch) -> None:
+    from propulse.adapters.llm import gateway as gateway_module  # noqa: PLC0415
+
+    seen: list[object] = []
+    real_init = gateway_module.Gateway.__init__
+
+    def spy(self: Gateway, *args: object, **kwargs: object) -> None:
+        seen.append(kwargs.get("on_call"))
+        real_init(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(gateway_module.Gateway, "__init__", spy)
+
+    def hook(record: LlmCallRecord) -> None:
+        return None
+
+    build_gateway(Settings(), ledger=InMemoryLedger(), environ={}, on_call=hook).close()
+    build_gateway(Settings(), ledger=InMemoryLedger(), environ={}).close()
+
+    assert seen == [hook, None]
+
+
+def test_a_hosted_fallback_record_names_its_host_its_cost_and_the_fallback() -> None:
+    records: list[LlmCallRecord] = []
+    config = load_model_config()
+    local_attempts = 1 + config.rows["JUDGE"].max_retries
+    local = ScriptedProvider(*[LlmUnavailable("down", transient=True)] * local_attempts)
+    usage = TokenUsage(input_tokens=1000, output_tokens=200)
+    cloud = HostedScripted(VALID, host="api.anthropic.com", usage=usage)
+    gateway = Gateway(
+        config,
+        {Provider.LMSTUDIO: local, Provider.ANTHROPIC: cloud},
+        pricing=load_pricing(),
+        ledger=InMemoryLedger(),
+        clock=Clock(),
+        on_call=records.append,
+    )
+
+    gateway.complete(LlmRole.JUDGE, MESSAGES, Verdict, 300)
+
+    [record] = records
+    assert record.fallback_used is True
+    assert (record.provider, record.endpoint_host, record.endpoint) == (
+        "anthropic",
+        "api.anthropic.com",
+        None,
+    )
+    assert record.cost_micro_eur > 0
+    assert record.usage == usage
+
+
+def _with_rates(pricing: Pricing, model: str, like: str) -> Pricing:
+    """``pricing`` plus ``model``, priced like ``like``."""
+    return dataclasses.replace(pricing, models={**pricing.models, model: pricing.rates(like)})
+
+
+def test_an_openai_compatible_record_names_its_endpoint_and_host() -> None:
+    records: list[LlmCallRecord] = []
+    base = load_model_config()
+    endpoint = Endpoint(
+        name="my-llm",
+        base_url="https://llm.example.test/v1",
+        structured_mode="json_object",
+        reasoning_style="none",
+        data_policy="test",
+    )
+    row = base.rows["JUDGE_CLOUD"].model_copy(
+        update={
+            "name": "SCORER",
+            "provider": Provider.OPENAI_COMPATIBLE,
+            "endpoint": "my-llm",
+            "effort": None,
+        }
+    )
+    config = ModelConfig(rows={**base.rows, "SCORER": row}, endpoints={"my-llm": endpoint})
+    client = HostedScripted(VALID, host=endpoint.host, usage=TokenUsage(input_tokens=500))
+    gateway = Gateway(
+        config,
+        {Provider.LMSTUDIO: ScriptedProvider(), Provider.ANTHROPIC: ScriptedProvider()},
+        endpoints={"my-llm": client},
+        pricing=_with_rates(load_pricing(), "my-llm:claude-opus-5", "claude-opus-5"),
+        ledger=InMemoryLedger(),
+        clock=Clock(),
+        on_call=records.append,
+    )
+
+    gateway.complete(LlmRole.SCORER, MESSAGES, Verdict, 300)
+
+    [record] = records
+    assert (record.provider, record.endpoint, record.endpoint_host) == (
+        "openai_compatible",
+        "my-llm",
+        "llm.example.test",
+    )
+    assert record.cost_micro_eur > 0
+    assert record.fallback_used is False

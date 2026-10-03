@@ -23,6 +23,14 @@ The job-alert mailbox's address and app password (``propulse/imap-user`` and
 ``PROPULSE_IMAP_USER`` and ``PROPULSE_IMAP_PASSWORD`` (story 2.3), both listed by name in
 ``docker-compose.yml``. Without them the Watcher stays unconfigured; the start is never refused.
 
+When ``PROPULSE_TRACES_URL`` is set in the companion's environment (story 4.8, ADR-0011), the
+Langfuse keys (``propulse/langfuse-public-key`` and ``propulse/langfuse-secret-key``, stored
+with ``companion key set langfuse``) are passed as ``PROPULSE_LANGFUSE_PUBLIC_KEY`` and
+``PROPULSE_LANGFUSE_SECRET_KEY``, by name only, in the same stdin override as the endpoint keys.
+Without the URL (in the companion's environment, or in the project's ``.env``, which Compose
+reads too) they are never read. ``PROPULSE_TRACES_URL`` and ``PROPULSE_TRACES_CONTENT``
+are not secret: ``docker-compose.yml`` passes them through by name.
+
 ``audit``, ``gate``, ``cost``, ``cv``, ``offer``, ``criteria`` and ``watch`` run their
 ``propulse.main`` commands inside the running
 container with ``docker compose exec``, so the key never leaves the container's own
@@ -54,6 +62,7 @@ from companion.keys import (
     get_or_create_db_key,
     read_anthropic_api_key,
     read_imap_credentials,
+    read_langfuse_keys,
     read_llm_key,
 )
 from companion.protocol import CompanionServer
@@ -73,6 +82,11 @@ KEYCHAIN_STATUS_VAR: Final = "PROPULSE_KEYCHAIN_STATUS"
 ANTHROPIC_KEY_VAR: Final = "PROPULSE_ANTHROPIC_API_KEY"
 IMAP_USER_VAR: Final = "PROPULSE_IMAP_USER"
 IMAP_PASSWORD_VAR: Final = "PROPULSE_IMAP_PASSWORD"
+# Must equal the names in propulse.config.settings; a test keeps them in sync.
+LANGFUSE_PUBLIC_KEY_VAR: Final = "PROPULSE_LANGFUSE_PUBLIC_KEY"
+LANGFUSE_SECRET_KEY_VAR: Final = "PROPULSE_LANGFUSE_SECRET_KEY"
+LANGFUSE_KEY_VARS: Final = frozenset({LANGFUSE_PUBLIC_KEY_VAR, LANGFUSE_SECRET_KEY_VAR})
+TRACES_URL_VAR: Final = "PROPULSE_TRACES_URL"
 # The codes the app maps to a remedy; propulse.main.KEYCHAIN_STATUS_REMEDIES is kept in sync.
 STATUS_UNAVAILABLE: Final = "unavailable"
 STATUS_UNSAFE_BACKEND: Final = "unsafe_backend"
@@ -126,14 +140,31 @@ CRITERIA_PASTE_HINT: Final = (
 # Must equal propulse.api.server.APP_URL; a test keeps the two in sync.
 APP_URL: Final = "http://127.0.0.1:8000"
 SECRET_VARS: Final = frozenset(
-    {DB_KEY_VAR, TOKEN_VAR, URL_VAR, ANTHROPIC_KEY_VAR, IMAP_USER_VAR, IMAP_PASSWORD_VAR}
+    {
+        DB_KEY_VAR,
+        TOKEN_VAR,
+        URL_VAR,
+        ANTHROPIC_KEY_VAR,
+        IMAP_USER_VAR,
+        IMAP_PASSWORD_VAR,
+        *LANGFUSE_KEY_VARS,
+    }
 )
 _KEY_VARS: Final = frozenset(
-    {DB_KEY_VAR, KEYCHAIN_STATUS_VAR, ANTHROPIC_KEY_VAR, IMAP_USER_VAR, IMAP_PASSWORD_VAR}
+    {
+        DB_KEY_VAR,
+        KEYCHAIN_STATUS_VAR,
+        ANTHROPIC_KEY_VAR,
+        IMAP_USER_VAR,
+        IMAP_PASSWORD_VAR,
+        *LANGFUSE_KEY_VARS,
+    }
 )
 NOT_RUNNING: Final = "ProPulse is not running: start it with `uv run python -m companion start`"
 PROBE_TIMEOUT_SECONDS: Final = 30
 PROJECT_ROOT: Final = Path(__file__).resolve().parents[1]
+ENV_FILE: Final = PROJECT_ROOT / ".env"
+EXPORT_PREFIX: Final = "export "
 
 EXIT_FAILURE: Final = 1
 EXIT_INTERRUPTED: Final = 130
@@ -630,6 +661,7 @@ def compose_env(
     anthropic_api_key: str | None = None,
     llm_keys: Mapping[str, str] | None = None,
     imap: tuple[str, str] | None = None,
+    langfuse: tuple[str, str] | None = None,
 ) -> dict[str, str]:
     """Build the Compose child's environment: the parent's, plus the companion variables.
 
@@ -643,6 +675,7 @@ def compose_env(
         anthropic_api_key: The optional cloud key from the keychain, or ``None``.
         llm_keys: The endpoint keys from the keychain, by ``PROPULSE_LLM_KEY_<ENDPOINT>``.
         imap: The mailbox address and app password from the keychain, or ``None``.
+        langfuse: The Langfuse public and secret keys from the keychain, or ``None``.
 
     Returns:
         A new mapping for the child process only. With a key it carries ``PROPULSE_DB_KEY``
@@ -651,7 +684,8 @@ def compose_env(
         present exactly when ``anthropic_api_key`` is given, never inherited from ``base``;
         likewise, the ``PROPULSE_LLM_KEY_*`` variables are exactly ``llm_keys``, and
         ``PROPULSE_IMAP_USER`` and ``PROPULSE_IMAP_PASSWORD`` are present exactly with ``imap``,
-        and the protocol's token and URL exactly with ``token`` and ``port``.
+        and the protocol's token and URL exactly with ``token`` and ``port``; the two Langfuse
+        variables are present exactly with ``langfuse``.
 
     Raises:
         ValueError: ``status`` is missing without a key, given with one, or not a known code.
@@ -665,6 +699,11 @@ def compose_env(
     }
     cloud = {} if anthropic_api_key is None else {ANTHROPIC_KEY_VAR: anthropic_api_key}
     mailbox = {} if imap is None else {IMAP_USER_VAR: imap[0], IMAP_PASSWORD_VAR: imap[1]}
+    tracing = (
+        {}
+        if langfuse is None
+        else {LANGFUSE_PUBLIC_KEY_VAR: langfuse[0], LANGFUSE_SECRET_KEY_VAR: langfuse[1]}
+    )
     endpoints = dict(llm_keys or {})
     if any(not is_llm_key_var(name) for name in endpoints):
         raise ValueError(f"an endpoint key must be passed as {KEY_VARIABLE_PREFIX}<ENDPOINT>")
@@ -678,6 +717,7 @@ def compose_env(
         HOST_DATA_DIR_VAR: str(host_data_dir),
         **cloud,
         **mailbox,
+        **tracing,
         **endpoints,
     }
     if db_key is not None:
@@ -783,20 +823,89 @@ def _llm_keys(backend: KeyringBackend | None, providers_path: Path) -> dict[str,
     return keys
 
 
+def tracing_requested(base: Mapping[str, str], env_file: Path = ENV_FILE) -> bool:
+    """Whether ``PROPULSE_TRACES_URL`` reaches the container non-blank, as Compose resolves it.
+
+    A variable in ``base`` wins, even empty, as it does for Compose; otherwise the project's
+    ``.env`` decides, which Compose reads for the variables it passes by name. The file holds
+    non-secret settings only (AD-14); an unreadable one counts as absent.
+    """
+    if TRACES_URL_VAR in base:
+        return bool(base[TRACES_URL_VAR].strip())
+    try:
+        text = env_file.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return False
+    value = ""
+    for line in text.splitlines():
+        entry = line.strip()
+        if entry.startswith(EXPORT_PREFIX):
+            entry = entry.removeprefix(EXPORT_PREFIX).lstrip()
+        name, sep, raw = entry.partition("=")
+        if sep and name.strip() == TRACES_URL_VAR:
+            value = _env_file_value(raw)  # the last definition wins
+    return bool(value.strip())
+
+
+def _env_file_value(raw: str) -> str:
+    """A ``.env`` value as Compose reads it: unquoted, without an inline `` #`` comment."""
+    text = raw.strip()
+    if text[:1] in ("'", '"'):
+        closing = text.find(text[0], 1)
+        return text[1:closing] if closing > 0 else text[1:]
+    if text.startswith("#"):  # `NAME= # note`: an empty value, then a comment
+        return ""
+    comment = text.find(" #")
+    return (text if comment < 0 else text[:comment]).strip()
+
+
+def _langfuse_keys(
+    backend: KeyringBackend | None, base: Mapping[str, str], env_file: Path
+) -> tuple[str, str] | None:
+    """Read the Langfuse keys when tracing is asked for; never fails the start.
+
+    Args:
+        backend: The backend the database key came from, or ``None`` when that step failed.
+        base: The companion's environment; the keys are read only when it, or ``env_file``,
+            sets ``PROPULSE_TRACES_URL``.
+        env_file: The project's ``.env``.
+
+    Returns:
+        The pair, or ``None`` when tracing is not asked for, there is no safe backend, no
+        items, or they could not be read; a read error is named on stderr, and the app then
+        runs without tracing, saying so once.
+    """
+    if backend is None or not tracing_requested(base, env_file):
+        return None
+    try:
+        return read_langfuse_keys(backend)
+    except CustodyError as error:
+        console.remedy(f"{error.problem}; continuing without tracing", error.remedy)
+        return None
+
+
+def _may_override(name: str) -> bool:
+    """Whether ``name`` may go in the stdin override: an endpoint key or a Langfuse key."""
+    return is_llm_key_var(name) or name in LANGFUSE_KEY_VARS
+
+
 def compose_override(names: Sequence[str]) -> str:
     """The second compose file, piped on stdin: ``services.propulse.environment``, names only.
 
     Args:
-        names: The ``PROPULSE_LLM_KEY_<ENDPOINT>`` variables to pass through by name.
+        names: The ``PROPULSE_LLM_KEY_<ENDPOINT>`` and ``PROPULSE_LANGFUSE_*_KEY`` variables
+            to pass through by name.
 
     Returns:
         YAML text that holds each name and never a value.
 
     Raises:
-        ValueError: A name is not a ``PROPULSE_LLM_KEY_*`` variable.
+        ValueError: A name is neither a ``PROPULSE_LLM_KEY_*`` nor a Langfuse key variable.
     """
-    if any(not is_llm_key_var(name) for name in names):
-        raise ValueError(f"only {KEY_VARIABLE_PREFIX}* names go in the override")
+    if any(not _may_override(name) for name in names):
+        raise ValueError(
+            f"only {KEY_VARIABLE_PREFIX}* and the Langfuse key names go in the override"
+        )
     lines = ["services:", "  propulse:", "    environment:"]
     entries = [f"      - {name}" for name in sorted(names)]
     return "".join(f"{line}\n" for line in [*lines, *entries])
@@ -809,6 +918,7 @@ def start(
     stopper: ComposeRunner = run_compose,
     base_env: Mapping[str, str] | None = None,
     providers_path: Path = DEFAULT_PROVIDERS_PATH,
+    env_file: Path = ENV_FILE,
 ) -> int:
     """Start ProPulse: data directory, key, token, protocol server, then Compose.
 
@@ -825,6 +935,7 @@ def start(
         stopper: Runs ``docker compose down`` once Compose exits, with the same environment.
         base_env: The environment the child inherits; ``os.environ`` by default.
         providers_path: The endpoints file whose keys are passed; the shipped one by default.
+        env_file: The project's ``.env``, read only for ``PROPULSE_TRACES_URL``.
 
     Returns:
         The process exit code: Compose's own, 1 when the companion refuses to start or when
@@ -845,6 +956,7 @@ def start(
         anthropic_api_key = _cloud_key(backend)
         llm_keys = _llm_keys(backend, providers_path)
         imap = _imap_credentials(backend)
+        langfuse = _langfuse_keys(backend, base, env_file)
         token = None if status is not None else secrets.token_urlsafe(TOKEN_BYTES)
         if token is not None:
             server = CompanionServer(token)
@@ -859,12 +971,14 @@ def start(
             anthropic_api_key=anthropic_api_key,
             llm_keys=llm_keys,
             imap=imap,
+            langfuse=langfuse,
         )
         mode = "" if status is None else f", without a key ({status}): see {APP_URL}"
         protocol = "no protocol" if server is None else f"protocol on 127.0.0.1:{server.port}"
         console.say(f"propulse companion: {protocol}; starting Compose{mode}")
-        if llm_keys:
-            override = compose_override(list(llm_keys))
+        by_name = [*llm_keys, *(sorted(LANGFUSE_KEY_VARS) if langfuse is not None else [])]
+        if by_name:
+            override = compose_override(by_name)
             code = runner(list(COMPOSE_OVERRIDE_ARGV), env, stdin=override)
         else:
             code = runner(list(COMPOSE_ARGV), env)

@@ -220,7 +220,11 @@ def test_key_list_shows_imap(
 
     assert key_command.key_list(providers_path=providers) == key_command.EXIT_OK
 
-    assert capsys.readouterr().err.splitlines() == ["anthropic  missing", "imap       set"]
+    assert capsys.readouterr().err.splitlines() == [
+        "anthropic  missing",
+        "imap       set",
+        "langfuse   missing",
+    ]
 
 
 def test_the_command_line_routes_key_set_imap(monkeypatch: pytest.MonkeyPatch) -> None:

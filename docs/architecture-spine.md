@@ -367,8 +367,8 @@ Only the composition root knows a concrete adapter exists. Every other arrow int
 | keyring (host launcher only) | 25.7.0 | checked 2026-09-22, PyPI — Windows Credential Locker and macOS Keychain backends |
 | LangGraph | 1.2.12 | checked 2026-09-22, PyPI — `add_node(timeout=...)` requires 1.2, so this pin is load-bearing for AD-12 |
 | langchain-core | to check on PyPI at story 4.1 | allowed inside `propulse/ensemble` only (AD-12, amended 2026-10-03) |
-| langsmith | to check on PyPI at story 4.8 | OpenTelemetry-only mode, no LangSmith account (AD-32, ADR-0011) |
-| opentelemetry-exporter-otlp-proto-http | to check on PyPI at story 4.8 | the OTLP exporter to the self-hosted Langfuse (AD-5 sixth class, AD-32) |
+| langsmith[otel] | 0.14.4 | checked 2026-10-03, PyPI — OpenTelemetry-only mode, no LangSmith account (AD-32, ADR-0011) |
+| opentelemetry-exporter-otlp-proto-http | 1.45.0 | checked 2026-10-03, PyPI — the OTLP exporter to the self-hosted Langfuse (AD-5 sixth class, AD-32) |
 | ollama Python client | 0.6.2 | checked 2026-09-22, PyPI — structured outputs via JSON Schema |
 | anthropic Python SDK | 1.7.0 | checked 2026-09-22, PyPI |
 | Claude model, Judge fallback | `claude-opus-5` | adaptive thinking, effort medium; about EUR 0.12 per Judge call on a 7k-in, 4k-out basis with thinking billed as output |
@@ -541,7 +541,7 @@ tests/             # unit / integration / eval
 - **Multi-step and account-gated application flows.** Workday's multi-page flow, forms behind account creation, and anything that asks the driver to authenticate. AD-30 stops with a named status at that wall; what a better experience looks like past it is not designed here.
 - **Multi-source ingestion, v1.1.** The mailbox port and the dedup fingerprint are shaped for it; the second adapter and cross-source conflict resolution are not.
 - **Company Research, Cover Letter, Silence Inference, Journey Evidence Store, all v1.1.** The audit log, the persisted rationales of AD-19 and the immutable snapshots of AD-28 are the substrate Silence Inference will read. No entity, port or role is defined for them here.
-- **LLM observability tooling, v1.1.** AD-2's gateway is the single interception point where a tracer attaches later. No tracing abstraction is introduced now.
+- **LLM observability platform features, v1.1.** Opt-in tracing moved into MVP on 2026-10-03 (AD-32, ADR-0011): the gateway's per-call record hook is where the tracer attaches. Hosted datasets and online evaluations stay deferred.
 - **Postgres upgrade path.** AD-13's repository and unit-of-work rule keeps it possible. The single-writer assumption is what would have to break first.
 - **Backup and restore beyond Export-ZIP.** Deliberately Bruno's own responsibility in MVP; no scheduled backup, no encrypted-export passphrase.
 - **Command palette, Alerts, Offers Dashboard, dream-company list, all v1.1.** The dream-file flag is a stored field per AD-17, so the v1.1 configuration list needs no schema change.

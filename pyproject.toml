@@ -11,7 +11,9 @@ dependencies = [
     "fastapi==0.141.1",
     "httpx==0.28.1",
     "httpx2==2.13.1",
+    "langsmith[otel]==0.14.4",
     "ollama==0.6.2",
+    "opentelemetry-exporter-otlp-proto-http==1.45.0",
     "pydantic==2.13.5",
     "pydantic-settings==2.15.0",
     "pypdf==6.19.0",
@@ -126,7 +128,8 @@ forbidden_modules = [
     "httpx", "requests", "aiohttp", "socket", "urllib", "http", "ftplib", "subprocess",
     "imaplib", "smtplib", "sqlcipher3", "sqlite3", "sqlalchemy", "alembic", "ollama",
     "anthropic", "openai", "keyring", "playwright", "fastapi", "starlette", "uvicorn",
-    "sse_starlette", "apscheduler", "docx", "pypdf", "reportlab", "weasyprint",
+    "sse_starlette", "apscheduler", "docx", "pypdf", "reportlab", "weasyprint", "langsmith",
+    "opentelemetry",
 ]
 
 [[tool.importlinter.contracts]]
@@ -146,7 +149,8 @@ forbidden_modules = [
     "httpx", "requests", "aiohttp", "socket", "urllib", "http", "ftplib", "subprocess",
     "imaplib", "smtplib", "sqlcipher3", "sqlite3", "sqlalchemy", "alembic", "ollama",
     "anthropic", "openai", "keyring", "playwright", "fastapi", "starlette", "uvicorn",
-    "sse_starlette", "apscheduler", "docx", "pypdf", "reportlab", "weasyprint",
+    "sse_starlette", "apscheduler", "docx", "pypdf", "reportlab", "weasyprint", "langsmith",
+    "opentelemetry",
 ]
 
 [[tool.importlinter.contracts]]
@@ -167,7 +171,8 @@ forbidden_modules = [
     "httpx", "requests", "aiohttp", "socket", "urllib", "http", "ftplib", "subprocess",
     "imaplib", "smtplib", "sqlcipher3", "sqlite3", "sqlalchemy", "alembic", "ollama",
     "anthropic", "openai", "keyring", "playwright", "fastapi", "starlette", "uvicorn",
-    "sse_starlette", "apscheduler", "docx", "pypdf", "reportlab", "weasyprint",
+    "sse_starlette", "apscheduler", "docx", "pypdf", "reportlab", "weasyprint", "langsmith",
+    "opentelemetry",
 ]
 
 [[tool.importlinter.contracts]]
@@ -186,7 +191,8 @@ forbidden_modules = [
     "httpx", "requests", "aiohttp", "socket", "urllib", "http", "ftplib", "subprocess",
     "imaplib", "smtplib", "sqlcipher3", "sqlite3", "sqlalchemy", "alembic", "ollama",
     "anthropic", "openai", "keyring", "playwright", "fastapi", "starlette", "uvicorn",
-    "sse_starlette", "apscheduler", "docx", "pypdf", "reportlab", "weasyprint",
+    "sse_starlette", "apscheduler", "docx", "pypdf", "reportlab", "weasyprint", "langsmith",
+    "opentelemetry",
 ]
 
 [[tool.importlinter.contracts]]
@@ -300,5 +306,27 @@ ignore_imports = [
     "propulse.adapters.llm.** -> ollama",
     "propulse.adapters.llm.** -> anthropic",
     "propulse.adapters.llm.** -> httpx2",
+]
+unmatched_ignore_imports_alerting = "none"
+
+[[tool.importlinter.contracts]]
+# Story 4.8 (ADR-0011, AD-32): the LangSmith SDK and OpenTelemetry are imported directly only
+# inside the tracing adapter (and, from story 4.1, the Ensemble). Its own imports are the one
+# exemption. Indirect chains are allowed so the composition root may import the adapter, whose
+# package imports neither until tracing is switched on.
+name = "Tracing lives in the tracing adapter"
+type = "forbidden"
+source_modules = ["propulse", "companion"]
+forbidden_modules = ["langsmith", "opentelemetry"]
+allow_indirect_imports = true
+ignore_imports = [
+    "propulse.adapters.tracing -> langsmith",
+    "propulse.adapters.tracing -> opentelemetry",
+    "propulse.adapters.tracing.** -> langsmith",
+    "propulse.adapters.tracing.** -> opentelemetry",
+    "propulse.ensemble -> langsmith",
+    "propulse.ensemble -> opentelemetry",
+    "propulse.ensemble.** -> langsmith",
+    "propulse.ensemble.** -> opentelemetry",
 ]
 unmatched_ignore_imports_alerting = "none"

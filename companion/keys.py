@@ -11,6 +11,9 @@ declared hosted endpoint, ``propulse/llm-key-<endpoint>`` (story 2.12). Bruno st
 with ``companion key set``: they are never created, and their absence is never an error here.
 The job-alert mailbox's address and Google app password (story 2.3) are kept the same way, as
 ``propulse/imap-user`` and ``propulse/imap-password``, stored with ``companion key set imap``.
+The Langfuse public and secret keys (story 4.8, ADR-0011), for the opt-in tracing, are kept as
+``propulse/langfuse-public-key`` and ``propulse/langfuse-secret-key``, stored with
+``companion key set langfuse``.
 """
 
 import contextlib
@@ -404,8 +407,17 @@ def _raw_imap_items(backend: KeyringBackend) -> dict[str, str | None]:
     Raises:
         KeychainUnavailableError: The keychain raised an error while reading an item.
     """
+    return _raw_items(backend, (IMAP_USER_ACCOUNT, IMAP_PASSWORD_ACCOUNT))
+
+
+def _raw_items(backend: KeyringBackend, accounts: tuple[str, ...]) -> dict[str, str | None]:
+    """The stored values of ``accounts`` as they are, by account.
+
+    Raises:
+        KeychainUnavailableError: The keychain raised an error while reading an item.
+    """
     values: dict[str, str | None] = {}
-    for account in (IMAP_USER_ACCOUNT, IMAP_PASSWORD_ACCOUNT):
+    for account in accounts:
         try:
             values[account] = backend.get_password(SERVICE, account)
         except Exception as error:  # any backend failure; nothing was written yet
@@ -468,3 +480,110 @@ def imap_state(backend: KeyringBackend) -> str:
     if not user or not password:
         return LLM_KEY_MISSING
     return LLM_KEY_INVALID if imap_problem(user, password) is not None else LLM_KEY_SET
+
+
+LANGFUSE_KEY_NAME: Final = "langfuse"
+LANGFUSE_PUBLIC_ACCOUNT: Final = "langfuse-public-key"
+LANGFUSE_SECRET_ACCOUNT: Final = "langfuse-secret-key"
+LANGFUSE_PUBLIC_PREFIX: Final = "pk-lf-"
+LANGFUSE_SECRET_PREFIX: Final = "sk-lf-"
+_LANGFUSE_ACCOUNTS: Final = (LANGFUSE_PUBLIC_ACCOUNT, LANGFUSE_SECRET_ACCOUNT)
+_LANGFUSE_RULE: Final = (
+    f"a Langfuse key is one word: the public key starts with {LANGFUSE_PUBLIC_PREFIX} and the "
+    f"secret key with {LANGFUSE_SECRET_PREFIX}"
+)
+_LANGFUSE_FIX: Final = "store them again with `uv run python -m companion key set langfuse`"
+
+
+class LangfuseKeysRejectedError(LlmKeyRejectedError):
+    """The keys typed for ``key set langfuse`` break a rule; no value is named."""
+
+
+def langfuse_problem(public_key: str, secret_key: str) -> str | None:
+    """Why the stripped keys cannot be stored; ``None`` when they can. Names the rule only."""
+    for key, prefix in (
+        (public_key, LANGFUSE_PUBLIC_PREFIX),
+        (secret_key, LANGFUSE_SECRET_PREFIX),
+    ):
+        if not key.startswith(prefix) or len(key) == len(prefix):
+            return _LANGFUSE_RULE
+        if any(char.isspace() for char in key):
+            return _LANGFUSE_RULE
+    return None
+
+
+def store_langfuse_keys(backend: KeyringBackend, public_key: str, secret_key: str) -> None:
+    """Store the Langfuse keys under ``propulse/langfuse-public-key`` and ``-secret-key``.
+
+    The pair is written whole or not at all: a failed second write puts the first item back.
+
+    Args:
+        backend: The backend ``keyring.get_keyring()`` resolved.
+        public_key: The public key as typed; it is stripped.
+        secret_key: The secret key as typed; it is stripped.
+
+    Raises:
+        UnsafeBackendError: The backend is not an allowlisted OS keychain; nothing was written.
+        LangfuseKeysRejectedError: A key breaks a rule; nothing was written.
+        KeychainUnavailableError: The keychain raised an error while reading or writing.
+    """
+    ensure_safe_backend(backend)
+    values = (public_key.strip(), secret_key.strip())
+    problem = langfuse_problem(*values)
+    if problem is not None:
+        raise LangfuseKeysRejectedError(problem)
+    previous = _raw_items(backend, _LANGFUSE_ACCOUNTS)
+    written: list[str] = []
+    for account, value in zip(_LANGFUSE_ACCOUNTS, values, strict=True):
+        try:
+            backend.set_password(SERVICE, account, value)
+        except Exception as error:  # any backend failure, e.g. pywintypes.error from CredWrite
+            _restore(backend, written, previous)
+            raise KeychainUnavailableError(
+                f"the key could not be stored in {SERVICE}/{account} ({type(error).__name__})",
+                _KEYCHAIN_FIX,
+            ) from error
+        written.append(account)
+
+
+def _read_langfuse_items(backend: KeyringBackend) -> tuple[str, str]:
+    """The stored public and secret keys, stripped; empty strings when absent."""
+    values = _raw_items(backend, _LANGFUSE_ACCOUNTS)
+    public, secret = ((values[account] or "").strip() for account in _LANGFUSE_ACCOUNTS)
+    return public, secret
+
+
+def read_langfuse_keys(backend: KeyringBackend) -> tuple[str, str] | None:
+    """Read the Langfuse public and secret keys; never fail when they are absent.
+
+    Call it only with a backend :func:`ensure_safe_backend` accepted.
+
+    Returns:
+        ``(public key, secret key)``; ``None`` when either item is absent or blank.
+
+    Raises:
+        KeychainUnavailableError: The keychain raised an error, or a stored value breaks a
+            rule; the message never contains a value.
+    """
+    public, secret = _read_langfuse_items(backend)
+    if not public or not secret:
+        return None
+    if langfuse_problem(public, secret) is not None:
+        raise KeychainUnavailableError(
+            f"the keychain items {SERVICE}/{LANGFUSE_PUBLIC_ACCOUNT} and "
+            f"{LANGFUSE_SECRET_ACCOUNT} do not hold Langfuse keys",
+            _LANGFUSE_FIX,
+        )
+    return public, secret
+
+
+def langfuse_state(backend: KeyringBackend) -> str:
+    """Whether the Langfuse keys are ``set``, ``missing`` or ``invalid``; no value leaves.
+
+    Raises:
+        KeychainUnavailableError: The keychain raised an error while reading an item.
+    """
+    public, secret = _read_langfuse_items(backend)
+    if not public or not secret:
+        return LLM_KEY_MISSING
+    return LLM_KEY_INVALID if langfuse_problem(public, secret) is not None else LLM_KEY_SET

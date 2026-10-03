@@ -80,6 +80,7 @@ HOSTED_REPORT_FAILED: Final = (
 HOSTED_HEADER: Final = "Roles that leave the machine"
 NO_HOSTED: Final = "none - everything runs locally"
 FALLBACK_SUFFIX: Final = " (fallback)"
+TRACES_LINE: Final = "Traces leave the app for: {host} (OTLP over HTTP, ADR-0011)"
 OFFER_REPORT_FAILED: Final = "observability: the Offer report could not be written to stdout"
 HIDDEN_LINE: Final = (
     "{count} hidden (below the threshold or in a language you do not work in): offer list --all"
@@ -237,7 +238,7 @@ def write_gate_report(report: GateReport, *, stream: TextIO | None = None) -> bo
     """
     lines = [
         *(render_gate_line(result) for result in report.results),
-        *render_hosted_lines(report.hosted),
+        *render_hosted_lines(report.hosted, collector=report.trace_collector),
     ]
     return _write_lines(lines, GATE_REPORT_FAILED, stream)
 
@@ -255,22 +256,42 @@ def render_hosted_route(route: HostedRoute) -> str:
     )
 
 
-def render_hosted_lines(routes: Sequence[HostedRoute]) -> list[str]:
-    """Render the roles that leave the machine: a header then one line each, or ``none``."""
+def render_hosted_lines(
+    routes: Sequence[HostedRoute], *, collector: str | None = None
+) -> list[str]:
+    """Render the roles that leave the machine: a header then one line each, or ``none``.
+
+    Args:
+        routes: The hosted routes.
+        collector: The trace collector's host when tracing is on (story 4.8); it adds one
+            line naming it, backslash-escaped like the routes.
+    """
+    traces = [] if collector is None else [TRACES_LINE.format(host=_escape(collector))]
     if not routes:
-        return [f"{HOSTED_HEADER}: {NO_HOSTED}"]
-    return [f"{HOSTED_HEADER}:", *(render_hosted_route(route) for route in routes)]
+        return [f"{HOSTED_HEADER}: {NO_HOSTED}", *traces]
+    return [f"{HOSTED_HEADER}:", *(render_hosted_route(route) for route in routes), *traces]
 
 
-def write_hosted_routes(routes: Sequence[HostedRoute], *, stream: TextIO | None = None) -> bool:
+def write_hosted_routes(
+    routes: Sequence[HostedRoute],
+    *,
+    collector: str | None = None,
+    stream: TextIO | None = None,
+) -> bool:
     """Write the roles that leave the machine to stdout (or ``stream``), at every start.
 
     Failures are handled as in :func:`write_report`.
 
+    Args:
+        routes: The hosted routes.
+        collector: The trace collector's host when tracing is on; named on its own line.
+        stream: Where to write; the process's current ``sys.stdout`` by default.
+
     Returns:
         ``True`` when every line was written, ``False`` otherwise.
     """
-    return _write_lines(render_hosted_lines(routes), HOSTED_REPORT_FAILED, stream)
+    lines = render_hosted_lines(routes, collector=collector)
+    return _write_lines(lines, HOSTED_REPORT_FAILED, stream)
 
 
 def _write_lines(lines: Sequence[str], failure: str, stream: TextIO | None) -> bool:

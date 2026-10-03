@@ -31,6 +31,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI
 
+from propulse import observability
 from propulse.adapters.careers import (
     HttpCareersFetcher,
     careers_cache_dir,
@@ -86,6 +87,7 @@ from propulse.config.settings import LMSTUDIO_BASE_URL_VAR, OLLAMA_BASE_URL_VAR,
 from propulse.config.watcher import WatcherConfig
 from propulse.domain.brief import is_local_host
 from propulse.domain.careers import DegradedSource, in_registry
+from propulse.domain.components import Component
 from propulse.domain.cv import CvDocument
 from propulse.domain.employers import EMPTY_REGISTRY, EmployerRegistry
 from propulse.domain.jobs import StageName
@@ -132,6 +134,7 @@ CONTAINER_PATH_LABEL: Final = " (a path inside the container)"
 PACKAGE_NAME: Final = "propulse"
 UNKNOWN_VERSION: Final = "0+unknown"
 KEYCHAIN_RESOLVED: Final = "PROPULSE_DB_KEY, from the propulse/db-key keychain item"
+STOP_FAILED_EVENT: Final = "app.stop_failed"
 
 type Probe = Callable[[str, Sequence[str], Sequence[str]], ProbeResult]
 """Probes one local server on its listing paths for the models it must list."""
@@ -139,6 +142,20 @@ type Gate = Callable[[], GateReport]
 type CvVersion = Callable[[], int | None]
 type Ready = Callable[[], bool]
 type Stop = Callable[[], None]
+
+
+def stop_quietly(stop: Stop) -> None:
+    """Run one background job's stop; a failure is recorded, never raised."""
+    try:
+        stop()
+    except Exception as err:  # the other stops must still run
+        observability.emit(
+            STOP_FAILED_EVENT,
+            component=Component.LAUNCHER,
+            level="error",
+            status="failed",
+            payload=observability.describe_error(err),
+        )
 
 
 def keychain_check(remedy: str | None) -> CheckResult:
@@ -376,6 +393,7 @@ def build_gate(
     routing: ModelConfig,
     cv_version: CvVersion = _no_cv_version,
     environ: Mapping[str, str] | None = None,
+    collector: str | None = None,
 ) -> Gate:
     """Build the gate: the keychain result settled at boot, then the checks that re-run.
 
@@ -387,10 +405,13 @@ def build_gate(
             leave the machine.
         cv_version: The latest imported CV version, or ``None``; none without a store.
         environ: Where the endpoint keys are read; the process environment by default.
+        collector: What the running tracing session names (story 4.8); ``None`` when
+            tracing is off, or failed to start.
 
     Returns:
         A callable that evaluates the three checks in order, afresh on every call; each
-        report carries the roles that leave the machine, settled here once.
+        report carries the roles that leave the machine and the trace collector, settled
+        here once.
     """
     local = {provider: _local_models(routing, provider) for provider in routing.local_providers()}
     hosted = hosted_routes(routing, hosted_keys(settings, routing, environ))
@@ -405,7 +426,7 @@ def build_gate(
             resolved=_local_urls(settings, tuple(local)),
         ),
     }
-    return lambda: evaluate(checks, hosted)
+    return lambda: evaluate(checks, hosted, collector)
 
 
 def _guarded(
