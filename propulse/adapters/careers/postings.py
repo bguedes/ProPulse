@@ -55,6 +55,7 @@ from propulse.domain.postings import (
     NO_POSTING_ID,
     POSTING_NOT_LISTED,
     PostingRead,
+    ReadStatus,
     read_ok,
     read_unparseable,
     read_unreachable,
@@ -222,7 +223,11 @@ def read_phenom(run: CareersRun, employer: Employer, candidate: Candidate) -> Po
 
 
 def read_successfactors(run: CareersRun, employer: Employer, candidate: Candidate) -> PostingRead:
-    """A SuccessFactors posting page: its JSON-LD when that reads, else its visible text."""
+    """A SuccessFactors posting page: its JSON-LD when that reads, else its visible text.
+
+    A page with neither a ``JobPosting`` nor any visible text no longer reads as a posting: it
+    is the JSON-LD's ``unparseable`` (story 8.5), not an ``empty_description``.
+    """
     fetched = _read_page(run, candidate)
     if not fetched.ok or fetched.body is None:
         return read_unreachable(candidate.url, fetched.status.value)
@@ -230,7 +235,13 @@ def read_successfactors(run: CareersRun, employer: Employer, candidate: Candidat
     structured = read_json_ld(candidate.url, markup)
     if structured.description:
         return structured
-    return read_ok(candidate.url, page_text(markup), None)
+    visible = read_ok(candidate.url, page_text(markup), None)
+    if (
+        visible.status is ReadStatus.EMPTY_DESCRIPTION
+        and structured.status is ReadStatus.UNPARSEABLE
+    ):
+        return structured
+    return visible
 
 
 def workday_posting_url(employer: Employer, url: str) -> str | None:

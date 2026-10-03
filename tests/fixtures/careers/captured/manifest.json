@@ -1,0 +1,56 @@
+{
+  "captured_at": "2026-10-03",
+  "files": {
+    "ashby_board.json": {
+      "board": "wideworldimporters",
+      "url": "https://api.ashbyhq.com/posting-api/job-board/wideworldimporters"
+    },
+    "contoso_posting.html": {
+      "url": "https://careers.contoso.example/job/Madrid-Sales-Executive/9141466140/"
+    },
+    "contoso_sitemap.xml": {
+      "url": "https://careers.contoso.example/sitemap.xml"
+    },
+    "fabrikam_child.xml": {
+      "url": "https://careers.fabrikam.example/global/en/sitemap1.xml"
+    },
+    "fabrikam_posting.html": {
+      "url": "https://careers.fabrikam.example/global/en/job/95901/Data-Architect"
+    },
+    "fabrikam_sitemap.xml": {
+      "url": "https://careers.fabrikam.example/global/en/sitemap_index.xml"
+    },
+    "greenhouse_board.json": {
+      "board": "litware",
+      "url": "https://boards-api.greenhouse.io/v1/boards/litware/jobs"
+    },
+    "greenhouse_posting.json": {
+      "url": "https://boards-api.greenhouse.io/v1/boards/litware/jobs/9810540443"
+    },
+    "lever_board.json": {
+      "board": "adventureworks",
+      "url": "https://api.lever.co/v0/postings/adventureworks?mode=json"
+    },
+    "lever_posting.json": {
+      "url": "https://api.lever.co/v0/postings/adventureworks/c94ba45c-ea6f-cfae-d4c0-769f8a002651"
+    },
+    "northwind_cxs.json": {
+      "url": "https://northwind.wd103.myworkdayjobs.example/wday/cxs/northwind/NorthwindCareers/jobs"
+    },
+    "northwind_detail.json": {
+      "url": "https://northwind.wd103.myworkdayjobs.example/wday/cxs/northwind/NorthwindCareers/job/Milan/Network-Engineer_R91331540"
+    },
+    "northwind_sitemap.xml": {
+      "url": "https://northwind.wd103.myworkdayjobs.example/NorthwindCareers/siteMap.xml"
+    },
+    "tailspin_child.xml": {
+      "url": "https://careers.tailspin.example/fr/fr/sitemap1.xml"
+    },
+    "tailspin_posting.html": {
+      "url": "https://careers.tailspin.example/fr/fr/job/R9423048/Delivery-Lead"
+    },
+    "tailspin_sitemap.xml": {
+      "url": "https://careers.tailspin.example/fr/fr/sitemap_index.xml"
+    }
+  }
+}

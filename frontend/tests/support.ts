@@ -103,6 +103,7 @@ export function quietMorning(): MorningApi {
         last_successful_pull: null,
         remedy: null,
         schedule_running: false,
+        careers_degraded: [],
       }),
   };
 }

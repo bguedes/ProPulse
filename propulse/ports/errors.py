@@ -450,6 +450,10 @@ class PostingMatchDecisionsAppendOnlyViolation(StoreError):  # noqa: N818 - name
     """The database refused to change or delete a match decision (story 8.4b)."""
 
 
+class CareersHealthAppendOnlyViolation(StoreError):  # noqa: N818 - named like its siblings
+    """The database refused to change or delete a careers health observation (story 8.5)."""
+
+
 class PostingMatchRefused(Exception):  # noqa: N818 - named like the other refusals
     """A confirmation or a rejection of a found posting was refused; nothing was written."""
 

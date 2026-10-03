@@ -54,6 +54,8 @@
  *   too and keeps the host, so the paste form says no other posting matched there. A failure is
  *   kept against its Offer (`matchError`) until its next answer, and the detail is read again
  *   quietly, since a refusal means the pane is stale.
+ * - `careersDegraded` lists the employers' careers sources the Watcher state reports as changed
+ *   (story 8.5), from every read of the Watcher state; a failed read keeps the last list.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 
@@ -71,7 +73,13 @@ import {
   setDream,
 } from "../api/offers";
 import { briefNotLoaded } from "../copy/brief";
-import { readWatcher, runWatcher, type WatcherRun, type WatcherState } from "../api/watcher";
+import {
+  type CareersDegraded,
+  readWatcher,
+  runWatcher,
+  type WatcherRun,
+  type WatcherState,
+} from "../api/watcher";
 import {
   dreamNotSaved,
   HYDRATE_STORED,
@@ -173,6 +181,8 @@ export interface MorningState {
   /** The polite status line: a manual run running or finished, or a paste stored; empty before any, or on a failure (the banner says it). */
   watcherStatus: string;
   lastRun: LastRun;
+  /** The employers' careers sources found changed (story 8.5); empty when none, or before a read. */
+  careersDegraded: readonly CareersDegraded[];
   /** A paste is being stored for the selected Offer. */
   hydrating: boolean;
   hydrateError: string | null;
@@ -236,6 +246,7 @@ export function useMorningList(api: MorningApi = SERVER_MORNING): MorningState {
   const [watcherError, setWatcherError] = useState<string | null>(null);
   const [watcherStatus, setWatcherStatus] = useState("");
   const [lastRun, setLastRun] = useState<LastRun>(undefined);
+  const [careersDegraded, setCareersDegraded] = useState<readonly CareersDegraded[]>([]);
   const [hydratingRefs, setHydratingRefs] = useState<ReadonlySet<number>>(new Set());
   const [hydrateErrors, setHydrateErrors] = useState<ReadonlyMap<number, string>>(new Map());
   const [hydratedTick, setHydratedTick] = useState(0);
@@ -326,6 +337,10 @@ export function useMorningList(api: MorningApi = SERVER_MORNING): MorningState {
         (state) => {
           if (live.current && watcherReads.current === read) {
             setLastRun(state.last_run?.finished_at ?? null);
+            const degraded = state.careers_degraded;
+            setCareersDegraded((current) =>
+              JSON.stringify(current) === JSON.stringify(degraded) ? current : degraded,
+            );
           }
         },
         () => {
@@ -702,6 +717,7 @@ export function useMorningList(api: MorningApi = SERVER_MORNING): MorningState {
     watcherError,
     watcherStatus,
     lastRun,
+    careersDegraded,
     hydrating: selected !== null && hydratingRefs.has(selected),
     hydrateError: selected === null ? null : (hydrateErrors.get(selected) ?? null),
     hydratedTick,

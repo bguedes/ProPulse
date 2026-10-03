@@ -1,0 +1,181 @@
+
+
+        
+
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.google.com/schemas/sitemap-desktop/1.0 http://www.google.com/schemas/sitemap-desktop/1.0/sitemap-desktop.xsd">
+
+    
+    <url>
+        <loc>https://careers.fabrikam.example/global/en</loc>
+        <lastmod>2026-10-03T05:10:49+00:00</lastmod>
+        <changefreq>daily</changefreq>
+        <priority>0.8</priority>
+    </url>
+<url>
+        <loc>https://careers.fabrikam.example/global/en/locations/nigeria</loc>
+        <lastmod>2026-10-03T05:10:49+00:00</lastmod>
+        <changefreq>daily</changefreq>
+        <priority>0.8</priority>
+    </url>
+<url>
+        <loc>https://careers.fabrikam.example/global/en/locations/middle-east/women</loc>
+        <lastmod>2026-10-03T05:10:49+00:00</lastmod>
+        <changefreq>daily</changefreq>
+        <priority>0.8</priority>
+    </url>
+<url>
+        <loc>https://careers.fabrikam.example/global/en/job/95901/Data-Architect</loc>
+        <lastmod>2026-09-02T09:01:43+00:00</lastmod>
+        <changefreq>daily</changefreq>
+        <priority>0.8</priority>
+    </url>
+<url>
+        <loc>https://careers.fabrikam.example/global/en/job/92242/Cloud-Solution-Architect</loc>
+        <lastmod>2026-09-16T19:01:20+00:00</lastmod>
+        <changefreq>daily</changefreq>
+        <priority>0.8</priority>
+    </url>
+<url>
+        <loc>https://careers.fabrikam.example/global/en/job/90222/Senior-Data-Engineer</loc>
+        <lastmod>2026-09-16T17:02:05+00:00</lastmod>
+        <changefreq>daily</changefreq>
+        <priority>0.8</priority>
+    </url>
+<url>
+        <loc>https://careers.fabrikam.example/global/en/job/90191/Machine-Learning-Engineer</loc>
+        <lastmod>2026-09-17T15:01:33+00:00</lastmod>
+        <changefreq>daily</changefreq>
+        <priority>0.8</priority>
+    </url>
+<url>
+        <loc>https://careers.fabrikam.example/global/en/job/91324/Business-Analyst</loc>
+        <lastmod>2026-09-24T17:01:36+00:00</lastmod>
+        <changefreq>daily</changefreq>
+        <priority>0.8</priority>
+    </url>
+<url>
+        <loc>https://careers.fabrikam.example/global/en/job/99123/Project-Manager</loc>
+        <lastmod>2026-09-30T19:02:15+00:00</lastmod>
+        <changefreq>daily</changefreq>
+        <priority>0.8</priority>
+    </url>
+<url>
+        <loc>https://careers.fabrikam.example/global/en/job/91022/Software-Engineer</loc>
+        <lastmod>2026-08-26T15:01:46+00:00</lastmod>
+        <changefreq>daily</changefreq>
+        <priority>0.8</priority>
+    </url>
+<url>
+        <loc>https://careers.fabrikam.example/global/en/job/92684/Security-Consultant</loc>
+        <lastmod>2026-09-01T19:02:01+00:00</lastmod>
+        <changefreq>daily</changefreq>
+        <priority>0.8</priority>
+    </url>
+<url>
+        <loc>https://careers.fabrikam.example/global/en/job/95113/Enterprise-Architect</loc>
+        <lastmod>2026-09-01T19:02:01+00:00</lastmod>
+        <changefreq>daily</changefreq>
+        <priority>0.8</priority>
+    </url>
+<url>
+        <loc>https://careers.fabrikam.example/global/en/job/98004/Technical-Account-Manager</loc>
+        <lastmod>2026-09-01T19:02:01+00:00</lastmod>
+        <changefreq>daily</changefreq>
+        <priority>0.8</priority>
+    </url>
+<url>
+        <loc>https://careers.fabrikam.example/global/en/job/95059/Product-Owner</loc>
+        <lastmod>2026-09-14T11:02:05+00:00</lastmod>
+        <changefreq>daily</changefreq>
+        <priority>0.8</priority>
+    </url>
+<url>
+        <loc>https://careers.fabrikam.example/global/en/job/93254/DevOps-Engineer</loc>
+        <lastmod>2026-09-14T11:02:06+00:00</lastmod>
+        <changefreq>daily</changefreq>
+        <priority>0.8</priority>
+    </url>
+<url>
+        <loc>https://careers.fabrikam.example/global/en/job/97532/Solution-Consultant</loc>
+        <lastmod>2026-09-14T11:02:07+00:00</lastmod>
+        <changefreq>daily</changefreq>
+        <priority>0.8</priority>
+    </url>
+<url>
+        <loc>https://careers.fabrikam.example/global/en/job/98505/Data-Scientist</loc>
+        <lastmod>2026-09-14T11:02:06+00:00</lastmod>
+        <changefreq>daily</changefreq>
+        <priority>0.8</priority>
+    </url>
+<url>
+        <loc>https://careers.fabrikam.example/global/en/job/97573/Integration-Developer</loc>
+        <lastmod>2026-10-02T19:01:59+00:00</lastmod>
+        <changefreq>daily</changefreq>
+        <priority>0.8</priority>
+    </url>
+<url>
+        <loc>https://careers.fabrikam.example/global/en/job/97384/Network-Engineer</loc>
+        <lastmod>2026-10-02T19:01:59+00:00</lastmod>
+        <changefreq>daily</changefreq>
+        <priority>0.8</priority>
+    </url>
+<url>
+        <loc>https://careers.fabrikam.example/global/en/job/91310/Quality-Analyst</loc>
+        <lastmod>2026-10-02T19:01:59+00:00</lastmod>
+        <changefreq>daily</changefreq>
+        <priority>0.8</priority>
+    </url>
+<url>
+        <loc>https://careers.fabrikam.example/global/en/job/94133/Scrum-Master</loc>
+        <lastmod>2026-10-02T19:01:58+00:00</lastmod>
+        <changefreq>daily</changefreq>
+        <priority>0.8</priority>
+    </url>
+<url>
+        <loc>https://careers.fabrikam.example/global/en/job/95973/Platform-Engineer</loc>
+        <lastmod>2026-10-01T13:23:56+00:00</lastmod>
+        <changefreq>daily</changefreq>
+        <priority>0.8</priority>
+    </url>
+<url>
+        <loc>https://careers.fabrikam.example/global/en/job/95088/Support-Specialist</loc>
+        <lastmod>2026-08-25T07:01:24+00:00</lastmod>
+        <changefreq>daily</changefreq>
+        <priority>0.8</priority>
+    </url>
+<url>
+        <loc>https://careers.fabrikam.example/global/en/job/90422/Sales-Executive</loc>
+        <lastmod>2026-08-25T07:01:24+00:00</lastmod>
+        <changefreq>daily</changefreq>
+        <priority>0.8</priority>
+    </url>
+<url>
+        <loc>https://careers.fabrikam.example/global/en/job/90521/Marketing-Specialist</loc>
+        <lastmod>2026-09-03T11:01:30+00:00</lastmod>
+        <changefreq>daily</changefreq>
+        <priority>0.8</priority>
+    </url>
+<url>
+        <loc>https://careers.fabrikam.example/global/en/job/99444/HR-Business-Partner</loc>
+        <lastmod>2026-09-03T11:01:30+00:00</lastmod>
+        <changefreq>daily</changefreq>
+        <priority>0.8</priority>
+    </url>
+<url>
+        <loc>https://careers.fabrikam.example/global/en/job/91417/Finance-Analyst</loc>
+        <lastmod>2026-09-03T13:02:05+00:00</lastmod>
+        <changefreq>daily</changefreq>
+        <priority>0.8</priority>
+    </url>
+<url>
+        <loc>https://careers.fabrikam.example/global/en/job/97352/Operations-Manager</loc>
+        <lastmod>2026-09-08T13:02:02+00:00</lastmod>
+        <changefreq>daily</changefreq>
+        <priority>0.8</priority>
+    </url>
+
+    
+
+</urlset>

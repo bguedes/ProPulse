@@ -26,7 +26,9 @@ map onto :class:`propulse.ports.errors.ResolutionsAppendOnlyViolation`, and ``po
 from migration ``0024``, whose messages map onto
 :class:`propulse.ports.errors.PostingReadsAppendOnlyViolation`, and ``posting_match_decisions``
 from migration ``0025``, whose messages map onto
-:class:`propulse.ports.errors.PostingMatchDecisionsAppendOnlyViolation`.
+:class:`propulse.ports.errors.PostingMatchDecisionsAppendOnlyViolation`, and ``careers_health``
+from migration ``0026``, whose messages map onto
+:class:`propulse.ports.errors.CareersHealthAppendOnlyViolation`.
 """
 
 from typing import Final
@@ -247,6 +249,22 @@ MATCH_DECISIONS_TRIGGER_MESSAGES: Final = frozenset(
 )
 """The ``posting_match_decisions`` messages (migration ``0025``), mapped onto
 ``PostingMatchDecisionsAppendOnlyViolation``."""
+
+CAREERS_HEALTH_UPDATE_REJECTED: Final = "careers_health is append-only: updates are rejected"
+CAREERS_HEALTH_DELETE_REJECTED: Final = "careers_health is append-only: deletes are rejected"
+CAREERS_HEALTH_REPLACE_REJECTED: Final = (
+    "careers_health is append-only: an observation is written once"
+)
+
+CAREERS_HEALTH_TRIGGER_MESSAGES: Final = frozenset(
+    {
+        CAREERS_HEALTH_UPDATE_REJECTED,
+        CAREERS_HEALTH_DELETE_REJECTED,
+        CAREERS_HEALTH_REPLACE_REJECTED,
+    }
+)
+"""The ``careers_health`` messages (migration ``0026``), mapped onto
+``CareersHealthAppendOnlyViolation``."""
 
 RETENTION_CUTOFF_SQL: Final = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-90 days')"
 """The rolling 90-day cutoff, computed by SQLite itself.

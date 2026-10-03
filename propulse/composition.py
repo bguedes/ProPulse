@@ -15,7 +15,8 @@ gateway meter's refusal record; and the generation jobs (3.7): their store, the 
 stages and the one worker that runs them; and the drafted answers (3.8): the answers stage, its
 drafts, and Bruno's edits beside them; and the Application Brief's read (3.9A); and resolution
 (8.3b): the careers fetcher over the employer registry, the resolve stage and its worker, fed by
-the Scorer's ``on_scored`` hook, and the read of the top candidate's posting (8.4a).
+the Scorer's ``on_scored`` hook, the read of the top candidate's posting (8.4a), and the careers
+health each read appends and the Watcher state lists (8.5).
 """
 
 import os
@@ -57,6 +58,7 @@ from propulse.adapters.store import (
     StoreAnswerEdits,
     StoreApplications,
     StoreApplicationTransitions,
+    StoreCareersHealth,
     StoreCostLedger,
     StoreCriteria,
     StoreInputs,
@@ -83,6 +85,7 @@ from propulse.config.pricing import Pricing
 from propulse.config.settings import LMSTUDIO_BASE_URL_VAR, OLLAMA_BASE_URL_VAR, Settings
 from propulse.config.watcher import WatcherConfig
 from propulse.domain.brief import is_local_host
+from propulse.domain.careers import DegradedSource, in_registry
 from propulse.domain.cv import CvDocument
 from propulse.domain.employers import EMPTY_REGISTRY, EmployerRegistry
 from propulse.domain.jobs import StageName
@@ -638,8 +641,12 @@ def wire_watcher(
     offers: StoreOffers,
     config: WatcherConfig,
     on_created: Callable[[Offer], None],
+    employers: EmployerRegistry = EMPTY_REGISTRY,
 ) -> DiscoverStage:
     """Build the discover stage on the read-only IMAP mailbox and the LinkedIn digest parser.
+
+    Its state lists the careers sources degraded now (story 8.5), of the employers still in
+    ``employers``: an entry removed or renamed is no longer read, so never recovers.
 
     The address and the app password come from the settings; without them the stage records
     ``unconfigured`` runs and connects nowhere.
@@ -659,7 +666,16 @@ def wire_watcher(
         first_run_days=config.first_run_days,
         on_created=on_created,
         timezone=ZoneInfo(config.timezone),
+        careers_degraded=_live_degraded(StoreCareersHealth(sessions), employers),
     )
+
+
+def _live_degraded(
+    health: StoreCareersHealth, employers: EmployerRegistry
+) -> Callable[[], list[DegradedSource]]:
+    """The degraded careers sources of the registry's employers, read on each call."""
+    names = tuple(entry.name for entry in employers.employers)
+    return lambda: in_registry(health.degraded_now(), names)
 
 
 def _no_stop() -> None:
@@ -719,6 +735,7 @@ def _wire_careers(
         postings=StorePostingReads(sessions),
         read=read_posting,
         decisions=StorePostingMatches(sessions),
+        health=StoreCareersHealth(sessions),
     )
     worker = ResolutionWorker(
         stage.run,
@@ -952,7 +969,7 @@ def wire_services(
         discover=(
             None
             if watcher is None
-            else wire_watcher(settings, sessions, offers, watcher, worker.enqueue)
+            else wire_watcher(settings, sessions, offers, watcher, worker.enqueue, employers)
         ),
         watcher=watcher,
         cost=(

@@ -14,7 +14,12 @@ from propulse.adapters.careers.postings import (
 )
 from propulse.domain.careers import FetchResult, FetchStatus
 from propulse.domain.employers import AtsKind, Employer
-from propulse.domain.postings import MAX_DESCRIPTION_LENGTH, PostingRead, ReadStatus
+from propulse.domain.postings import (
+    MAX_DESCRIPTION_LENGTH,
+    NO_JOB_POSTING,
+    PostingRead,
+    ReadStatus,
+)
 from propulse.domain.resolution import Candidate
 from tests.unit.adapters.careers.readers import (
     ACCENTURE,
@@ -217,10 +222,10 @@ def test_successfactors_without_main_reads_the_body_minus_its_chrome() -> None:
     assert (result.status, result.description) == (ReadStatus.OK, "Architecte cloud & data")
 
 
-def test_successfactors_with_no_text_is_empty() -> None:
+def test_successfactors_with_no_job_posting_and_no_text_is_unparseable() -> None:
     result = read(CAPGEMINI, CAPGEMINI_URL, {CAPGEMINI_URL: page("successfactors_empty.html")})
 
-    assert result.status is ReadStatus.EMPTY_DESCRIPTION
+    assert (result.status, result.cause) == (ReadStatus.UNPARSEABLE, NO_JOB_POSTING)
 
 
 def test_successfactors_prefers_json_ld() -> None:

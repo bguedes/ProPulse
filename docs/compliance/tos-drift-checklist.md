@@ -1,0 +1,39 @@
+# ToS-drift checklist: careers sources
+
+The recurring ToS-drift maintenance story (epics, "Recurring: every careers source is still ours to read") runs this checklist. It covers every host the careers fetcher may read ([ADR-0010](../adr/0010-employer-postings-are-read-where-employers-publish-them.md)): each registry host in `config/employers.toml` (the shipped example lists the measured ones), the three public ATS APIs, and Workday's `/wday/cxs` search, the one undocumented source.
+
+Run it at least once a month, on the day a `Careers site changed` notice appears in the morning list, and before adding a registry entry. Record each run as one line in the log at the end.
+
+## For every host
+
+1. Open its `robots.txt`. Check that the paths the readers use are still allowed for `*` (the fetcher obeys `robots.txt` at run time, but a new `Disallow` is a signal to re-read the terms), that the sitemap the registry declares is still listed or still served, and whether a `Crawl-delay` was added (the fetcher honours one larger than its 1 s spacing).
+2. Open its terms. Look for a new clause on automated access, crawling, or reuse of job postings. A clause that forbids reading what the site publishes for machines stops the reader: remove the registry entry and record why.
+3. Run `uv run python scripts/capture_careers_fixtures.py <name>` for a reader that changed, then `uv run pytest tests/unit/adapters/careers/test_contracts.py`. A failing contract test is a reader to fix before its notice clears.
+
+## Hosts
+
+| Host | Source read | `robots.txt` | Terms |
+| --- | --- | --- | --- |
+| `careers.capgemini.com` | SuccessFactors sitemap, posting pages (Capgemini) | <https://careers.capgemini.com/robots.txt> | <https://www.capgemini.com/terms-of-use/> |
+| `accenture.wd103.myworkdayjobs.com` | Workday sitemaps, posting JSON, `/wday/cxs` search (Accenture, Avanade) | <https://accenture.wd103.myworkdayjobs.com/robots.txt> | <https://www.accenture.com/us-en/support/terms-of-use>, and Workday's <https://www.workday.com/en-us/legal.html> |
+| `careers.bcg.com` | Phenom sitemap index, JSON-LD posting pages (BCG) | <https://careers.bcg.com/robots.txt> | <https://www.bcg.com/about/terms-of-use> (answers 403 to scripts: open it in a browser) |
+| `careers.thalesgroup.com` | Phenom sitemap indexes (`fr/fr`, `global/en`), JSON-LD posting pages (Thales) | <https://careers.thalesgroup.com/robots.txt> | <https://www.thalesgroup.com/en/legal-notice> |
+| `boards-api.greenhouse.io` | Greenhouse Job Board API, list and job | <https://boards-api.greenhouse.io/robots.txt> | <https://www.greenhouse.com/legal> |
+| `api.lever.co` | Lever Postings API, list and posting | <https://api.lever.co/robots.txt> | <https://www.lever.co/terms/> |
+| `api.ashbyhq.com` | Ashby Posting API, job board | <https://api.ashbyhq.com/robots.txt> | <https://www.ashbyhq.com/terms> |
+
+A registry entry added to `config/employers.toml` adds a row here in the same change.
+
+## Workday `/wday/cxs`: undocumented and fragile
+
+`POST https://<tenant host>/wday/cxs/<tenant>/<site>/jobs` is what Workday career sites ask their own front end; Workday documents none of it. ADR-0010 allows it only for registry Workday tenants, because Workday caps its sitemaps at 100 postings. On each run, also check:
+
+- the tenant's `robots.txt` still does not disallow `/wday/cxs`;
+- the captured search page still reads (`test_a_captured_workday_search_reads_into_postings`), and the posting JSON still reads (`test_a_captured_workday_detail_reads_into_text`);
+- the morning list carries no `cxs` notice. While one shows, resolution uses the Workday sitemap alone, then the paste: nothing is lost but the postings beyond the sitemap's 100.
+
+## Log
+
+| Date | Who | Hosts checked | Finding | Action |
+| --- | --- | --- | --- | --- |
+| 2026-10-03 | Story 8.5 | all of the above | Fixtures captured live; every `robots.txt` allowed the paths read | Checklist created |

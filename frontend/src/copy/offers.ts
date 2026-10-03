@@ -4,6 +4,7 @@
  */
 import type { AnswerLanguage, InventedClaim, ToneViolation } from "../api/answers";
 import type { AtsType, FieldKind, Hydration, Paused, PauseReason } from "../api/offers";
+import type { CareersSource } from "../api/watcher";
 
 export const RAIL_TITLE = "Watched offers";
 export const LISTBOX_LABEL = "Offers";
@@ -507,4 +508,44 @@ export const EMPTY_QUEUE = "No fresh Offers this morning. Watcher runs at 6am an
 
 export function lastRun(when: string | null): string {
   return `Last run: ${when ?? "never"}`;
+}
+
+/** The careers notice's label: a site whose reader no longer reads it (story 8.5). */
+export const CAREERS_NOTICE_LABEL = "Careers sites changed";
+
+/** Each careers source in plain words (story 8.5). */
+export const CAREERS_SOURCE_WORDS = {
+  sitemap: "sitemap",
+  board: "job board API",
+  cxs: "Workday search",
+  detail: "posting pages",
+} as const satisfies Record<CareersSource, string>;
+
+/** Each named cause in plain words; a cause not listed reads as `an unexpected answer`. */
+export const CAREERS_CAUSE_WORDS: Readonly<Record<string, string>> = {
+  no_posting_urls: "no posting links found",
+  wrong_shape: "answer in an unexpected shape",
+  no_parsed_postings: "postings listed, none readable",
+  posting_unparseable: "posting pages no longer readable",
+  invalid_xml: "sitemap no longer valid XML",
+  not_a_sitemap: "no longer a sitemap",
+  invalid_json: "answer no longer valid JSON",
+};
+const UNKNOWN_CAUSE = "an unexpected answer";
+
+/**
+ * One employer's careers source found changed, since the day its streak began, and what it
+ * means for its Offers: the Workday search falls back to the sitemap; any other source needs
+ * a paste.
+ */
+export function careersChanged(
+  entry: { employer: string; source: CareersSource; cause: string; since: string },
+  today: Date = new Date(),
+): string {
+  const cause = CAREERS_CAUSE_WORDS[entry.cause] ?? UNKNOWN_CAUSE;
+  const day = calendarDay(entry.since.slice(0, 10), today);
+  const head = `Careers site changed: ${entry.employer}, ${CAREERS_SOURCE_WORDS[entry.source]} (${cause}) since ${day}.`;
+  return entry.source === "cxs"
+    ? `${head} Offers still resolve through the sitemap, with fewer postings.`
+    : `${head} Its offers need a paste until the reader is fixed.`;
 }

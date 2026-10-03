@@ -1,10 +1,17 @@
-"""Fakes for resolution's tests (8.3b, 8.4a, 8.4b): a careers fetcher, the stores, a page."""
+"""Fakes for resolution's tests (8.3b, 8.4a, 8.4b, 8.5): a careers fetcher, the stores, a page."""
 
 from collections.abc import Collection, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from uuid import UUID
 
+from propulse.domain.careers import (
+    DegradedSource,
+    HealthChange,
+    HealthObservation,
+    HealthSource,
+    HealthStatus,
+)
 from propulse.domain.employers import AtsKind, Employer, EmployerRegistry
 from propulse.domain.posting_match import MatchDecision, NewMatchDecision
 from propulse.domain.postings import PostingRead, ReadStatus, StoredPostingRead
@@ -166,3 +173,49 @@ class MemoryPostingMatches:
     def for_offers(self, offer_ids: Collection[UUID]) -> Mapping[UUID, tuple[MatchDecision, ...]]:
         found = {offer_id: self.for_offer(offer_id) for offer_id in offer_ids}
         return {key: value for key, value in found.items() if value}
+
+
+@dataclass
+class MemoryCareersHealth:
+    """An in-memory ``CareersHealthRepository``; each row is observed a minute after the last."""
+
+    rows: list[HealthObservation] = field(default_factory=list)
+    fail: Exception | None = None
+    """Raised by every call when set."""
+
+    def add(self, observation: HealthObservation) -> HealthChange:
+        if self.fail is not None:
+            raise self.fail
+        since = next(
+            (d.since for d in self.degraded_now() if (d.employer, d.source) == _pair(observation)),
+            None,
+        )
+        self.rows.append(observation)
+        degraded = observation.status is HealthStatus.DEGRADED
+        return HealthChange(
+            opened=degraded and since is None,
+            recovered_since=None if degraded else since,
+        )
+
+    def latest_status(self, employer: str, source: HealthSource) -> HealthStatus | None:
+        if self.fail is not None:
+            raise self.fail
+        mine = [r for r in self.rows if _pair(r) == (employer, source)]
+        return mine[-1].status if mine else None
+
+    def degraded_now(self) -> list[DegradedSource]:
+        found: list[DegradedSource] = []
+        for pair in sorted({_pair(r) for r in self.rows}, key=lambda p: (p[0], p[1].value)):
+            indexed = [(n, r) for n, r in enumerate(self.rows) if _pair(r) == pair]
+            streak: list[tuple[int, HealthObservation]] = []
+            for entry in indexed:
+                streak = [] if entry[1].status is HealthStatus.OK else [*streak, entry]
+            if streak:
+                first, last = streak[0][0], streak[-1][1]
+                since = f"2026-10-03T07:{first:02d}:00.000Z"
+                found.append(DegradedSource(pair[0], pair[1], last.cause or "", since))
+        return found
+
+
+def _pair(observation: HealthObservation) -> tuple[str, HealthSource]:
+    return observation.employer, observation.source

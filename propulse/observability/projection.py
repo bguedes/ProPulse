@@ -46,6 +46,7 @@ import sys
 import unicodedata
 from collections.abc import Mapping, Sequence
 from datetime import UTC, date, datetime
+from types import MappingProxyType
 from typing import Final, TextIO
 
 from propulse.domain.claims import ClaimStatus
@@ -57,7 +58,7 @@ from propulse.domain.llm import HostedRoute, provider_label
 from propulse.domain.offers import MAX_SCORE_FAILURES, OfferDTO, Paused, PauseReason
 from propulse.domain.preconditions import CheckOutcome, CheckResult, GateReport
 from propulse.domain.scoring import CriteriaVersion
-from propulse.domain.watcher import WatcherRun, WatcherState
+from propulse.domain.watcher import CareersDegraded, WatcherRun, WatcherState
 from propulse.observability.envelope import AuditEntry, format_timestamp
 
 MISSING: Final = "-"
@@ -695,7 +696,7 @@ def render_watcher_run(run: WatcherRun, remedy: str | None) -> list[str]:
 
 
 def render_watcher_state(state: WatcherState) -> list[str]:
-    """The Source state, the last run, the last successful pull and the schedule, one per line."""
+    """The Source state, the last run, the last pull, the schedule, each degraded careers site."""
     last = state.last_run
     pulled = state.last_successful_pull
     lines = [
@@ -717,4 +718,41 @@ def render_watcher_state(state: WatcherState) -> list[str]:
     ]
     if state.remedy is not None:
         lines.append(f"remedy: {_display(state.remedy)}")
+    lines.extend(careers_line(entry) for entry in state.careers_degraded)
     return lines
+
+
+CAREERS_SOURCE_WORDS: Final = MappingProxyType(
+    {
+        "sitemap": "sitemap",
+        "board": "job board API",
+        "cxs": "Workday search",
+        "detail": "posting pages",
+    }
+)
+"""Each careers source in plain words (story 8.5), as the morning list says them."""
+CAREERS_CAUSE_WORDS: Final = MappingProxyType(
+    {
+        "no_posting_urls": "no posting links found",
+        "wrong_shape": "answer in an unexpected shape",
+        "no_parsed_postings": "postings listed, none readable",
+        "posting_unparseable": "posting pages no longer readable",
+        "invalid_xml": "sitemap no longer valid XML",
+        "not_a_sitemap": "no longer a sitemap",
+        "invalid_json": "answer no longer valid JSON",
+    }
+)
+"""Each named cause in plain words; another reads as ``an unexpected answer``."""
+
+
+def careers_line(entry: CareersDegraded) -> str:
+    """One degraded careers source, in plain words, with the day its streak began (UTC)."""
+    cause = CAREERS_CAUSE_WORDS.get(entry.cause, "an unexpected answer")
+    day = entry.since.astimezone(UTC).date().isoformat()
+    head = (
+        f"careers site changed: {_display(entry.employer)}, "
+        f"{CAREERS_SOURCE_WORDS[entry.source]} ({cause}) since {day}"
+    )
+    if entry.source == "cxs":
+        return f"{head}: offers still resolve through the sitemap, with fewer postings"
+    return f"{head}: its offers need a paste until the reader is fixed"

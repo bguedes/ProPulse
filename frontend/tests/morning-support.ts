@@ -5,6 +5,7 @@
 import type { BriefView } from "../src/api/brief";
 import type { Fetcher } from "../src/api/http";
 import type { AtsTarget, ExpectedField, OfferDetail, PostingMatch } from "../src/api/offers";
+import type { CareersDegraded } from "../src/api/watcher";
 import { deferred, type Deferred } from "./support";
 
 const OK = { ok: true, error: null, meta: {} };
@@ -165,6 +166,8 @@ export interface FakeApp {
   matchRefusal: { status: number; code: string; message: string } | null;
   /** When set, both `posting-match` routes wait for it before answering. */
   matchGate: Deferred<void> | null;
+  /** The careers sources `GET /api/watcher` reports as changed (story 8.5). */
+  careersDegraded: CareersDegraded[];
 }
 
 /** A found posting on Thales' careers site, its read numbered by its rank. */
@@ -208,6 +211,7 @@ export function fakeApp(offers: OfferDetail[], { lastRun = null as string | null
     nextMatches: new Map(),
     matchRefusal: null,
     matchGate: null,
+    careersDegraded: [],
   };
   app.fetcher = async (input, init) => {
     const method = init?.method ?? "GET";
@@ -350,6 +354,7 @@ export function fakeApp(offers: OfferDetail[], { lastRun = null as string | null
           remedy: null,
           schedule_running: true,
           next_run: "2026-09-25T16:00:00Z",
+          careers_degraded: app.careersDegraded,
         },
       });
     }

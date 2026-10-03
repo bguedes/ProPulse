@@ -4,7 +4,10 @@ Workday career sites answer their own front end through ``POST /wday/cxs/<tenant
 No GET variant exists, and Workday documents none of it: the endpoint can change without
 notice. ADR-0010 allows it only for registry Workday tenants, because Workday caps its sitemaps
 at 100 postings. When it breaks, it must break loudly, into ``unparseable``, never into a quiet
-empty list; the Workday sitemap (:mod:`.sitemaps`) and then the paste stay behind it.
+empty list; the Workday sitemap (:mod:`.sitemaps`) and then the paste stay behind it. A page
+that lists jobs none of which reads (no title, no ``externalPath``), on any page, or a search
+that announces ``total > 0`` and lists no job at all, is ``unparseable`` with cause
+``no_parsed_postings``, which story 8.5 records as the ``cxs`` source ``degraded``.
 
 :func:`search` pages through one site's results, 20 at a time, up to the ``total`` the first
 page announces or five pages, whichever comes first; five full pages short of ``total`` is
@@ -21,6 +24,7 @@ from typing import Final
 from propulse.adapters.careers.fetcher import MAX_SEARCH_TEXT, WORKDAY_MAX_PAGES, WORKDAY_PAGE_SIZE
 from propulse.domain.careers import (
     INVALID_JSON,
+    NO_PARSED_POSTINGS,
     NOT_REGISTERED,
     SOURCE_EMPTY,
     TRUNCATED,
@@ -76,8 +80,6 @@ def parse_page(body: bytes, host: str, site: str) -> Page | str:
     if isinstance(total, bool) or not isinstance(total, int) or not isinstance(jobs, list):
         return WRONG_SHAPE
     refs = tuple(ref for job in jobs if (ref := _posting(job, host, site)) is not None)
-    if jobs and not refs:
-        return WRONG_SHAPE
     return total, len(jobs), refs
 
 
@@ -94,8 +96,10 @@ def search(run: CareersRun, employer: Employer, site: str, text: str) -> IndexRe
         ``ok`` with the postings (cause ``truncated`` when five pages did not reach ``total``);
         ``empty`` when the search finds nothing; ``unreachable`` with the fetch status when a
         page is not ``ok``, and no further page is asked; ``unparseable`` when an answer is not
-        the expected shape. An entry that is not Workday, or a site it does not declare, is
-        ``unreachable`` (``not_registered``) and nothing is sent.
+        the expected shape, or (``no_parsed_postings``) when a page lists jobs none of which
+        reads, or the search announces ``total > 0`` and lists none. An entry that is not
+        Workday, or a site it does not declare, is ``unreachable`` (``not_registered``) and
+        nothing is sent.
     """
     host, tenant = employer.host, employer.tenant
     if employer.kind is not AtsKind.WORKDAY or not host or not tenant or site not in employer.sites:
@@ -120,13 +124,22 @@ def search(run: CareersRun, employer: Employer, site: str, text: str) -> IndexRe
             )
         page_total, listed, refs = parsed
         total = page_total if total is None else total  # later pages may announce 0
+        if listed and not refs:  # a changed shape, on any page: no further page is asked
+            return IndexResult(
+                employer.name, unique_postings(found), IndexStatus.UNPARSEABLE, NO_PARSED_POSTINGS
+            )
         found.extend(refs)
         if offset + WORKDAY_PAGE_SIZE >= total or listed < WORKDAY_PAGE_SIZE:
-            return _done(employer.name, unique_postings(found), None)
-    return _done(employer.name, unique_postings(found), TRUNCATED)
+            return _done(employer.name, unique_postings(found), None, total)
+    return _done(employer.name, unique_postings(found), TRUNCATED, total or 0)
 
 
-def _done(employer: str, postings: tuple[PostingRef, ...], cause: str | None) -> IndexResult:
+def _done(
+    employer: str, postings: tuple[PostingRef, ...], cause: str | None, total: int
+) -> IndexResult:
+    """The search's result; ``total > 0`` with no posting is a reader that broke."""
     if not postings:
+        if total > 0:
+            return IndexResult(employer, (), IndexStatus.UNPARSEABLE, NO_PARSED_POSTINGS)
         return IndexResult(employer, (), IndexStatus.EMPTY, SOURCE_EMPTY)
     return IndexResult(employer, postings, IndexStatus.OK, cause)

@@ -30,6 +30,22 @@ Offer scored before the resolver existed, or still queued at a stop, is found ag
 worker never dies on one Offer: an error is emitted as ``offer.resolve_failed``, by type name
 only, and the next Offer is resolved.
 
+Story 8.5: each index read, and each candidate read, appends what it says about its source's
+health (``careers_health``: ``sitemap`` or ``board`` for the index, ``cxs`` for the Workday
+search, ``detail`` for a posting read; see :func:`~propulse.domain.careers.health_of`). An
+``unreachable`` read appends nothing. The first ``degraded`` row of a streak emits
+``careers.employer_degraded`` once, and the ``ok`` row that closes it
+``careers.employer_recovered`` once. A detail is ``degraded`` only once
+:data:`~propulse.domain.careers.DETAIL_STREAK` distinct postings of one employer were read
+``unparseable`` in a row (``posting_not_listed`` and ``empty_description`` never count; the
+count is kept in memory, so a restart starts it again, and only an ``ok`` posting read resets
+it); an ``ok`` index read of the employer clears its detail alarm (a recorded degraded streak)
+but keeps the count, and clears nothing while the count still shows the reader broken.
+A health store failure is emitted (``careers.health_write_failed``)
+and never stops the resolution. The Workday search is fallback-first: its result is merged
+with the sitemaps' only when it is ``ok``; otherwise the sitemaps' result is used alone, and
+the Offer falls to the paste when that finds nothing.
+
 Offer text is never emitted: the ``offer.resolved`` entry carries the title's hash, the
 employer's registry name, the status, the index's cause and the counts.
 """
@@ -44,9 +60,27 @@ from typing import Final
 from uuid import UUID
 
 from propulse import observability
-from propulse.domain.careers import IndexResult, merge_index_results
+from propulse.domain.careers import (
+    DETAIL_STREAK,
+    POSTING_UNPARSEABLE,
+    Health,
+    HealthObservation,
+    HealthSource,
+    HealthStatus,
+    IndexResult,
+    IndexStatus,
+    detail_health,
+    health_of,
+    merge_index_results,
+)
 from propulse.domain.components import Component
-from propulse.domain.employers import AtsKind, Employer, EmployerRegistry, entry_hash
+from propulse.domain.employers import (
+    BOARD_KINDS,
+    AtsKind,
+    Employer,
+    EmployerRegistry,
+    entry_hash,
+)
 from propulse.domain.hashing import short_hash
 from propulse.domain.hosts import host_of
 from propulse.domain.offers import Offer
@@ -72,6 +106,8 @@ from propulse.domain.resolution import (
 from propulse.domain.scoring import OfferScore
 from propulse.pipeline.results import StageResult
 from propulse.ports.careers import CareersFetcher, CareersRun
+from propulse.ports.careers_health import CareersHealthRepository
+from propulse.ports.errors import StoreError
 from propulse.ports.offers import OfferRepository
 from propulse.ports.posting_matches import PostingMatchRepository
 from propulse.ports.postings import PostingReadRepository
@@ -79,6 +115,9 @@ from propulse.ports.resolution import ResolutionRepository
 
 RESOLVED_EVENT: Final = "offer.resolved"
 POSTING_READ_EVENT: Final = "offer.posting_read"
+DEGRADED_EVENT: Final = "careers.employer_degraded"
+RECOVERED_EVENT: Final = "careers.employer_recovered"
+HEALTH_FAILED_EVENT: Final = "careers.health_write_failed"
 UNKNOWN_HOST: Final = "-"
 FAILED_EVENT: Final = "offer.resolve_failed"
 STOP_TIMEOUT_EVENT: Final = "offer.resolve_worker_stop_timeout"
@@ -117,6 +156,7 @@ class ResolveStage:
         postings: PostingReadRepository | None = None,
         read: PostingReader | None = None,
         decisions: PostingMatchRepository | None = None,
+        health: CareersHealthRepository | None = None,
         now: WallClock = _utc_now,
     ) -> None:
         """Wire the stage.
@@ -132,9 +172,14 @@ class ResolveStage:
             read: Reads one candidate's posting through a run (story 8.4a).
             decisions: The match decisions (story 8.4b), so the candidate read is the Offer's
                 first undecided one; without them, rank 1.
+            health: The careers health observations (story 8.5); without it none is kept.
             now: The timezone-aware wall clock, for the retry delays.
         """
         self._now = now
+        self._health = health
+        self._detail_lock = threading.Lock()
+        self._unparseable: Mapping[str, frozenset[str]] = MappingProxyType({})
+        """Per employer, the distinct postings read ``unparseable`` in a row."""
         self._decisions = decisions
         self._postings = postings
         self._read_posting = read
@@ -166,7 +211,7 @@ class ResolveStage:
             self._read_stored(offer, employer, input_hash)
             return None
         with self._fetcher.run(run_key) as run:
-            index = self._read(run, employer, offer.title)
+            index = self._read(run, employer, offer.title, run_key)
             candidates = rank_candidates(offer, index.postings)
             status, cause = resolution_outcome(index, candidates)
             attempt = self._resolutions.add_attempt(
@@ -270,6 +315,7 @@ class ResolveStage:
         postings, read_posting = reading
         read = read_posting(run, employer, candidate)
         stored = postings.add(attempt.offer_id, attempt.run_key, candidate.rank, read)
+        self._observe_detail(employer, read, attempt.run_key)
         observability.emit(
             POSTING_READ_EVENT,
             component=Component.CAREERS,
@@ -306,12 +352,120 @@ class ResolveStage:
             return None
         return retry_run_key(base, latest.run_key)
 
-    def _read(self, run: CareersRun, employer: Employer, title: str) -> IndexResult:
-        """The employer's index; a Workday one merged with its search for ``title``."""
+    def _read(self, run: CareersRun, employer: Employer, title: str, run_key: str) -> IndexResult:
+        """The employer's index; a Workday one merged with its search for ``title`` when ``ok``.
+
+        Each read's health is recorded. A Workday search that is not ``ok`` (unreachable,
+        unparseable, empty) is set aside: the sitemaps' result is used alone.
+        """
         index = self._index(run, employer)
+        source = HealthSource.BOARD if employer.kind in BOARD_KINDS else HealthSource.SITEMAP
+        self._observe(employer, source, health_of(index), run_key)
+        if index.status is IndexStatus.OK:
+            self._clear_detail(employer, run_key)
         if employer.kind is not AtsKind.WORKDAY:
             return index
-        return merge_index_results(employer.name, (index, self._search(run, employer, title)))
+        search = self._search(run, employer, title)
+        self._observe(employer, HealthSource.CXS, health_of(search), run_key)
+        if search.status is not IndexStatus.OK:
+            return index
+        return merge_index_results(employer.name, (index, search))
+
+    def _observe(
+        self, employer: Employer, source: HealthSource, health: Health | None, run_key: str
+    ) -> None:
+        """Append what a read says about ``source``; emit a streak opened or closed.
+
+        Nothing is appended without a health store, or for a read that says nothing
+        (``unreachable``). A store failure is emitted and the resolution goes on.
+        """
+        if self._health is None or health is None:
+            return
+        status, cause = health
+        observation = HealthObservation(employer.name, source, status, cause, run_key)
+        try:
+            change = self._health.add(observation)
+        except StoreError as err:
+            self._health_failed(employer, source, run_key, err)
+            return
+        payload: dict[str, str] = {
+            "employer": employer.name[:MAX_PAYLOAD_TEXT],
+            "source": source.value,
+        }
+        if change.opened:
+            observability.emit(
+                DEGRADED_EVENT,
+                component=Component.CAREERS,
+                level="warning",
+                run_key=run_key,
+                status=status.value,
+                payload={**payload, "cause": (cause or "")[:MAX_PAYLOAD_TEXT]},
+            )
+        if change.recovered_since is not None:
+            observability.emit(
+                RECOVERED_EVENT,
+                component=Component.CAREERS,
+                run_key=run_key,
+                status=status.value,
+                payload={**payload, "since": change.recovered_since},
+            )
+
+    @staticmethod
+    def _health_failed(
+        employer: Employer, source: HealthSource, run_key: str, err: StoreError
+    ) -> None:
+        observability.emit(
+            HEALTH_FAILED_EVENT,
+            component=Component.CAREERS,
+            level="error",
+            run_key=run_key,
+            status="failed",
+            payload={
+                "employer": employer.name[:MAX_PAYLOAD_TEXT],
+                "source": source.value,
+                **observability.describe_error(err),
+            },
+        )
+
+    def _observe_detail(self, employer: Employer, read: PostingRead, run_key: str) -> None:
+        """Count an ``unparseable`` read; ``degraded`` from the second distinct posting on."""
+        health = detail_health(read.status, read.cause)
+        if health is None:
+            return
+        if health[0] is HealthStatus.OK:
+            self._set_unparseable(employer.name, frozenset())
+            self._observe(employer, HealthSource.DETAIL, health, run_key)
+            return
+        with self._detail_lock:
+            seen = self._unparseable.get(employer.name, frozenset()) | {read.url}
+            self._unparseable = MappingProxyType({**self._unparseable, employer.name: seen})
+        if len(seen) >= DETAIL_STREAK:
+            degraded = (HealthStatus.DEGRADED, POSTING_UNPARSEABLE)
+            self._observe(employer, HealthSource.DETAIL, degraded, run_key)
+
+    def _set_unparseable(self, employer: str, seen: frozenset[str]) -> None:
+        with self._detail_lock:
+            self._unparseable = MappingProxyType({**self._unparseable, employer: seen})
+
+    def _clear_detail(self, employer: Employer, run_key: str) -> None:
+        """An ``ok`` index read clears the employer's detail alarm: a recorded degraded streak.
+
+        The pending count of ``unparseable`` postings is kept: only an ``ok`` posting read
+        resets it. While that count is at :data:`DETAIL_STREAK` or more the detail reader is
+        still known broken, so nothing is cleared: one quiet streak lasts until an ``ok``
+        posting read (after a restart, the count is gone and the alarm is cleared).
+        """
+        with self._detail_lock:
+            broken = len(self._unparseable.get(employer.name, frozenset())) >= DETAIL_STREAK
+        if self._health is None or broken:
+            return
+        try:
+            latest = self._health.latest_status(employer.name, HealthSource.DETAIL)
+        except StoreError as err:
+            self._health_failed(employer, HealthSource.DETAIL, run_key, err)
+            return
+        if latest is HealthStatus.DEGRADED:
+            self._observe(employer, HealthSource.DETAIL, (HealthStatus.OK, None), run_key)
 
 
 class ResolutionWorker:

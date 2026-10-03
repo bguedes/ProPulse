@@ -1,0 +1,77 @@
+{
+ "jobs": [
+  {
+   "id": "84778e29-5d55-ee25-8d20-76bc8a78679d",
+   "title": "Data Architect",
+   "department": "Technical Program Management",
+   "team": "Technical Program Management",
+   "employmentType": "FullTime",
+   "location": "Paris",
+   "secondaryLocations": [],
+   "publishedAt": "2026-03-12T16:38:15.322+00:00",
+   "isListed": true,
+   "isRemote": null,
+   "workplaceType": null,
+   "address": {
+    "postalAddress": {
+     "addressRegion": "",
+     "addressCountry": "",
+     "addressLocality": "Paris"
+    }
+   },
+   "jobUrl": "https://jobs.ashbyhq.com/wideworldimporters/84778e29-5d55-ee25-8d20-76bc8a78679d",
+   "applyUrl": "https://jobs.ashbyhq.com/wideworldimporters/84778e29-5d55-ee25-8d20-76bc8a78679d/application",
+   "descriptionHtml": "<h3><strong>About Wide World Importers</strong></h3><p style=\"min-height:1.5em\">Wide World Importers is a fictitious employer used in ProPulse's test fixtures. Its teams design, build and run data and cloud platforms for clients in many industries.</p><h3><strong>The role</strong></h3><p style=\"min-height:1.5em\">As Data Architect based in Paris, you will join a small cross-functional team and deliver well-tested systems, from the first workshop to production support.</p><h3><strong>What you will do</strong></h3><ul><li>Shape solutions with clients and colleagues, and write the decisions down.</li><li>Build and review code, data pipelines and infrastructure as code.</li><li>Measure what you ship, and improve it.</li></ul><h3><strong>What you bring</strong></h3><ul><li>Several years of experience in a similar role.</li><li>Clear written and spoken English; French is a plus.</li><li>Curiosity, and care for the people who use what you build.</li></ul><p style=\"min-height:1.5em\">Wide World Importers is an equal opportunity employer.</p>",
+   "descriptionPlain": "About Wide World Importers\nWide World Importers is a fictitious employer used in ProPulse's test fixtures. Its teams design, build and run data and cloud platforms for clients in many industries.\nThe role\nAs Data Architect based in Paris, you will join a small cross-functional team and deliver well-tested systems, from the first workshop to production support.\nWhat you will do\n- Shape solutions with clients and colleagues, and write the decisions down.\n- Build and review code, data pipelines and infrastructure as code.\n- Measure what you ship, and improve it.\nWhat you bring\n- Several years of experience in a similar role.\n- Clear written and spoken English; French is a plus.\n- Curiosity, and care for the people who use what you build.\nWide World Importers is an equal opportunity employer."
+  },
+  {
+   "id": "74e6f065-782b-fe54-cd56-1491c0f6ebcc",
+   "title": "Cloud Solution Architect",
+   "department": "Research",
+   "team": "Research",
+   "employmentType": "FullTime",
+   "location": "London",
+   "secondaryLocations": [],
+   "publishedAt": "2025-04-05T00:03:20.653+00:00",
+   "isListed": true,
+   "isRemote": null,
+   "workplaceType": null,
+   "address": {
+    "postalAddress": {
+     "addressRegion": "",
+     "addressCountry": "",
+     "addressLocality": "London"
+    }
+   },
+   "jobUrl": "https://jobs.ashbyhq.com/wideworldimporters/74e6f065-782b-fe54-cd56-1491c0f6ebcc",
+   "applyUrl": "https://jobs.ashbyhq.com/wideworldimporters/74e6f065-782b-fe54-cd56-1491c0f6ebcc/application",
+   "descriptionHtml": "<h3><strong>About Wide World Importers</strong></h3><p style=\"min-height:1.5em\">Wide World Importers is a fictitious employer used in ProPulse's test fixtures. Its teams design, build and run data and cloud platforms for clients in many industries.</p><h3><strong>The role</strong></h3><p style=\"min-height:1.5em\">As Cloud Solution Architect based in London, you will join a small cross-functional team and deliver well-tested systems, from the first workshop to production support.</p><h3><strong>What you will do</strong></h3><ul><li>Shape solutions with clients and colleagues, and write the decisions down.</li><li>Build and review code, data pipelines and infrastructure as code.</li><li>Measure what you ship, and improve it.</li></ul><h3><strong>What you bring</strong></h3><ul><li>Several years of experience in a similar role.</li><li>Clear written and spoken English; French is a plus.</li><li>Curiosity, and care for the people who use what you build.</li></ul><p style=\"min-height:1.5em\">Wide World Importers is an equal opportunity employer.</p>",
+   "descriptionPlain": "About Wide World Importers\nWide World Importers is a fictitious employer used in ProPulse's test fixtures. Its teams design, build and run data and cloud platforms for clients in many industries.\nThe role\nAs Cloud Solution Architect based in London, you will join a small cross-functional team and deliver well-tested systems, from the first workshop to production support.\nWhat you will do\n- Shape solutions with clients and colleagues, and write the decisions down.\n- Build and review code, data pipelines and infrastructure as code.\n- Measure what you ship, and improve it.\nWhat you bring\n- Several years of experience in a similar role.\n- Clear written and spoken English; French is a plus.\n- Curiosity, and care for the people who use what you build.\nWide World Importers is an equal opportunity employer."
+  },
+  {
+   "id": "1dff573f-1eaf-a9e3-aaef-1db4264de2de",
+   "title": "Senior Data Engineer",
+   "department": "Go To Market",
+   "team": "Sales",
+   "employmentType": "FullTime",
+   "location": "Madrid",
+   "secondaryLocations": [],
+   "publishedAt": "2026-01-23T00:17:18.483+00:00",
+   "isListed": true,
+   "isRemote": null,
+   "workplaceType": null,
+   "address": {
+    "postalAddress": {
+     "addressRegion": "",
+     "addressCountry": "",
+     "addressLocality": "Madrid"
+    }
+   },
+   "jobUrl": "https://jobs.ashbyhq.com/wideworldimporters/1dff573f-1eaf-a9e3-aaef-1db4264de2de",
+   "applyUrl": "https://jobs.ashbyhq.com/wideworldimporters/1dff573f-1eaf-a9e3-aaef-1db4264de2de/application",
+   "descriptionHtml": "<h3><strong>About Wide World Importers</strong></h3><p style=\"min-height:1.5em\">Wide World Importers is a fictitious employer used in ProPulse's test fixtures. Its teams design, build and run data and cloud platforms for clients in many industries.</p><h3><strong>The role</strong></h3><p style=\"min-height:1.5em\">As Senior Data Engineer based in Madrid, you will join a small cross-functional team and deliver well-tested systems, from the first workshop to production support.</p><h3><strong>What you will do</strong></h3><ul><li>Shape solutions with clients and colleagues, and write the decisions down.</li><li>Build and review code, data pipelines and infrastructure as code.</li><li>Measure what you ship, and improve it.</li></ul><h3><strong>What you bring</strong></h3><ul><li>Several years of experience in a similar role.</li><li>Clear written and spoken English; French is a plus.</li><li>Curiosity, and care for the people who use what you build.</li></ul><p style=\"min-height:1.5em\">Wide World Importers is an equal opportunity employer.</p>",
+   "descriptionPlain": "About Wide World Importers\nWide World Importers is a fictitious employer used in ProPulse's test fixtures. Its teams design, build and run data and cloud platforms for clients in many industries.\nThe role\nAs Senior Data Engineer based in Madrid, you will join a small cross-functional team and deliver well-tested systems, from the first workshop to production support.\nWhat you will do\n- Shape solutions with clients and colleagues, and write the decisions down.\n- Build and review code, data pipelines and infrastructure as code.\n- Measure what you ship, and improve it.\nWhat you bring\n- Several years of experience in a similar role.\n- Clear written and spoken English; French is a plus.\n- Curiosity, and care for the people who use what you build.\nWide World Importers is an equal opportunity employer."
+  }
+ ],
+ "apiVersion": "1"
+}

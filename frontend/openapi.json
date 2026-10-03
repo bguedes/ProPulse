@@ -2690,6 +2690,45 @@
         "title": "BriefViewEnvelope",
         "description": "The envelope of ``GET /api/offers/{ref}/brief``."
       },
+      "CareersDegraded": {
+        "properties": {
+          "employer": {
+            "type": "string",
+            "title": "Employer"
+          },
+          "source": {
+            "$ref": "#/components/schemas/CareersSource"
+          },
+          "cause": {
+            "type": "string",
+            "title": "Cause"
+          },
+          "since": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Since"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "employer",
+          "source",
+          "cause",
+          "since"
+        ],
+        "title": "CareersDegraded",
+        "description": "An employer's careers source whose latest read found it changed (story 8.5).\n\nAttributes:\n    employer: The registry entry's name.\n    source: ``sitemap``, ``board``, ``cxs`` (Workday's search) or ``detail`` (a posting).\n    cause: The named cause of the latest degraded read.\n    since: When the current degraded streak began; timezone-aware."
+      },
+      "CareersSource": {
+        "type": "string",
+        "enum": [
+          "sitemap",
+          "board",
+          "cxs",
+          "detail"
+        ]
+      },
       "CheckOutcome": {
         "type": "string",
         "enum": [
@@ -5461,6 +5500,14 @@
               }
             ],
             "title": "Next Run"
+          },
+          "careers_degraded": {
+            "items": {
+              "$ref": "#/components/schemas/CareersDegraded"
+            },
+            "type": "array",
+            "title": "Careers Degraded",
+            "default": []
           }
         },
         "type": "object",

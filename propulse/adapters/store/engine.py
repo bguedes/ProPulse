@@ -22,6 +22,7 @@ from propulse.adapters.store.append_only import (
     ADAPTATIONS_TRIGGER_MESSAGES,
     ANSWER_DRAFTS_TRIGGER_MESSAGES,
     APPLICATION_TRANSITIONS_TRIGGER_MESSAGES,
+    CAREERS_HEALTH_TRIGGER_MESSAGES,
     COST_TRIGGER_MESSAGES,
     INPUTS_TRIGGER_MESSAGES,
     JOB_EVENTS_TRIGGER_MESSAGES,
@@ -39,6 +40,7 @@ from propulse.ports.errors import (
     AnswerDraftsAppendOnlyViolation,
     ApplicationTransitionsAppendOnlyViolation,
     AuditAppendOnlyViolation,
+    CareersHealthAppendOnlyViolation,
     CostLedgerAppendOnlyViolation,
     InputsAppendOnlyViolation,
     JobEventsAppendOnlyViolation,
@@ -227,7 +229,8 @@ def _raise_append_only_violation(context: ExceptionContext) -> None:
     ``input_versions``, ``cost_ledger``, ``criteria_versions``, ``offer_scores``,
     ``adaptations``, ``adaptation_rejections``, ``watcher_runs``, ``job_events``,
     ``answer_drafts``, ``package_snapshots``, ``application_transitions``,
-    ``resolution_attempts``, ``resolution_candidates`` and ``posting_reads`` are recognised;
+    ``resolution_attempts``, ``resolution_candidates``, ``posting_reads``,
+    ``posting_match_decisions`` and ``careers_health`` are recognised;
     every other error passes through untouched. The raised error carries the trigger's message,
     which holds no SQL and no row data. SQLAlchemy builds its SQL-bearing wrapper before calling
     this listener, but does not chain it to the raised error: the chain holds only the bare
@@ -253,6 +256,7 @@ def _raise_append_only_violation(context: ExceptionContext) -> None:
         PostingReadsAppendOnlyViolation: A ``posting_reads`` trigger aborted the statement.
         PostingMatchDecisionsAppendOnlyViolation: A ``posting_match_decisions`` trigger
             aborted the statement.
+        CareersHealthAppendOnlyViolation: A ``careers_health`` trigger aborted the statement.
     """
     original = context.original_exception
     if isinstance(original, sqlcipher3.dbapi2.IntegrityError):
@@ -283,6 +287,8 @@ def _raise_append_only_violation(context: ExceptionContext) -> None:
             raise PostingReadsAppendOnlyViolation(message)
         if message in MATCH_DECISIONS_TRIGGER_MESSAGES:
             raise PostingMatchDecisionsAppendOnlyViolation(message)
+        if message in CAREERS_HEALTH_TRIGGER_MESSAGES:
+            raise CareersHealthAppendOnlyViolation(message)
 
 
 def build_engine(

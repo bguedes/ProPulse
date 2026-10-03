@@ -27,6 +27,7 @@ from propulse.api.watcher import (
     WATCHER_PATH,
     WATCHER_RUN_PATH,
 )
+from propulse.domain.careers import DegradedSource, HealthSource
 from propulse.domain.ids import uuid7
 from propulse.domain.watcher import (
     KEY_SET_COMMAND,
@@ -40,9 +41,15 @@ from propulse.domain.watcher import (
     WatcherState,
     WatcherStatus,
     WatcherTrigger,
+    careers_degraded,
     watcher_state,
 )
-from propulse.pipeline.stages.discover import BUSY_MESSAGE, DiscoverStage
+from propulse.observability.projection import careers_line
+from propulse.pipeline.stages.discover import (
+    BUSY_MESSAGE,
+    HEALTH_READ_FAILED_EVENT,
+    DiscoverStage,
+)
 from propulse.ports.errors import StoreUnavailable, WatcherBusy, WatcherSinceInvalid
 from tests.fixtures.cv.fakes import RecordingSink
 from tests.fixtures.offers import MemoryOffers
@@ -164,6 +171,7 @@ def test_the_state_names_the_source_state_the_last_run_and_the_last_pull() -> No
         "remedy": None,
         "schedule_running": False,
         "next_run": None,
+        "careers_degraded": [],
     }
 
     client.post(WATCHER_RUN_PATH, headers=CLI)
@@ -572,3 +580,99 @@ def test_the_since_help_names_the_look_back_limit(capsys: pytest.CaptureFixture[
     with pytest.raises(SystemExit):
         parser.parse_args(["watch", "run", "--help"])
     assert f"{MAX_LOOKBACK_DAYS} days back" in " ".join(capsys.readouterr().out.split())
+
+
+# --------------------------------------------------------------------------- careers health (8.5)
+
+DEGRADED = (
+    DegradedSource("Accenture", HealthSource.CXS, "no_parsed_postings", "2026-10-03T07:01:00.000Z"),
+    DegradedSource("Thales", HealthSource.SITEMAP, "no_posting_urls", "2026-10-02T05:00:00.000Z"),
+)
+
+
+def _stage_with_degraded() -> DiscoverStage:
+    return DiscoverStage(
+        _NoMailbox(),
+        lambda raw: None,
+        MemoryOffers(),
+        _NoRuns(),
+        first_run_days=14,
+        clock=lambda: START,
+        careers_degraded=lambda: DEGRADED,
+    )
+
+
+def test_the_state_lists_the_degraded_careers_sources() -> None:
+    client = TestClient(create_app(lambda: report_green(True), watcher=_stage_with_degraded()))
+
+    data = client.get(WATCHER_PATH).json()["data"]
+
+    assert data["careers_degraded"] == [
+        {
+            "employer": "Accenture",
+            "source": "cxs",
+            "cause": "no_parsed_postings",
+            "since": "2026-10-03T07:01:00Z",
+        },
+        {
+            "employer": "Thales",
+            "source": "sitemap",
+            "cause": "no_posting_urls",
+            "since": "2026-10-02T05:00:00Z",
+        },
+    ]
+
+
+def test_watch_status_prints_each_degraded_careers_site(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    client = TestClient(create_app(lambda: report_green(True), watcher=_stage_with_degraded()))
+
+    assert run_watch(_args(WATCH_STATUS), lambda: WatchClient(client)) == EXIT_OK
+
+    assert capsys.readouterr().out.splitlines()[-2:] == [
+        "careers site changed: Accenture, Workday search (postings listed, none readable) since "
+        "2026-10-03: offers still resolve through the sitemap, with fewer postings",
+        "careers site changed: Thales, sitemap (no posting links found) since 2026-10-02: its "
+        "offers need a paste until the reader is fixed",
+    ]
+
+
+def test_a_stage_without_careers_health_lists_none() -> None:
+    stage = DiscoverStage(
+        _NoMailbox(), lambda raw: None, MemoryOffers(), _NoRuns(), first_run_days=1
+    )
+
+    assert stage.state().careers_degraded == ()
+
+
+def test_a_failed_read_of_the_careers_health_reports_none_and_is_emitted(
+    sink: RecordingSink,
+) -> None:
+    def failing() -> tuple[DegradedSource, ...]:
+        raise StoreUnavailable("the store failed")
+
+    stage = DiscoverStage(
+        _NoMailbox(),
+        lambda raw: None,
+        MemoryOffers(),
+        _NoRuns(),
+        first_run_days=1,
+        careers_degraded=failing,
+    )
+
+    assert stage.state().careers_degraded == ()
+    [entry] = sink.by_event(HEALTH_READ_FAILED_EVENT)
+    assert entry.level == "error"
+    assert "the store failed" not in sink.dumps()
+
+
+def test_an_unknown_cause_reads_as_an_unexpected_answer() -> None:
+    entry = careers_degraded(
+        (DegradedSource("BCG", HealthSource.BOARD, "brand_new", "2026-10-02T23:30:00.000Z"),)
+    )[0]
+
+    assert careers_line(entry) == (
+        "careers site changed: BCG, job board API (an unexpected answer) since 2026-10-02: its "
+        "offers need a paste until the reader is fixed"
+    )

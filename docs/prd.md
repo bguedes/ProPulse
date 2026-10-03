@@ -364,7 +364,7 @@ _Backlog origin: derived from Constraints §Privacy (previously implicit — sur
 - **If scraping is unavoidable, do it as a legitimate authenticated Bruno.** Bruno's own account, conservative rate limits, respect for `robots.txt`, no bot-user-agent masquerading, no distributed access, no headless-and-hidden pattern designed to evade detection.
 - **Never resell, share, or exfiltrate collected data.** Data collected from Sources stays on Bruno's machine and is used only for Bruno's own applications.
 - **The v1.1 A2 submission model must operate as a legitimate authenticated user session.** Playwright headless-visible is acceptable *because* it is transparent (a real browser window Bruno can see and interact with); a hidden headless pattern designed to imitate a human without being one is rejected.
-- **Ongoing ToS-drift maintenance.** A recurring story on the backlog is dedicated to auditing changes in the ToS of every active Source. This story exists for the life of the app, not just MVP.
+- **Ongoing ToS-drift maintenance.** A recurring story on the backlog is dedicated to auditing changes in the ToS of every active Source. This story exists for the life of the app, not just MVP. Since story 8.5 its scope includes every registry careers host's `robots.txt` and terms, the public ATS APIs and Workday `/wday/cxs`, run from [`docs/compliance/tos-drift-checklist.md`](compliance/tos-drift-checklist.md); a careers reader that breaks shows in the morning list as `Careers site changed`.
 
 ## 6. MVP Scope
 

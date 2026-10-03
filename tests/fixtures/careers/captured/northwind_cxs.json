@@ -1,0 +1,179 @@
+{
+ "total": 2000,
+ "jobPostings": [
+  {
+   "title": "Product Owner",
+   "externalPath": "/job/Berlin/Product-Owner_R93379223",
+   "postedOn": "Posted 30+ Days Ago",
+   "bulletFields": [
+    "R93379223",
+    "Berlin"
+   ]
+  },
+  {
+   "title": "DevOps Engineer",
+   "externalPath": "/job/Lisbon/DevOps-Engineer_14378249",
+   "postedOn": "Posted Yesterday",
+   "bulletFields": [
+    "14378249",
+    "Lisbon"
+   ]
+  },
+  {
+   "title": "Solution Consultant",
+   "externalPath": "/job/Amsterdam/Solution-Consultant_R92150013",
+   "postedOn": "Posted 3 Days Ago",
+   "bulletFields": [
+    "R92150013",
+    "Amsterdam"
+   ]
+  },
+  {
+   "title": "Data Scientist",
+   "externalPath": "/job/Brussels/Data-Scientist_R90122715",
+   "postedOn": "Posted 30+ Days Ago",
+   "bulletFields": [
+    "R90122715",
+    "Brussels"
+   ]
+  },
+  {
+   "title": "Integration Developer",
+   "externalPath": "/job/Dublin/Integration-Developer_R95346065",
+   "postedOn": "Posted 12 Days Ago",
+   "bulletFields": [
+    "R95346065",
+    "Dublin"
+   ]
+  }
+ ],
+ "facets": [
+  {
+   "facetParameter": "jobFamilyGroup",
+   "descriptor": "Area of Work",
+   "values": [
+    {
+     "descriptor": "Software Engineering",
+     "id": "bb69a804fb120130e52200ed1301d275",
+     "count": 7990
+    },
+    {
+     "descriptor": "AI & Data",
+     "id": "99f04fef1b5710010b161504c3910000",
+     "count": 2828
+    },
+    {
+     "descriptor": "Consulting",
+     "id": "bb69a804fb1201f53c8f0eed1301e875",
+     "count": 1652
+    }
+   ]
+  },
+  {
+   "facetParameter": "workerSubType",
+   "descriptor": "Skills",
+   "values": [
+    {
+     "descriptor": "Business Process Design",
+     "id": "f1363cc3535f0101a3dd7ea0ae970000",
+     "count": 2159
+    },
+    {
+     "descriptor": "Change Management",
+     "id": "378d31f968b601019e492684e5b10000",
+     "count": 2058
+    },
+    {
+     "descriptor": "Java Full Stack Development",
+     "id": "c840b7e46c1f0101b54272217ca90000",
+     "count": 1940
+    }
+   ]
+  },
+  {
+   "facetParameter": "timeType",
+   "descriptor": "Time Type",
+   "values": [
+    {
+     "descriptor": "Full time",
+     "id": "a31fc2f90d56014bd4fe0028f7145a00",
+     "count": 16546
+    },
+    {
+     "descriptor": "Part time",
+     "id": "a31fc2f90d5601ead3de0028f7145900",
+     "count": 7
+    }
+   ]
+  },
+  {
+   "facetParameter": "locationMainGroup",
+   "values": [
+    {
+     "facetParameter": "locationCountry",
+     "descriptor": "Country",
+     "values": [
+      {
+       "descriptor": "Argentina",
+       "id": "e42ad5eac46d4cc9b367ceaef42577c5",
+       "count": 31
+      },
+      {
+       "descriptor": "Australia",
+       "id": "d903bb3fedad45039383f6de334ad4db",
+       "count": 127
+      },
+      {
+       "descriptor": "Austria",
+       "id": "d004c0d1a6c84511ab048669fcdf9fd7",
+       "count": 25
+      }
+     ]
+    },
+    {
+     "facetParameter": "locations",
+     "descriptor": "City",
+     "values": [
+      {
+       "descriptor": "Aachen",
+       "id": "b1cf57e2eff70101cf50ba16ac8a0000",
+       "count": 1
+      },
+      {
+       "descriptor": "Paris",
+       "id": "940562459a6f01591ac0033bc300171b",
+       "count": 2
+      },
+      {
+       "descriptor": "London",
+       "id": "940562459a6f0162bdce413cc300dc1e",
+       "count": 4
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "facetParameter": "distance",
+   "descriptor": "Distance",
+   "values": [
+    {
+     "descriptor": "10 miles",
+     "id": "a538cdb60a631000078a2c60ed1700f3",
+     "count": 1
+    },
+    {
+     "descriptor": "25 miles",
+     "id": "a538cdb60a631000078a2c6a410300f4",
+     "count": 1
+    },
+    {
+     "descriptor": "50 miles",
+     "id": "a538cdb60a631000078a2c6eadd300f5",
+     "count": 1
+    }
+   ]
+  }
+ ],
+ "userAuthenticated": false
+}

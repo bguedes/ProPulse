@@ -1,7 +1,7 @@
 /**
  * The Watcher: `POST /api/watcher/run` (a manual run) and `GET /api/watcher` (its state).
  * Types come from `schema.ts` only; a status or state this client does not know makes the
- * answer unreadable.
+ * answer unreadable. The state lists the employers' careers sources found changed (story 8.5).
  */
 import { type Fetcher, isRecord, readInit, requestData, unreadable, writeInit } from "./http";
 import type { components, paths } from "./schema";
@@ -10,6 +10,8 @@ type Schemas = components["schemas"];
 
 export type WatcherRun = Schemas["WatcherRunReport"];
 export type WatcherState = Schemas["WatcherStateReport"];
+export type CareersDegraded = Schemas["CareersDegraded"];
+export type CareersSource = Schemas["CareersSource"];
 
 export const WATCHER_PATH = "/api/watcher" satisfies keyof paths;
 export const WATCHER_RUN_PATH = "/api/watcher/run" satisfies keyof paths;
@@ -27,6 +29,12 @@ const STATUS_SET = {
   failed: true,
   interrupted: true,
 } as const satisfies Record<Schemas["WatcherStatus"], true>;
+const CAREERS_SOURCE_SET = {
+  sitemap: true,
+  board: true,
+  cxs: true,
+  detail: true,
+} as const satisfies Record<Schemas["CareersSource"], true>;
 const SOURCE_STATE_SET = {
   never_run: true,
   ok: true,
@@ -48,6 +56,16 @@ function isRun(value: unknown): value is WatcherRun {
   );
 }
 
+function isDegraded(value: unknown): value is CareersDegraded {
+  return (
+    isRecord(value) &&
+    typeof value["employer"] === "string" &&
+    member(CAREERS_SOURCE_SET, value["source"]) &&
+    typeof value["cause"] === "string" &&
+    typeof value["since"] === "string"
+  );
+}
+
 /** Run the Watcher now; resolves with the run once it finished. */
 export async function runWatcher(fetcher: Fetcher = fetch): Promise<WatcherRun> {
   const data = await requestData(
@@ -60,11 +78,13 @@ export async function runWatcher(fetcher: Fetcher = fetch): Promise<WatcherRun> 
   return data;
 }
 
-/** The Source state and the last run. */
+/** The Source state, the last run and the careers sources found changed. */
 export async function readWatcher(fetcher: Fetcher = fetch): Promise<WatcherState> {
   const data = await requestData(fetcher, WATCHER_PATH, readInit());
   if (!isRecord(data) || !member(SOURCE_STATE_SET, data["source_state"])) throw unreadable();
   const last = data["last_run"];
   if (last !== null && !isRun(last)) throw unreadable();
-  return data as WatcherState;
+  const degraded = data["careers_degraded"] ?? [];
+  if (!Array.isArray(degraded) || !degraded.every(isDegraded)) throw unreadable();
+  return { ...(data as WatcherState), careers_degraded: degraded };
 }

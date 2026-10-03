@@ -39,12 +39,13 @@ instead of queueing.
 
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import UTC, date, datetime, tzinfo
 from email.parser import BytesHeaderParser
 from typing import Final
 
 from propulse import observability
+from propulse.domain.careers import DegradedSource
 from propulse.domain.components import Component
 from propulse.domain.hashing import short_hash
 from propulse.domain.ids import uuid7
@@ -52,12 +53,14 @@ from propulse.domain.offers import Offer
 from propulse.domain.watcher import (
     INTERRUPTED,
     QUIET_STATUSES,
+    CareersDegraded,
     DigestProblem,
     ParsedDigest,
     WatcherRun,
     WatcherState,
     WatcherStatus,
     WatcherTrigger,
+    careers_degraded,
     check_since,
     date_header_utc,
     needs_catch_up,
@@ -79,6 +82,7 @@ RUN_EVENT: Final = "watcher.run"
 FORMAT_CHANGED_EVENT: Final = "watcher.format_changed"
 UNAUTHENTICATED_EVENT: Final = "watcher.unauthenticated"
 ENQUEUE_FAILED_EVENT: Final = "watcher.enqueue_failed"
+HEALTH_READ_FAILED_EVENT: Final = "careers.health_read_failed"
 FORMAT_CHANGED: Final = "format_changed"
 SNIPPET_ONLY: Final = "snippet_only"
 STOPPED: Final = "Stopped"
@@ -87,6 +91,7 @@ BUSY_MESSAGE: Final = "a run is in progress; retry in a minute"
 
 type Clock = Callable[[], datetime]
 type ScheduleStatus = Callable[[], tuple[bool, datetime | None]]
+type DegradedReader = Callable[[], Sequence[DegradedSource]]
 
 
 def _system_clock() -> datetime:
@@ -95,6 +100,10 @@ def _system_clock() -> datetime:
 
 def _ignore(offer: Offer) -> None:
     return None
+
+
+def _none_degraded() -> Sequence[DegradedSource]:
+    return ()
 
 
 def _no_schedule() -> tuple[bool, datetime | None]:
@@ -137,6 +146,7 @@ class DiscoverStage:
         on_created: Callable[[Offer], None] = _ignore,
         clock: Clock = _system_clock,
         timezone: tzinfo = UTC,
+        careers_degraded: DegradedReader = _none_degraded,
     ) -> None:
         """Wire the stage.
 
@@ -150,6 +160,8 @@ class DiscoverStage:
             clock: Returns the current UTC time.
             timezone: The Watcher's configured time zone: a named ``since`` is checked against
                 today there.
+            careers_degraded: The employers' careers sources degraded now (story 8.5), for
+                :meth:`state`; none by default.
         """
         self._mailbox = mailbox
         self._parse = parse
@@ -159,6 +171,7 @@ class DiscoverStage:
         self._on_created = on_created
         self._clock = clock
         self._timezone = timezone
+        self._careers_degraded = careers_degraded
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._schedule: ScheduleStatus = _no_schedule
@@ -277,10 +290,13 @@ class DiscoverStage:
         _emit_run(run, tally, _elapsed_ms(clock_start))
 
     def state(self) -> WatcherState:
-        """The Source state, the last run, the last successful pull and the schedule.
+        """The Source state, the last run, the last pull, the schedule and degraded careers sites.
+
+        The degraded careers sites are read on their own: a failure there is emitted
+        (``careers.health_read_failed``) and reports none, never failing the whole state.
 
         Raises:
-            StoreError: The store could not be read.
+            StoreError: The runs could not be read.
         """
         running, next_run = self._schedule()
         runs = self._runs.snapshot()  # one read: the three runs agree
@@ -290,7 +306,21 @@ class DiscoverStage:
             schedule_running=running,
             next_run=next_run,
             last_settled=runs.last_settled,
+            degraded=self._degraded_sites(),
         )
+
+    def _degraded_sites(self) -> tuple[CareersDegraded, ...]:
+        try:
+            return careers_degraded(self._careers_degraded())
+        except StoreError as err:
+            observability.emit(
+                HEALTH_READ_FAILED_EVENT,
+                component=Component.CAREERS,
+                level="error",
+                status="failed",
+                payload=observability.describe_error(err),
+            )
+            return ()
 
     def _collect(
         self, started: datetime, tally: _Tally, since: date | None

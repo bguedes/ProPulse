@@ -15,10 +15,14 @@ not after it; the run then reads from the earlier of that day and the computed o
 A digest whose format changed is named in its run by its ``Date`` header only
 (:class:`DigestProblem`): enough to find it in the mailbox, with no subject, title or URL.
 
+The state also lists the employers' careers sources whose latest read found them changed
+(:class:`CareersDegraded`, story 8.5): their offers need a paste until the reader is fixed.
+
 Nothing here holds a mailbox address, a password, a subject or a body; a digest is known by its
 hash, and by its ``Date`` header when its format changed.
 """
 
+from collections.abc import Iterable
 from datetime import UTC, date, datetime, timedelta
 from email.utils import parsedate_to_datetime
 from typing import Annotated, Final, Literal, NamedTuple
@@ -26,6 +30,7 @@ from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
+from propulse.domain.careers import DegradedSource
 from propulse.domain.offers import RawOffer
 
 type WatcherTrigger = Literal["schedule", "manual"]
@@ -41,6 +46,7 @@ type WatcherStatus = Literal[
 ]
 type SourceState = Literal["never_run", "ok", "unconfigured", "degraded", "format_changed"]
 type DigestKind = Literal["digest", "not_digest", "unauthenticated"]
+type CareersSource = Literal["sitemap", "board", "cxs", "detail"]
 
 TRIGGERS: Final = ("schedule", "manual")
 STATUSES: Final = (
@@ -231,6 +237,37 @@ class WatcherRun(BaseModel):
         return REMEDIES.get(self.status)
 
 
+class CareersDegraded(BaseModel):
+    """An employer's careers source whose latest read found it changed (story 8.5).
+
+    Attributes:
+        employer: The registry entry's name.
+        source: ``sitemap``, ``board``, ``cxs`` (Workday's search) or ``detail`` (a posting).
+        cause: The named cause of the latest degraded read.
+        since: When the current degraded streak began; timezone-aware.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    employer: str
+    source: CareersSource
+    cause: str
+    since: AwareDatetime
+
+
+def careers_degraded(sources: Iterable[DegradedSource]) -> tuple[CareersDegraded, ...]:
+    """The degraded careers sources as the Watcher state reports them, in order."""
+    return tuple(
+        CareersDegraded(
+            employer=entry.employer,
+            source=entry.source.value,
+            cause=entry.cause,
+            since=datetime.fromisoformat(entry.since),
+        )
+        for entry in sources
+    )
+
+
 class WatcherState(BaseModel):
     """The Source as the Watcher's records show it, and its schedule.
 
@@ -242,6 +279,8 @@ class WatcherState(BaseModel):
         remedy: What to do about the last run, when it was not ``ok``.
         schedule_running: Whether the schedule is running.
         next_run: When the schedule fires next, while it runs.
+        careers_degraded: The employers' careers sources found changed, until a later read
+            finds them well (story 8.5).
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -252,6 +291,7 @@ class WatcherState(BaseModel):
     remedy: str | None
     schedule_running: bool = False
     next_run: datetime | None = None
+    careers_degraded: tuple[CareersDegraded, ...] = ()
 
 
 class RunSnapshot(NamedTuple):
@@ -289,11 +329,13 @@ def watcher_state(
     schedule_running: bool = False,
     next_run: datetime | None = None,
     last_settled: WatcherRun | None = None,
+    degraded: tuple[CareersDegraded, ...] = (),
 ) -> WatcherState:
     """Derive the Source state from the last run and the last ``ok`` run.
 
     When the last run is ``interrupted``, the state is the one ``last_settled`` (the last run
-    that was not) gives; the last run and its remedy are still reported.
+    that was not) gives; the last run and its remedy are still reported. ``degraded`` is
+    reported as is.
     """
     basis = last_settled if latest is not None and latest.status == INTERRUPTED else latest
     return WatcherState(
@@ -303,6 +345,7 @@ def watcher_state(
         remedy=None if latest is None else latest.remedy,
         schedule_running=schedule_running,
         next_run=next_run if schedule_running else None,
+        careers_degraded=degraded,
     )
 
 

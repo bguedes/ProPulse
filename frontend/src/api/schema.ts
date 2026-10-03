@@ -892,6 +892,30 @@ export interface components {
             };
         };
         /**
+         * CareersDegraded
+         * @description An employer's careers source whose latest read found it changed (story 8.5).
+         *
+         *     Attributes:
+         *         employer: The registry entry's name.
+         *         source: ``sitemap``, ``board``, ``cxs`` (Workday's search) or ``detail`` (a posting).
+         *         cause: The named cause of the latest degraded read.
+         *         since: When the current degraded streak began; timezone-aware.
+         */
+        CareersDegraded: {
+            /** Employer */
+            employer: string;
+            source: components["schemas"]["CareersSource"];
+            /** Cause */
+            cause: string;
+            /**
+             * Since
+             * Format: date-time
+             */
+            since: string;
+        };
+        /** @enum {string} */
+        CareersSource: "sitemap" | "board" | "cxs" | "detail";
+        /**
          * CheckOutcome
          * @description What a check found; ``blocked`` means an earlier check failed, so it did not run.
          * @enum {string}
@@ -2221,6 +2245,11 @@ export interface components {
             schedule_running: boolean;
             /** Next Run */
             next_run?: string | null;
+            /**
+             * Careers Degraded
+             * @default []
+             */
+            careers_degraded: components["schemas"]["CareersDegraded"][];
         };
         /** @enum {string} */
         WatcherStatus: "ok" | "unconfigured" | "degraded_unreachable" | "degraded_auth" | "degraded_config" | "format_changed" | "failed" | "interrupted";

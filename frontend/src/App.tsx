@@ -3,6 +3,7 @@ import { type ReactNode, useEffect, useRef } from "react";
 import { type GenerationApi, SERVER_GENERATION } from "./api/jobs";
 import { isHydrated } from "./api/offers";
 import { ApplicationBrief } from "./components/ApplicationBrief";
+import { CareersNotice } from "./components/CareersNotice";
 import { CostCapModal } from "./components/CostCapModal";
 import { EmptyState } from "./components/EmptyState";
 import { InlineErrorBanner } from "./components/InlineErrorBanner";
@@ -51,6 +52,7 @@ interface DashboardProps {
  * over the page, without an overlay, when a request is refused by the cap. A failed Watcher run
  * and an unsaved colour mode are error banners at the top of the main pane, each retrying its
  * action; a check that turned red after onboarding comes first, with its remedy and Check again.
+ * The careers sites found changed (story 8.5) follow, in one notice that is not an alert.
  * A hydrated Offer's pane is its Application Brief (story 3.9B); a snippet-only one keeps the
  * detail with its paste form, and so does a `fetched` one, with its found posting to confirm
  * (story 8.4b). The shell holds the viewport: the rail and the main pane each
@@ -94,7 +96,10 @@ function Dashboard({ theme, morning, cost, generation, welcome, gateBanners }: D
             onReload={list.reload}
           />
           <main className="min-h-0 min-w-0 overflow-y-auto">
-            {gateBanners.length === 0 && list.watcherError === null && theme.error === null ? null : (
+            {gateBanners.length === 0 &&
+            list.watcherError === null &&
+            theme.error === null &&
+            list.careersDegraded.length === 0 ? null : (
               <div className="flex flex-col gap-3 px-6 pt-5">
                 {gateBanners}
                 {list.watcherError === null ? null : (
@@ -103,6 +108,7 @@ function Dashboard({ theme, morning, cost, generation, welcome, gateBanners }: D
                 {theme.error === null ? null : (
                   <InlineErrorBanner message={theme.error} onRetry={theme.retry} />
                 )}
+                <CareersNotice degraded={list.careersDegraded} />
               </div>
             )}
             {welcome}

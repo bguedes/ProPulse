@@ -4,7 +4,9 @@ A :class:`FetchResult` is a raw body with a named :class:`FetchStatus`; nothing 
 sitemap or a posting. A :class:`HostTally` counts, for one host and one run, the requests sent
 and the outcomes returned, for the run's audit entry. An :class:`IndexResult` is the list of
 :class:`PostingRef` an employer's index yielded, with a named :class:`IndexStatus` (story 8.3a).
-Nothing here fetches.
+A :class:`HealthObservation` is what one index or detail read says about a careers source's
+health (story 8.5): ``ok``, or ``degraded`` with a named cause when the source answered and
+nothing usable came of it (:func:`health_of`, :func:`detail_health`). Nothing here fetches.
 """
 
 from collections.abc import Iterable, Mapping
@@ -12,6 +14,8 @@ from dataclasses import dataclass, field
 from enum import StrEnum, unique
 from types import MappingProxyType
 from typing import Final
+
+from propulse.domain.postings import POSTING_NOT_LISTED, ReadStatus
 
 
 @unique
@@ -110,6 +114,13 @@ NESTED_INDEX_SKIPPED: Final = "nested_index_skipped"
 """A sitemap index listed another index, which is not followed (one level only)."""
 NOT_REGISTERED: Final = "not_registered"
 """A Workday search asked for an employer, tenant or site the registry does not declare."""
+NO_PARSED_POSTINGS: Final = "no_parsed_postings"
+"""A Workday search announced ``total > 0`` and no listed job read as a posting (story 8.5)."""
+POSTING_UNPARSEABLE: Final = "posting_unparseable"
+"""Candidates' postings of one employer answered ``unparseable``, :data:`DETAIL_STREAK` distinct
+ones in a row (story 8.5)."""
+DETAIL_STREAK: Final = 2
+"""Distinct postings read ``unparseable`` in a row before an employer's detail is degraded."""
 
 
 @unique
@@ -213,3 +224,122 @@ def merge_index_results(employer: str, results: tuple[IndexResult, ...]) -> Inde
         cause = TRUNCATED if TRUNCATED in causes else next(iter(causes), None)
         return IndexResult(employer, postings, IndexStatus.OK, cause)
     return IndexResult(employer, (), IndexStatus.EMPTY, worst.cause or SOURCE_EMPTY)
+
+
+# --------------------------------------------------------------------------- health (8.5)
+
+
+@unique
+class HealthSource(StrEnum):
+    """Which careers source of an employer a health observation is about."""
+
+    SITEMAP = "sitemap"
+    BOARD = "board"
+    CXS = "cxs"
+    """Workday's ``/wday/cxs`` search: undocumented and fragile."""
+    DETAIL = "detail"
+    """A candidate's posting read."""
+
+
+@unique
+class HealthStatus(StrEnum):
+    """A source's health: ``degraded`` when it answered and nothing usable came of it."""
+
+    OK = "ok"
+    DEGRADED = "degraded"
+
+
+type Health = tuple[HealthStatus, str | None]
+"""A status and, when ``degraded``, its named cause."""
+
+
+@dataclass(frozen=True)
+class HealthObservation:
+    """One read's verdict on one employer's source, appended to ``careers_health``.
+
+    Attributes:
+        employer: The registry entry's name.
+        source: Which of its sources was read.
+        status: ``ok`` or ``degraded``.
+        cause: The named cause of a ``degraded`` status; ``None`` when ``ok``.
+        run_key: The careers run (or the resolution attempt) the read belongs to.
+    """
+
+    employer: str
+    source: HealthSource
+    status: HealthStatus
+    cause: str | None
+    run_key: str
+
+
+@dataclass(frozen=True)
+class DegradedSource:
+    """An employer's source whose latest observation is ``degraded``.
+
+    Attributes:
+        employer: The registry entry's name.
+        source: The degraded source.
+        cause: The latest observation's cause.
+        since: When the current degraded streak began (its first row's ``observed_at``).
+    """
+
+    employer: str
+    source: HealthSource
+    cause: str
+    since: str
+
+
+def health_of(result: IndexResult) -> Health | None:
+    """What an index read says about its source's health; ``None`` when it says nothing.
+
+    A source that answered and yielded nothing usable is ``degraded`` with its cause: an
+    ``unparseable`` answer (``wrong_shape``, ``no_parsed_postings``, ``invalid_xml``...) or
+    URLs none of which was a posting (``no_posting_urls``). A source that answered normally,
+    postings or a genuinely empty list (``source_empty``), is ``ok``. An ``unreachable`` read
+    (a refusal, ``robots.txt``, a timeout, an unregistered entry) is no observation at all: it
+    neither raises nor clears a degraded source.
+    """
+    if result.status is IndexStatus.UNREACHABLE:
+        return None
+    if result.degraded:
+        return HealthStatus.DEGRADED, result.cause or WRONG_SHAPE
+    return HealthStatus.OK, None
+
+
+def detail_health(status: ReadStatus, cause: str | None = None) -> Health | None:
+    """What one posting read says about the detail source, before the streak rule.
+
+    ``ok`` is ``ok``. ``unparseable`` counts toward ``degraded`` (``posting_unparseable``),
+    which the pipeline records only after :data:`DETAIL_STREAK` distinct postings in a row;
+    but ``posting_not_listed`` (a withdrawn posting) never counts. ``empty_description`` and
+    ``unreachable`` are no observation.
+    """
+    if status is ReadStatus.UNPARSEABLE and cause != POSTING_NOT_LISTED:
+        return HealthStatus.DEGRADED, POSTING_UNPARSEABLE
+    if status is ReadStatus.OK:
+        return HealthStatus.OK, None
+    return None
+
+
+@dataclass(frozen=True)
+class HealthChange:
+    """What appending one observation did to its source's streak.
+
+    Attributes:
+        opened: It is the first ``degraded`` row after an ``ok`` one, or none.
+        recovered_since: When it is an ``ok`` row closing a degraded streak, when that streak
+            began; ``None`` otherwise.
+    """
+
+    opened: bool = False
+    recovered_since: str | None = None
+
+
+def in_registry(sources: Iterable[DegradedSource], names: Iterable[str]) -> list[DegradedSource]:
+    """The degraded sources whose employer is still a registry entry, in order.
+
+    An entry removed or renamed in ``employers.toml`` is no longer read, so it never recovers:
+    it is not reported.
+    """
+    live = frozenset(names)
+    return [source for source in sources if source.employer in live]

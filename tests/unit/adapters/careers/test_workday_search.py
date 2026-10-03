@@ -11,6 +11,7 @@ import pytest
 from propulse.adapters.careers.workday_search import parse_page, search, search_text
 from propulse.domain.careers import (
     INVALID_JSON,
+    NO_PARSED_POSTINGS,
     NOT_REGISTERED,
     SOURCE_EMPTY,
     TRUNCATED,
@@ -162,15 +163,24 @@ def test_a_page_that_cannot_be_read_ends_the_search_and_keeps_what_was_found(
         (b'{"total": "2", "jobPostings": []}', WRONG_SHAPE),
         (b'{"total": true, "jobPostings": []}', WRONG_SHAPE),
         (b'{"total": 2}', WRONG_SHAPE),
-        (b'{"total": 1, "jobPostings": [{"title": "A", "externalPath": "job/x"}]}', WRONG_SHAPE),
-        (b'{"total": 1, "jobPostings": [{"title": "A", "externalPath": "//evil/x"}]}', WRONG_SHAPE),
-        (b'{"total": 1, "jobPostings": [{"title": "A", "externalPath": "/a b"}]}', WRONG_SHAPE),
-        (b'{"total": 1, "jobPostings": [{"externalPath": "/job/x"}]}', WRONG_SHAPE),
+        (
+            b'{"total": 1, "jobPostings": [{"title": "A", "externalPath": "job/x"}]}',
+            NO_PARSED_POSTINGS,
+        ),
+        (
+            b'{"total": 1, "jobPostings": [{"title": "A", "externalPath": "//evil/x"}]}',
+            NO_PARSED_POSTINGS,
+        ),
+        (
+            b'{"total": 1, "jobPostings": [{"title": "A", "externalPath": "/a b"}]}',
+            NO_PARSED_POSTINGS,
+        ),
+        (b'{"total": 1, "jobPostings": [{"externalPath": "/job/x"}]}', NO_PARSED_POSTINGS),
         (
             b'{"total": 1, "jobPostings": [{"title": "A", "externalPath": "/job/\\u0007x"}]}',
-            WRONG_SHAPE,
+            NO_PARSED_POSTINGS,
         ),
-        (b'{"total": 1, "jobPostings": ["x"]}', WRONG_SHAPE),
+        (b'{"total": 1, "jobPostings": ["x"]}', NO_PARSED_POSTINGS),
     ],
 )
 def test_an_answer_of_another_shape_is_unparseable(body: bytes, cause: str) -> None:
@@ -230,3 +240,39 @@ def test_a_text_that_reads_as_nothing_sends_nothing(text: str) -> None:
 
     assert (result.status, result.cause) == (IndexStatus.EMPTY, SOURCE_EMPTY)
     assert run.searches == []
+
+
+def test_a_total_without_any_listed_job_is_no_parsed_postings() -> None:
+    run = FakeRun(search_answer=lambda call: ok(SEARCH, b'{"total": 12, "jobPostings": []}'))
+
+    result = search(run, ACCENTURE, SITE, "Architect")
+
+    assert (result.status, result.cause) == (IndexStatus.UNPARSEABLE, NO_PARSED_POSTINGS)
+    assert result.degraded
+
+
+def test_a_first_page_of_unreadable_jobs_asks_no_further_page() -> None:
+    jobs = [{"title": f"A{n}", "path": f"/job/{n}"} for n in range(20)]
+    body = json.dumps({"total": 45, "jobPostings": jobs}).encode()
+    run = FakeRun(search_answer=lambda call: ok(SEARCH, body))
+
+    result = search(run, ACCENTURE, SITE, "Architect")
+
+    assert (result.status, result.cause) == (IndexStatus.UNPARSEABLE, NO_PARSED_POSTINGS)
+    assert len(run.searches) == 1
+
+
+def test_a_later_page_of_unreadable_jobs_makes_the_search_unparseable() -> None:
+    def answer(call: SearchCall) -> FetchResult:
+        if call[4] == 0:
+            return ok(SEARCH, _page(45, 20))
+        jobs = [{"title": f"A{n}", "path": f"/job/{n}"} for n in range(20)]
+        return ok(SEARCH, json.dumps({"total": 45, "jobPostings": jobs}).encode())
+
+    run = FakeRun(search_answer=answer)
+
+    result = search(run, ACCENTURE, SITE, "Architect")
+
+    assert (result.status, result.cause) == (IndexStatus.UNPARSEABLE, NO_PARSED_POSTINGS)
+    assert len(result.postings) == 20  # the first page's, kept; nothing more is asked
+    assert [call[4] for call in run.searches] == [0, 20]

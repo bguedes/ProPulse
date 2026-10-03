@@ -1,0 +1,37 @@
+
+
+        
+
+<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+    
+    <sitemap>
+        <loc>https://careers.tailspin.example/fr/fr/sitemap1.xml</loc>
+        <lastmod>2026-10-03T07:44:07+00:00</lastmod>
+    </sitemap>
+    
+    <sitemap>
+        <loc>https://careers.tailspin.example/fr/fr/sitemap2.xml</loc>
+        <lastmod>2026-10-03T07:44:07+00:00</lastmod>
+    </sitemap>
+    
+    <sitemap>
+        <loc>https://careers.tailspin.example/fr/fr/sitemap3.xml</loc>
+        <lastmod>2026-10-03T07:44:07+00:00</lastmod>
+    </sitemap>
+    
+    <sitemap>
+        <loc>https://careers.tailspin.example/fr/fr/sitemap4.xml</loc>
+        <lastmod>2026-10-03T07:44:07+00:00</lastmod>
+    </sitemap>
+    
+    <sitemap>
+        <loc>https://careers.tailspin.example/fr/fr/sitemap5.xml</loc>
+        <lastmod>2026-10-03T07:44:07+00:00</lastmod>
+    </sitemap>
+    
+    <sitemap>
+        <loc>https://careers.tailspin.example/fr/fr/sitemap6.xml</loc>
+        <lastmod>2026-10-03T07:44:07+00:00</lastmod>
+    </sitemap>
+    
+</sitemapindex>
