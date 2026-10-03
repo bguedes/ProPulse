@@ -239,8 +239,9 @@ class OfferNotHydrated(AdaptationError):  # noqa: N818 - named like its siblings
     def __init__(self, display_no: int) -> None:
         """Build the error; the message names the command that hydrates it."""
         super().__init__(
-            f"Offer #{display_no} has only a snippet: paste its full text with "
-            f"`uv run python -m companion offer hydrate {display_no}` before adapting"
+            f"Offer #{display_no} has only a snippet: confirm the posting found for it in the "
+            f"app, or paste its full text with "
+            f"`uv run python -m companion offer hydrate {display_no}`, before adapting"
         )
 
 
@@ -443,3 +444,50 @@ class ResolutionsAppendOnlyViolation(StoreError):  # noqa: N818 - named like its
 
 class PostingReadsAppendOnlyViolation(StoreError):  # noqa: N818 - named like its siblings
     """The database refused to change or delete a posting read (story 8.4a)."""
+
+
+class PostingMatchDecisionsAppendOnlyViolation(StoreError):  # noqa: N818 - named like its siblings
+    """The database refused to change or delete a match decision (story 8.4b)."""
+
+
+class PostingMatchRefused(Exception):  # noqa: N818 - named like the other refusals
+    """A confirmation or a rejection of a found posting was refused; nothing was written."""
+
+
+class PostingMatchChanged(PostingMatchRefused):
+    """The read Bruno saw is no longer the Offer's proposal (story 8.4b)."""
+
+    def __init__(self, display_no: int) -> None:
+        """Build the error; the message says to read the Offer again."""
+        super().__init__(
+            f"the posting found for Offer #{display_no} has changed since it was shown: "
+            "read the Offer again"
+        )
+
+
+class OfferAlreadyHydrated(PostingMatchRefused):
+    """The Offer is no longer ``snippet_only``: its text was pasted or confirmed meanwhile."""
+
+    def __init__(self, display_no: int) -> None:
+        """Build the error; the message names the Offer."""
+        super().__init__(f"Offer #{display_no} already holds its full text: read it again")
+
+
+class PostingUrlRefused(Exception):  # noqa: N818 - named like the other refusals
+    """A pasted apply URL alone could not hydrate its Offer (story 8.4c); nothing was written."""
+
+
+class ApplyUrlNotReadable(PostingUrlRefused):
+    """The pasted apply URL is on no host ProPulse may read: paste the text too."""
+
+    def __init__(self, host: str) -> None:
+        """Build the error; the message names the host."""
+        super().__init__(f"ProPulse can't read {host}: paste the posting text too.")
+
+
+class PostingUnreadable(PostingUrlRefused):
+    """The pasted apply URL's posting was read and did not come back ``ok``."""
+
+    def __init__(self, host: str) -> None:
+        """Build the error; the message names the host."""
+        super().__init__(f"Couldn't read the posting at {host}: paste its text.")

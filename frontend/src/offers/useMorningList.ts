@@ -46,17 +46,28 @@
  *   its Brief read settled, and `refreshDetail` also waits for a Brief read in flight.
  * - Selecting the Offer already picked (a retry, a run that kept it) reads it again without
  *   clearing the pane, so the Brief stays mounted.
+ * - A `fetched` Offer (story 8.4b) keeps the detail, like a snippet-only one, and has no Brief.
+ *   `confirmMatch` and `rejectMatch` answer its found posting, naming the read shown, one answer
+ *   per Offer at a time (`matching`), following `hydrate`'s pattern: the post, a quiet read of
+ *   the queue, the detail read again. A confirmation announces itself and moves `hydratedTick`
+ *   (the strip is gone, the heading takes focus); a rejection that left no found posting moves it
+ *   too and keeps the host, so the paste form says no other posting matched there. A failure is
+ *   kept against its Offer (`matchError`) until its next answer, and the detail is read again
+ *   quietly, since a refusal means the pane is stale.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { type BriefView, readBrief } from "../api/brief";
 import { type Fetcher, reasonOf } from "../api/http";
 import {
+  confirmMatch,
   hydrateOffer,
+  isHydrated,
   listOffers,
   type OfferDetail,
   type OfferSummary,
   readOffer,
+  rejectMatch,
   setDream,
 } from "../api/offers";
 import { briefNotLoaded } from "../copy/brief";
@@ -65,6 +76,9 @@ import {
   dreamNotSaved,
   HYDRATE_STORED,
   hydrateNotSaved,
+  MATCH_CONFIRMED,
+  matchNotConfirmed,
+  matchNotRejected,
   offerNotLoaded,
   offerNotRefreshed,
   offersNotLoaded,
@@ -80,6 +94,10 @@ export interface MorningApi {
   get: (ref: number) => Promise<OfferDetail>;
   setDream: (ref: number, isDream: boolean) => Promise<OfferDetail>;
   hydrate: (ref: number, text: string, applyUrl: string) => Promise<OfferDetail>;
+  /** Confirm the found posting `readId` of Offer `ref` (story 8.4b); the Offer as stored. */
+  confirmMatch: (ref: number, readId: string) => Promise<OfferDetail>;
+  /** Set it aside; the Offer as now shown, with the next found posting or none. */
+  rejectMatch: (ref: number, readId: string) => Promise<OfferDetail>;
   /** The Application Brief of a hydrated Offer (story 3.9B). */
   brief: (ref: number) => Promise<BriefView>;
   run: () => Promise<WatcherRun>;
@@ -93,6 +111,8 @@ export function morningApi(fetcher: Fetcher): MorningApi {
     get: (ref) => readOffer(ref, fetcher),
     setDream: (ref, isDream) => setDream(ref, isDream, fetcher),
     hydrate: (ref, text, applyUrl) => hydrateOffer(ref, text, applyUrl, fetcher),
+    confirmMatch: (ref, readId) => confirmMatch(ref, readId, fetcher),
+    rejectMatch: (ref, readId) => rejectMatch(ref, readId, fetcher),
     brief: (ref) => readBrief(ref, fetcher),
     run: () => runWatcher(fetcher),
     watcher: () => readWatcher(fetcher),
@@ -176,6 +196,26 @@ export interface MorningState {
   refreshError: string | null;
   /** Store the pasted full text of the selected Offer, and its apply URL when given. */
   hydrate: (text: string, applyUrl: string) => void;
+  /** An answer to the selected Offer's found posting is in flight (story 8.4b). */
+  matching: boolean;
+  /** Why the last answer to the selected Offer's found posting failed. */
+  matchError: string | null;
+  /** The host whose found postings were all set aside for the selected Offer; `null` otherwise. */
+  noMatchHost: string | null;
+  /** Confirm the selected Offer's found posting. */
+  confirmMatch: () => void;
+  /** Set the selected Offer's found posting aside. */
+  rejectMatch: () => void;
+}
+
+type MatchDecision = "confirm" | "reject";
+
+/** A map with `ref` set to `value`, or removed when `value` is `null`. */
+function withEntry<V>(map: ReadonlyMap<number, V>, ref: number, value: V | null): ReadonlyMap<number, V> {
+  const next = new Map(map);
+  if (value === null) next.delete(ref);
+  else next.set(ref, value);
+  return next;
 }
 
 function withDream<T extends OfferSummary>(offer: T, ref: number, isDream: boolean): T {
@@ -200,6 +240,10 @@ export function useMorningList(api: MorningApi = SERVER_MORNING): MorningState {
   const [hydrateErrors, setHydrateErrors] = useState<ReadonlyMap<number, string>>(new Map());
   const [hydratedTick, setHydratedTick] = useState(0);
   const hydrateInFlight = useRef(new Set<number>());
+  const [matchingRefs, setMatchingRefs] = useState<ReadonlySet<number>>(new Set());
+  const [matchErrors, setMatchErrors] = useState<ReadonlyMap<number, string>>(new Map());
+  const [noMatchHosts, setNoMatchHosts] = useState<ReadonlyMap<number, string>>(new Map());
+  const matchInFlight = useRef(new Set<number>());
   const live = useRef(true);
   const picked = useRef<number | null>(null);
   const dreamSaves = useRef(new Map<number, number>());
@@ -355,7 +399,7 @@ export function useMorningList(api: MorningApi = SERVER_MORNING): MorningState {
             setDetail(withLocalDream(loaded, sentAt));
             setDetailError(null);
             // A hydrated Offer's refresh settles with its Brief read.
-            if (loaded.hydration !== "snippet_only") return readBriefOf(ref, quiet, onQuietFailure);
+            if (isHydrated(loaded.hydration)) return readBriefOf(ref, quiet, onQuietFailure);
             setRefreshError(null);
             briefReads.current += 1; // a Brief read still in flight is for a hydration since undone
             setBrief(null);
@@ -597,6 +641,54 @@ export function useMorningList(api: MorningApi = SERVER_MORNING): MorningState {
     [api, loadList, readDetail],
   );
 
+  const decideMatch = useCallback(
+    (decision: MatchDecision) => {
+      const ref = picked.current;
+      const shownMatch = pane.current?.display_no === ref ? pane.current.posting_match : null;
+      if (ref === null || shownMatch === null || shownMatch === undefined) return;
+      if (matchInFlight.current.has(ref)) return;
+      const { read_id: readId, host } = shownMatch;
+      matchInFlight.current.add(ref);
+      setMatchingRefs(new Set(matchInFlight.current));
+      setMatchErrors((current) => withEntry(current, ref, null));
+      const send = decision === "confirm" ? api.confirmMatch : api.rejectMatch;
+      Promise.resolve()
+        .then(() => send(ref, readId))
+        .then(
+          async (answered) => {
+            if (!live.current) return;
+            const stripGone = decision === "confirm" || answered.posting_match == null;
+            setNoMatchHosts((current) =>
+              withEntry(current, ref, decision === "reject" && stripGone ? host : null),
+            );
+            if (decision === "confirm") setWatcherStatus(MATCH_CONFIRMED);
+            void loadList({ background: true });
+            if (picked.current !== ref) return;
+            await readDetail(ref, false);
+            if (stripGone && live.current && picked.current === ref) {
+              setHydratedTick((tick) => tick + 1);
+            }
+          },
+          (err: unknown) => {
+            if (!live.current) return;
+            const reason = reasonOf(err);
+            const message = decision === "confirm" ? matchNotConfirmed(reason) : matchNotRejected(reason);
+            setMatchErrors((current) => withEntry(current, ref, message));
+            void loadList({ background: true });
+            if (picked.current === ref) void readDetail(ref, true);
+          },
+        )
+        .finally(() => {
+          matchInFlight.current.delete(ref);
+          if (live.current) setMatchingRefs(new Set(matchInFlight.current));
+        });
+    },
+    [api, loadList, readDetail],
+  );
+
+  const confirmPostingMatch = useCallback(() => decideMatch("confirm"), [decideMatch]);
+  const rejectPostingMatch = useCallback(() => decideMatch("reject"), [decideMatch]);
+
   return {
     offers,
     listError,
@@ -622,5 +714,10 @@ export function useMorningList(api: MorningApi = SERVER_MORNING): MorningState {
     refreshDetail,
     refreshError,
     hydrate,
+    matching: selected !== null && matchingRefs.has(selected),
+    matchError: selected === null ? null : (matchErrors.get(selected) ?? null),
+    noMatchHost: selected === null ? null : (noMatchHosts.get(selected) ?? null),
+    confirmMatch: confirmPostingMatch,
+    rejectMatch: rejectPostingMatch,
   };
 }

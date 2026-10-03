@@ -34,6 +34,7 @@ never logged; nothing is parsed here.
 
 import json
 import re
+import threading
 import time
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
@@ -198,7 +199,10 @@ class HttpCareersFetcher:
         self._pause = pause
         self._now = now
         self._last_sent: dict[str, float] = {}
-        """When each host was last sent a request, across runs: runs are opened one at a time."""
+        """When each host was last sent a request, across runs."""
+        self._spacing = threading.Lock()
+        """Makes each run's wait-and-stamp atomic: runs open concurrently from API threads
+        (a rejection, a pasted URL) and the resolution worker."""
 
     def permitted_hosts(self) -> frozenset[str]:
         """Every host a run may read: the registry's hosts and the public ATS API hosts."""
@@ -224,6 +228,7 @@ class HttpCareersFetcher:
             pause=self._pause,
             now=self._now,
             last_sent=self._last_sent,
+            spacing=self._spacing,
         )
         started = self._clock()
         raised: BaseException | None = None
@@ -283,12 +288,14 @@ class HttpCareersRun:
         pause: Pause,
         now: WallClock,
         last_sent: dict[str, float] | None = None,
+        spacing: threading.Lock | None = None,
     ) -> None:
         """Bind the run; the fetcher builds it.
 
         ``last_sent`` is the fetcher's own record of when each host was last sent a request,
-        shared by its runs (one caller at a time) so the spacing holds from one run to the
-        next; the cap and ``robots.txt`` stay per run.
+        shared by its runs so the spacing holds from one run to the next and between runs open
+        at once; ``spacing`` is the fetcher's lock that makes each wait-and-stamp atomic across
+        them. The cap and ``robots.txt`` stay per run.
         """
         self._hosts = hosts
         self._workday_sites = workday_sites
@@ -302,6 +309,7 @@ class HttpCareersRun:
         self._tallies: dict[str, HostTally] = {}
         self._robots: dict[str, RobotsPolicy] = {}
         self._last_sent: dict[str, float] = {} if last_sent is None else last_sent
+        self._spacing = threading.Lock() if spacing is None else spacing
         self._cache_write_errors = 0
         self._closed = False
 
@@ -532,13 +540,17 @@ class HttpCareersRun:
         return max(self._config.min_interval_seconds, delay or 0.0)
 
     def _space(self, host: str) -> None:
-        """Wait until ``host``'s last request is at least its interval behind."""
-        last = self._last_sent.get(host)
-        if last is not None:
-            wait = last + self._interval(host) - self._clock()
-            if wait > 0:
-                self._pause(wait)
-        self._last_sent[host] = self._clock()
+        """Wait until ``host``'s last request is at least its interval behind, then stamp it.
+
+        Atomic across the fetcher's runs, under its one lock.
+        """
+        with self._spacing:
+            last = self._last_sent.get(host)
+            if last is not None:
+                wait = last + self._interval(host) - self._clock()
+                if wait > 0:
+                    self._pause(wait)
+            self._last_sent[host] = self._clock()
 
     def _send(
         self,

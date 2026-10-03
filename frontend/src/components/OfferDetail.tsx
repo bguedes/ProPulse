@@ -2,13 +2,14 @@ import { type ReactNode, useEffect, useRef } from "react";
 
 import { type AnswersApi, SERVER_ANSWERS } from "../api/answers";
 import { type GenerationApi, SERVER_GENERATION } from "../api/jobs";
-import type { OfferDetail as Offer } from "../api/offers";
+import { isHydrated, type OfferDetail as Offer } from "../api/offers";
 import {
   DREAM_BUTTON_NAME,
   DREAM_OFF,
   DREAM_ON,
   fileLine,
   HYDRATION_LABELS,
+  noOtherMatch,
   NONE_LISTED,
   relevance,
   SECTION_APPLY_URL,
@@ -25,6 +26,7 @@ import { GenerationPanel } from "./GenerationPanel";
 import { HydrateForm } from "./HydrateForm";
 import { InlineErrorBanner } from "./InlineErrorBanner";
 import { OpenAnswersGrid } from "./OpenAnswersGrid";
+import { PostingMatchStrip } from "./PostingMatchStrip";
 
 interface OfferDetailProps {
   offer: Offer | null;
@@ -50,6 +52,20 @@ interface OfferDetailProps {
   answers?: AnswersApi;
   /** Leaves for the package page; a test hands its own. */
   navigate?: (path: string) => void;
+  /** A confirmation or a rejection of the found posting is in flight (story 8.4b). */
+  matching?: boolean;
+  /** Why the last confirmation or rejection failed. */
+  matchError?: string | null;
+  /** The host whose found postings were all set aside: the paste form says so. */
+  noMatchHost?: string | null;
+  /** Confirm the found posting: the Offer takes its text and apply URL. */
+  onConfirmMatch?: () => void;
+  /** Set the found posting aside: the next one is proposed, or the paste form stays alone. */
+  onRejectMatch?: () => void;
+}
+
+function ignore(): void {
+  // No found posting is answered without its handler.
 }
 
 function Section({ label, children }: { label: string; children: ReactNode }) {
@@ -75,7 +91,10 @@ function keywords(list: readonly string[] | null | undefined): string {
  * ask for (story 3.3), collapsed until opened or `F`, then its generation panel (story 3.7B),
  * which starts a job only on its own button, then its drafted answers (story 3.8B), edited in
  * place. A failed read is an error banner that
- * reads it again; a failed dream save, one that toggles it again.
+ * reads it again; a failed dream save, one that toggles it again. A `fetched` Offer (story 8.4b)
+ * opens its header with the found posting's confirmation strip and a disabled generation whose
+ * reason is stated, and keeps the paste form; once a rejection leaves none, the paste form says
+ * no other posting matched.
  */
 export function OfferDetail({
   offer,
@@ -92,6 +111,11 @@ export function OfferDetail({
   refreshError = null,
   answers = SERVER_ANSWERS,
   navigate,
+  matching = false,
+  matchError = null,
+  noMatchHost = null,
+  onConfirmMatch = ignore,
+  onRejectMatch = ignore,
 }: OfferDetailProps) {
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
@@ -108,9 +132,20 @@ export function OfferDetail({
     (part): part is string => part !== null && part !== "",
   );
   const scored = offer.score !== null && offer.score !== undefined;
+  const hydrated = isHydrated(offer.hydration);
+  const match = offer.hydration === "fetched" ? (offer.posting_match ?? null) : null;
   return (
     <article aria-labelledby="offer-title" className="px-6 pt-5 pb-6">
       <header className="mb-4 border-b border-rule pb-3">
+        {match === null ? null : (
+          <PostingMatchStrip
+            match={match}
+            busy={matching}
+            error={matchError}
+            onConfirm={onConfirmMatch}
+            onReject={onRejectMatch}
+          />
+        )}
         <p className="font-mono text-row-meta text-text-annotation">{fileLine(offer.display_no)}</p>
         <h2
           id="offer-title"
@@ -178,7 +213,7 @@ export function OfferDetail({
           </p>
         </Section>
       ) : null}
-      {offer.hydration === "snippet_only" ? null : (
+      {!hydrated ? null : (
         <>
           <FieldAnticipationPanel key={offer.display_no} target={offer.field_list} />
           <GenerationPanel
@@ -203,15 +238,16 @@ export function OfferDetail({
           />
         </>
       )}
-      {offer.hydration === "snippet_only" ? (
+      {hydrated ? null : (
         <HydrateForm
           key={offer.display_no}
           displayNo={offer.display_no}
           hydrating={hydrating}
           error={hydrateError}
           onHydrate={onHydrate}
+          reason={match === null && noMatchHost !== null ? noOtherMatch(noMatchHost) : null}
         />
-      ) : null}
+      )}
     </article>
   );
 }

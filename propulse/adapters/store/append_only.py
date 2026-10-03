@@ -24,7 +24,9 @@ migration ``0021``, whose messages map onto
 ``resolution_attempts`` and ``resolution_candidates`` from migration ``0023``, whose messages
 map onto :class:`propulse.ports.errors.ResolutionsAppendOnlyViolation`, and ``posting_reads``
 from migration ``0024``, whose messages map onto
-:class:`propulse.ports.errors.PostingReadsAppendOnlyViolation`.
+:class:`propulse.ports.errors.PostingReadsAppendOnlyViolation`, and ``posting_match_decisions``
+from migration ``0025``, whose messages map onto
+:class:`propulse.ports.errors.PostingMatchDecisionsAppendOnlyViolation`.
 """
 
 from typing import Final
@@ -225,6 +227,26 @@ POSTING_READS_TRIGGER_MESSAGES: Final = frozenset(
 )
 """The ``posting_reads`` messages (migration ``0024``), mapped onto
 ``PostingReadsAppendOnlyViolation``."""
+
+MATCH_DECISIONS_UPDATE_REJECTED: Final = (
+    "posting_match_decisions is append-only: updates are rejected"
+)
+MATCH_DECISIONS_DELETE_REJECTED: Final = (
+    "posting_match_decisions is append-only: deletes are rejected"
+)
+MATCH_DECISIONS_REPLACE_REJECTED: Final = (
+    "posting_match_decisions is append-only: a decision is written once"
+)
+
+MATCH_DECISIONS_TRIGGER_MESSAGES: Final = frozenset(
+    {
+        MATCH_DECISIONS_UPDATE_REJECTED,
+        MATCH_DECISIONS_DELETE_REJECTED,
+        MATCH_DECISIONS_REPLACE_REJECTED,
+    }
+)
+"""The ``posting_match_decisions`` messages (migration ``0025``), mapped onto
+``PostingMatchDecisionsAppendOnlyViolation``."""
 
 RETENTION_CUTOFF_SQL: Final = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-90 days')"
 """The rolling 90-day cutoff, computed by SQLite itself.

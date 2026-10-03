@@ -48,11 +48,17 @@ SERVER_FIELDS: Final = (
     "apply_url",
 )
 """The fields the API omits, rather than sending ``null``, until a stage or Bruno sets them."""
-LIST_OMITTED: Final = frozenset({"description", "apply_url", "field_list", "job", "answers"})
+LIST_OMITTED: Final = frozenset(
+    {"description", "apply_url", "field_list", "job", "answers", "posting_match"}
+)
 """The fields the list payload leaves out; ``GET /api/offers/{ref}`` still carries them."""
 _WHITESPACE: Final = re.compile(r"\s+")
 
 type Hydration = Literal["snippet_only", "driven", "pasted"]
+type HydrationView = Literal["snippet_only", "fetched", "driven", "pasted"]
+"""The hydration the API answers: the stored one, or ``fetched`` (story 8.4b), derived on every
+read for a ``snippet_only`` Offer with a current proposal and never stored."""
+FETCHED: Final = "fetched"
 type ScoreBand = Literal["high", "mid", "low"]
 type TargetLanguage = Literal["en", "fr"]
 type PauseReason = Literal["cost_cap", "max_failures", "precondition"]
@@ -141,6 +147,26 @@ class Paused(BaseModel):
         return cls(reason=reason, retry_on=next_month_start(month))
 
 
+class PostingMatch(BaseModel):
+    """The posting found on the employer's site and proposed for an Offer (story 8.4b).
+
+    Attributes:
+        read_id: The id of the read Bruno sees; a confirmation or a rejection names it.
+        host: The posting's host on the employer's site.
+        title: The posting's title, as the employer's index gave it.
+        location: Its location, or ``None`` when the index did not give it.
+        rank: The candidate's rank in its resolution attempt, from 1.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    read_id: UUID
+    host: str = Field(min_length=1)
+    title: str
+    location: str | None = None
+    rank: int = Field(ge=1)
+
+
 class OfferDTO(Offer):
     """An Offer as the API answers it, with the server-computed fields.
 
@@ -163,7 +189,13 @@ class OfferDTO(Offer):
         answers: Its open questions, each drafted answer merged with Bruno's edit (story 3.8);
             filled by the detail read only, ``[]`` without an open question, ``null`` before
             any draft or edit and everywhere else; the list items leave it out.
+        hydration: The stored hydration, or ``fetched`` while a found posting awaits Bruno's
+            confirmation (story 8.4b).
+        posting_match: That found posting; filled by the detail read only, ``null`` without
+            one and everywhere else; the list items leave it out.
     """
+
+    hydration: HydrationView  # type: ignore[assignment]  # the API's wider view of the stored value
 
     score: int | None = Field(default=None, ge=0, le=100)
     score_band: ScoreBand | None = None
@@ -179,6 +211,7 @@ class OfferDTO(Offer):
     field_list: AtsTarget
     job: OfferJob | None = None
     answers: tuple[AnswerView, ...] | None = None
+    posting_match: PostingMatch | None = None
 
     @model_validator(mode="before")
     @classmethod

@@ -12,18 +12,19 @@ A read never changes the Offer: it stays ``snippet_only`` until Bruno confirms t
 (story 8.4b), and "fetched" is derived, never stored. Nothing here fetches or parses HTML.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum, unique
 from typing import Final
 from uuid import UUID
 
 from propulse.domain.hashing import short_hash
+from propulse.domain.ids import uuid7
 from propulse.domain.run_keys import KEY_SEPARATOR
 
 MAX_DESCRIPTION_LENGTH: Final = 100_000
 """The longest description kept, in characters: the cap a pasted posting has."""
 TOP_RANK: Final = 1
-"""Only the best candidate is read (8.4b reads the next one on a rejection)."""
+"""The overnight run reads only the best candidate (8.4b reads the next one on a rejection)."""
 HTTPS_PREFIX: Final = "https://"
 READ_MARKER: Final = "read"
 
@@ -84,6 +85,7 @@ class StoredPostingRead:
         rank: The candidate's rank in that attempt.
         read: The read itself.
         read_at: When it was stored; UTC ISO-8601 with a trailing ``Z``.
+        id: Its UUIDv7: what Bruno confirms or rejects (story 8.4b).
     """
 
     offer_id: UUID
@@ -91,6 +93,7 @@ class StoredPostingRead:
     rank: int
     read: PostingRead
     read_at: str
+    id: UUID = field(default_factory=uuid7)
 
 
 def _is_https_url(value: str | None) -> bool:

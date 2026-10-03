@@ -242,6 +242,8 @@ NO_MODEL_ROUTES: Final = frozenset(
         ("GET", "/api/offers/{ref}/brief"),  # reads the stored Brief; no model is called
         ("PUT", "/api/offers/{ref}/dream"),
         ("POST", "/api/offers/{ref}/hydrate"),  # stores pasted text; scoring is queued
+        ("POST", "/api/offers/{ref}/posting-match/confirm"),  # stores the read; scoring queued
+        ("POST", "/api/offers/{ref}/posting-match/reject"),  # reads a posting; no model
         ("PUT", "/api/offers/{ref}/answers/{field}"),  # stores Bruno's edit of an answer
         ("DELETE", "/api/offers/{ref}/answers/{field}"),  # clears it
         ("GET", "/api/criteria"),

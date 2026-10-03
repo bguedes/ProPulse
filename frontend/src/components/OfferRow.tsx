@@ -11,6 +11,7 @@ import {
   SCORE_CAPTION,
   SEP,
   sourceLabel,
+  TO_CONFIRM_TAG,
   UNSCORED_MARK,
 } from "../copy/offers";
 
@@ -41,7 +42,9 @@ function metaParts(offer: OfferSummary): string[] {
  * One case file in the rail: the serial tab (file number over age), the company, the role, the
  * meta line, and the score in its band's colour. States are drawn by `app.css`: hover,
  * selected (`aria-selected`, a 3px accent marker drawn by `::before`), aging (`data-aging`);
- * keyboard focus is the global outline. The row holds no control of its own.
+ * keyboard focus is the global outline. The row holds no control of its own. A `fetched` Offer
+ * (story 8.4b) carries a mono pill, `to confirm`, at the end of its meta line: text, never colour
+ * alone, and named in the row's accessible name; it goes once the posting is confirmed.
  */
 export const OfferRow = forwardRef<HTMLDivElement, OfferRowProps>(function OfferRow(
   { offer, selected, active, onPick },
@@ -52,6 +55,7 @@ export const OfferRow = forwardRef<HTMLDivElement, OfferRowProps>(function Offer
   // A scored Offer is never shown as paused, whatever the payload says.
   const paused = score === null ? (offer.paused ?? null) : null;
   const parts = metaParts(offer);
+  const toConfirm = offer.hydration === "fetched";
   return (
     <div
       ref={ref}
@@ -67,6 +71,7 @@ export const OfferRow = forwardRef<HTMLDivElement, OfferRowProps>(function Offer
         paused,
         isDream: offer.is_dream,
         isAging: offer.is_aging,
+        toConfirm,
       })}
       tabIndex={active ? 0 : -1}
       data-aging={offer.is_aging ? "" : undefined}
@@ -95,6 +100,14 @@ export const OfferRow = forwardRef<HTMLDivElement, OfferRowProps>(function Offer
               {part}
             </span>
           ))}
+          {toConfirm ? (
+            <span
+              data-part="to-confirm"
+              className="ml-2 inline-block border border-rule px-1 font-mono text-row-meta text-text-primary"
+            >
+              {TO_CONFIRM_TAG}
+            </span>
+          ) : null}
         </div>
       </div>
       <div

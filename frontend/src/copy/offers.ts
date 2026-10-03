@@ -26,6 +26,8 @@ export const PAUSED_MARK = "‖";
 export const PAUSED_CAPTION = "paused";
 export const DREAM_TAG = "dream file";
 export const AGING_TAG = "aging";
+/** The rail's pill on an Offer whose posting was found and awaits confirmation (story 8.4b). */
+export const TO_CONFIRM_TAG = "to confirm";
 
 /** How a source reads on screen; an unknown source reads as stored. */
 export function sourceLabel(source: string): string {
@@ -35,6 +37,7 @@ export function sourceLabel(source: string): string {
 
 export const HYDRATION_LABELS = {
   snippet_only: "snippet only",
+  fetched: "posting found, to confirm",
   driven: "full text, driven",
   pasted: "full text, pasted",
 } as const satisfies Record<Hydration, string>;
@@ -87,7 +90,7 @@ export function spokenScore(score: number | null | undefined, paused?: Paused | 
 
 /**
  * A row's accessible name: `File № 041, <company>, <role>, seen <age>, Score N out of 100`,
- * then its tags (dream file, aging), which the row otherwise shows only visually.
+ * then its tags (dream file, aging, to confirm), which the row otherwise shows only visually.
  */
 export function rowName(parts: {
   displayNo: number;
@@ -98,10 +101,13 @@ export function rowName(parts: {
   paused?: Paused | null;
   isDream: boolean;
   isAging: boolean;
+  toConfirm?: boolean;
 }): string {
-  const tags = [parts.isDream ? DREAM_TAG : null, parts.isAging ? AGING_TAG : null].filter(
-    (tag): tag is string => tag !== null,
-  );
+  const tags = [
+    parts.isDream ? DREAM_TAG : null,
+    parts.isAging ? AGING_TAG : null,
+    parts.toConfirm === true ? TO_CONFIRM_TAG : null,
+  ].filter((tag): tag is string => tag !== null);
   return [
     fileLine(parts.displayNo),
     parts.company,
@@ -149,6 +155,42 @@ export function hydrateReason(displayNo: number): string {
   );
 }
 
+/**
+ * The paste form's reason once a rejection left no found posting (story 8.4b), in place of
+ * `hydrateReason`.
+ */
+export function noOtherMatch(host: string): string {
+  return `No other posting matched on ${host}. Paste the posting text and apply URL.`;
+}
+
+// ------------------------------------------------------ the found posting (story 8.4b)
+/** The strip's line: `Found on careers.thalesgroup.com: Architecte IA · Paris`; no location, no segment. */
+export function matchFound(host: string, title: string, location: string | null | undefined): string {
+  const place = location === null || location === undefined || location.trim() === "" ? "" : ` ${SEP} ${location}`;
+  return `Found on ${host}: ${title}${place}`;
+}
+
+export const CONFIRM_MATCH = "That's the one";
+export const REJECT_MATCH = "Not this one";
+
+/** Why generation waits on a found posting, read with the disabled button. */
+export function confirmToGenerate(host: string): string {
+  return `Confirm the posting found on ${host} to generate.`;
+}
+
+/** The polite status line once a found posting is confirmed. */
+export const MATCH_CONFIRMED = "Posting confirmed, queued for scoring.";
+
+/** @errorBanner */
+export function matchNotConfirmed(reason: string): string {
+  return `Posting not confirmed: ${reason}.`;
+}
+
+/** @errorBanner */
+export function matchNotRejected(reason: string): string {
+  return `Posting not set aside: ${reason}.`;
+}
+
 /** The paste's length against its limit: `1 204 / 100 000 characters`. */
 export function characterCount(count: number, limit: number): string {
   const grouped = (value: number): string => String(value).replace(/\B(?=(\d{3})+(?!\d))/g, " ");
@@ -160,12 +202,13 @@ export const HYDRATE_STORED = "Text stored, queued for scoring.";
 
 export const HYDRATE_TEXT_LABEL = "Full posting";
 export const HYDRATE_URL_LABEL = "Apply URL, optional";
-export const HYDRATE_URL_HINT = "Stored as given; never opened by the app.";
+export const HYDRATE_URL_HINT =
+  "Stored as given. A link on a careers site ProPulse reads is enough: leave the posting blank and it is read for you.";
 export const HYDRATE_SUBMIT = "Store the text";
 
 /** @errorBanner */
 export function hydrateNotSaved(reason: string): string {
-  return `Text not stored: ${reason}.`;
+  return `Text not stored: ${reason.replace(/\.$/, "")}.`;
 }
 
 // ------------------------------------------------------------ the field list (story 3.3)

@@ -185,7 +185,7 @@ def test_the_0010_downgrade_drops_an_empty_table(migrated: Engine) -> None:
         command.downgrade(migration_config(connection), "0009")
     assert "watcher_runs" not in inspect(migrated).get_table_names()
 
-    assert run_migrations(migrated) == ("0009", "0024")
+    assert run_migrations(migrated) == ("0009", "0025")
 
 
 def test_an_offer_add_takes_the_write_lock_up_front(
@@ -355,7 +355,7 @@ def test_the_0011_downgrade_drops_the_column_when_every_value_is_null(
     with pytest.raises(WatcherRunsAppendOnlyViolation), migrated.begin() as connection:
         connection.execute(text("DELETE FROM watcher_runs"))  # the triggers survived
 
-    assert run_migrations(migrated) == ("0010", "0024")
+    assert run_migrations(migrated) == ("0010", "0025")
 
 
 # ------------------------------------------------------------ interrupted runs (0014, review H6)
@@ -426,4 +426,4 @@ def test_the_0014_downgrade_restores_the_previous_statuses(
     with pytest.raises(WatcherRunsAppendOnlyViolation), migrated.begin() as connection:
         connection.execute(text("DELETE FROM watcher_runs"))
 
-    assert run_migrations(migrated) == ("0013", "0024")
+    assert run_migrations(migrated) == ("0013", "0025")

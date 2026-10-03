@@ -15,8 +15,9 @@ answers. One reader per kind:
   from the URL's ``/jobs/<id>`` or ``gh_jid``: ``content`` (HTML-escaped), ``absolute_url``;
 - ``lever``: ``GET https://api.lever.co/v0/postings/<board>/<id>``, the id the segment after
   the board: ``descriptionPlain`` and each of ``lists`` (``text``, ``content``), ``applyUrl``;
-- ``ashby``: the board's list again, the entry whose ``jobUrl`` is the candidate's:
-  ``descriptionHtml`` (else ``descriptionPlain``), ``applyUrl``;
+- ``ashby``: the board's list again, the entry whose ``jobUrl`` is the candidate's once both
+  are normalised (:func:`ashby_job_key`: no query, fragment, trailing ``/`` or trailing
+  ``/application``, story 8.4c): ``descriptionHtml`` (else ``descriptionPlain``), ``applyUrl``;
 - ``successfactors``: the JSON-LD when it reads, else the page's visible text (``<main>``, or
   ``<body>`` minus script, style, nav, header and footer).
 
@@ -70,6 +71,7 @@ HTTPS: Final = "https"
 WORKDAY_JOB_SEGMENT: Final = "job"
 GREENHOUSE_ID_PARAM: Final = "gh_jid"
 GREENHOUSE_JOBS_SEGMENT: Final = "jobs"
+ASHBY_APPLICATION_SUFFIX: Final = "/application"
 DEFAULT_CHARSET: Final = "utf-8"
 _LEVER_ID: Final = re.compile(r"[0-9A-Za-z][0-9A-Za-z-]*")
 _CHARSET: Final = re.compile(r"charset=([\w.:-]+)", re.IGNORECASE)
@@ -347,8 +349,28 @@ def read_lever(run: CareersRun, employer: Employer, candidate: Candidate) -> Pos
     return read_ok(candidate.url, text, _string(_field(document, "applyUrl")))
 
 
+def ashby_job_key(url: str) -> str | None:
+    """An Ashby job URL as compared, or ``None`` when it is not a URL.
+
+    Scheme and host lower-cased, without query or fragment, then without a trailing ``/`` and
+    a trailing ``/application``.
+    """
+    try:
+        parts = urlsplit(url.strip())
+    except ValueError:
+        return None
+    if not parts.scheme or not parts.netloc:
+        return None
+    path = parts.path.rstrip("/").removesuffix(ASHBY_APPLICATION_SUFFIX).rstrip("/")
+    return f"{parts.scheme.lower()}://{parts.netloc.lower()}{path}"
+
+
 def read_ashby(run: CareersRun, employer: Employer, candidate: Candidate) -> PostingRead:
-    """An Ashby job, found again in the board's public list by its ``jobUrl``."""
+    """An Ashby job, found again in the board's public list by its ``jobUrl``.
+
+    Both URLs are compared by :func:`ashby_job_key`, so a pasted link carrying a query, a
+    fragment, a trailing ``/`` or ``/application`` still finds its job (story 8.4c).
+    """
     if not employer.board:
         return read_unparseable(candidate.url, NO_POSTING_ID)
     document = _get_json(run, candidate, ashby_url(employer.board))
@@ -357,12 +379,21 @@ def read_ashby(run: CareersRun, employer: Employer, candidate: Candidate) -> Pos
     jobs = _field(document, "jobs")
     if not isinstance(jobs, list):
         return read_unparseable(candidate.url, WRONG_SHAPE)
-    job = next((j for j in jobs if _field(j, "jobUrl") == candidate.url), None)
+    wanted = ashby_job_key(candidate.url)
+    job = next(
+        (j for j in jobs if wanted is not None and _job_key(_field(j, "jobUrl")) == wanted), None
+    )
     if job is None:
         return read_unparseable(candidate.url, POSTING_NOT_LISTED)
     markup = _string(_field(job, "descriptionHtml"))
     text = html_to_text(markup) if markup else tidy(_string(_field(job, "descriptionPlain")) or "")
     return read_ok(candidate.url, text, _string(_field(job, "applyUrl")))
+
+
+def _job_key(value: object) -> str | None:
+    """:func:`ashby_job_key` of ``value`` when it is a string."""
+    text = _string(value)
+    return None if text is None else ashby_job_key(text)
 
 
 READERS: Final[Mapping[AtsKind, Reader]] = MappingProxyType(

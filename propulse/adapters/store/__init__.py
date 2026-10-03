@@ -38,6 +38,7 @@ from propulse.adapters.store.jobs import JobEventRow, JobRow, StoreJobs
 from propulse.adapters.store.migrate import SchemaState, run_migrations, schema_state
 from propulse.adapters.store.offers import OfferRow, StoreOffers
 from propulse.adapters.store.packages import PackageSnapshotRow, StorePackageSnapshots
+from propulse.adapters.store.posting_matches import PostingMatchDecisionRow, StorePostingMatches
 from propulse.adapters.store.postings import PostingReadRow, StorePostingReads
 from propulse.adapters.store.resolutions import (
     ResolutionAttemptRow,
@@ -73,6 +74,7 @@ __all__ = [
     "OfferRow",
     "OfferScoreRow",
     "PackageSnapshotRow",
+    "PostingMatchDecisionRow",
     "PostingReadRow",
     "RejectionRow",
     "ResolutionAttemptRow",
@@ -93,6 +95,7 @@ __all__ = [
     "StoreJobs",
     "StoreOffers",
     "StorePackageSnapshots",
+    "StorePostingMatches",
     "StorePostingReads",
     "StoreRejections",
     "StoreResolutions",

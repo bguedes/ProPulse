@@ -20,19 +20,25 @@ interface HydrateFormProps {
   hydrating: boolean;
   error: string | null;
   onHydrate: (text: string, applyUrl: string) => void;
+  /** Why the text is asked for, in place of the default (story 8.4b: no other posting matched). */
+  reason?: string | null;
 }
 
 /**
  * The paste form of a snippet-only Offer (story 3.2), in place of its package: why the CV is
  * not adapted yet, the full posting, an optional apply URL, and one ghost button that stores
- * them. Nothing is generated and no URL is opened; a failure is a banner whose retry stores the
- * same text again, which stays in the field. The retry obeys the button's guard: none while a
- * store is in flight or the text is blank. The text is capped at the server's limit, and counted.
+ * them. Nothing is generated; a failure is a banner whose retry stores the same text again,
+ * which stays in the field. With the text blank, the URL alone submits (story 8.4c): the server
+ * reads the posting when its host is a careers site it can read, else refuses inline, and the
+ * typed URL stays. The retry obeys the button's guard: none while a store is in flight or both
+ * fields are blank. The text is capped at the server's limit, and counted.
+ * A `reason` given replaces the default one (a rejected found posting left none, story 8.4b).
  */
-export function HydrateForm({ displayNo, hydrating, error, onHydrate }: HydrateFormProps) {
+export function HydrateForm({ displayNo, hydrating, error, onHydrate, reason = null }: HydrateFormProps) {
   const [text, setText] = useState("");
   const [applyUrl, setApplyUrl] = useState("");
-  const ready = !hydrating && text.trim() !== "";
+  // The text, or a URL alone: the server reads a link on a careers site it can read (story 8.4c).
+  const ready = !hydrating && (text.trim() !== "" || applyUrl.trim() !== "");
   const submit = (): void => {
     if (ready) onHydrate(text, applyUrl);
   };
@@ -45,7 +51,7 @@ export function HydrateForm({ displayNo, hydrating, error, onHydrate }: HydrateF
       <h3 id="hydrate-title" className="font-mono text-section-label text-text-annotation uppercase">
         {SECTION_FULL_TEXT}
       </h3>
-      <p className="mt-2 font-serif text-body-prose text-text-primary">{hydrateReason(displayNo)}</p>
+      <p className="mt-2 font-serif text-body-prose text-text-primary">{reason ?? hydrateReason(displayNo)}</p>
       {error === null ? null : (
         <div className="mt-3">
           {ready ? (

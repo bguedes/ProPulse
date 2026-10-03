@@ -96,3 +96,58 @@ def test_the_default_tty_check_survives_a_missing_stdin(monkeypatch: pytest.Monk
     monkeypatch.setattr("sys.stdin", None)
 
     assert launcher._stdin_is_tty() is False
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["hydrate", "3", "--apply-url", "https://jobs.lever.co/acme/1"],
+        ["hydrate", "3", "--apply-url=https://jobs.lever.co/acme/1"],
+    ],
+)
+def test_a_url_alone_on_a_terminal_gets_an_empty_stdin_and_no_hint(
+    capsys: pytest.CaptureFixture[str], args: list[str]
+) -> None:
+    recorder, blank = Recorder(), Recorder()
+
+    launcher.offer(
+        args,
+        runner=recorder.run,
+        probe=recorder.probe,
+        base_env=BASE_ENV,
+        is_tty=lambda: True,
+        blank_runner=blank.run,
+    )
+
+    assert launcher.OFFER_PASTE_HINT not in capsys.readouterr().err
+    assert (len(recorder.runs), len(blank.runs)) == (0, 1)
+    assert blank.runs[0][0][-len(args) :] == args
+
+
+def test_a_url_alone_off_a_terminal_still_reads_the_redirected_stdin() -> None:
+    recorder, blank = Recorder(), Recorder()
+    args = ["hydrate", "3", "--apply-url", "https://jobs.lever.co/acme/1"]
+
+    launcher.offer(
+        args,
+        runner=recorder.run,
+        probe=recorder.probe,
+        base_env=BASE_ENV,
+        is_tty=lambda: False,
+        blank_runner=blank.run,
+    )
+
+    assert (len(recorder.runs), len(blank.runs)) == (1, 0)
+
+
+def test_the_blank_runner_feeds_an_empty_stdin(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[str | None] = []
+
+    def fake_run(argv: list[str], env: dict[str, str], *, stdin: str | None = None) -> int:
+        seen.append(stdin)
+        return 0
+
+    monkeypatch.setattr(launcher, "run_compose", fake_run)
+
+    assert launcher.run_compose_without_stdin(["docker"], {}) == 0
+    assert seen == [""]

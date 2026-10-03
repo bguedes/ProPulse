@@ -4,10 +4,12 @@
  */
 import type { BriefView } from "../src/api/brief";
 import type { Fetcher } from "../src/api/http";
-import type { AtsTarget, ExpectedField, OfferDetail } from "../src/api/offers";
+import type { AtsTarget, ExpectedField, OfferDetail, PostingMatch } from "../src/api/offers";
 import { deferred, type Deferred } from "./support";
 
 const OK = { ok: true, error: null, meta: {} };
+/** The text the fake server "reads" from a URL pasted alone (story 8.4c). */
+export const URL_READ_TEXT = "The posting read from the careers site.";
 
 /** One expected field, anticipated and certain unless `changes` say otherwise. */
 export function expectedField(
@@ -85,7 +87,7 @@ export function briefOf(row: OfferDetail, changes: Partial<BriefView> = {}): Bri
     title: row.title,
     company: row.company,
     location: row.location ?? null,
-    hydration: row.hydration,
+    hydration: row.hydration === "fetched" ? "snippet_only" : row.hydration,
     apply_url: row.apply_url ?? null,
     score: scored
       ? {
@@ -154,6 +156,32 @@ export interface FakeApp {
   briefs: Map<number, BriefView>;
   /** When set, `GET /api/offers/{n}/brief` fails with a store error. */
   failBrief: boolean;
+  /**
+   * What `POST .../posting-match/reject` proposes next for an Offer, in order; once empty, none
+   * is left and the Offer goes back to `snippet_only` (story 8.4b).
+   */
+  nextMatches: Map<number, PostingMatch[]>;
+  /** When set, both `posting-match` routes refuse with this code and message. */
+  matchRefusal: { status: number; code: string; message: string } | null;
+  /** When set, both `posting-match` routes wait for it before answering. */
+  matchGate: Deferred<void> | null;
+}
+
+/** A found posting on Thales' careers site, its read numbered by its rank. */
+export function postingMatch(rank = 1, changes: Partial<PostingMatch> = {}): PostingMatch {
+  return {
+    read_id: `01900000-0000-7000-8000-${String(900 + rank).padStart(12, "0")}`,
+    host: "careers.thalesgroup.com",
+    title: `Architecte IA ${rank}`,
+    location: "Paris",
+    rank,
+    ...changes,
+  };
+}
+
+/** A `fetched` Offer: snippet only on the server, its found posting `match` awaiting Bruno. */
+export function fetchedOffer(displayNo: number, match: PostingMatch = postingMatch()): OfferDetail {
+  return offer(displayNo, { hydration: "fetched", description: null, posting_match: match });
 }
 
 export function fakeApp(offers: OfferDetail[], { lastRun = null as string | null } = {}): FakeApp {
@@ -177,6 +205,9 @@ export function fakeApp(offers: OfferDetail[], { lastRun = null as string | null
     hydrateGate: null,
     briefs: new Map(),
     failBrief: false,
+    nextMatches: new Map(),
+    matchRefusal: null,
+    matchGate: null,
   };
   app.fetcher = async (input, init) => {
     const method = init?.method ?? "GET";
@@ -186,6 +217,42 @@ export function fakeApp(offers: OfferDetail[], { lastRun = null as string | null
     const dream = /^\/api\/offers\/(\d+)\/dream$/.exec(input);
     const hydrate = /^\/api\/offers\/(\d+)\/hydrate$/.exec(input);
     const brief = /^\/api\/offers\/(\d+)\/brief$/.exec(input);
+    const match = /^\/api\/offers\/(\d+)\/posting-match\/(confirm|reject)$/.exec(input);
+    if (method === "POST" && match !== null) {
+      await app.matchGate?.promise;
+      const refusal = app.matchRefusal;
+      if (refusal !== null) return failure(refusal.status, refusal.code, refusal.message);
+      const ref = Number(match[1]);
+      const sent = JSON.parse(String(init?.body)) as { read_id: string };
+      const before = app.offers.find((row) => row.display_no === ref);
+      if (before === undefined) return failure(404, "offer_not_found", "no Offer has this number");
+      if (before.posting_match?.read_id !== sent.read_id) {
+        return failure(409, "posting_match_changed", "the posting found has changed since it was shown");
+      }
+      let after: OfferDetail;
+      if (match[2] === "confirm") {
+        after = {
+          ...before,
+          hydration: "driven",
+          description: `The posting read on ${before.posting_match.host}.`,
+          apply_url: `https://${before.posting_match.host}/apply/${ref}`,
+          posting_match: null,
+        };
+      } else {
+        const [next, ...rest] = app.nextMatches.get(ref) ?? [];
+        app.nextMatches.set(ref, rest);
+        after =
+          next === undefined
+            ? { ...before, hydration: "snippet_only", posting_match: null }
+            : { ...before, hydration: "fetched", posting_match: next };
+      }
+      app.offers = app.offers.map((row) => (row.display_no === ref ? after : row));
+      const data =
+        match[2] === "confirm"
+          ? { previous_hydration: "snippet_only", application_created: true, offer: after }
+          : after;
+      return json(200, { ...OK, data });
+    }
     if (method === "GET" && brief !== null) {
       if (app.failBrief) return failure(500, "store_unavailable", "the encrypted store failed");
       const ref = Number(brief[1]);
@@ -196,7 +263,7 @@ export function fakeApp(offers: OfferDetail[], { lastRun = null as string | null
     if (method === "GET" && input === "/api/offers") {
       if (app.failList) return failure(500, "store_unavailable", "the encrypted store failed");
       const rows = app.offers.map(
-        ({ description: _, apply_url: __, field_list: ___, ...row }) => row,
+        ({ description: _, apply_url: __, field_list: ___, posting_match: ____, ...row }) => row,
       );
       return json(200, { ...OK, data: rows, meta: { hidden: 0 } });
     }
@@ -228,10 +295,12 @@ export function fakeApp(offers: OfferDetail[], { lastRun = null as string | null
       const sent = JSON.parse(String(init?.body)) as { text: string; apply_url: string | null };
       const before = app.offers.find((row) => row.display_no === ref);
       if (before === undefined) return failure(404, "offer_not_found", "no Offer has this number");
+      // A URL alone is read by the server (story 8.4c): the Offer becomes driven.
+      const fromUrl = sent.text.trim() === "" && sent.apply_url !== null;
       const after: OfferDetail = {
         ...before,
-        hydration: "pasted",
-        description: sent.text,
+        hydration: fromUrl ? "driven" : "pasted",
+        description: fromUrl ? URL_READ_TEXT : sent.text,
         ...(sent.apply_url === null ? {} : { apply_url: sent.apply_url }),
       };
       app.offers = app.offers.map((row) => (row.display_no === ref ? after : row));

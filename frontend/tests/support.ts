@@ -92,6 +92,8 @@ export function quietMorning(): MorningApi {
     get: never,
     setDream: never,
     hydrate: never,
+    confirmMatch: never,
+    rejectMatch: never,
     brief: never,
     run: never,
     watcher: () =>

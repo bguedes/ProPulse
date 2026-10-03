@@ -4,13 +4,15 @@ One test per row of the spec's I/O matrix at least, through a scripted mock tran
 clock whose pauses are recorded. No network is used.
 """
 
+import threading
+import time as time_module
 from collections.abc import Iterator
 from pathlib import Path
 
 import httpx
 import pytest
 
-from propulse.adapters.careers import careers_cache_dir, user_agent
+from propulse.adapters.careers import HttpCareersFetcher, careers_cache_dir, user_agent
 from propulse.adapters.careers.fetcher import RUN_EVENT, as_careers_fetcher, as_careers_run
 from propulse.domain.careers import FetchStatus
 from propulse.domain.components import Component
@@ -18,6 +20,7 @@ from propulse.domain.employers import ATS_API_HOSTS, AtsKind, Employer, Employer
 from propulse.ports.careers import CareersFetcher
 from tests.fixtures.cv.fakes import RecordingSink
 from tests.unit.adapters.careers.support import (
+    ALLOW_ALL_ROBOTS,
     HOST,
     OTHER,
     OTHER_PAGE,
@@ -839,3 +842,48 @@ def test_a_redirected_sitemap_sends_its_validators_on_the_first_hop_only(
     assert first.headers["If-None-Match"] == '"v1"'
     assert "If-None-Match" not in second.headers
     assert second.headers["Accept"] == "*/*"
+
+
+def test_spacing_holds_between_two_runs_open_at_once_on_two_threads(
+    tmp_path: Path, sink: RecordingSink
+) -> None:
+    scale = 100.0  # one fetcher second is 10 ms of real time
+
+    def clock() -> float:
+        return time_module.monotonic() * scale
+
+    sent: list[float] = []
+    record = threading.Lock()
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        with record:
+            sent.append(clock())
+        body = ALLOW_ALL_ROBOTS if request.url.path == "/robots.txt" else BODY
+        return httpx.Response(200, content=body)
+
+    shared = HttpCareersFetcher(
+        REGISTRY,
+        config(),
+        tmp_path / "cache" / "careers",
+        version=VERSION,
+        transport=httpx.MockTransport(handle),
+        clock=clock,
+        pause=lambda seconds: time_module.sleep(seconds / scale),
+        now=FakeTime().wall_clock,
+    )
+    start = threading.Barrier(2)
+
+    def read(key: str) -> None:
+        with shared.run(key) as run:
+            start.wait()
+            run.get(PAGE)
+
+    threads = [threading.Thread(target=read, args=(key,)) for key in (RUN_KEY, "f" * 16)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    ordered = sorted(sent)
+    assert len(ordered) == 4  # robots and the page, per run
+    assert all(later - earlier >= 1.0 for earlier, later in zip(ordered, ordered[1:], strict=False))

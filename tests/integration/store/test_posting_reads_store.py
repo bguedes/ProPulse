@@ -11,6 +11,7 @@ from sqlalchemy.exc import IntegrityError
 
 from propulse.adapters.store import (
     StoreOffers,
+    StorePostingMatches,
     StorePostingReads,
     StoreResolutions,
     StoreScores,
@@ -24,6 +25,7 @@ from propulse.adapters.store.append_only import (
 )
 from propulse.adapters.store.migrate import migration_config
 from propulse.domain.offers import Offer, RawOffer
+from propulse.domain.posting_match import Decision, NewMatchDecision
 from propulse.domain.postings import PostingRead, ReadStatus, read_ok, read_unreachable
 from propulse.domain.resolution import (
     Candidate,
@@ -252,7 +254,7 @@ def test_the_0024_downgrade_drops_the_empty_table_and_upgrades_again(migrated: E
         command.downgrade(migration_config(connection), "0023")
 
     assert "posting_reads" not in inspect(migrated).get_table_names()
-    assert run_migrations(migrated) == ("0023", "0024")
+    assert run_migrations(migrated) == ("0023", "0025")
     assert "posting_reads" in inspect(migrated).get_table_names()
 
 
@@ -344,5 +346,75 @@ def test_a_retry_keyed_attempt_leaves_the_sweep_once_its_read_is_ok(
     assert resolutions.due(THRESHOLD, BEFORE) == [offer.id]
 
     postings.add(offer.id, retry_key, 1, OK)
+
+    assert resolutions.due(THRESHOLD, BEFORE) == []
+
+
+# ----------------------------------- story 8.4b: the sweep targets the first undecided candidate
+
+SECOND = "https://careers.thalesgroup.com/fr/fr/job/2/b"
+
+
+def _resolve_two(resolutions: StoreResolutions, offer: Offer, run_key: str) -> str:
+    attempt = NewResolutionAttempt(
+        offer_id=offer.id,
+        run_key=run_key,
+        input_hash=resolution_input_hash(offer),
+        employer="Thales",
+        status=ResolutionStatus.CANDIDATES_FOUND,
+        cause=None,
+        postings_seen=2,
+    )
+    candidates = (*CANDIDATES, Candidate(2, "Architecte IA senior", None, SECOND, 700))
+    return resolutions.add_attempt(attempt, candidates).run_key
+
+
+def test_an_unreachable_rank_two_left_by_a_rejection_is_due_once_old_enough(
+    resolutions: StoreResolutions,
+    postings: StorePostingReads,
+    offer: Offer,
+    sessions: StoreSessions,
+) -> None:
+    key = _resolve_two(resolutions, offer, _key(offer))
+    postings.add(offer.id, key, 1, OK)
+    StorePostingMatches(sessions).add(
+        NewMatchDecision(offer.id, URL, 1, key, Decision.REJECTED, "bruno")
+    )
+    postings.add(offer.id, key, 2, read_unreachable(SECOND, "network_error"))
+
+    assert resolutions.due(THRESHOLD, TOO_SOON) == []
+    assert resolutions.due(THRESHOLD, BEFORE) == [offer.id]
+
+    postings.add(offer.id, key, 2, read_ok(SECOND, "Deux.", f"{SECOND}/apply"))
+
+    assert resolutions.due(THRESHOLD, BEFORE) == []
+
+
+def test_a_new_attempt_whose_rejected_top_url_is_back_is_due_for_rank_two(
+    resolutions: StoreResolutions,
+    postings: StorePostingReads,
+    offer: Offer,
+    sessions: StoreSessions,
+) -> None:
+    StorePostingMatches(sessions).add(
+        NewMatchDecision(offer.id, URL, 1, "f" * 16, Decision.REJECTED, "bruno")
+    )
+    key = _resolve_two(resolutions, offer, _key(offer))
+    postings.add(offer.id, key, 1, OK)  # rank 1 read, but its URL is barred
+
+    assert resolutions.due(THRESHOLD, BEFORE) == [offer.id]
+
+    postings.add(offer.id, key, 2, read_ok(SECOND, "Deux.", f"{SECOND}/apply"))
+
+    assert resolutions.due(THRESHOLD, BEFORE) == []
+
+
+def test_every_candidate_decided_is_never_due(
+    resolutions: StoreResolutions, offer: Offer, sessions: StoreSessions
+) -> None:
+    key = _resolve(resolutions, offer)
+    StorePostingMatches(sessions).add(
+        NewMatchDecision(offer.id, URL, 1, key, Decision.UNREADABLE, "system")
+    )
 
     assert resolutions.due(THRESHOLD, BEFORE) == []

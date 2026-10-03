@@ -11,7 +11,13 @@ from propulse.adapters.careers import index_employer, read_posting, search_workd
 from propulse.domain.careers import FetchStatus
 from propulse.domain.employers import Employer
 from propulse.domain.offers import Offer
-from propulse.domain.postings import PostingRead, ReadStatus, posting_read_run_key
+from propulse.domain.posting_match import Decision, NewMatchDecision
+from propulse.domain.postings import (
+    PostingRead,
+    ReadStatus,
+    posting_read_run_key,
+    read_unreachable,
+)
 from propulse.domain.resolution import Candidate, ResolutionStatus
 from propulse.pipeline.resolution import POSTING_READ_EVENT, ResolutionWorker, ResolveStage
 from propulse.ports.careers import CareersRun
@@ -20,11 +26,15 @@ from tests.fixtures.resolution import (
     REGISTRY,
     THALES_APPLY,
     THALES_DESCRIPTION,
+    THALES_PAGE,
     THALES_POSTING,
+    THALES_SITEMAP,
     FakeFetcher,
+    MemoryPostingMatches,
     MemoryPostingReads,
     MemoryResolutions,
     thales_run,
+    urlset,
 )
 from tests.unit.adapters.careers.readers import FakeRun, failed
 
@@ -64,6 +74,7 @@ class Rig:
         self.fetcher = FakeFetcher(thales_run())
         self.resolutions = MemoryResolutions()
         self.postings = MemoryPostingReads()
+        self.decisions = MemoryPostingMatches()
         self.now = READ_AT
         self.reading = reading
 
@@ -78,6 +89,7 @@ class Rig:
             search=search_workday,
             postings=self.postings if self.reading else None,
             read=read if self.reading else None,
+            decisions=self.decisions,
             now=lambda: self.now,
         )
 
@@ -303,3 +315,66 @@ def test_a_retry_keyed_attempt_whose_read_failed_is_read_again_after_the_delay(
     assert rig.postings.reads[-1].run_key == found.run_key
     assert rig.fetcher.keys[-1] == posting_read_run_key(found.run_key)
     assert len(rig.resolutions.attempts) == 2
+
+
+# --------------------------------------------- story 8.4b: the first undecided candidate is read
+
+SECOND = "https://careers.thalesgroup.com/fr/fr/job/R0281299/Architecte-IA-Senior"
+
+
+def _two_candidates(rig: Rig) -> None:
+    rig.fetcher.script.pages[THALES_SITEMAP] = urlset(THALES_POSTING, SECOND)
+    rig.fetcher.script.pages[SECOND] = THALES_PAGE
+
+
+def test_a_new_attempt_whose_top_url_was_rejected_reads_rank_two(sink: RecordingSink) -> None:
+    rig = Rig()
+    _two_candidates(rig)
+    rig.decisions.add(
+        NewMatchDecision(OFFER_ID, THALES_POSTING, 1, "f" * 16, Decision.REJECTED, "bruno")
+    )
+
+    attempt = rig.stage().run(_offer())
+
+    assert attempt is not None
+    assert [c.url for c in attempt.candidates] == [THALES_POSTING, SECOND]
+    [stored] = rig.postings.reads
+    assert (stored.rank, stored.read.url, stored.read.status) == (2, SECOND, ReadStatus.OK)
+    assert THALES_POSTING not in rig.fetcher.script.reads
+
+
+def test_an_unreachable_rank_two_left_by_a_rejection_is_retried_after_the_delay(
+    sink: RecordingSink,
+) -> None:
+    rig = Rig()
+    _two_candidates(rig)
+    attempt = rig.stage().run(_offer())
+    assert attempt is not None
+    rig.decisions.add(
+        NewMatchDecision(OFFER_ID, THALES_POSTING, 1, attempt.run_key, Decision.REJECTED, "bruno")
+    )
+    rig.postings.add(OFFER_ID, attempt.run_key, 2, read_unreachable(SECOND, "network_error"))
+
+    rig.now = READ_AT + timedelta(hours=5, minutes=59)
+    rig.stage().run(_offer())
+    assert len(rig.fetcher.keys) == 1
+
+    rig.now = READ_AT + timedelta(hours=6, minutes=1)
+    rig.stage().run(_offer())
+    assert rig.fetcher.keys[-1] == posting_read_run_key(attempt.run_key)
+    last = rig.postings.reads[-1]
+    assert (last.rank, last.read.status) == (2, ReadStatus.OK)
+
+
+def test_every_candidate_decided_reads_nothing(sink: RecordingSink) -> None:
+    rig = Rig()
+    attempt = rig.stage().run(_offer())
+    assert attempt is not None
+    rig.postings.reads.clear()
+    rig.decisions.add(
+        NewMatchDecision(OFFER_ID, THALES_POSTING, 1, attempt.run_key, Decision.REJECTED, "bruno")
+    )
+
+    assert rig.stage().run(_offer()) is None
+    assert len(rig.fetcher.keys) == 1
+    assert rig.postings.reads == []

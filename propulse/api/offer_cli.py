@@ -94,6 +94,14 @@ def read_stdin(limit: int) -> bytes:
     return sys.stdin.buffer.read(limit)
 
 
+def stdin_is_terminal() -> bool:
+    """Whether stdin is an interactive terminal; ``False`` when closed or missing."""
+    try:
+        return sys.stdin.isatty()
+    except (AttributeError, ValueError, OSError):  # closed or missing stdin
+        return False
+
+
 def add_offer_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
     """Add ``offer add``, ``hydrate``, ``show``, ``list``, ``score`` and ``adapt``."""
     offer = commands.add_parser(
@@ -138,19 +146,24 @@ def add_offer_parser(commands: "argparse._SubParsersAction[argparse.ArgumentPars
         help="paste an Offer's full text; it is read from stdin until end of input",
         description=(
             "Give an Offer that only has its digest snippet its full text, read from stdin "
-            "until end of input. Adapting needs the full text. The Offer is re-scored. You "
-            "can also paste the text in the Offer's pane of the app. "
-            + powershell_note("offer hydrate 3 < offer.txt")
+            "until end of input. Adapting needs the full text. The Offer is re-scored. With "
+            "--apply-url and nothing redirected (or empty stdin), the URL alone is enough when "
+            "it links to a careers site ProPulse reads (a registry employer, or a Greenhouse, "
+            "Lever or Ashby board): the posting is read from it. You can also paste the text in "
+            "the Offer's pane of the app. " + powershell_note("offer hydrate 3 < offer.txt")
         ),
         epilog=examples(
             "offer hydrate 3 < offer.txt",
             "offer hydrate 3 --apply-url https://boards.greenhouse.io/acme/jobs/1 < offer.txt",
+            "offer hydrate 3 --apply-url https://jobs.lever.co/acme/1",
         ),
         formatter_class=FORMATTER,
     )
     hydrater.add_argument("ref", type=offer_ref, help="its number, from `offer list`, or its UUID")
     hydrater.add_argument(
-        "--apply-url", default=None, help="the apply URL, stored as given; it is never fetched"
+        "--apply-url",
+        default=None,
+        help="the apply URL, stored as given; read only when stdin is empty",
     )
     shower = actions.add_parser(
         OFFER_SHOW,
@@ -349,6 +362,7 @@ def run_offer(
     client_factory: OfferClientFactory,
     *,
     read: TextReader = read_stdin,
+    is_terminal: Callable[[], bool] = stdin_is_terminal,
     models_path: Path = DEFAULT_MODELS_PATH,
     providers_path: Path = DEFAULT_PROVIDERS_PATH,
 ) -> int:
@@ -358,6 +372,8 @@ def run_offer(
         args: The parsed arguments: ``offer_command``, then its own.
         client_factory: Builds the client of the running app.
         read: Reads at most N bytes of stdin; for ``offer add`` and ``offer hydrate`` only.
+        is_terminal: Whether stdin is interactive; ``offer hydrate`` with ``--apply-url`` then
+            reads nothing and sends blank text, so the app reads the URL (story 8.4c).
         models_path: The model routing file the read timeout of ``offer score`` and the
             deadline of ``offer adapt`` are derived from.
         providers_path: The hosted endpoints file that routing may name.
@@ -367,7 +383,9 @@ def run_offer(
         not be reached, or stdout failed.
     """
     text = ""
-    if args.offer_command in TEXT_COMMANDS:
+    # An interactive `offer hydrate N --apply-url URL` must not wait on the keyboard (8.4c).
+    url_alone = bool(args.offer_command == OFFER_HYDRATE and args.apply_url and is_terminal())
+    if args.offer_command in TEXT_COMMANDS and not url_alone:
         read_or_code = _read_text(read)
         if isinstance(read_or_code, int):
             return read_or_code

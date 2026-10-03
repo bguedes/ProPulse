@@ -16,6 +16,7 @@ import { fakeSettings, greenOnboarding, osColourScheme } from "./support";
 
 const POSTING = "The full posting: a Solution Architect for a RAG platform, Paris hybrid.";
 const APPLY_URL = "https://jobs.example.com/apply/7";
+const CAREERS_URL = "https://careers.thalesgroup.com/fr/fr/job/R0281234/Architecte-IA";
 
 function renderApp(app: FakeApp) {
   osColourScheme(false);
@@ -271,6 +272,54 @@ describe("the paste form", () => {
     expect(within(form).getByRole("alert")).toBeInTheDocument();
     expect(within(within(form).getByRole("alert")).queryByRole("button")).toBeNull();
     expect(app.log.filter((line) => line.startsWith("POST")).length).toBe(1);
+  });
+
+  it("says a careers link is enough, and submits a URL alone (story 8.4c)", async () => {
+    const app = digest();
+    const user = userEvent.setup();
+    renderApp(app);
+    const main = await pick(app);
+    const form = within(main).getByRole("region", { name: "Full text" });
+    expect(form).toHaveTextContent("A link on a careers site ProPulse reads is enough");
+    const button = within(form).getByRole("button", { name: "Store the text" });
+    expect(button).toBeDisabled();
+
+    await user.type(within(form).getByRole("textbox", { name: /Apply URL/ }), CAREERS_URL);
+    expect(button).toBeEnabled();
+    const before = app.log.length;
+    await user.click(button);
+
+    await waitFor(() => expect(within(main).queryByRole("region", { name: "Full text" })).toBeNull());
+    expect(app.log[before]).toBe("POST /api/offers/7/hydrate");
+    expect(app.bodies.at(-1)).toEqual({ text: "", apply_url: CAREERS_URL });
+    expect(app.offers.find((row) => row.display_no === 7)?.hydration).toBe("driven");
+    expect(within(main).getByText("Application Brief · File № 007")).toBeInTheDocument();
+  });
+
+  it("names a URL it cannot read inline and keeps the typed URL", async () => {
+    const app = digest();
+    app.hydrateRefusal = {
+      status: 422,
+      code: "apply_url_not_readable",
+      message: "ProPulse can't read careers.unknown.com: paste the posting text too.",
+    };
+    const user = userEvent.setup();
+    renderApp(app);
+    const main = await pick(app);
+    const form = within(main).getByRole("region", { name: "Full text" });
+    const url = within(form).getByRole("textbox", { name: /Apply URL/ });
+    await user.type(url, "https://careers.unknown.com/job/1");
+
+    await user.click(within(form).getByRole("button", { name: "Store the text" }));
+
+    const banner = await within(form).findByRole("alert");
+    expect(banner).toHaveTextContent(
+      "Text not stored: ProPulse can't read careers.unknown.com: paste the posting text too.",
+    );
+    expect(banner.textContent).not.toContain("too..");
+    expect(url).toHaveValue("https://careers.unknown.com/job/1");
+    expect(within(form).getByRole("textbox", { name: /Full posting/ })).toHaveValue("");
+    expect(app.offers.find((row) => row.display_no === 7)?.hydration).toBe("snippet_only");
   });
 
   it("leaves the keyboard layer alone while typing: `s` is a letter, not the dream chord", async () => {

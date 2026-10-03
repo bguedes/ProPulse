@@ -3,7 +3,7 @@
 This is a fallback path; automatic collection is the job-alert digests of story 2.3. The Offer
 takes the collected Offer's shape with source ``manual``: its native id is the canonical apply
 URL, its snippet the start of the text, and its hydration ``pasted``. Title, company and
-location are typed by Bruno; no model extracts them. The URL is never fetched.
+location are typed by Bruno; no model extracts them. The add's URL is never fetched.
 
 Each add emits ``offer.created`` or ``offer.deduplicated`` with the text's hash, never the text.
 A created Offer is then handed to ``on_created`` (the background Scorer's queue, story 2.4);
@@ -12,11 +12,18 @@ whatever that hook raises is emitted and never reaches the adder.
 Hydration (story 3.2): :meth:`ManualOfferService.hydrate` stores pasted text, and optionally an
 apply URL, against an existing Offer and sets its hydration to ``pasted``; an add whose Offer
 duplicates a ``snippet_only`` one hydrates it the same way, with the add's URL as its apply
-URL. The apply URL is checked with the add's rules and stored as given; it is never fetched.
-Each hydration emits one ``offer.hydrated`` (the text's hash, the previous and new hydration,
-whether an apply URL was set, whether the Offer's Application was created), never the text,
+URL. The apply URL is checked with the add's rules and stored as given; it is never fetched
+alongside pasted text. Each hydration emits one ``offer.hydrated`` (the text's hash, the
+previous and new hydration, whether an apply URL was set, whether the Offer's Application was
+created), never the text,
 then hands the Offer to ``on_hydrated`` to be scored again, since its Score was made from the
 snippet. Nothing is generated and no model is called.
+
+Story 8.4c: with a URL reader wired, a hydration with blank text and an apply URL reads the
+posting behind that URL (:class:`~propulse.pipeline.posting_url.PostingUrlReader`) and stores
+its text with the pasted URL as ``driven``: Bruno chose the URL, which is the confirmation. Its
+``offer.hydrated`` carries ``source: "careers_url"``. A refused URL or a failed read raises and
+writes nothing. Without a reader, blank text stays an error; with text, nothing is fetched.
 
 :meth:`ManualOfferService.set_dream` files any Offer, manual or collected, as a dream role or
 takes it out (story 2.6); a change is recorded as ``offer.dream_changed``, by Bruno.
@@ -38,7 +45,7 @@ from propulse.domain.offers import (
     RawOffer,
     snippet,
 )
-from propulse.domain.postings import MAX_DESCRIPTION_LENGTH
+from propulse.domain.postings import MAX_DESCRIPTION_LENGTH, PostingRead
 from propulse.ports.errors import OfferInputInvalid, OfferNotFound
 from propulse.ports.offers import OfferRepository
 
@@ -54,6 +61,8 @@ ENQUEUE_FAILED_EVENT: Final = "offer.enqueue_failed"
 DREAM_CHANGED_EVENT: Final = "offer.dream_changed"
 HYDRATED_EVENT: Final = "offer.hydrated"
 PASTED: Final[Hydration] = "pasted"
+DRIVEN: Final[Hydration] = "driven"
+CAREERS_URL_SOURCE: Final = "careers_url"
 URL_FIELD: Final = "url"
 APPLY_URL_FIELD: Final = "apply_url"
 _SCHEME_SEPARATOR: Final = "://"
@@ -169,6 +178,10 @@ def _ignore(offer: Offer) -> None:
     return None
 
 
+type UrlReader = Callable[[UUID, str], PostingRead]
+"""Reads the posting behind a pasted apply URL for an Offer; raises when it may not or fails."""
+
+
 class ManualOfferService:
     """Adds manual Offers, and reads Offers back."""
 
@@ -178,6 +191,7 @@ class ManualOfferService:
         *,
         on_created: Callable[[Offer], None] = _ignore,
         on_hydrated: Callable[[Offer], None] = _ignore,
+        read_url: UrlReader | None = None,
     ) -> None:
         """Wire the service to the Offer store.
 
@@ -185,10 +199,13 @@ class ManualOfferService:
             repository: The Offer store.
             on_created: Called with each newly created Offer, after it is stored.
             on_hydrated: Called with each Offer hydrated, after it is stored, to score it again.
+            read_url: Reads the posting behind a pasted apply URL (story 8.4c); without it, a
+                hydration needs its text.
         """
         self._repository = repository
         self._on_created = on_created
         self._on_hydrated = on_hydrated
+        self._read_url = read_url
 
     def add(
         self, *, url: str, title: str, company: str, location: str | None, text: str
@@ -250,7 +267,9 @@ class ManualOfferService:
             self._hand_over(outcome.offer, self._on_created)
         return outcome
 
-    def hydrate(self, ref: UUID | int, *, text: str, apply_url: str | None) -> OfferHydration:
+    def hydrate(
+        self, ref: UUID | int, *, text: str | None, apply_url: str | None
+    ) -> OfferHydration:
         """Store pasted ``text``, and ``apply_url`` when given, against the Offer ``ref``.
 
         Its hydration becomes ``pasted``: a ``snippet_only`` Offer takes its full text, a
@@ -260,9 +279,13 @@ class ManualOfferService:
         ``pasted`` Offer already holds, with no new apply URL, is a no-op: nothing is written,
         audited or queued, and the Offer is answered as it is.
 
+        With blank or absent ``text``, an apply URL and a URL reader wired, the posting is read
+        from that URL instead and stored as ``driven`` (story 8.4c).
+
         Args:
             ref: The Offer's id or number.
-            text: Its full text; 1 to 100 000 characters, not blank.
+            text: Its full text; 1 to 100 000 characters, not blank; blank or ``None`` only
+                with an apply URL ProPulse can read.
             apply_url: The apply URL as given, or ``None``; blank reads as ``None``.
 
         Returns:
@@ -272,21 +295,26 @@ class ManualOfferService:
         Raises:
             OfferInputInvalid: The text or the apply URL is not valid; nothing was stored.
             OfferNotFound: No Offer matches.
+            ApplyUrlNotReadable: The text is blank and ProPulse may not read the URL's host.
+            PostingUnreadable: The text is blank and the URL's posting did not read.
             StoreError: The store could not be read or written.
         """
-        _check_text(text)
+        given = text or ""
+        if not given.strip() and self._read_url is not None and (apply_url or "").strip():
+            return self._hydrate_from_url(ref, apply_url or "")
+        _check_text(given)
         checked_url = _check_apply_url(apply_url)
         found = self.get(ref)
-        if _unchanged(found, text, checked_url):
+        if _unchanged(found, given, checked_url):
             return OfferHydration(offer=found, previous=found.hydration, application_created=False)
         outcome = self._repository.hydrate(
-            found.id, description=text, apply_url=checked_url, hydration=PASTED
+            found.id, description=given, apply_url=checked_url, hydration=PASTED
         )
         if outcome is None:  # removed between the two calls; Offers are never deleted today
             raise OfferNotFound(_NOT_FOUND)
         self._record_hydration(
             outcome.offer,
-            text,
+            given,
             previous=outcome.previous,
             apply_url_set=checked_url is not None,
             application_created=outcome.application_created,
@@ -294,14 +322,42 @@ class ManualOfferService:
         self._hand_over(outcome.offer, self._on_hydrated)
         return outcome
 
+    def _hydrate_from_url(self, ref: UUID | int, apply_url: str) -> OfferHydration:
+        """Read the posting behind ``apply_url`` and store it against the Offer as ``driven``.
+
+        Nothing is written when the URL is refused or its read fails.
+        """
+        checked_url = _check_apply_url(apply_url)
+        if checked_url is None or self._read_url is None:  # the caller checked both
+            raise OfferInputInvalid("text", "must not be blank")
+        found = self.get(ref)
+        read = self._read_url(found.id, checked_url)
+        description = read.description or ""
+        outcome = self._repository.hydrate(
+            found.id, description=description, apply_url=checked_url, hydration=DRIVEN
+        )
+        if outcome is None:  # removed between the two calls; Offers are never deleted today
+            raise OfferNotFound(_NOT_FOUND)
+        self._record_hydration(
+            outcome.offer,
+            description,
+            previous=outcome.previous,
+            apply_url_set=True,
+            application_created=outcome.application_created,
+            source=CAREERS_URL_SOURCE,
+        )
+        self._hand_over(outcome.offer, self._on_hydrated)
+        return outcome
+
     @staticmethod
-    def _record_hydration(
+    def _record_hydration(  # noqa: PLR0913 - one audit entry's fields
         offer: Offer,
         text: str,
         *,
         previous: Hydration,
         apply_url_set: bool,
         application_created: bool,
+        source: str | None = None,
     ) -> None:
         observability.emit(
             HYDRATED_EVENT,
@@ -316,6 +372,7 @@ class ManualOfferService:
                 "hydration": offer.hydration,
                 "apply_url_set": apply_url_set,
                 "application_created": application_created,
+                **({"source": source} if source is not None else {}),
             },
         )
 

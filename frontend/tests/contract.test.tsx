@@ -88,11 +88,12 @@ describe("the retired primitives", () => {
     expect(hits(/role=["']alert["']/)).toEqual(["components/InlineErrorBanner.tsx"]);
   });
 
-  it("hand-rolls no ghost button: the inverting hover lives in GhostButton and Copy Package alone", () => {
-    // Copy Package is the one vermillion primary action; its hover turns ink like a ghost's.
+  it("hand-rolls no ghost button: the inverting hover lives in GhostButton and PrimaryButton alone", () => {
+    // PrimaryButton is the vermillion primary action (Copy Package, a found posting's
+    // confirmation); its hover turns ink like a ghost's.
     expect(hits(/hover:bg-text-primary/, COMPONENTS)).toEqual([
-      "components/CopyPackageButton.tsx",
       "components/GhostButton.tsx",
+      "components/PrimaryButton.tsx",
     ]);
   });
 });

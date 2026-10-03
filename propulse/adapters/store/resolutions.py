@@ -7,11 +7,12 @@ refused by the unique index and nothing is written. An Offer's latest attempt is
 id (UUIDv7, so the last written). :meth:`StoreResolutions.due` reads, for the resolution
 worker's sweep, the Offers whose latest Score reaches a threshold and that have no attempt or
 an ``employer_unreachable`` one old enough to retry, or whose latest attempt found candidates
-and whose top candidate has no ``ok`` read yet: never read, or last read ``unreachable`` long
-enough ago to retry (story 8.4a).
+and whose first undecided candidate has no ``ok`` read yet: never read, or last read
+``unreachable`` long enough ago to retry (stories 8.4a, 8.4b). "Undecided" reads the match
+decisions (``posting_match_decisions``) in the same unit of work.
 """
 
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from types import MappingProxyType
@@ -20,15 +21,17 @@ from uuid import UUID
 
 from sqlalchemy import ForeignKey, Integer, Row, Text, select
 from sqlalchemy.exc import OperationalError, SQLAlchemyError
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from propulse.adapters.store.audit_log import StoreBase
 from propulse.adapters.store.offers import OfferRow
-from propulse.adapters.store.postings import PostingReadRow
+from propulse.adapters.store.posting_matches import PostingMatchDecisionRow, to_decision
+from propulse.adapters.store.postings import CHUNK, PostingReadRow
 from propulse.adapters.store.scores import OfferScoreRow
 from propulse.adapters.store.sessions import StoreSessions
 from propulse.domain.ids import uuid7
-from propulse.domain.postings import TOP_RANK, ReadStatus
+from propulse.domain.posting_match import MatchDecision, first_undecided
+from propulse.domain.postings import ReadStatus
 from propulse.domain.resolution import (
     Candidate,
     NewResolutionAttempt,
@@ -80,36 +83,53 @@ class ResolutionCandidateRow(StoreBase):
 class _Latest:
     """An Offer's latest attempt, as the sweep needs it."""
 
+    attempt_id: str
     run_key: str
     status: str
     at: str
 
 
-@dataclass(frozen=True)
-class _TopReads:
-    """The top candidates' reads, by ``(offer_id, run_key)``: the last one and whether any is ok."""
+type _ReadKey = tuple[str, str, int]
+"""A candidate's reads: ``(offer_id, run_key, rank)``."""
 
-    last: Mapping[tuple[str, str], tuple[str, str]]
-    read_ok: frozenset[tuple[str, str]]
+
+@dataclass(frozen=True)
+class _Reads:
+    """The candidates' reads, by :data:`_ReadKey`: the last one and whether any is ok."""
+
+    last: Mapping[_ReadKey, tuple[str, str]]
+    read_ok: frozenset[_ReadKey]
 
     @classmethod
-    def of(cls, rows: Iterable[Row[tuple[str, str, str, str]]]) -> "_TopReads":
-        """From the reads' ``(offer_id, run_key, status, read_at)`` rows, oldest first."""
-        last: dict[tuple[str, str], tuple[str, str]] = {}
-        read_ok: set[tuple[str, str]] = set()
-        for offer_id, run_key, status, read_at in rows:
-            last[(offer_id, run_key)] = (status, read_at)
+    def of(cls, rows: Iterable[Row[tuple[str, str, int, str, str]]]) -> "_Reads":
+        """From the reads' ``(offer_id, run_key, rank, status, read_at)`` rows, oldest first."""
+        last: dict[_ReadKey, tuple[str, str]] = {}
+        read_ok: set[_ReadKey] = set()
+        for offer_id, run_key, rank, status, read_at in rows:
+            last[(offer_id, run_key, rank)] = (status, read_at)
             if status == ReadStatus.OK.value:
-                read_ok.add((offer_id, run_key))
+                read_ok.add((offer_id, run_key, rank))
         return cls(MappingProxyType(last), frozenset(read_ok))
 
 
-def _is_due(offer_id: str, latest: _Latest | None, reads: _TopReads, retry_before: str) -> bool:
+@dataclass(frozen=True)
+class _Sweep:
+    """What the sweep reads besides the attempts: candidates, decisions and reads."""
+
+    candidates: Mapping[str, tuple[Candidate, ...]]
+    """The latest attempts' candidates, by attempt id."""
+    decisions: Mapping[str, tuple[MatchDecision, ...]]
+    """The match decisions, by Offer id."""
+    reads: _Reads
+
+
+def _is_due(offer_id: str, latest: _Latest | None, sweep: _Sweep, retry_before: str) -> bool:
     """Whether the sweep should hand this Offer to the resolver.
 
     With no attempt; with an ``employer_unreachable`` one stored before ``retry_before``; or
-    with ``candidates_found`` and no ``ok`` read of its top candidate, when that candidate was
-    never read or its last read is ``unreachable`` and was stored before ``retry_before``.
+    with ``candidates_found`` and no ``ok`` read of its first undecided candidate, when that
+    candidate was never read or its last read is ``unreachable`` and was stored before
+    ``retry_before``.
     """
     if latest is None:
         return True
@@ -117,10 +137,17 @@ def _is_due(offer_id: str, latest: _Latest | None, reads: _TopReads, retry_befor
         return latest.at < retry_before
     if latest.status != ResolutionStatus.CANDIDATES_FOUND.value:
         return False
-    key = (offer_id, latest.run_key)
-    if key in reads.read_ok:
+    candidate = first_undecided(
+        latest.run_key,
+        sweep.candidates.get(latest.attempt_id, ()),
+        sweep.decisions.get(offer_id, ()),
+    )
+    if candidate is None:
         return False
-    last = reads.last.get(key)
+    key = (offer_id, latest.run_key, candidate.rank)
+    if key in sweep.reads.read_ok:
+        return False
+    last = sweep.reads.last.get(key)
     return last is None or (last[0] == ReadStatus.UNREACHABLE.value and last[1] < retry_before)
 
 
@@ -231,36 +258,40 @@ class StoreResolutions:
             raise StoreError(_READ_FAILED) from err
 
     def due(self, threshold: int, retry_before: str) -> list[UUID]:
-        """The Offers to resolve or whose top candidate to read, in stored order (see the port)."""
+        """The Offers to resolve or whose next candidate to read, in stored order (see the port)."""
         scores = select(OfferScoreRow.offer_id, OfferScoreRow.score).order_by(
             OfferScoreRow.created_at, OfferScoreRow.id
         )
         attempts = select(
+            ResolutionAttemptRow.id,
             ResolutionAttemptRow.offer_id,
             ResolutionAttemptRow.run_key,
             ResolutionAttemptRow.status,
             ResolutionAttemptRow.created_at,
         ).order_by(ResolutionAttemptRow.id)
-        reads = (
-            select(
-                PostingReadRow.offer_id,
-                PostingReadRow.run_key,
-                PostingReadRow.status,
-                PostingReadRow.read_at,
-            )
-            .where(PostingReadRow.rank == TOP_RANK)
-            .order_by(PostingReadRow.id)
-        )
+        reads = select(
+            PostingReadRow.offer_id,
+            PostingReadRow.run_key,
+            PostingReadRow.rank,
+            PostingReadRow.status,
+            PostingReadRow.read_at,
+        ).order_by(PostingReadRow.id)
         try:
             with self._sessions.unit_of_work() as uow:
                 session = uow.session
                 latest_score = {row.offer_id: row.score for row in session.execute(scores)}
                 latest_attempt = {
-                    row.offer_id: _Latest(row.run_key, row.status, row.created_at)
+                    row.offer_id: _Latest(row.id, row.run_key, row.status, row.created_at)
                     for row in session.execute(attempts)
                 }
-                top_reads = _TopReads.of(session.execute(reads))
+                sweep = _Sweep(
+                    candidates=_candidates_of(session, latest_attempt.values()),
+                    decisions=_decisions_of(session),
+                    reads=_Reads.of(session.execute(reads)),
+                )
                 ids = list(session.scalars(select(OfferRow.id).order_by(OfferRow.display_no)))
+        except StoreError:
+            raise
         except OperationalError as err:
             raise StoreUnavailable(_READ_FAILED) from err
         except SQLAlchemyError as err:
@@ -270,7 +301,7 @@ class StoreResolutions:
                 UUID(value)
                 for value in ids
                 if latest_score.get(value, -1) >= threshold
-                and _is_due(value, latest_attempt.get(value), top_reads, retry_before)
+                and _is_due(value, latest_attempt.get(value), sweep, retry_before)
             ]
         except ValueError as err:
             raise StoreError(_ROW_INVALID) from err
@@ -300,6 +331,72 @@ class StoreResolutions:
             raise StoreUnavailable(_READ_FAILED) from err
         except SQLAlchemyError as err:
             raise StoreError(_READ_FAILED) from err
+
+    def latest_for_offers(self, offer_ids: Collection[UUID]) -> Mapping[UUID, ResolutionAttempt]:
+        """Each Offer's last written attempt with its candidates; one without none is absent."""
+        ids = sorted(str(offer_id) for offer_id in offer_ids)
+        latest: dict[str, ResolutionAttemptRow] = {}
+        candidates: dict[str, list[ResolutionCandidateRow]] = {}
+        try:
+            with self._sessions.unit_of_work() as uow:
+                for start in range(0, len(ids), CHUNK):
+                    chunk = ids[start : start + CHUNK]
+                    rows = uow.session.scalars(
+                        select(ResolutionAttemptRow)
+                        .where(ResolutionAttemptRow.offer_id.in_(chunk))
+                        .order_by(ResolutionAttemptRow.id)
+                    )
+                    latest.update({row.offer_id: row for row in rows})
+                attempt_ids = sorted(row.id for row in latest.values())
+                for start in range(0, len(attempt_ids), CHUNK):
+                    chunk = attempt_ids[start : start + CHUNK]
+                    for candidate in uow.session.scalars(
+                        select(ResolutionCandidateRow).where(
+                            ResolutionCandidateRow.attempt_id.in_(chunk)
+                        )
+                    ):
+                        candidates.setdefault(candidate.attempt_id, []).append(candidate)
+                attempts = {
+                    UUID(offer_id): to_attempt(row, tuple(candidates.get(row.id, ())))
+                    for offer_id, row in latest.items()
+                }
+        except StoreError:
+            raise
+        except ValueError as err:
+            raise StoreError(_ROW_INVALID) from err
+        except OperationalError as err:
+            raise StoreUnavailable(_READ_FAILED) from err
+        except SQLAlchemyError as err:
+            raise StoreError(_READ_FAILED) from err
+        return MappingProxyType(attempts)
+
+
+def _candidates_of(
+    session: Session, latest: Iterable[_Latest]
+) -> Mapping[str, tuple[Candidate, ...]]:
+    """The candidates of the latest attempts that found some, by attempt id."""
+    found = sorted(
+        item.attempt_id for item in latest if item.status == ResolutionStatus.CANDIDATES_FOUND.value
+    )
+    by_attempt: dict[str, list[Candidate]] = {}
+    for start in range(0, len(found), CHUNK):
+        rows = session.scalars(
+            select(ResolutionCandidateRow).where(
+                ResolutionCandidateRow.attempt_id.in_(found[start : start + CHUNK])
+            )
+        )
+        for row in rows:
+            by_attempt.setdefault(row.attempt_id, []).append(_to_candidate(row))
+    return MappingProxyType({key: tuple(value) for key, value in by_attempt.items()})
+
+
+def _decisions_of(session: Session) -> Mapping[str, tuple[MatchDecision, ...]]:
+    """Every match decision, by Offer id, oldest first."""
+    by_offer: dict[str, list[MatchDecision]] = {}
+    rows = session.scalars(select(PostingMatchDecisionRow).order_by(PostingMatchDecisionRow.id))
+    for row in rows:
+        by_offer.setdefault(row.offer_id, []).append(to_decision(row))
+    return MappingProxyType({key: tuple(value) for key, value in by_offer.items()})
 
 
 # mypy --strict checks here that the store satisfies the port.

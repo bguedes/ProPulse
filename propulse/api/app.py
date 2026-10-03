@@ -68,6 +68,7 @@ from propulse.api.offers import (
     LatestJobs,
     OfferScoringService,
     OfferService,
+    PostingMatchService,
     build_offers_router,
 )
 from propulse.api.package import PackageService, build_package_router
@@ -252,6 +253,7 @@ def create_app(
     jobs: JobService | None = None,
     latest_jobs: LatestJobs | None = None,
     answers: AnswerViews | None = None,
+    posting_matches: PostingMatchService | None = None,
     brief: BriefService | None = None,
     submission: SubmissionService | None = None,
     watcher: WatcherService | None = None,
@@ -285,6 +287,8 @@ def create_app(
             without it, the detail's ``job`` is ``null``.
         answers: The drafted answers merged with Bruno's edits, and the routes that store his
             edits (story 3.8); without it, the detail's ``answers`` is ``null``.
+        posting_matches: The postings found on employers' sites and Bruno's answer to them
+            (story 8.4b); without it, every Offer keeps its stored hydration.
         brief: Reads an Offer's Application Brief (story 3.9A), whose route then sits behind
             the guard; none in error mode.
         submission: Marks an Offer's Application submitted (story 3.11), whose route then
@@ -354,7 +358,12 @@ def create_app(
     if offers is not None:
         app.include_router(
             build_offers_router(
-                offers, scoring, field_values=field_values, jobs=latest_jobs, answers=answers
+                offers,
+                scoring,
+                field_values=field_values,
+                jobs=latest_jobs,
+                answers=answers,
+                matches=posting_matches,
             )
         )
     if brief is not None:

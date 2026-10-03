@@ -25,6 +25,7 @@ from propulse.adapters.store.append_only import (
     COST_TRIGGER_MESSAGES,
     INPUTS_TRIGGER_MESSAGES,
     JOB_EVENTS_TRIGGER_MESSAGES,
+    MATCH_DECISIONS_TRIGGER_MESSAGES,
     PACKAGE_SNAPSHOTS_TRIGGER_MESSAGES,
     POSTING_READS_TRIGGER_MESSAGES,
     RESOLUTIONS_TRIGGER_MESSAGES,
@@ -42,6 +43,7 @@ from propulse.ports.errors import (
     InputsAppendOnlyViolation,
     JobEventsAppendOnlyViolation,
     PackageSnapshotsAppendOnlyViolation,
+    PostingMatchDecisionsAppendOnlyViolation,
     PostingReadsAppendOnlyViolation,
     ResolutionsAppendOnlyViolation,
     ScoringAppendOnlyViolation,
@@ -249,6 +251,8 @@ def _raise_append_only_violation(context: ExceptionContext) -> None:
         ResolutionsAppendOnlyViolation: A ``resolution_attempts`` or ``resolution_candidates``
             trigger aborted the statement.
         PostingReadsAppendOnlyViolation: A ``posting_reads`` trigger aborted the statement.
+        PostingMatchDecisionsAppendOnlyViolation: A ``posting_match_decisions`` trigger
+            aborted the statement.
     """
     original = context.original_exception
     if isinstance(original, sqlcipher3.dbapi2.IntegrityError):
@@ -277,6 +281,8 @@ def _raise_append_only_violation(context: ExceptionContext) -> None:
             raise ResolutionsAppendOnlyViolation(message)
         if message in POSTING_READS_TRIGGER_MESSAGES:
             raise PostingReadsAppendOnlyViolation(message)
+        if message in MATCH_DECISIONS_TRIGGER_MESSAGES:
+            raise PostingMatchDecisionsAppendOnlyViolation(message)
 
 
 def build_engine(

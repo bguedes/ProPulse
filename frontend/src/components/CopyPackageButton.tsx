@@ -7,6 +7,7 @@ import { copyText } from "../clipboard/copyText";
 import { COPY_PACKAGE, COPY_PACKAGE_DONE, packageFrozenNotCopied, packageNotCopied } from "../copy/brief";
 import { chordPending, chordsHeld, isEditable } from "../keyboard/chords";
 import { useToast } from "../toast/ToastProvider";
+import { PRIMARY_BUTTON_CLASSES, PRIMARY_DONE_CLASSES, PrimaryButton } from "./PrimaryButton";
 
 /** The key that presses Copy Package, in either case and with no modifier; not a chord. */
 const COPY_KEY = "c";
@@ -14,12 +15,9 @@ const COPY_KEY = "c";
 /** How long the button reads `Copied` after a successful copy, in milliseconds. */
 export const COPIED_MS = 2000;
 
-/** The button's classes: vermillion fill, paper text, ink on hover, square corners. */
-const BASE =
-  "cursor-pointer rounded-none border px-4 py-3 font-mono text-data-tag text-surface-base uppercase " +
-  "hover:border-text-primary hover:bg-text-primary focus-visible:outline-offset-2";
-export const COPY_PACKAGE_CLASSES = `${BASE} border-accent-signal bg-accent-signal`;
-export const COPIED_CLASSES = `${BASE} border-text-primary bg-text-primary`;
+/** The button's classes: the primary action's, vermillion at rest and ink once copied. */
+export const COPY_PACKAGE_CLASSES = PRIMARY_BUTTON_CLASSES;
+export const COPIED_CLASSES = PRIMARY_DONE_CLASSES;
 
 export interface CopyPackage {
   /** Flush the pending edits, freeze the package, write its block; ignored while in flight. */
@@ -159,15 +157,13 @@ export function CopyPackageButton({ copy }: { copy: CopyPackage }) {
   }, [press]);
 
   return (
-    <button
-      type="button"
-      data-part="copy-package"
-      aria-busy={busy ? true : undefined}
-      aria-keyshortcuts="C"
+    <PrimaryButton
+      label={copied ? COPY_PACKAGE_DONE : COPY_PACKAGE}
       onClick={press}
-      className={copied ? COPIED_CLASSES : COPY_PACKAGE_CLASSES}
-    >
-      {copied ? COPY_PACKAGE_DONE : COPY_PACKAGE}
-    </button>
+      busy={busy}
+      done={copied}
+      part="copy-package"
+      keyShortcuts="C"
+    />
   );
 }

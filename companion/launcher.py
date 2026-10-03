@@ -113,6 +113,7 @@ WATCH_COMMAND: Final = "watch"
 OFFER_ADD: Final = "add"
 OFFER_HYDRATE: Final = "hydrate"
 OFFER_TEXT_ACTIONS: Final = frozenset({OFFER_ADD, OFFER_HYDRATE})
+APPLY_URL_FLAG: Final = "--apply-url"
 """The ``offer`` actions that read the Offer's text from stdin."""
 OFFER_PASTE_HINT: Final = (
     "paste the Offer text, then end input with Ctrl-Z then Enter on Windows, or Ctrl-D elsewhere"
@@ -504,19 +505,34 @@ def _stdin_is_tty() -> bool:
         return False
 
 
-def offer(
+def run_compose_without_stdin(argv: list[str], env: dict[str, str]) -> int:
+    """:func:`run_compose` with an empty stdin, closed at once: the child never waits on it."""
+    return run_compose(argv, env, stdin="")
+
+
+def _url_alone(args: Sequence[str]) -> bool:
+    """Whether ``args`` are ``hydrate ... --apply-url URL``: the URL may stand for the text."""
+    return list(args[:1]) == [OFFER_HYDRATE] and any(
+        arg == APPLY_URL_FLAG or arg.startswith(f"{APPLY_URL_FLAG}=") for arg in args[1:]
+    )
+
+
+def offer(  # noqa: PLR0913 - the launcher's injectable seams
     args: Sequence[str],
     *,
     runner: ComposeRunner = run_compose,
     probe: ComposeProbe = capture_compose,
     base_env: Mapping[str, str] | None = None,
     is_tty: Callable[[], bool] = _stdin_is_tty,
+    blank_runner: ComposeRunner = run_compose_without_stdin,
 ) -> int:
     """Add, hydrate, show, list, score or adapt Offers: ``propulse.main offer`` in the container.
 
     The child inherits this process's stdin, so ``offer add`` and ``offer hydrate`` read the
     Offer's text from it. Inside ``exec -T`` the container never sees a terminal, so when either
-    runs on an interactive one, a hint on stderr says how to end the input.
+    runs on an interactive one, a hint on stderr says how to end the input. ``offer hydrate``
+    with ``--apply-url`` on an interactive terminal reads no text instead: the child gets an
+    empty stdin and the app reads the posting at the URL (story 8.4c).
 
     Args:
         args: The arguments for ``propulse.main offer``, passed through verbatim.
@@ -524,10 +540,13 @@ def offer(
         probe: Runs ``docker compose ps`` and returns its exit code and output.
         base_env: The environment the children inherit; ``os.environ`` by default.
         is_tty: Whether this process's stdin is a terminal; ``sys.stdin.isatty`` by default.
+        blank_runner: As ``runner``, with an empty stdin: for a URL alone on a terminal.
 
     Returns:
         As :func:`exec_in_app`.
     """
+    if _url_alone(args) and is_tty():
+        return exec_in_app(OFFER_COMMAND, args, runner=blank_runner, probe=probe, base_env=base_env)
     if list(args[:1]) in ([action] for action in OFFER_TEXT_ACTIONS) and is_tty():
         console.say(OFFER_PASTE_HINT)
     return exec_in_app(OFFER_COMMAND, args, runner=runner, probe=probe, base_env=base_env)

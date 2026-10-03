@@ -5,6 +5,7 @@ read ended and, when ``ok``, the description and the apply URL. Nothing is ever 
 deleted; a retried read is a new row. The Offer itself is never written.
 """
 
+from collections.abc import Collection
 from typing import Protocol
 from uuid import UUID
 
@@ -32,6 +33,14 @@ class PostingReadRepository(Protocol):
 
     def latest_for(self, offer_id: UUID, run_key: str, rank: int) -> StoredPostingRead | None:
         """The last read of that candidate, whatever its status, or ``None``.
+
+        Raises:
+            StoreError: The store could not be read.
+        """
+        ...
+
+    def ok_for_offers(self, offer_ids: Collection[UUID]) -> list[StoredPostingRead]:
+        """Every ``ok`` read of those Offers, oldest first, for the list (story 8.4b).
 
         Raises:
             StoreError: The store could not be read.

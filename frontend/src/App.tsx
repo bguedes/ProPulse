@@ -1,6 +1,7 @@
 import { type ReactNode, useEffect, useRef } from "react";
 
 import { type GenerationApi, SERVER_GENERATION } from "./api/jobs";
+import { isHydrated } from "./api/offers";
 import { ApplicationBrief } from "./components/ApplicationBrief";
 import { CostCapModal } from "./components/CostCapModal";
 import { EmptyState } from "./components/EmptyState";
@@ -51,7 +52,8 @@ interface DashboardProps {
  * and an unsaved colour mode are error banners at the top of the main pane, each retrying its
  * action; a check that turned red after onboarding comes first, with its remedy and Check again.
  * A hydrated Offer's pane is its Application Brief (story 3.9B); a snippet-only one keeps the
- * detail with its paste form. The shell holds the viewport: the rail and the main pane each
+ * detail with its paste form, and so does a `fetched` one, with its found posting to confirm
+ * (story 8.4b). The shell holds the viewport: the rail and the main pane each
  * scroll on their own, never the window. `g d` focuses the rail's listbox. Mounted once onboarding is complete and never unmounted by a
  * gate read: while a check is red its reads still answer, and only scoring and adapting wait.
  */
@@ -106,7 +108,7 @@ function Dashboard({ theme, morning, cost, generation, welcome, gateBanners }: D
             {welcome}
             {list.selected !== null &&
             list.detail !== null &&
-            list.detail.hydration !== "snippet_only" ? (
+            isHydrated(list.detail.hydration) ? (
               <ApplicationBrief
                 key={list.detail.display_no}
                 offer={list.detail}
@@ -134,6 +136,11 @@ function Dashboard({ theme, morning, cost, generation, welcome, gateBanners }: D
                 onHydrate={list.hydrate}
                 hydratedTick={list.hydratedTick}
                 generation={generation}
+                matching={list.matching}
+                matchError={list.matchError}
+                noMatchHost={list.noMatchHost}
+                onConfirmMatch={list.confirmMatch}
+                onRejectMatch={list.rejectMatch}
               />
             ) : empty && !list.running ? (
               <EmptyState lastRun={list.lastRun} />

@@ -63,6 +63,7 @@ from propulse.adapters.store import (
     StoreJobs,
     StoreOffers,
     StorePackageSnapshots,
+    StorePostingMatches,
     StorePostingReads,
     StoreRejections,
     StoreResolutions,
@@ -110,6 +111,8 @@ from propulse.pipeline.generation import (
 from propulse.pipeline.manual_offer import ManualOfferService
 from propulse.pipeline.offer_package import OfferPackage
 from propulse.pipeline.offer_scoring import OfferScoring
+from propulse.pipeline.posting_match import PostingMatches
+from propulse.pipeline.posting_url import PostingUrlReader
 from propulse.pipeline.resolution import ResolutionWorker, ResolveStage
 from propulse.pipeline.scoring_worker import ScoringWorker
 from propulse.pipeline.stages.adapt import AdaptStage
@@ -515,6 +518,8 @@ class Services:
         watcher: The Watcher's settings, for its schedule; ``None`` likewise.
         cost: The cost meter's source; ``None`` when no pricing and meter were given.
         resolver: The resolution worker (story 8.3b); started and stopped by the root.
+        posting_matches: The postings found on employers' sites and Bruno's answer to them
+            (story 8.4b); ``None`` without careers settings.
     """
 
     cv: CvInputsService
@@ -535,6 +540,7 @@ class Services:
     watcher: WatcherConfig | None = None
     cost: CostSource | None = None
     resolver: ResolutionWorker | None = None
+    posting_matches: PostingMatches | None = None
 
     def start_resolver(self) -> Callable[[], None]:
         """Start the resolution worker, if any; return what stops it (a no-op without one)."""
@@ -560,6 +566,7 @@ class Services:
             jobs=self.generation,
             latest_jobs=self.generation,
             answers=self.answers,
+            posting_matches=self.posting_matches,
             brief=self.brief,
             submission=self.submission,
             watcher=self.discover,
@@ -687,6 +694,17 @@ def wire_resolver(
         careers: The careers fetcher's settings.
         fetcher: The careers fetcher; the HTTP one over the registry by default.
     """
+    return _wire_careers(settings, sessions, employers, careers, fetcher)[1]
+
+
+def _wire_careers(
+    settings: Settings,
+    sessions: StoreSessions,
+    employers: EmployerRegistry,
+    careers: CareersConfig,
+    fetcher: CareersFetcher | None,
+) -> tuple[ResolveStage, ResolutionWorker, CareersFetcher]:
+    """The resolution stage, its worker, and the careers fetcher both read through."""
     if fetcher is None:
         fetcher = HttpCareersFetcher(
             employers, careers, careers_cache_dir(settings.data_dir), version=propulse_version()
@@ -700,13 +718,56 @@ def wire_resolver(
         search=search_workday,
         postings=StorePostingReads(sessions),
         read=read_posting,
+        decisions=StorePostingMatches(sessions),
     )
-    return ResolutionWorker(
+    worker = ResolutionWorker(
         stage.run,
         employers,
         threshold=settings.score_threshold,
         offers=StoreOffers(sessions),
         resolutions=resolutions,
+    )
+    return stage, worker, fetcher
+
+
+def wire_url_reader(employers: EmployerRegistry, fetcher: CareersFetcher) -> PostingUrlReader:
+    """Build the reader of a pasted apply URL on the careers fetcher (story 8.4c).
+
+    Args:
+        employers: The validated employer registry: its hosts and board entries.
+        fetcher: The careers fetcher the resolution worker reads through too.
+    """
+    return PostingUrlReader(employers, fetcher, read_posting)
+
+
+def wire_posting_matches(
+    sessions: StoreSessions,
+    employers: EmployerRegistry,
+    fetcher: CareersFetcher,
+    stage: ResolveStage,
+    get: Callable[[UUID | int], Offer],
+    on_hydrated: Callable[[Offer], None],
+) -> PostingMatches:
+    """Build the found postings' service over the store (story 8.4b).
+
+    Args:
+        sessions: The store's one :class:`StoreSessions`.
+        employers: The validated employer registry.
+        fetcher: The careers fetcher a rejection reads the next candidates through.
+        stage: The resolution stage, whose ``read_rank`` reads one candidate.
+        get: The Offer with an id or a number.
+        on_hydrated: Hands a confirmed Offer over to be scored again.
+    """
+    return PostingMatches(
+        get,
+        StoreOffers(sessions),
+        StoreResolutions(sessions),
+        StorePostingReads(sessions),
+        StorePostingMatches(sessions),
+        registry=employers,
+        fetcher=fetcher,
+        read_rank=stage.read_rank,
+        on_hydrated=on_hydrated,
     )
 
 
@@ -767,11 +828,12 @@ def wire_services(
         call_budget_s=score_budget_s,
         chain_version=chain_version(routing, LlmRole.SCORER),
     )
-    resolver = (
+    wired = (
         None
         if careers is None
-        else wire_resolver(settings, sessions, employers, careers, careers_fetcher)
+        else _wire_careers(settings, sessions, employers, careers, careers_fetcher)
     )
+    resolver = None if wired is None else wired[1]
     worker = ScoringWorker(
         stage.run,
         offers,
@@ -808,7 +870,19 @@ def wire_services(
         extractor_chain_version=chain_version(routing, LlmRole.CLAIM_EXTRACTOR),
         page_url=page_url,
     )
-    manual = ManualOfferService(offers, on_created=worker.enqueue, on_hydrated=worker.enqueue)
+    manual = ManualOfferService(
+        offers,
+        on_created=worker.enqueue,
+        on_hydrated=worker.enqueue,
+        read_url=None if wired is None else wire_url_reader(employers, wired[2]).read,
+    )
+    posting_matches = (
+        None
+        if wired is None
+        else wire_posting_matches(
+            sessions, employers, wired[2], wired[0], manual.get, worker.enqueue
+        )
+    )
     exporter = FileExporter(settings, render_docx, render_pdf)
     drafts = StoreAnswerDrafts(sessions)
     applications = StoreApplications(sessions)
@@ -887,4 +961,5 @@ def wire_services(
             else CostSource(ledger, pricing.cap_micro_eur, refusals)
         ),
         resolver=resolver,
+        posting_matches=posting_matches,
     )

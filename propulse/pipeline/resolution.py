@@ -9,13 +9,14 @@ nothing is written; but an ``employer_unreachable`` latest attempt never does, i
 keyed with a suffix (:func:`~propulse.domain.resolution.retry_run_key`). Candidates are
 proposals: the Offer's hydration, description and apply URL are never touched.
 
-Story 8.4a: right after an attempt finds candidates, in the same careers run, the top
-candidate's posting is read with the reader for the employer's ATS kind and appended as a
-posting read (``offer.posting_read`` emits its status, host and description length, never its
-text). An attempt that short-circuits is read in a run of its own when its top candidate has
-no ``ok`` read: never read, or last read ``unreachable`` longer than ``RETRY_AFTER`` ago. A
-read that is ``unparseable`` or ``empty_description`` is not retried; ranks 2 and 3 are never
-read here (story 8.4b, on a rejection).
+Story 8.4a: right after an attempt finds candidates, in the same careers run, the Offer's
+first undecided candidate (rank 1 unless a match decision bars it, story 8.4b) is read with the
+reader for the employer's ATS kind and appended as a posting read (``offer.posting_read`` emits
+its status, host and description length, never its text). An attempt that short-circuits is
+read in a run of its own when that candidate has no ``ok`` read: never read, or last read
+``unreachable`` longer than ``RETRY_AFTER`` ago, so an ``unreachable`` read a rejection left on
+rank 2 is retried too. A read that is ``unparseable`` or ``empty_description`` is not retried
+here; a rejection reads the next candidates through :meth:`ResolveStage.read_rank`.
 
 :class:`ResolutionWorker` is the FIFO thread that drains the Offers to resolve.
 :meth:`ResolutionWorker.enqueue_if_eligible` queues an Offer the Scorer hands over only when
@@ -49,8 +50,8 @@ from propulse.domain.employers import AtsKind, Employer, EmployerRegistry, entry
 from propulse.domain.hashing import short_hash
 from propulse.domain.hosts import host_of
 from propulse.domain.offers import Offer
+from propulse.domain.posting_match import next_undecided
 from propulse.domain.postings import (
-    TOP_RANK,
     PostingRead,
     ReadStatus,
     StoredPostingRead,
@@ -72,6 +73,7 @@ from propulse.domain.scoring import OfferScore
 from propulse.pipeline.results import StageResult
 from propulse.ports.careers import CareersFetcher, CareersRun
 from propulse.ports.offers import OfferRepository
+from propulse.ports.posting_matches import PostingMatchRepository
 from propulse.ports.postings import PostingReadRepository
 from propulse.ports.resolution import ResolutionRepository
 
@@ -114,6 +116,7 @@ class ResolveStage:
         search: WorkdaySearch,
         postings: PostingReadRepository | None = None,
         read: PostingReader | None = None,
+        decisions: PostingMatchRepository | None = None,
         now: WallClock = _utc_now,
     ) -> None:
         """Wire the stage.
@@ -127,9 +130,12 @@ class ResolveStage:
             postings: The posting reads, appended and checked; with ``read``, without which no
                 posting is read.
             read: Reads one candidate's posting through a run (story 8.4a).
+            decisions: The match decisions (story 8.4b), so the candidate read is the Offer's
+                first undecided one; without them, rank 1.
             now: The timezone-aware wall clock, for the retry delays.
         """
         self._now = now
+        self._decisions = decisions
         self._postings = postings
         self._read_posting = read
         self._registry = registry
@@ -192,8 +198,15 @@ class ResolveStage:
                 },
             )
             if status is ResolutionStatus.CANDIDATES_FOUND:
-                self._read_top(run, employer, attempt)
+                candidate = self._next_candidate(attempt)
+                if candidate is not None:
+                    self.read_rank(run, employer, attempt, candidate.rank)
         return attempt
+
+    def _next_candidate(self, attempt: ResolutionAttempt) -> Candidate | None:
+        """The attempt's first candidate no match decision of its Offer bars, or ``None``."""
+        decided = () if self._decisions is None else self._decisions.for_offer(attempt.offer_id)
+        return next_undecided(attempt, decided)
 
     def _reading(self) -> tuple[PostingReadRepository, PostingReader] | None:
         """The posting reads and the reader, when both are wired."""
@@ -202,11 +215,11 @@ class ResolveStage:
         return self._postings, self._read_posting
 
     def _read_stored(self, offer: Offer, employer: Employer, input_hash: str) -> None:
-        """Read the top candidate of the Offer's latest attempt when it still needs it.
+        """Read the first undecided candidate of the Offer's latest attempt when it needs it.
 
         Only when that attempt has the same inputs (``input_hash``) and found candidates,
-        whatever its run key (a retry's included), and its top candidate has no ``ok`` read
-        and either was never read or was last read ``unreachable`` before ``RETRY_AFTER``.
+        whatever its run key (a retry's included), and that candidate has no ``ok`` read and
+        either was never read or was last read ``unreachable`` before ``RETRY_AFTER``.
         The read is keyed by that attempt's run key and goes through a run of its own.
         """
         reading = self._reading()
@@ -217,33 +230,46 @@ class ResolveStage:
             latest is None
             or latest.input_hash != input_hash
             or latest.status is not ResolutionStatus.CANDIDATES_FOUND
-            or not self._read_due(reading[0], offer.id, latest.run_key)
+        ):
+            return
+        candidate = self._next_candidate(latest)
+        if candidate is None or not self._read_due(
+            reading[0], offer.id, latest.run_key, candidate.rank
         ):
             return
         with self._fetcher.run(posting_read_run_key(latest.run_key)) as run:
-            self._read_top(run, employer, latest)
+            self.read_rank(run, employer, latest, candidate.rank)
 
-    def _read_due(self, postings: PostingReadRepository, offer_id: UUID, run_key: str) -> bool:
-        """Whether the attempt's top candidate has no ``ok`` read and may be read again."""
-        if postings.latest_ok_for(offer_id, run_key, TOP_RANK) is not None:
+    def _read_due(
+        self, postings: PostingReadRepository, offer_id: UUID, run_key: str, rank: int
+    ) -> bool:
+        """Whether the candidate ``rank`` has no ``ok`` read and may be read again."""
+        if postings.latest_ok_for(offer_id, run_key, rank) is not None:
             return False
-        last = postings.latest_for(offer_id, run_key, TOP_RANK)
+        last = postings.latest_for(offer_id, run_key, rank)
         if last is None:
             return True
         retry_before = observability.format_timestamp(self._now() - RETRY_AFTER)
         return last.read.status is ReadStatus.UNREACHABLE and last.read_at < retry_before
 
-    def _read_top(
-        self, run: CareersRun, employer: Employer, attempt: ResolutionAttempt
+    def read_rank(
+        self, run: CareersRun, employer: Employer, attempt: ResolutionAttempt, rank: int
     ) -> StoredPostingRead | None:
-        """Read the attempt's top candidate through ``run``, append the read and emit it."""
+        """Read the attempt's candidate ``rank`` through ``run``, append the read and emit it.
+
+        The overnight run reads rank 1; a rejection reads the next ones (story 8.4b).
+
+        Returns:
+            The stored read; ``None`` when reading is not wired or the attempt has no such
+            candidate: nothing is fetched then.
+        """
         reading = self._reading()
-        top = next((c for c in attempt.candidates if c.rank == TOP_RANK), None)
-        if reading is None or top is None:
+        candidate = next((c for c in attempt.candidates if c.rank == rank), None)
+        if reading is None or candidate is None:
             return None
         postings, read_posting = reading
-        read = read_posting(run, employer, top)
-        stored = postings.add(attempt.offer_id, attempt.run_key, top.rank, read)
+        read = read_posting(run, employer, candidate)
+        stored = postings.add(attempt.offer_id, attempt.run_key, candidate.rank, read)
         observability.emit(
             POSTING_READ_EVENT,
             component=Component.CAREERS,
@@ -252,8 +278,8 @@ class ResolveStage:
             status=read.status.value,
             payload={
                 "employer": employer.name[:MAX_PAYLOAD_TEXT],
-                "host": (host_of(top.url) or UNKNOWN_HOST)[:MAX_PAYLOAD_TEXT],
-                "rank": top.rank,
+                "host": (host_of(candidate.url) or UNKNOWN_HOST)[:MAX_PAYLOAD_TEXT],
+                "rank": candidate.rank,
                 "description_length": read.description_length,
                 **({"description_hash": short_hash(read.description)} if read.description else {}),
                 **({"cause": read.cause[:MAX_PAYLOAD_TEXT]} if read.cause else {}),

@@ -227,6 +227,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/offers/{ref}/posting-match/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Confirm Match */
+        post: operations["confirm_match_api_offers__ref__posting_match_confirm_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/offers/{ref}/posting-match/reject": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Reject Match */
+        post: operations["reject_match_api_offers__ref__posting_match_reject_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/offers/{ref}/score": {
         parameters: {
             query?: never;
@@ -1389,6 +1423,8 @@ export interface components {
         };
         /** @enum {string} */
         Hydration: "snippet_only" | "driven" | "pasted";
+        /** @enum {string} */
+        HydrationView: "snippet_only" | "fetched" | "driven" | "pasted";
         /**
          * InventedClaim
          * @description One experience sentence of an answer that restates no fact of the CV.
@@ -1701,6 +1737,10 @@ export interface components {
          *         answers: Its open questions, each drafted answer merged with Bruno's edit (story 3.8);
          *             filled by the detail read only, ``[]`` without an open question, ``null`` before
          *             any draft or edit and everywhere else; the list items leave it out.
+         *         hydration: The stored hydration, or ``fetched`` while a found posting awaits Bruno's
+         *             confirmation (story 8.4b).
+         *         posting_match: That found posting; filled by the detail read only, ``null`` without
+         *             one and everywhere else; the list items leave it out.
          */
         OfferDTO: {
             /** Source */
@@ -1728,7 +1768,7 @@ export interface components {
             display_no: number;
             /** Fingerprint */
             fingerprint: string;
-            hydration: components["schemas"]["Hydration"];
+            hydration: components["schemas"]["HydrationView"];
             /** Description */
             description?: string | null;
             /** First Seen At */
@@ -1756,6 +1796,7 @@ export interface components {
             job?: components["schemas"]["OfferJob"] | null;
             /** Answers */
             answers?: components["schemas"]["AnswerView"][] | null;
+            posting_match?: components["schemas"]["PostingMatch"] | null;
         };
         /**
          * OfferEnvelope
@@ -1834,7 +1875,7 @@ export interface components {
             display_no: number;
             /** Fingerprint */
             fingerprint: string;
-            hydration: components["schemas"]["Hydration"];
+            hydration: components["schemas"]["HydrationView"];
             /** First Seen At */
             first_seen_at: string;
             /** Is Dream */
@@ -1912,6 +1953,32 @@ export interface components {
              * Format: date
              */
             retry_on: string;
+        };
+        /**
+         * PostingMatch
+         * @description The posting found on the employer's site and proposed for an Offer (story 8.4b).
+         *
+         *     Attributes:
+         *         read_id: The id of the read Bruno sees; a confirmation or a rejection names it.
+         *         host: The posting's host on the employer's site.
+         *         title: The posting's title, as the employer's index gave it.
+         *         location: Its location, or ``None`` when the index did not give it.
+         *         rank: The candidate's rank in its resolution attempt, from 1.
+         */
+        PostingMatch: {
+            /**
+             * Read Id
+             * Format: uuid
+             */
+            read_id: string;
+            /** Host */
+            host: string;
+            /** Title */
+            title: string;
+            /** Location */
+            location?: string | null;
+            /** Rank */
+            rank: number;
         };
         /**
          * Precondition
@@ -2730,7 +2797,7 @@ export interface operations {
             content: {
                 "application/json": {
                     /** Text */
-                    text: string;
+                    text?: string | null;
                     /** Apply Url */
                     apply_url?: string | null;
                 };
@@ -2878,6 +2945,160 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AnswerEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    confirm_match_api_offers__ref__posting_match_confirm_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                ref: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /**
+                     * Read Id
+                     * Format: uuid
+                     */
+                    read_id: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HydratedEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    reject_match_api_offers__ref__posting_match_reject_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                ref: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /**
+                     * Read Id
+                     * Format: uuid
+                     */
+                    read_id: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OfferEnvelope"];
                 };
             };
             /** @description Forbidden */

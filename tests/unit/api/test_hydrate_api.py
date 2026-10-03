@@ -216,7 +216,7 @@ def test_the_schema_types_the_hydrate_route() -> None:
 
     body = operation["requestBody"]["content"]["application/json"]["schema"]
     assert set(body["properties"]) == {"text", "apply_url"}
-    assert body["required"] == ["text"]
+    assert "required" not in body  # a URL alone may stand for the text (story 8.4c)
     ok = operation["responses"]["200"]["content"]["application/json"]["schema"]["$ref"]
     assert ok.endswith("/HydratedEnvelope")
     assert {"403", "404", "422", "500"} <= set(operation["responses"])

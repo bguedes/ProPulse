@@ -5,6 +5,7 @@ import json
 import pytest
 
 from propulse.adapters.careers.postings import (
+    ashby_job_key,
     find_job_posting,
     greenhouse_job_id,
     lever_posting_id,
@@ -431,6 +432,29 @@ def test_ashby_finds_the_candidate_in_the_board_list() -> None:
         "Deploy GenAI with customers.\n\nOn site in Paris.",
         f"{ASHBY_URL}/application",
     )
+
+
+@pytest.mark.parametrize(
+    "pasted",
+    [
+        f"{ASHBY_URL}?utm_source=linkedin",
+        f"{ASHBY_URL}#apply",
+        f"{ASHBY_URL}/",
+        f"{ASHBY_URL}/application",
+        f"{ASHBY_URL}/application/?utm=x",
+        ASHBY_URL.replace("jobs.ashbyhq.com", "JOBS.ashbyhq.com"),
+    ],
+)
+def test_ashby_matches_a_pasted_url_once_normalised(pasted: str) -> None:
+    result = read(ASHBY, pasted, {ASHBY_API: page("ashby_board.json")})
+
+    assert (result.status, result.url) == (ReadStatus.OK, pasted)
+    assert result.description == "Deploy GenAI with customers.\n\nOn site in Paris."
+
+
+def test_ashby_job_key_refuses_what_is_no_url() -> None:
+    assert ashby_job_key("not a url") is None
+    assert ashby_job_key("https://[::1") is None
 
 
 def test_ashby_falls_back_to_the_plain_description() -> None:

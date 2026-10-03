@@ -411,7 +411,7 @@ def test_the_0002_downgrade_refuses_while_the_log_holds_a_row(migrated: Engine) 
         ids = connection.execute(text("SELECT id FROM audit_log")).scalars().all()
         version = connection.execute(text("SELECT version_num FROM alembic_version")).scalar()
     assert ids == [kept]
-    assert version == "0024"  # the whole downgrade rolled back
+    assert version == "0025"  # the whole downgrade rolled back
 
 
 def test_0002_downgrades_to_0001_and_upgrades_again(migrated: Engine) -> None:
@@ -422,7 +422,7 @@ def test_0002_downgrades_to_0001_and_upgrades_again(migrated: Engine) -> None:
     assert set(inspect(migrated).get_table_names()) == {"alembic_version"}
     assert _triggers(migrated) == set()
 
-    assert run_migrations(migrated) == ("0001", "0024")
+    assert run_migrations(migrated) == ("0001", "0025")
     assert set(inspect(migrated).get_table_names()) == {
         "alembic_version",
         "audit_log",
@@ -447,6 +447,7 @@ def test_0002_downgrades_to_0001_and_upgrades_again(migrated: Engine) -> None:
         "resolution_attempts",
         "resolution_candidates",
         "posting_reads",
+        "posting_match_decisions",
     }
     assert _triggers(migrated) == ALL_TRIGGERS
 

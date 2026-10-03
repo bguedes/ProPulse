@@ -3,10 +3,14 @@
 - ``POST /api/offers`` adds a manual Offer: 201 when created, 200 with the existing Offer when
   it duplicates one; ``data`` is ``{"created": bool, "hydrated": bool, "offer": OfferDTO}``,
   ``hydrated`` being true when the duplicate held only a snippet and took the text (story 3.2);
-- ``POST /api/offers/{ref}/hydrate`` takes ``{"text", "apply_url"?}`` and stores the pasted
+- ``POST /api/offers/{ref}/hydrate`` takes ``{"text"?, "apply_url"?}`` and stores the pasted
   posting against the Offer, its hydration becoming ``pasted`` (story 3.2); ``data`` is
-  :class:`HydratedOffer`. It calls no model and fetches nothing; the Offer is queued to be
-  scored again. It requires ``X-ProPulse-Client: app`` or ``cli`` and a same-origin request;
+  :class:`HydratedOffer`. It calls no model and, with text, fetches nothing; the Offer is
+  queued to be scored again. With blank or absent text and an apply URL, the posting is read
+  from that URL through the careers readers and stored as ``driven`` (story 8.4c); a URL
+  ProPulse may not read answers 422 ``apply_url_not_readable``, a read that fails 422
+  ``posting_unreadable``, and nothing is written. It requires ``X-ProPulse-Client: app`` or
+  ``cli`` and a same-origin request;
 - ``GET /api/offers/{ref}`` reads one Offer by its UUID or its number, its full text included,
   and its ``field_list`` (story 3.3): the fields the form behind its apply URL is expected to
   ask for, each value filled from the confirmed CV by the injected :class:`FieldValues`. The
@@ -29,7 +33,17 @@
   than ``same-origin`` (see :mod:`propulse.api.guard`); a change is recorded as
   ``offer.dream_changed``, by Bruno;
 - ``POST /api/offers/{ref}/score`` scores one Offer now; ``?force=true`` calls the model even
-  for inputs already scored. ``data`` is ``{"status", "cache_hit", "offer": OfferDTO}``.
+  for inputs already scored. ``data`` is ``{"status", "cache_hit", "offer": OfferDTO}``;
+- ``POST /api/offers/{ref}/posting-match/confirm`` and ``.../reject`` take ``{"read_id"}``, the
+  found posting Bruno saw (story 8.4b), with the dream route's guard. Confirm stores the read's
+  text and apply URL on the Offer as ``driven`` and answers :class:`HydratedOffer`; reject
+  records the rejection, reads the next candidates when needed, and answers the Offer as now
+  shown. Both refuse with 409 ``posting_match_changed`` when that read is no longer the
+  proposal and 409 ``offer_already_hydrated`` when the Offer is no longer ``snippet_only``.
+
+With a :class:`PostingMatchService`, a ``snippet_only`` Offer with a found posting is answered
+``fetched`` by the list and the detail, and the detail carries it as ``posting_match``
+(``null`` otherwise). ``fetched`` is derived on every read; no ``GET`` ever fetches anything.
 
 ``POST`` requires the header ``X-ProPulse-Client: cli``. The two ``GET`` routes and the dream
 route declare their response envelopes, so the frontend's generated types name them. The
@@ -43,7 +57,7 @@ anything unexpected, ``offer_failed`` (500) with no message leaked. A server-com
 Offer does not have yet is omitted, not null.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
 from typing import Any, Final, Protocol
 from uuid import UUID
@@ -84,20 +98,26 @@ from propulse.domain.answers import AnswerView
 from propulse.domain.ats import AtsTarget
 from propulse.domain.jobs import OfferJob
 from propulse.domain.offers import (
+    FETCHED,
     Hydration,
     Offer,
     OfferAddOutcome,
     OfferDTO,
     OfferHydration,
     OfferSummary,
+    PostingMatch,
 )
 from propulse.domain.scoring import OfferScore, describe
 from propulse.pipeline.results import StageResult
 from propulse.ports.errors import (
+    ApplyUrlNotReadable,
     CriteriaMissing,
     NoCvImported,
+    OfferAlreadyHydrated,
     OfferInputInvalid,
     OfferNotFound,
+    PostingMatchChanged,
+    PostingUnreadable,
     StoreError,
 )
 
@@ -106,6 +126,13 @@ OFFER_PATH: Final = "/api/offers/{ref}"
 SCORE_PATH: Final = "/api/offers/{ref}/score"
 DREAM_PATH: Final = "/api/offers/{ref}/dream"
 HYDRATE_PATH: Final = "/api/offers/{ref}/hydrate"
+CONFIRM_MATCH_PATH: Final = "/api/offers/{ref}/posting-match/confirm"
+REJECT_MATCH_PATH: Final = "/api/offers/{ref}/posting-match/reject"
+POSTING_MATCH_CHANGED: Final = "posting_match_changed"
+APPLY_URL_NOT_READABLE: Final = "apply_url_not_readable"
+POSTING_UNREADABLE: Final = "posting_unreadable"
+OFFER_ALREADY_HYDRATED: Final = "offer_already_hydrated"
+MATCH_CLIENTS: Final = frozenset({APP_CLIENT_VALUE, CLIENT_VALUE})
 DREAM_CLIENTS: Final = frozenset({APP_CLIENT_VALUE, CLIENT_VALUE})
 HYDRATE_CLIENTS: Final = DREAM_CLIENTS
 DREAM_BODY_MESSAGE: Final = 'the body must be exactly {"is_dream": true | false}'
@@ -148,8 +175,13 @@ class OfferService(Protocol):
         """File the Offer as a dream role, or take it out; answer it as stored."""
         ...
 
-    def hydrate(self, ref: UUID | int, *, text: str, apply_url: str | None) -> OfferHydration:
-        """Store the pasted text, and the apply URL when given, against the Offer."""
+    def hydrate(
+        self, ref: UUID | int, *, text: str | None, apply_url: str | None
+    ) -> OfferHydration:
+        """Store the pasted text, and the apply URL when given, against the Offer.
+
+        Blank or absent text with an apply URL reads the posting at that URL (story 8.4c).
+        """
         ...
 
 
@@ -174,6 +206,26 @@ class AnswerViews(AnswerEdits, Protocol):
 
     def views(self, offer: Offer) -> tuple[AnswerView, ...] | None:
         """The Offer's open questions, each draft merged with Bruno's edit."""
+        ...
+
+
+class PostingMatchService(Protocol):
+    """The found postings; ``propulse.pipeline.posting_match.PostingMatches`` has it."""
+
+    def proposal(self, offer: Offer) -> PostingMatch | None:
+        """The posting found for ``offer`` awaiting confirmation, or ``None``; never fetches."""
+        ...
+
+    def fetched_ids(self, offers: Iterable[Offer]) -> frozenset[UUID]:
+        """The ids of those Offers that are ``fetched``; never fetches."""
+        ...
+
+    def confirm(self, ref: UUID | int, read_id: UUID) -> OfferHydration:
+        """Confirm the found posting ``read_id``: the Offer becomes ``driven``."""
+        ...
+
+    def reject(self, ref: UUID | int, read_id: UUID) -> PostingMatch | None:
+        """Reject the found posting ``read_id``; answer the next proposal, or ``None``."""
         ...
 
 
@@ -212,8 +264,16 @@ class HydrateBody(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    text: StrictStr = Field(repr=False)
+    text: StrictStr | None = Field(default=None, repr=False)
     apply_url: StrictStr | None = None
+
+
+class MatchBody(BaseModel):
+    """The body of the two ``posting-match`` routes: the read Bruno saw."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    read_id: UUID
 
 
 class HydratedOffer(BaseModel):
@@ -258,6 +318,15 @@ DREAM_BODY: Final[dict[str, Any]] = {
         "content": {"application/json": {"schema": DreamChoice.model_json_schema()}},
     }
 }
+MATCH_ERRORS: Final = error_responses(
+    HTTP_FORBIDDEN, HTTP_NOT_FOUND, HTTP_CONFLICT, HTTP_INVALID, HTTP_ERROR
+)
+MATCH_BODY: Final[dict[str, Any]] = {
+    "requestBody": {
+        "required": True,
+        "content": {"application/json": {"schema": MatchBody.model_json_schema()}},
+    }
+}
 HYDRATE_BODY: Final[dict[str, Any]] = {
     "requestBody": {
         "required": True,
@@ -269,7 +338,11 @@ HYDRATE_BODY: Final[dict[str, Any]] = {
 # The error codes, by exception type; the first match wins.
 ERRORS: Final[ErrorTable] = (
     (OfferInputInvalid, INVALID_INPUT, HTTP_INVALID),
+    (ApplyUrlNotReadable, APPLY_URL_NOT_READABLE, HTTP_INVALID),
+    (PostingUnreadable, POSTING_UNREADABLE, HTTP_INVALID),
     (OfferNotFound, OFFER_NOT_FOUND, HTTP_NOT_FOUND),
+    (PostingMatchChanged, POSTING_MATCH_CHANGED, HTTP_CONFLICT),
+    (OfferAlreadyHydrated, OFFER_ALREADY_HYDRATED, HTTP_CONFLICT),
     (CriteriaMissing, CRITERIA_MISSING, HTTP_CONFLICT),
     (NoCvImported, NO_CV_IMPORTED, HTTP_CONFLICT),
     (StoreError, STORE_UNAVAILABLE, HTTP_ERROR),
@@ -341,14 +414,17 @@ def detail_json(
     values: FieldValues | None,
     jobs: LatestJobs | None = None,
     answers: AnswerViews | None = None,
+    matches: PostingMatchService | None = None,
 ) -> dict[str, Any]:
     """:func:`offer_json`, filled for the detail read.
 
-    Its field list's values come from ``values``, its latest generation job from ``jobs`` and
-    its merged answers from ``answers``, each when given; without one, or when its store cannot
-    be read, ``job`` or ``answers`` is ``null``.
+    Its field list's values come from ``values``, its latest generation job from ``jobs``, its
+    merged answers from ``answers`` and its found posting from ``matches``, each when given;
+    without one, or when its store cannot be read, ``job`` or ``answers`` is ``null``.
     """
     dto = _dto(offer, scoring, clock)
+    if matches is not None:
+        dto = with_match(dto, matches.proposal(offer))
     if values is not None:
         dto = dto.model_copy(update={"field_list": values.fill(offer.id, dto.field_list)})
     if jobs is not None:
@@ -358,22 +434,41 @@ def detail_json(
     return dto.to_json()
 
 
+def with_match(dto: OfferDTO, match: PostingMatch | None) -> OfferDTO:
+    """``dto`` answered ``fetched`` with its found posting, when it has one; else as it is."""
+    if match is None:
+        return dto
+    return dto.model_copy(update={"hydration": FETCHED, "posting_match": match})
+
+
+def _fetched(dtos: list[OfferDTO], matches: PostingMatchService | None) -> list[OfferDTO]:
+    """``dtos`` with each ``fetched`` one answered so; the list carries no ``posting_match``."""
+    if matches is None:
+        return dtos
+    fetched = matches.fetched_ids(dtos)
+    return [
+        dto.model_copy(update={"hydration": FETCHED}) if dto.id in fetched else dto for dto in dtos
+    ]
+
+
 def _listed(
     service: OfferService,
     scoring: OfferScoringService | None,
     clock: Clock,
+    matches: PostingMatchService | None,
     *,
     include_all: bool,
 ) -> JSONResponse:
     try:
         if scoring is None:
             now = clock()
-            unscored = [describe(offer, now=now) for offer in service.list()]
-            return _listing([dto.to_summary_json() for dto in unscored], 0)
-        offers, hidden = scoring.queue(include_all=include_all)
+            offers, hidden = [describe(offer, now=now) for offer in service.list()], 0
+        else:
+            offers, hidden = scoring.queue(include_all=include_all)
+        shown = _fetched(offers, matches)
     except Exception as err:  # every failure becomes an envelope; none leaks a message
         return error_response(err)
-    return _listing([dto.to_summary_json() for dto in offers], hidden)
+    return _listing([dto.to_summary_json() for dto in shown], hidden)
 
 
 def parse_flag(value: str | None) -> bool | None:
@@ -404,7 +499,12 @@ def _invalid_body(err: ValidationError) -> OfferInputInvalid:
     kind = first.get("type")
     if not location or kind == "json_invalid":
         return OfferInputInvalid("body", _NOT_JSON)
-    reasons = {"extra_forbidden": "is not allowed", "missing": "is required"}
+    reasons = {
+        "extra_forbidden": "is not allowed",
+        "missing": "is required",
+        "uuid_parsing": "must be a UUID",
+        "uuid_type": "must be a UUID",
+    }
     return OfferInputInvalid(str(location[0]), reasons.get(kind, "must be a string"))
 
 
@@ -450,6 +550,41 @@ def _hydrate(
     )
 
 
+def _confirm(
+    matches: PostingMatchService,
+    detail: Callable[[Offer], dict[str, Any]],
+    ref: UUID | int,
+    read_id: UUID,
+) -> JSONResponse:
+    try:
+        outcome = matches.confirm(ref, read_id)
+        offer = detail(outcome.offer)
+    except Exception as err:  # every failure becomes an envelope; none leaks a message
+        return error_response(err)
+    return ok(
+        {
+            "previous_hydration": outcome.previous,
+            "application_created": outcome.application_created,
+            "offer": offer,
+        }
+    )
+
+
+def _reject(
+    matches: PostingMatchService,
+    service: OfferService,
+    detail: Callable[[Offer], dict[str, Any]],
+    ref: UUID | int,
+    read_id: UUID,
+) -> JSONResponse:
+    try:
+        matches.reject(ref, read_id)
+        offer = detail(service.get(ref))
+    except Exception as err:  # every failure becomes an envelope; none leaks a message
+        return error_response(err)
+    return ok(offer)
+
+
 def _score(
     service: OfferService, scoring: OfferScoringService, ref: UUID | int, *, force: bool
 ) -> JSONResponse:
@@ -482,6 +617,7 @@ def build_offers_router(
     field_values: FieldValues | None = None,
     jobs: LatestJobs | None = None,
     answers: AnswerViews | None = None,
+    matches: PostingMatchService | None = None,
 ) -> APIRouter:
     """Build the Offer routes around ``service``.
 
@@ -496,11 +632,17 @@ def build_offers_router(
             ``null``.
         answers: Reads the detail's merged answers and stores Bruno's edits (story 3.8);
             without it, ``answers`` is ``null`` and the edit routes are absent.
+        matches: Derives the found postings and records Bruno's answer (story 8.4b); without
+            it, every Offer keeps its stored hydration and the ``posting-match`` routes are
+            absent.
 
     Returns:
         The router. The blocking service calls run in the thread pool.
     """
     router = APIRouter()
+
+    def detail(offer: Offer) -> dict[str, Any]:
+        return detail_json(offer, scoring, clock, field_values, jobs, answers, matches)
 
     @router.post(OFFERS_PATH)
     async def add(request: Request) -> JSONResponse:
@@ -521,16 +663,14 @@ def build_offers_router(
         include_all = parse_flag(all)
         if include_all is None:
             return error_response(OfferInputInvalid("all", BAD_FLAG))
-        return _listed(service, scoring, clock, include_all=include_all)
+        return _listed(service, scoring, clock, matches, include_all=include_all)
 
     @router.get(OFFER_PATH, response_model=OfferEnvelope, responses=READ_ERRORS)
     def get_offer(ref: str) -> JSONResponse:
         parsed = parse_ref(ref)
         if parsed is None:
             return error_response(OfferInputInvalid("ref", BAD_REF))
-        return _guarded(
-            lambda: detail_json(service.get(parsed), scoring, clock, field_values, jobs, answers)
-        )
+        return _guarded(lambda: detail(service.get(parsed)))
 
     @router.put(
         DREAM_PATH, response_model=OfferEnvelope, responses=DREAM_ERRORS, openapi_extra=DREAM_BODY
@@ -575,6 +715,9 @@ def build_offers_router(
     if answers is not None:
         add_answer_routes(router, answers, parse_ref)
 
+    if matches is not None:
+        _add_match_routes(router, matches, service, detail)
+
     if scoring is not None:
         scorer = scoring
 
@@ -592,3 +735,54 @@ def build_offers_router(
             return _score(service, scorer, parsed, force=forced)
 
     return router
+
+
+async def _match_request(request: Request, ref: str) -> tuple[UUID | int, UUID] | JSONResponse:
+    """The Offer and the read a ``posting-match`` request names, or its refusal."""
+    refusal = guard.refused(request, MATCH_CLIENTS)
+    if refusal is not None:
+        return refusal
+    parsed = parse_ref(ref)
+    if parsed is None:
+        return error_response(OfferInputInvalid("ref", BAD_REF))
+    raw = await request.body()
+    if len(raw) > MAX_DREAM_BODY_BYTES:
+        return error_response(OfferInputInvalid("body", "is too large"))
+    try:
+        body = MatchBody.model_validate_json(raw)
+    except ValidationError as err:  # the input is never echoed back
+        return error_response(_invalid_body(err))
+    return parsed, body.read_id
+
+
+def _add_match_routes(
+    router: APIRouter,
+    matches: PostingMatchService,
+    service: OfferService,
+    detail: Callable[[Offer], dict[str, Any]],
+) -> None:
+    """Add the confirm and reject routes of a found posting (story 8.4b)."""
+
+    @router.post(
+        CONFIRM_MATCH_PATH,
+        response_model=HydratedEnvelope,
+        responses=MATCH_ERRORS,
+        openapi_extra=MATCH_BODY,
+    )
+    async def confirm_match(request: Request, ref: str) -> JSONResponse:
+        named = await _match_request(request, ref)
+        if isinstance(named, JSONResponse):
+            return named
+        return await run_in_threadpool(_confirm, matches, detail, *named)
+
+    @router.post(
+        REJECT_MATCH_PATH,
+        response_model=OfferEnvelope,
+        responses=MATCH_ERRORS,
+        openapi_extra=MATCH_BODY,
+    )
+    async def reject_match(request: Request, ref: str) -> JSONResponse:
+        named = await _match_request(request, ref)
+        if isinstance(named, JSONResponse):
+            return named
+        return await run_in_threadpool(_reject, matches, service, detail, *named)

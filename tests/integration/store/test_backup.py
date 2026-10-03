@@ -73,7 +73,7 @@ def test_a_pending_migration_is_copied_encrypted_with_the_journal_merged(
     restored = db_path.with_name("restored.db")
     shutil.copyfile(backup, restored)
     assert _version(make_engine(restored, key)) == [OLD_REVISION]
-    assert run_migrations(engine) == (OLD_REVISION, "0024")  # the engine is usable afterwards
+    assert run_migrations(engine) == (OLD_REVISION, "0025")  # the engine is usable afterwards
 
 
 def test_only_the_three_newest_backups_are_kept(

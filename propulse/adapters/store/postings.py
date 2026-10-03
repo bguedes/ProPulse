@@ -3,9 +3,10 @@
 :class:`StorePostingReads` implements :class:`propulse.ports.postings.PostingReadRepository` on
 the domain unit of work. Rows are append-only (migration ``0024`` triggers). A candidate's
 latest read is its highest id (UUIDv7, so the last written). The Offer is never written.
+Story 8.4b reads every ``ok`` read of a list of Offers at once.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Collection, Iterator
 from datetime import UTC, datetime
 from typing import Final
 from uuid import UUID
@@ -27,6 +28,8 @@ type Clock = Callable[[], datetime]
 _READ_FAILED: Final = "the store failed to read the posting reads"
 _WRITE_FAILED: Final = "the store failed to record the posting read"
 _ROW_INVALID: Final = "a posting_reads row could not be read back"
+CHUNK: Final = 500
+"""The most Offer ids one ``IN`` list carries."""
 
 
 class PostingReadRow(StoreBase):
@@ -70,6 +73,7 @@ def to_posting_read(row: PostingReadRow) -> StoredPostingRead:
                 apply_url=row.apply_url,
             ),
             read_at=row.read_at,
+            id=UUID(row.id),
         )
     except ValueError as err:
         raise StoreError(_ROW_INVALID) from err
@@ -131,6 +135,29 @@ class StorePostingReads:
         """The candidate's last read, or ``None`` (see the port)."""
         return self._first(_of(offer_id, run_key, rank))
 
+    def ok_for_offers(self, offer_ids: Collection[UUID]) -> list[StoredPostingRead]:
+        """Every ``ok`` read of those Offers, oldest first (see the port)."""
+        found: list[StoredPostingRead] = []
+        try:
+            with self._sessions.unit_of_work() as uow:
+                for chunk in _chunks(sorted(str(offer_id) for offer_id in offer_ids)):
+                    statement = (
+                        select(PostingReadRow)
+                        .where(
+                            PostingReadRow.offer_id.in_(chunk),
+                            PostingReadRow.status == ReadStatus.OK,
+                        )
+                        .order_by(PostingReadRow.id)
+                    )
+                    found.extend(to_posting_read(row) for row in uow.session.scalars(statement))
+        except StoreError:
+            raise
+        except OperationalError as err:
+            raise StoreUnavailable(_READ_FAILED) from err
+        except SQLAlchemyError as err:
+            raise StoreError(_READ_FAILED) from err
+        return sorted(found, key=lambda stored: stored.id)
+
     def _first(self, statement: Select[tuple[PostingReadRow]]) -> StoredPostingRead | None:
         try:
             with self._sessions.unit_of_work() as uow:
@@ -142,6 +169,12 @@ class StorePostingReads:
             raise StoreUnavailable(_READ_FAILED) from err
         except SQLAlchemyError as err:
             raise StoreError(_READ_FAILED) from err
+
+
+def _chunks(values: list[str]) -> Iterator[list[str]]:
+    """``values`` in slices of at most :data:`CHUNK` (SQLite bounds a statement's parameters)."""
+    for start in range(0, len(values), CHUNK):
+        yield values[start : start + CHUNK]
 
 
 def _of(offer_id: UUID, run_key: str, rank: int) -> Select[tuple[PostingReadRow]]:

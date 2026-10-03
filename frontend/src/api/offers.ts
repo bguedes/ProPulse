@@ -11,6 +11,11 @@
  * by the server from the confirmed CV: nothing here derives a field or a value. The detail also
  * carries the Offer's latest generation job (story 3.7B), or `null` without one, and its drafted
  * answers merged with Bruno's edits (story 3.8), each checked like the rest.
+ *
+ * Story 8.4b: a snippet-only Offer whose posting was found on the employer's site reads
+ * `fetched`, derived by the server on every read (never stored), and its detail carries the
+ * found posting (`posting_match`). `POST /api/offers/{ref}/posting-match/confirm` and `.../reject`
+ * name the read Bruno saw; nothing here fetches a posting.
  */
 import {
   type Fetcher,
@@ -29,7 +34,9 @@ type Schemas = components["schemas"];
 export type OfferSummary = Schemas["OfferSummary"];
 export type OfferDetail = Schemas["OfferDTO"];
 export type ScoreBand = Schemas["ScoreBand"];
-export type Hydration = Schemas["Hydration"];
+/** The hydration the API answers: the stored one, or `fetched` (story 8.4b). */
+export type Hydration = Schemas["HydrationView"];
+export type PostingMatch = Schemas["PostingMatch"];
 export type Paused = Schemas["Paused"];
 export type PauseReason = Schemas["PauseReason"];
 export type AtsTarget = Schemas["AtsTarget"];
@@ -41,16 +48,21 @@ type DreamBody =
   paths["/api/offers/{ref}/dream"]["put"]["requestBody"]["content"]["application/json"];
 type HydrateBody =
   paths["/api/offers/{ref}/hydrate"]["post"]["requestBody"]["content"]["application/json"];
+type MatchBody =
+  paths["/api/offers/{ref}/posting-match/confirm"]["post"]["requestBody"]["content"]["application/json"];
 
 export const OFFERS_PATH = "/api/offers" satisfies keyof paths;
 const OFFER_PATH = "/api/offers/{ref}" satisfies keyof paths;
 const DREAM_PATH = "/api/offers/{ref}/dream" satisfies keyof paths;
 const HYDRATE_PATH = "/api/offers/{ref}/hydrate" satisfies keyof paths;
+const CONFIRM_MATCH_PATH = "/api/offers/{ref}/posting-match/confirm" satisfies keyof paths;
+const REJECT_MATCH_PATH = "/api/offers/{ref}/posting-match/reject" satisfies keyof paths;
 
 /** Every band and hydration, exhaustively: a value added to the schema fails the type-check. */
 const BAND_SET = { high: true, mid: true, low: true } as const satisfies Record<ScoreBand, true>;
 const HYDRATION_SET = {
   snippet_only: true,
+  fetched: true,
   driven: true,
   pasted: true,
 } as const satisfies Record<Hydration, true>;
@@ -89,6 +101,11 @@ export const SOURCES = ["linkedin", "manual"] as const;
 /** The longest text a paste may hold: `MAX_TEXT_LENGTH` of `propulse/pipeline/manual_offer.py`. */
 export const MAX_POSTING_LENGTH = 100_000;
 
+/** Whether the Offer holds its full text (`pasted` or `driven`): a `fetched` one does not yet. */
+export function isHydrated(hydration: Hydration): boolean {
+  return hydration === "pasted" || hydration === "driven";
+}
+
 export function offerPath(ref: number): string {
   return OFFER_PATH.replace("{ref}", String(ref));
 }
@@ -99,6 +116,14 @@ export function dreamPath(ref: number): string {
 
 export function hydratePath(ref: number): string {
   return HYDRATE_PATH.replace("{ref}", String(ref));
+}
+
+export function confirmMatchPath(ref: number): string {
+  return CONFIRM_MATCH_PATH.replace("{ref}", String(ref));
+}
+
+export function rejectMatchPath(ref: number): string {
+  return REJECT_MATCH_PATH.replace("{ref}", String(ref));
 }
 
 function member(set: object, value: unknown): boolean {
@@ -179,6 +204,20 @@ export function isAtsTarget(value: unknown): boolean {
   );
 }
 
+/** The found posting (story 8.4b): its read, its host, its title, its location and its rank. */
+function isPostingMatch(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    typeof value["read_id"] === "string" &&
+    typeof value["host"] === "string" &&
+    value["host"] !== "" &&
+    typeof value["title"] === "string" &&
+    optional(value["location"], (present) => typeof present === "string") &&
+    Number.isInteger(value["rank"]) &&
+    (value["rank"] as number) >= 1
+  );
+}
+
 function asDetail(data: unknown): OfferDetail {
   if (!isOffer(data)) throw unreadable();
   const record = data as Record<string, unknown>;
@@ -188,6 +227,9 @@ function asDetail(data: unknown): OfferDetail {
   if (!isAtsTarget(record["field_list"])) throw unreadable();
   if (!optional(record["job"], isOfferJob)) throw unreadable();
   if (!isAnswerList(record["answers"])) throw unreadable();
+  if (!optional(record["posting_match"], isPostingMatch)) throw unreadable();
+  // A found posting goes with `fetched`, and `fetched` with a found posting.
+  if ((record["hydration"] === "fetched") !== !absent(record["posting_match"])) throw unreadable();
   return data as OfferDetail;
 }
 
@@ -216,7 +258,8 @@ export async function setDream(
 /**
  * Store the pasted full text of Offer `ref`, and its apply URL when one is given (trimmed; a
  * blank one is sent as none); resolves with the Offer as stored, its hydration now `pasted`. The server checks
- * the text and the URL, stores the URL as given and never fetches it; nothing is generated.
+ * the text and the URL and stores the URL as given; nothing is generated. With blank text, the
+ * server reads the posting at the URL when it can (story 8.4c) and the Offer becomes `driven`.
  */
 export async function hydrateOffer(
   ref: number,
@@ -229,4 +272,33 @@ export async function hydrateOffer(
   const data = await requestData(fetcher, hydratePath(ref), writeInit("POST", body));
   if (!isRecord(data)) throw unreadable();
   return asDetail(data["offer"]);
+}
+
+/**
+ * Confirm the posting found for Offer `ref` (story 8.4b), naming the read Bruno saw; resolves
+ * with the Offer as stored, its hydration now `driven`. A read that is no longer the proposal,
+ * or an Offer pasted meanwhile, is refused by the server.
+ */
+export async function confirmMatch(
+  ref: number,
+  readId: string,
+  fetcher: Fetcher = fetch,
+): Promise<OfferDetail> {
+  const body: MatchBody = { read_id: readId };
+  const data = await requestData(fetcher, confirmMatchPath(ref), writeInit("POST", body));
+  if (!isRecord(data)) throw unreadable();
+  return asDetail(data["offer"]);
+}
+
+/**
+ * Reject the posting found for Offer `ref`; resolves with the Offer as now shown: the next
+ * found posting, read by the server if needed, or none (the paste path).
+ */
+export async function rejectMatch(
+  ref: number,
+  readId: string,
+  fetcher: Fetcher = fetch,
+): Promise<OfferDetail> {
+  const body: MatchBody = { read_id: readId };
+  return asDetail(await requestData(fetcher, rejectMatchPath(ref), writeInit("POST", body)));
 }

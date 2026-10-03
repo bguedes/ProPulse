@@ -177,7 +177,7 @@ def test_rows_stored_before_0018_read_back_unflagged(
             {"offer": str(stored_offer.id), "cv": cv},
         )
 
-    assert run_migrations(migrated) == ("0017", "0024")
+    assert run_migrations(migrated) == ("0017", "0025")
     current = StoreAdaptations(sessions).current(stored_offer.id)
     assert current is not None and current.missing_keywords == ()
     rejection = StoreRejections(sessions).latest_cached("f" * 16)
@@ -219,4 +219,4 @@ def test_the_0018_downgrade_drops_both_columns_while_nothing_is_held(
         connection.execute(text("DELETE FROM adaptations"))  # the triggers survived
     with pytest.raises(AdaptationsAppendOnlyViolation), migrated.begin() as connection:
         connection.execute(text("DELETE FROM adaptation_rejections"))
-    assert run_migrations(migrated) == ("0017", "0024")
+    assert run_migrations(migrated) == ("0017", "0025")

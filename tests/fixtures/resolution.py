@@ -1,11 +1,12 @@
-"""Fakes for resolution's tests (8.3b, 8.4a): a careers fetcher, the stores, a sitemap, a page."""
+"""Fakes for resolution's tests (8.3b, 8.4a, 8.4b): a careers fetcher, the stores, a page."""
 
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from uuid import UUID
 
 from propulse.domain.employers import AtsKind, Employer, EmployerRegistry
+from propulse.domain.posting_match import MatchDecision, NewMatchDecision
 from propulse.domain.postings import PostingRead, ReadStatus, StoredPostingRead
 from propulse.domain.resolution import Candidate, NewResolutionAttempt, ResolutionAttempt
 from tests.unit.adapters.careers.readers import FIXTURES, FakeRun
@@ -104,6 +105,10 @@ class MemoryResolutions:
         mine = [attempt for attempt in self.attempts if attempt.offer_id == offer_id]
         return mine[-1] if mine else None
 
+    def latest_for_offers(self, offer_ids: Collection[UUID]) -> Mapping[UUID, ResolutionAttempt]:
+        found = {offer_id: self.latest_for_offer(offer_id) for offer_id in offer_ids}
+        return {key: value for key, value in found.items() if value is not None}
+
 
 @dataclass
 class MemoryPostingReads:
@@ -131,3 +136,33 @@ class MemoryPostingReads:
             and r.read.status is ReadStatus.OK
         ]
         return mine[-1] if mine else None
+
+    def ok_for_offers(self, offer_ids: Collection[UUID]) -> list[StoredPostingRead]:
+        return [r for r in self.reads if r.offer_id in offer_ids and r.read.status is ReadStatus.OK]
+
+
+@dataclass
+class MemoryPostingMatches:
+    """An in-memory ``PostingMatchRepository``."""
+
+    decisions: list[MatchDecision] = field(default_factory=list)
+
+    def add(self, decision: NewMatchDecision) -> MatchDecision:
+        stored = MatchDecision(
+            offer_id=decision.offer_id,
+            url=decision.url,
+            rank=decision.rank,
+            run_key=decision.run_key,
+            decision=decision.decision,
+            actor=decision.actor,
+            decided_at="2026-10-03T07:00:00.000Z",
+        )
+        self.decisions.append(stored)
+        return stored
+
+    def for_offer(self, offer_id: UUID) -> tuple[MatchDecision, ...]:
+        return tuple(d for d in self.decisions if d.offer_id == offer_id)
+
+    def for_offers(self, offer_ids: Collection[UUID]) -> Mapping[UUID, tuple[MatchDecision, ...]]:
+        found = {offer_id: self.for_offer(offer_id) for offer_id in offer_ids}
+        return {key: value for key, value in found.items() if value}

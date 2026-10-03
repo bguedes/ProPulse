@@ -46,6 +46,7 @@ def build_schema() -> dict[str, Any]:
         package=unused,
         jobs=unused,
         answers=unused,
+        posting_matches=unused,
         brief=unused,
         submission=unused,
         watcher=unused,
