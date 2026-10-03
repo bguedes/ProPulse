@@ -112,7 +112,8 @@ Only the composition root knows a concrete adapter exists. Every other arrow int
 - **Amended 2026-09-22.** The first version of this rule forbade *any* connection to a recruiter system. Submission model A2 was then promoted into MVP by the user, which supersedes that position: the surviving invariant is not "no connection" but **no hidden connection, and never a Submit**.
 - **Amended 2026-09-24 ([ADR-0009](adr/0009-any-role-may-run-on-a-hosted-model-the-user-chooses.md)).** The cloud-inference row becomes hosted inference: `api.anthropic.com` plus each `base_url` declared in `config/providers.toml`, HTTPS and POST only, owned by `adapters/llm`. The contract test asserts that the runtime set of hosted hosts equals the declared set. Declaring a hosted endpoint is configuration; every other destination class still needs an ADR.
 - **Amended 2026-09-30 ([ADR-0010](adr/0010-employer-postings-are-read-where-employers-publish-them.md)).** A fifth destination class: the employer careers hosts derived from `config/employers.toml`, plus three public ATS API hosts, GET only, owned by `adapters/careers`. The contract test asserts that the runtime set equals the declared set. Posting reads move there from the form driver, which keeps `read_form` and `fill_form`.
-- **Rule:** exactly five destination classes exist, each owned by one component, and no HTTP, socket or browser client may be constructed anywhere else:
+- **Amended 2026-10-03 ([ADR-0011](adr/0011-traces-stay-on-the-users-machine.md)).** A sixth destination class: the trace collector, exactly the URL in `PROPULSE_TRACES_URL` (absent means none), OTLP over HTTP POST, owned by `adapters/tracing`. Its default and only intended value is Bruno's self-hosted Langfuse at `http://host.docker.internal:3000/api/public/otel`, which is loopback to the host. The contract test asserts that the runtime set equals the declared one.
+- **Rule:** exactly six destination classes exist, each owned by one component, and no HTTP, socket or browser client may be constructed anywhere else:
 
   | Destination | Purpose | Owner | Permitted |
   | --- | --- | --- | --- |
@@ -121,6 +122,7 @@ Only the composition root knows a concrete adapter exists. Every other arrow int
   | the configured IMAP host | Offer discovery | `adapters/mailbox` | IMAP read-only, no SMTP, no message mutation |
   | hosts on the employer-ATS allowlist | read a form, pre-fill a form | the host companion's form driver (AD-30) | a **visible** browser only: navigate, read, type. Never submit. |
   | registry hosts from `config/employers.toml`, plus `boards-api.greenhouse.io`, `api.lever.co`, `api.ashbyhq.com` | read published postings: sitemaps listed in `robots.txt`, JSON-LD `JobPosting`, public ATS APIs, Workday `/wday/cxs` (undocumented, fragile) | `adapters/careers` (ADR-0010) | **GET only**, no cookies, no credentials, `robots.txt` obeyed, rate-limited, honest user agent. No browser. |
+  | `PROPULSE_TRACES_URL` (host loopback; absent means none), default `http://host.docker.internal:3000/api/public/otel` | export traces of model calls and the Ensemble graph to Bruno's self-hosted Langfuse (ADR-0011, AD-32) | `adapters/tracing` | **OTLP over HTTP POST only**, to that single URL |
 
   **Explicitly excluded, by name:** LinkedIn and every other job board, for every purpose — the account Bruno job-hunts with is not automated (AD-30). No headless or hidden browser, ever. No HTTP client outside `adapters/careers` (GET, registry hosts) and the form driver (visible browser) may target an employer or ATS host.
 
@@ -169,7 +171,7 @@ Only the composition root knows a concrete adapter exists. Every other arrow int
 
 - **Binds:** FR-5, FR-11, and the per-Offer latency NFR
 - **Prevents:** agents-everywhere creep — the explicit PRD non-goal — the outer pipeline acquiring hidden non-determinism that would break AD-8, and the idiomatic LangChain chat-model node reaching the network unmetered, uncapped and unaudited on the single most expensive path in the system.
-- **Rule:** `langgraph` may be imported only under `propulse/ensemble`, and the import-linter contract of AD-1 enforces it. **No LangChain model client — `ChatOllama`, `ChatAnthropic` or any other — may be constructed anywhere.** Ensemble nodes receive the AD-2 gateway by injection and call it like every other stage; LangGraph supplies the graph, the state and the concurrency, not the model access. The outer pipeline is a plain sequential async stage runner. Inside the graph, the three adapter nodes run **concurrently** with per-node timeouts (`add_node(..., timeout=...)`, which is why the LangGraph 1.2 pin is load-bearing) drawn from `config/models.toml`; a node that times out is dropped, not retried. The Judge scores whatever candidates survived the AD-11 gate — two or more is the normal path, one is `degraded`, zero degrades to the FR-4 baseline CV with an inline banner. Any future agent outside this package requires a new ADR that explicitly overrides the FR-5 stance.
+- **Rule:** `langgraph` and `langchain_core` may be imported only under `propulse/ensemble`, and the import-linter contract of AD-1 enforces it (amended 2026-10-03: `langchain-core` interfaces such as prompts, runnables, output parsers and tools are allowed inside the Ensemble to compose its nodes; every other `langchain_*` package stays banned everywhere). **No LangChain model client — `ChatOllama`, `ChatAnthropic` or any other — may be constructed anywhere.** Ensemble nodes receive the AD-2 gateway by injection and call it like every other stage; LangGraph supplies the graph, the state and the concurrency, not the model access. The outer pipeline is a plain sequential async stage runner. Inside the graph, the three adapter nodes run **concurrently** with per-node timeouts (`add_node(..., timeout=...)`, which is why the LangGraph 1.2 pin is load-bearing) drawn from `config/models.toml`; a node that times out is dropped, not retried. The Judge scores whatever candidates survived the AD-11 gate — two or more is the normal path, one is `degraded`, zero degrades to the FR-4 baseline CV with an inline banner. Any future agent outside this package requires a new ADR that explicitly overrides the FR-5 stance.
 
 ### AD-13 — One writer process; two sessions, both keyed, both through repositories
 
@@ -183,6 +185,7 @@ Only the composition root knows a concrete adapter exists. Every other arrow int
 - **Prevents:** the plaintext-fallback failure mode, and a second code path opening the database unkeyed. It also resolves a genuine conflict between two inherited requirements: FR-13 mandates an OS-keychain-derived key, while the deployment mandate is Docker Compose — and a Linux container cannot reach Windows Credential Manager or the macOS Keychain.
 - **Amended 2026-09-22.** The launcher became the host companion of AD-29 when A2 put a visible browser on the host too. Its key-custody role is unchanged; it simply is no longer the only thing living out there.
 - **Amended 2026-09-24 ([ADR-0009](adr/0009-any-role-may-run-on-a-hosted-model-the-user-chooses.md)).** Hosted-provider keys join the inventory, one per declared endpoint (table below). A role routed to an endpoint whose key is missing fails at boot, naming the role, the endpoint and `uv run python -m companion key set <endpoint>`.
+- **Amended 2026-10-03 ([ADR-0011](adr/0011-traces-stay-on-the-users-machine.md)).** The two Langfuse keys join the inventory (table below), passed only when tracing is enabled. `PROPULSE_TRACES_URL` and `PROPULSE_TRACES_CONTENT` are non-secret settings.
 - **Rule:** the `companion` package is the only code permitted to import `keyring`. It runs natively on the host and owns this exhaustive secret inventory — **there is no "`.env` or keychain" choice anywhere**:
 
   | Secret | Custody | Reaches the container as |
@@ -191,6 +194,8 @@ Only the composition root knows a concrete adapter exists. Every other arrow int
   | IMAP app password | OS keychain, service `propulse`, account `imap-password` | `PROPULSE_IMAP_PASSWORD` in the process environment |
   | Anthropic API key | OS keychain, service `propulse`, account `anthropic-api-key` | `PROPULSE_ANTHROPIC_API_KEY` in the process environment |
   | Hosted-provider API keys, one per endpoint declared in `config/providers.toml` | OS keychain, service `propulse`, account `llm-key-<endpoint>` | `PROPULSE_LLM_KEY_<ENDPOINT>` in the process environment |
+  | Langfuse public key (tracing, ADR-0011) | OS keychain, service `propulse`, account `langfuse-public-key` | `PROPULSE_LANGFUSE_PUBLIC_KEY` in the process environment |
+  | Langfuse secret key (tracing, ADR-0011) | OS keychain, service `propulse`, account `langfuse-secret-key` | `PROPULSE_LANGFUSE_SECRET_KEY` in the process environment |
 
   The companion's per-start protocol token (AD-29) travels the same way and is never persisted anywhere. No secret is ever written to a file, placed in `.env`, baked into an image, or stored in the database; `.env` carries non-secret configuration only and `.env.example` ships with no values. Inside the container, a SQLAlchemy connect-event listener issues `PRAGMA key` as the **first statement on every pooled connection**, on the single engine every session and every migration shares. A bare `docker compose up` with `PROPULSE_DB_KEY` unset fails fast with a named remedy; it never generates a key and never falls back to plaintext. There is **one key for the whole database and no per-blob keys** — the soft-delete purge of AD-28 deletes rows and blobs, it does not rotate keys. **Stated threat model:** at-rest disk or backup compromise. A local attacker already running as Bruno can read the key from the container environment; defending against that is explicitly out of scope, and the ADR says so.
 
@@ -315,6 +320,12 @@ Only the composition root knows a concrete adapter exists. Every other arrow int
 - **Prevents:** each generator guessing a language on its own; a German, or mixed-language, document reaching an export for a user who cannot read it.
 - **Rule:** every Offer carries a `target_language`, `en` or `fr`, set once when the Offer is scored: `fr` when the Offer is written in French, `en` otherwise. It is never another language, since Bruno's working languages are English and French (AD-27). Every generating stage — baseline adaptation, the Ensemble adapters, answer drafting — receives `target_language` as an input and folds it into its run key (AD-8). Before persistence, a deterministic language check in `domain` rejects a generated text whose detected language differs from `target_language`, alongside the claim gate (AD-11) and the tone gate. Separately, an Offer that requires a language outside Bruno's working languages is scored as a mismatch, and its rationale names the language.
 
+### AD-32 — A trace carries metadata unless the user asks for text
+
+- **Binds:** FR-9b, NFR observability, the no-text-in-logs rule.
+- **Added 2026-10-03 ([ADR-0011](adr/0011-traces-stay-on-the-users-machine.md)).** Tracing is opt-in and off by default; the trace collector is the sixth AD-5 destination class.
+- **Rule:** tracing is emitted only through `adapters/tracing`, wired in the composition root. The gateway is decorated with the LangSmith SDK's `traceable`; the Ensemble graph is traced through its LangChain run tree. By default a span carries role, provider, model, latency, token counts, cost, cache hit, run key and the prompt and output hashes, and never offer, posting, CV or answer text. `PROPULSE_TRACES_CONTENT=1` adds prompts and outputs, for demos on the anonymised corpus. A tracing failure never fails a stage.
+
 ## Consistency Conventions
 
 | Concern | Convention |
@@ -355,6 +366,9 @@ Only the composition root knows a concrete adapter exists. Every other arrow int
 | sqlcipher3 | 0.6.2 | checked 2026-09-22, PyPI — **not** `sqlcipher3-binary`, which is x86_64-Linux only and breaks the Apple Silicon target |
 | keyring (host launcher only) | 25.7.0 | checked 2026-09-22, PyPI — Windows Credential Locker and macOS Keychain backends |
 | LangGraph | 1.2.12 | checked 2026-09-22, PyPI — `add_node(timeout=...)` requires 1.2, so this pin is load-bearing for AD-12 |
+| langchain-core | to check on PyPI at story 4.1 | allowed inside `propulse/ensemble` only (AD-12, amended 2026-10-03) |
+| langsmith | to check on PyPI at story 4.8 | OpenTelemetry-only mode, no LangSmith account (AD-32, ADR-0011) |
+| opentelemetry-exporter-otlp-proto-http | to check on PyPI at story 4.8 | the OTLP exporter to the self-hosted Langfuse (AD-5 sixth class, AD-32) |
 | ollama Python client | 0.6.2 | checked 2026-09-22, PyPI — structured outputs via JSON Schema |
 | anthropic Python SDK | 1.7.0 | checked 2026-09-22, PyPI |
 | Claude model, Judge fallback | `claude-opus-5` | adaptive thinking, effort medium; about EUR 0.12 per Judge call on a 7k-in, 4k-out basis with thinking billed as output |
@@ -495,12 +509,12 @@ tests/             # unit / integration / eval
 | FR-2 Relevance Scoring | `domain/scoring`, `pipeline/stages/score.py` | AD-2, AD-3, AD-8, AD-17, AD-27, AD-31, ADR-0009 |
 | FR-3 Target-form field anticipation | `domain/ats/registry.py`, `pipeline/stages/anticipate.py`, `companion/driver` | AD-7, AD-17, AD-19, AD-29, AD-30 |
 | FR-4 CV Adaptation, baseline | `pipeline/stages/adapt_cv.py`, `domain/claims`, `domain/cv.py` | AD-2, AD-8, AD-11, AD-20, AD-26, AD-31, ADR-0009 |
-| FR-5 Ensemble and Judge, flagship | `ensemble` | AD-11, AD-12, AD-2, AD-4, AD-20, AD-24, AD-26, AD-31, ADR-0009 |
+| FR-5 Ensemble and Judge, flagship | `ensemble` | AD-11, AD-12, AD-2, AD-4, AD-20, AD-24, AD-26, AD-31, AD-32, ADR-0009, ADR-0011 |
 | FR-6 Open-question answer generation | `pipeline/stages/draft_answers.py` | AD-2, AD-3, AD-6, AD-7, AD-26, AD-31, ADR-0009 |
 | FR-7 Application Brief | `api/routers/brief.py`, `frontend/src/surfaces/Dashboard` | AD-9, AD-10, AD-17, AD-19, AD-21 |
 | FR-8 Copy Package and form pre-fill | `adapters/export`, `adapters/render`, `adapters/driver`, `companion/driver`, frontend clipboard call | AD-5, AD-15, AD-20, AD-28, AD-29, AD-30 |
 | FR-9a Application history | `adapters/store/repositories/applications.py` | AD-9, AD-13, AD-17, AD-28 |
-| FR-9b Action Audit Log | `observability` | AD-18, AD-9, AD-13 |
+| FR-9b Action Audit Log | `observability`, `adapters/tracing` (opt-in traces) | AD-18, AD-9, AD-13, AD-32, ADR-0011 |
 | FR-10 Public repository and README | repository root, `docs` | AD-14 secret inventory, AD-27 corpus location, AD-5 |
 | FR-11 Architecture Decision Records | `docs/adr` | this spine — one ADR per load-bearing decision |
 | FR-12 Cost Meter | `adapters/llm/cost.py`, `observability` | AD-2, AD-4, AD-18, AD-23, the micro-euro convention, ADR-0009 |
