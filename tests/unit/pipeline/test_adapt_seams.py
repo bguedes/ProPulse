@@ -26,6 +26,7 @@ from tests.fixtures.adaptation import (
 )
 from tests.fixtures.cv.fakes import RecordingSink
 from tests.fixtures.cv.persona import faithful_document
+from tests.fixtures.ensemble import FRENCH_SUMMARY
 from tests.fixtures.scoring import offer
 
 # Recorded on the unsplit stage at ecc7849: the split must not invalidate any cache. Update these
@@ -343,3 +344,19 @@ def test_persist_stores_a_flagged_attempt_when_no_clean_one_is_current() -> None
 
     assert isinstance(stored, Adaptation) and stored.flagged
     assert rig.adaptations.rows == [stored]
+
+
+def test_gated_attempt_retries_like_run_and_stores_nothing(sink: RecordingSink) -> None:
+    french = adapted_document().model_copy(update={"summary": FRENCH_SUMMARY})
+    rig = Rig(french, adapted_document())
+    inputs = rig.stage.inputs_of(rig.offer)
+
+    gated = rig.stage.gated_attempt(rig.offer, inputs, RUN_KEY)
+
+    assert gated.usable
+    assert gated.output.summary == adapted_document().summary
+    adapter_calls = [call for call in rig.gateway.calls if call[0] is LlmRole.CV_ADAPTER]
+    assert len(adapter_calls) == 2  # the first attempt failed its language gate
+    assert {call[4] for call in rig.gateway.calls} == {RUN_KEY}
+    assert rig.adaptations.rows == []
+    assert rig.rejections.rows == []

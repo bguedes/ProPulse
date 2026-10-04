@@ -16,6 +16,7 @@ from propulse.adapters.llm.conversation import InvalidConversation
 from propulse.adapters.llm.gateway import (
     COMPLETED_EVENT,
     FAILED_EVENT,
+    SLOW_PATH_THRESHOLD_MS,
     Gateway,
     ProviderClient,
     input_hash,
@@ -715,3 +716,31 @@ def test_an_openai_compatible_record_names_its_endpoint_and_host() -> None:
     )
     assert record.cost_micro_eur > 0
     assert record.fallback_used is False
+
+
+@pytest.mark.parametrize(("seconds", "slow"), [(61.0, True), (60.0, False), (1.0, False)])
+def test_a_call_over_sixty_seconds_is_tagged_slow_path(
+    sink: RecordingSink, seconds: float, slow: bool
+) -> None:
+    clock = Clock()
+    local = ScriptedProvider(VALID, clock=clock, step=seconds)
+
+    _gateway(local, clock=clock).complete(LlmRole.SCORER, MESSAGES, Verdict, timeout_s=120)
+
+    [entry] = sink.entries
+    assert entry.event == COMPLETED_EVENT
+    assert SLOW_PATH_THRESHOLD_MS == 60_000
+    assert (entry.payload or {}).get("slow_path") is (True if slow else None)
+
+
+def test_a_failed_call_over_sixty_seconds_is_tagged_slow_path(sink: RecordingSink) -> None:
+    clock = Clock()
+    local = ScriptedProvider(LlmUnavailable("model not pulled"), clock=clock, step=61.0)
+
+    with pytest.raises(LlmUnavailable):
+        _gateway(local, clock=clock).complete(LlmRole.SCORER, MESSAGES, Verdict, timeout_s=120)
+
+    [entry] = sink.entries
+    assert entry.event == FAILED_EVENT
+    assert entry.duration_ms == 61_000
+    assert (entry.payload or {})["slow_path"] is True

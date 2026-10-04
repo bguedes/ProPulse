@@ -73,6 +73,9 @@ jobs:
       - name: pytest (the OpenAPI drift test included)
         run: uv run --locked pytest
 
+      - name: Ensemble evaluation gate (committed results only, no model call)
+        run: uv run --locked python scripts/eval_gate.py eval/baseline.json eval/latest.json
+
       - name: business-logic coverage (80 % floor)
         run: uv run --locked coverage report --include='propulse/domain/*,propulse/pipeline/*,propulse/ensemble/*' --fail-under=80
 

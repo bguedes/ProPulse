@@ -355,6 +355,28 @@ class AdaptStage:
             reuse_adopted=self._reuse_adopted,
         )
 
+    def gated_attempt(self, offer: Offer, inputs: AdaptInputs, this_run: str) -> GatedAttempt:
+        """The attempts loop of :meth:`run` alone: nothing is read from or stored in the store.
+
+        The single-prompt baseline of the Ensemble's evaluation (story 4.7): up to
+        :data:`MAX_ATTEMPTS` attempts, gated and retried with feedback exactly as :meth:`run`
+        does; the gate entries are audited as there. The caller decides what to do with an
+        attempt that failed a blocking gate.
+
+        Args:
+            offer: The Offer, for the audit entries.
+            inputs: The run's inputs, built by the caller.
+            this_run: The run key the calls are recorded under.
+
+        Returns:
+            The first clean attempt, else the usable one with the fewest flags, else the last.
+
+        Raises:
+            CostCapExceeded: The cost cap refused a call before any usable attempt.
+            LlmError: A call failed before any usable attempt.
+        """
+        return self._attempts(offer, inputs, this_run, inputs.input_hash(), events.no_progress)
+
     def _run(
         self, offer: Offer, inputs: AdaptInputs, *, force: bool, progress: Progress
     ) -> Adapted:

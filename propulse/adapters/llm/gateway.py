@@ -37,7 +37,9 @@ the emitter (one stdout line, one audit row). It carries the provider, model, du
 hashes of the input and output, the caller's ``run_key``, the actual ``cost_micro_eur`` of
 every request the call sent (0 when all were local), and ``{role, attempts, fallback_used}``
 (plus ``error_type`` for an unexpected exception); a hosted row adds its ``endpoint_host``, and
-an OpenAI-compatible row its ``endpoint``. Never a prompt, an output or a key.
+an OpenAI-compatible row its ``endpoint``; a call that took longer than
+:data:`SLOW_PATH_THRESHOLD_MS` adds ``slow_path: true`` (story 4.7). Never a prompt, an output
+or a key.
 
 The optional ``on_call`` hook (story 4.8) receives the same facts once per call, as a frozen
 :class:`~propulse.domain.llm_calls.LlmCallRecord` built beside that audit entry, plus the token
@@ -85,6 +87,8 @@ STATUS_INVALID_REQUEST: Final = "invalid_request"
 STATUS_COST_CAP: Final = "cost_cap"
 ERROR_TYPE: Final = "error_type"
 MS_PER_SECOND: Final = 1000
+SLOW_PATH: Final = "slow_path"
+SLOW_PATH_THRESHOLD_MS: Final = 60 * MS_PER_SECOND  # story 4.7: a call over 60 s is tagged
 RUN_KEY: Final = re.compile(r"[0-9a-f]{16}")
 EARLIER_FAILURE_NOTE: Final = "the fallback {row} was reached after {earlier} failed: {error}"
 DISABLED_NOTE: Final = "fallback {row} ({provider}) was skipped: {reason}"
@@ -166,6 +170,11 @@ def input_hash(messages: Sequence[ChatMessage], schema: type[BaseModel]) -> str:
         ensure_ascii=False,
     )
     return short_hash(canonical)
+
+
+def is_slow_path(duration_ms: int) -> bool:
+    """Whether a call that took ``duration_ms`` is tagged ``slow_path`` in its audit entry."""
+    return duration_ms > SLOW_PATH_THRESHOLD_MS
 
 
 def _status(error: LlmError) -> str:
@@ -587,6 +596,7 @@ class Gateway:
             extra[ENDPOINT_HOST] = host
         if row is not None and row.endpoint is not None:
             extra[ENDPOINT] = row.endpoint
+        slow: dict[str, bool] = {SLOW_PATH: True} if is_slow_path(duration_ms) else {}
         self._notify(call, status, output_hash, duration_ms, host, error_type)
         observability.emit(
             event,
@@ -605,6 +615,7 @@ class Gateway:
                 "attempts": call.attempts,
                 "fallback_used": call.fallback_used,
                 **extra,
+                **slow,
             },
         )
 

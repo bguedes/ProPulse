@@ -14,6 +14,14 @@ data/
 *.db-wal
 *.db-shm
 
+# The Ensemble evaluation corpus holds real Offers: it lives in the host data directory and is
+# never committed, even if copied here (story 4.7). Only eval/baseline.json, eval/latest.json
+# and eval/README.md are tracked.
+eval/corpus/
+eval/*.json
+!eval/baseline.json
+!eval/latest.json
+
 # Python
 __pycache__/
 *.py[cod]
