@@ -350,7 +350,7 @@ def test_a_store_error_during_boot_still_exits_3(
     assert entry.main(serve) == entry.EXIT_STORE_UNUSABLE
 
     assert serve.apps == []
-    assert capsys.readouterr().err == f"{entry.DATA_DIR_REMEDY}\n"
+    assert capsys.readouterr().err == f"{entry.DATA_DIR_REMEDY} (SQLITE_CANTOPEN)\n"
 
 
 def test_invalid_settings_exit_1_with_a_remedy(

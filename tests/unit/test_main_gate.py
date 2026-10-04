@@ -283,7 +283,7 @@ def test_unusable_data_dir_exits_3_with_the_data_dir_remedy(
 
     assert serve.calls == 0
     captured = capsys.readouterr()
-    assert captured.err == DATA_DIR_LINE
+    assert captured.err == f"{entry.DATA_DIR_REMEDY} (SQLITE_CANTOPEN)\n"  # the driver's code
     assert str(tmp_path) not in captured.err
     assert VALID_KEY not in captured.err
     assert not (tmp_path / "missing").exists()
@@ -680,3 +680,45 @@ def test_a_gate_change_after_boot_is_recorded(
     [change] = [event for event in events if event["event"] == entry.GATE_EVENT]
     assert change["level"] == "warning"
     assert change["payload"]["cv_location"] == "fail"
+
+
+def test_a_store_the_app_cannot_write_exits_3_with_the_ownership_remedy(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    asked: list[tuple[Path, str | None]] = []
+
+    def refusal(path: Path, host: str | None) -> str:
+        asked.append((path, host))
+        return "chown it"
+
+    def never(*args: object, **kwargs: object) -> None:
+        raise AssertionError("no engine may be built on a store the app cannot write")
+
+    monkeypatch.setattr(entry, "store_write_refusal", refusal)
+    monkeypatch.setattr(entry, "build_engine", never)
+    monkeypatch.setenv("PROPULSE_HOST_DATA_DIR", "C:/host/ProPulse")
+    _boot(monkeypatch, tmp_path)
+    serve = NeverServe()
+
+    assert entry.main(serve) == entry.EXIT_STORE_UNUSABLE
+
+    assert serve.calls == 0
+    assert capsys.readouterr().err == "chown it\n"
+    assert asked == [(tmp_path / entry.DB_FILE_NAME, "C:/host/ProPulse")]
+
+
+def test_a_store_error_names_its_sqlite_code(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    class ReadOnlyError(Exception):
+        sqlite_errorname = "SQLITE_READONLY"
+
+    def fail(engine: object) -> None:
+        raise StoreError("the schema migration failed") from ReadOnlyError("attempt to write")
+
+    monkeypatch.setattr(entry, "run_migrations", fail)
+    _boot(monkeypatch, tmp_path)
+
+    assert entry.main(NeverServe()) == entry.EXIT_STORE_UNUSABLE
+
+    assert capsys.readouterr().err == f"{entry.DATA_DIR_REMEDY} (SQLITE_READONLY)\n"

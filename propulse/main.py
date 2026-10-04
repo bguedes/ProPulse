@@ -104,6 +104,8 @@ from propulse.adapters.store import (
     compact_audit_log,
     run_migrations,
     schema_state,
+    store_write_refusal,
+    with_sqlite_code,
 )
 from propulse.adapters.tracing import Tracing
 from propulse.adapters.tracing import configure as configure_tracing
@@ -395,6 +397,8 @@ def _serve(
     if missing:
         return _refuse("\n".join(missing), EXIT_MODEL_CONFIG_INVALID)
     db_path = settings.data_dir / DB_FILE_NAME
+    if refusal := store_write_refusal(db_path, settings.host_data_dir):  # e.g. an older image's uid
+        return _refuse(refusal, EXIT_STORE_UNUSABLE)
     engine = build_engine(db_path, settings.db_key.get_secret_value())
     tracing: Tracing | None = None
     try:
@@ -403,12 +407,12 @@ def _serve(
             from_revision, to_revision = run_migrations(engine)
         except StoreKeyRejected:
             key_rejected = True  # served below, once the engine is released; the file is untouched
-        except StoreBackupFailed:
-            return _refuse(BACKUP_FAILED_REMEDY, EXIT_STORE_UNUSABLE)
-        except StoreMigrationFailed:
-            return _refuse(MIGRATION_FAILED_REMEDY, EXIT_STORE_UNUSABLE)
-        except StoreError:  # StoreUnavailable included
-            return _refuse(DATA_DIR_REMEDY, EXIT_STORE_UNUSABLE)
+        except StoreBackupFailed as err:
+            return _refuse(with_sqlite_code(BACKUP_FAILED_REMEDY, err), EXIT_STORE_UNUSABLE)
+        except StoreMigrationFailed as err:
+            return _refuse(with_sqlite_code(MIGRATION_FAILED_REMEDY, err), EXIT_STORE_UNUSABLE)
+        except StoreError as err:  # StoreUnavailable included
+            return _refuse(with_sqlite_code(DATA_DIR_REMEDY, err), EXIT_STORE_UNUSABLE)
         else:
             key_rejected = False
         if not key_rejected:
