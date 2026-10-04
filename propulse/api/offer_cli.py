@@ -25,9 +25,9 @@ Ctrl+C, past that deadline, or when the app stops answering, it says that the jo
 in the app and that ``offer adapt N`` follows it again. A job that ends ``degraded`` or
 ``failed`` is named on stderr, as ``cost_cap_exceeded`` or ``adapt_failed`` with its reason.
 
-``ensemble`` runs the Ensemble's three adapters at once on the Offer (story 4.1) and prints
-each one's status, duration and section headings, never CV text; see
-:mod:`propulse.api.ensemble_cli`.
+``ensemble`` runs the Ensemble's three adapters at once on the Offer and gates each candidate
+(stories 4.1 and 4.2), then prints whether each was kept, discarded by which gates or dropped,
+and the run's status, never CV text; see :mod:`propulse.api.ensemble_cli`.
 """
 
 import argparse
@@ -224,10 +224,13 @@ def add_offer_parser(commands: "argparse._SubParsersAction[argparse.ArgumentPars
         help="run the Ensemble's three adapters at once on one Offer, and show what each did",
         description=(
             "Run the Ensemble on one hydrated, scored Offer: three adapters (ATS, recruiter, "
-            "balanced) each write a candidate CV at the same time. Print each one's status, "
-            "duration and sections, or why it was dropped. Nothing is stored or submitted. It "
+            "balanced) each write a candidate CV at the same time, and each candidate passes "
+            "the claim, language and tone gates or is discarded. Print each one as kept (with "
+            "any missing keywords), discarded by which gates, or dropped, then the run's "
+            "status: ok, degraded or no_survivor (exit 1). Nothing is stored or submitted. It "
             "waits at most the slowest ENSEMBLE_* row's call budget in models.toml (timeout_s "
-            "x (1 + max_retries)) plus 90 seconds: about 16 minutes with the shipped file."
+            "x (1 + max_retries)) plus the CLAIM_EXTRACTOR row's, plus 120 seconds: about 29 "
+            "minutes with the shipped file."
         ),
         epilog=examples("offer ensemble 3"),
         formatter_class=FORMATTER,

@@ -67,7 +67,7 @@ def _failed(trace: dict[str, Any]) -> list[str]:
 def test_the_recorded_trace_passes_every_check() -> None:
     rows = SCRIPT.check_trace(_recorded())
 
-    assert [row.passed for row in rows] == [True] * 8
+    assert [row.passed for row in rows] == [True] * 9
     table = SCRIPT.render(rows)
     assert table.endswith("verdict: PASS")
     assert "NodeDropped('timeout')" in table
@@ -79,18 +79,18 @@ def test_no_root_fails_every_structural_check() -> None:
 
     assert _failed(trace) == [
         "one ensemble root",
-        "the root in error, as LangGraph re-raises the drop",
         "three adapter runs under it",
         "they ran at overlapping times",
         "each holds its llm span",
         "ats dropped, in error",
         "__error_handler__ats under the root",
+        "each kept adapter's gate holds its CLAIM_EXTRACTOR span",
     ]
 
 
 def test_nodes_one_after_another_do_not_overlap() -> None:
     trace = _recorded()
-    _named(trace, "balanced")["startTime"] = "2026-10-03T15:03:50.000Z"
+    _named(trace, "balanced")["startTime"] = "2026-10-03T16:26:05.000Z"
 
     assert _failed(trace) == ["they ran at overlapping times"]
 
@@ -154,14 +154,15 @@ def test_the_demo_drops_the_ats_node_and_keeps_the_others_untraced() -> None:
 
     run = ensemble.run(SCRIPT.demo_offer())
 
-    assert [item.adapter for item in run.candidates] == [
-        EnsembleAdapter.RECRUITER,
-        EnsembleAdapter.BALANCED,
-    ]
+    kept = [EnsembleAdapter.RECRUITER, EnsembleAdapter.BALANCED]
+    assert [item.adapter for item in run.candidates] == kept
+    assert [item.adapter for item in run.survivors] == kept  # both passed their gates
     assert [(item.adapter, item.reason) for item in run.dropped] == [
         (EnsembleAdapter.ATS, TIMEOUT_REASON)
     ]
-    assert "ats        dropped  timeout" in SCRIPT.describe_run(run)
+    described = SCRIPT.describe_run(run)
+    assert "ats        dropped    timeout" in described
+    assert "recruiter  kept" in described and described.endswith("status: ok")
 
 
 def test_the_scripted_model_sends_nothing_anywhere_else() -> None:
@@ -266,7 +267,9 @@ def test_fetch_retries_a_transient_failure_and_stops_on_refused_keys() -> None:
 def test_fetch_gives_up_on_a_trace_that_never_comes_back_whole() -> None:
     get, _ = _pages(*({"data": [], "meta": {}} for _ in range(3)))
 
-    with pytest.raises(SystemExit, match="0 observations so far, missing ENSEMBLE_ATS"):
+    with pytest.raises(
+        SystemExit, match="0 observations so far, missing CLAIM_EXTRACTOR, ENSEMBLE_ATS"
+    ):
         SCRIPT.fetch_trace(
             "http://localhost:3000", "t", KEYS, attempts=3, sleep=lambda _: None, get=get
         )
@@ -288,14 +291,45 @@ def test_check_prints_the_table_and_exits_by_the_verdict(
     assert KEYS[1] not in out
 
 
-def test_the_root_not_in_error_or_no_error_handler_is_caught() -> None:
-    calm = _recorded()
-    _named(calm, "ensemble")["level"] = "DEFAULT"
+def test_a_gate_after_the_dropped_node_or_no_error_handler_is_caught() -> None:
+    gated = _recorded()
+    gate = {**_named(gated, "ats"), "id": "gate-after-drop", "name": "ats_gate", "level": ""}
+    gated["observations"] = [*gated["observations"], gate]
     unhandled = _recorded()
     _named(unhandled, "__error_handler__ats")["parentObservationId"] = "elsewhere"
 
-    assert _failed(calm) == ["the root in error, as LangGraph re-raises the drop"]
+    assert _failed(gated) == ["no gate after the dropped ats"]
     assert _failed(unhandled) == ["__error_handler__ats under the root"]
+
+
+def test_the_recorded_trace_has_the_story_4_2_shape() -> None:
+    trace = _recorded()
+    parent = {item["id"]: item.get("parentObservationId") for item in trace["observations"]}
+    name = {item["id"]: item["name"] for item in trace["observations"]}
+
+    for adapter in ("ats", "recruiter", "balanced"):  # root > chain > graph > node
+        node = _named(trace, adapter)["id"]
+        assert name[parent[node]] == f"{adapter}_graph"
+        assert name[parent[parent[node]]] == f"{adapter}_chain"
+        assert name[parent[parent[parent[node]]]] == "ensemble"
+
+
+def test_a_gate_missing_or_without_its_extractor_span_is_caught() -> None:
+    missing = _recorded()
+    missing["observations"] = [
+        item for item in missing["observations"] if item["name"] != "balanced_gate"
+    ]
+    moved = _recorded()
+    gate = _named(moved, "recruiter_gate")["id"]
+    [span] = [
+        item
+        for item in moved["observations"]
+        if item["name"] == "CLAIM_EXTRACTOR" and item["parentObservationId"] == gate
+    ]
+    span["parentObservationId"] = _named(moved, "ensemble")["id"]
+
+    for trace in (missing, moved):
+        assert _failed(trace) == ["each kept adapter's gate holds its CLAIM_EXTRACTOR span"]
 
 
 def test_an_observation_listed_twice_counts_once() -> None:

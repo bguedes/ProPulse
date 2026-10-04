@@ -288,6 +288,7 @@ Only the composition root knows a concrete adapter exists. Every other arrow int
 - **Binds:** FR-5, FR-6
 - **Prevents:** the PRD's three mechanical rules degrading into a prompt instruction the model may ignore — and the gate covering only the Ensemble while FR-6's drafted answers, which a recruiter reads just as closely, go unchecked.
 - **Rule:** `domain/tone.py` implements all three PRD rules deterministically over any recruiter-facing text — the banned-phrase denylist, mean sentence length at most 25 words, and no em-dash inside a bullet. **It runs on every recruiter-facing artifact: each Ensemble candidate and every FR-6 open answer.** A violation is a regeneration trigger with the offending phrase named, bounded by the same three-attempt rule as AD-11, after which the text is surfaced to Bruno flagged rather than silently shipped. Tone is a gate, not a Judge criterion the Judge may trade away; the Judge's tone-alignment score measures voice fit above this floor, not compliance with it.
+- **Amended 2026-10-03 (story 4.2).** An Ensemble candidate that violates the tone gate is discarded, not regenerated or flagged: the Ensemble has alternatives, so a tone violation blocks there, as a claim or language failure does, and the discard is audited with the rule codes (`ensemble.candidate_discarded`). The baseline adaptation and FR-6 answers keep the flag-after-three-attempts rule above.
 
 ### AD-27 — Bruno's own inputs are first-class, encrypted, and versioned
 

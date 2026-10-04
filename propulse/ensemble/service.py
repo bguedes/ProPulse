@@ -1,7 +1,7 @@
 """The Ensemble's demo service: find an Offer by number or id, then run the Ensemble on it.
 
 It backs ``POST /api/offers/{ref}/ensemble`` and ``offer ensemble N`` (story 4.1). It persists
-nothing: the candidates are returned, never stored, gated or judged (stories 4.2 and 4.3). One
+nothing: the gated candidates are returned, never stored or judged (story 4.3). One
 run per Offer at a time: a second request while one runs is refused, never queued, so a retried
 request cannot start three more calls on the same Offer.
 """

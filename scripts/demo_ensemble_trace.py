@@ -1,9 +1,11 @@
 """Show the Ensemble's graph in a trace viewer, then check what the viewer received (story 4.9).
 
-The demo runs the real Ensemble (its LangGraph graph, prompts and the real LLM gateway) on an
-anonymised Offer and the synthetic persona's CV. Only the model is scripted: each adapter role
-answers the persona's adapted CV after a short pause, and the ``ats`` role hangs past its node
-timeout, so one node is dropped. No model is called and nothing of Bruno's (CV, Offers) is read.
+The demo runs the real Ensemble (its LangGraph graph, prompts, gates and the real LLM gateway)
+on an anonymised Offer and the synthetic persona's CV. Only the model is scripted: each adapter
+role answers the persona's adapted CV after a short pause, the ``ats`` role hangs past its node
+timeout, so one node is dropped, and the ``CLAIM_EXTRACTOR`` role answers a faithful extraction,
+so the two other candidates pass their gates (story 4.2). No model is called and nothing of
+Bruno's (CV, Offers) is read.
 
 Tracing is real: the spans go to ``PROPULSE_TRACES_URL`` (a collector on this machine only, as
 story 4.8 enforces; ``host.docker.internal`` is read as ``localhost``, since this runs on the
@@ -16,8 +18,11 @@ the real-time read path of Langfuse v4: a v4 deployment in events-only mode answ
 ``GET /api/public/traces/{id}``, and the other read endpoints lag by minutes. It checks:
 
 - one ``ensemble`` root;
-- the three adapter runs under it, started at overlapping times, each holding its ``llm`` span;
-- the dropped node in error, naming its reason;
+- the three adapter runs under it (each inside its chain since story 4.2), started at
+  overlapping times, each holding its ``llm`` span;
+- the dropped node in error, naming its reason, its error handler under the root, and no gate
+  run after it;
+- each kept adapter's gate run under the root, holding its ``CLAIM_EXTRACTOR`` span;
 - no CV or Offer text in the trace (skipped with ``--content``, for a demo run with
   ``PROPULSE_TRACES_CONTENT=1``, which puts the anonymised prompts and outputs in the spans).
 
@@ -55,7 +60,7 @@ from propulse.adapters.tracing import Tracing, configure  # noqa: E402
 from propulse.config.models import ModelRow, load_model_config  # noqa: E402
 from propulse.config.pricing import load_pricing  # noqa: E402
 from propulse.config.settings import Settings  # noqa: E402
-from propulse.domain.adaptation import AdaptInputs  # noqa: E402
+from propulse.domain.adaptation import AdaptInputs, GatedAttempt  # noqa: E402
 from propulse.domain.brief import is_local_host  # noqa: E402
 from propulse.domain.cost import CostEntry, RoleSpend, TokenUsage  # noqa: E402
 from propulse.domain.cv import CvDocument  # noqa: E402
@@ -63,9 +68,14 @@ from propulse.domain.ensemble import ADAPTER_ROLES, EnsembleAdapter, EnsembleRun
 from propulse.domain.llm import ChatMessage, LlmRole, Provider  # noqa: E402
 from propulse.domain.offers import Offer  # noqa: E402
 from propulse.ensemble import Ensemble  # noqa: E402
-from propulse.pipeline.stages.adapt_gate import generate_candidate  # noqa: E402
+from propulse.pipeline.stages.adapt_gate import gate_candidate, generate_candidate  # noqa: E402
+from propulse.pipeline.stages.adapt_prompts import EXTRACT_PROMPT_PATH, load_prompt  # noqa: E402
 from propulse.ports.llm import LLMGateway  # noqa: E402
-from tests.fixtures.adaptation import ADAPTED_MARKER, adapted_document  # noqa: E402
+from tests.fixtures.adaptation import (  # noqa: E402
+    ADAPTED_MARKER,
+    adapted_document,
+    faithful_extractor,
+)
 from tests.fixtures.cv.persona import EXPERIENCE, HEADER  # noqa: E402
 from tests.fixtures.ensemble import CHAINS, inputs_for  # noqa: E402
 from tests.fixtures.scoring import offer  # noqa: E402
@@ -97,15 +107,21 @@ CV_SENTINELS: Final = (
 """Strings only the persona's CV or the demo Offer hold: none may reach a trace without content."""
 ERROR_HANDLER: Final = f"__error_handler__{DROPPED.value}"
 """LangGraph's name for the run of the dropped node's error handler."""
+DROPPED_GATE: Final = f"{DROPPED.value}_gate"
+"""The dropped adapter's gate node: it never runs (story 4.2)."""
+EXTRACTOR: Final = LlmRole.CLAIM_EXTRACTOR.value
 REQUIRED_NAMES: Final = frozenset(
     {
         GRAPH_NAME,
         ERROR_HANDLER,
         *(adapter.value for adapter in EnsembleAdapter),
         *(adapter.role.value for adapter in EnsembleAdapter),
+        *(f"{adapter.value}_gate" for adapter in EnsembleAdapter if adapter is not DROPPED),
+        EXTRACTOR,
     }
 )
-"""The observations the check waits for: the root, each node and gateway call, the handler."""
+"""The observations the check waits for: the root, each node, gate and gateway call, the
+handler."""
 FETCH_ATTEMPTS: Final = 15
 FETCH_WAIT_S: Final = 2.0
 HTTP_TIMEOUT_S: Final = 10.0
@@ -163,11 +179,17 @@ class ScriptedModel:
         *,
         on_usage: Callable[[TokenUsage | None], None],
     ) -> str:
-        """Wait as scripted for ``row``'s role, then answer the persona's adapted CV."""
+        """Wait as scripted for ``row``'s role, then answer its reply.
+
+        An adapter role answers the persona's adapted CV; the extractor, a faithful extraction
+        of the candidate it is asked about.
+        """
         self.requests_sent += 1
         hangs = row.name == DROPPED.role.value
         self._sleep(self._timings.hang_s if hangs else self._timings.step_s)
         on_usage(TOKENS)
+        if row.name == EXTRACTOR:
+            return faithful_extractor(messages).model_dump_json()
         return adapted_document().model_dump_json()
 
 
@@ -199,11 +221,13 @@ class NoLedger:
 
 
 class GatewaySource:
-    """The adaptation stage's two seams, over the gateway: the persona's inputs, one call."""
+    """The adaptation stage's seams over the gateway: the persona's inputs, one call, one gate."""
 
-    def __init__(self, gateway: LLMGateway) -> None:
-        """Call through ``gateway``."""
+    def __init__(self, gateway: LLMGateway, extractor_budget_s: float) -> None:
+        """Call through ``gateway``; each extractor call within ``extractor_budget_s``."""
         self._gateway = gateway
+        self._extractor_budget_s = extractor_budget_s
+        self._extract_prompt = load_prompt(EXTRACT_PROMPT_PATH)
 
     def inputs_of(self, target: Offer) -> AdaptInputs:
         """The persona's CV against ``target``, in English."""
@@ -223,6 +247,24 @@ class GatewaySource:
             raise ValueError("an Ensemble call always has a budget")
         return generate_candidate(self._gateway, inputs, messages, this_run, budget_s, role=role)
 
+    def gate(
+        self,
+        inputs: AdaptInputs,
+        candidate: CvDocument,
+        this_run: str,
+        *,
+        budget_s: float | None = None,
+    ) -> GatedAttempt:
+        """The AD-11 gate, exactly as the adaptation stage runs it."""
+        return gate_candidate(
+            self._gateway,
+            self._extract_prompt,
+            inputs,
+            candidate,
+            this_run,
+            self._extractor_budget_s if budget_s is None else budget_s,
+        )
+
 
 def build_gateway(timings: Timings, *, on_call: OnCall | None = None) -> Gateway:
     """The real gateway on the shipped routing, every local row answered by the script."""
@@ -241,10 +283,11 @@ def build_gateway(timings: Timings, *, on_call: OnCall | None = None) -> Gateway
 
 
 def build_ensemble(gateway: LLMGateway, timings: Timings) -> Ensemble:
-    """The Ensemble on ``gateway``, each adapter role within the demo's budget."""
-    budgets = {role: timings.budget_s for role in ADAPTER_ROLES.values()}
+    """The Ensemble on ``gateway``, each adapter role and the extractor within the demo's budget."""
+    roles = (*ADAPTER_ROLES.values(), LlmRole.CLAIM_EXTRACTOR)
+    budgets = {role: timings.budget_s for role in roles}
     return Ensemble(
-        GatewaySource(gateway),
+        GatewaySource(gateway, timings.budget_s),
         budgets=budgets,
         chain_versions=CHAINS,
         node_margin_s=timings.margin_s,
@@ -366,11 +409,15 @@ def start_tracing(url: str, keys: tuple[str, str], *, content: bool) -> tuple[Tr
 
 
 def describe_run(run: EnsembleRun) -> str:
-    """One line per adapter: kept with its duration, or dropped with its reason."""
+    """One line per adapter (kept, discarded by its gates, or dropped), then the status."""
     lines = [
-        f"  {item.adapter.value:<10} kept     {item.duration_ms} ms" for item in run.candidates
+        f"  {item.adapter.value:<10} kept       {item.duration_ms} ms" for item in run.survivors
     ]
-    lines += [f"  {item.adapter.value:<10} dropped  {item.reason}" for item in run.dropped]
+    lines += [
+        f"  {item.adapter.value:<10} discarded  {', '.join(item.gates)}" for item in run.discarded
+    ]
+    lines += [f"  {item.adapter.value:<10} dropped    {item.reason}" for item in run.dropped]
+    lines.append(f"  status: {run.status.value}" + (f": {run.reason}" if run.reason else ""))
     return "\n".join(lines)
 
 
@@ -417,6 +464,19 @@ def _children(observations: Sequence[Mapping[str, Any]], parent: object) -> list
     return [item for item in observations if item.get("parentObservationId") == parent]
 
 
+def _descendants(
+    observations: Sequence[Mapping[str, Any]], ancestor: object
+) -> list[Mapping[str, Any]]:
+    """Every observation under ``ancestor``, at any depth: a node sits in its chain (4.2)."""
+    found: list[Mapping[str, Any]] = []
+    frontier = [ancestor]
+    while frontier:
+        children = [item for parent in frontier for item in _children(observations, parent)]
+        found.extend(children)
+        frontier = [item.get("id") for item in children]
+    return found
+
+
 def _named(items: Sequence[Mapping[str, Any]], name: str) -> list[Mapping[str, Any]]:
     return [item for item in items if item.get("name") == name]
 
@@ -432,7 +492,7 @@ def _root_row(
 def _adapter_rows(
     observations: Sequence[Mapping[str, Any]], root: Mapping[str, Any] | None
 ) -> tuple[list[CheckRow], dict[EnsembleAdapter, Mapping[str, Any]]]:
-    under_root = _children(observations, None if root is None else root.get("id"))
+    under_root = [] if root is None else _descendants(observations, root.get("id"))
     nodes: dict[EnsembleAdapter, Mapping[str, Any]] = {}
     for adapter in EnsembleAdapter:
         named = _named(under_root, adapter.value)
@@ -483,19 +543,41 @@ def _dropped_row(nodes: Mapping[EnsembleAdapter, Mapping[str, Any]]) -> CheckRow
     )
 
 
-def _root_level_row(root: Mapping[str, Any] | None) -> CheckRow:
-    level = "" if root is None else str(root.get("level") or "")
+def _gate_rows(
+    observations: Sequence[Mapping[str, Any]], root: Mapping[str, Any] | None
+) -> CheckRow:
+    """Each kept adapter's gate run under the root, holding its ``CLAIM_EXTRACTOR`` span."""
+    under_root = [] if root is None else _descendants(observations, root.get("id"))
+    kept = [adapter for adapter in EnsembleAdapter if adapter is not DROPPED]
+    holding = []
+    for adapter in kept:
+        gates = _named(under_root, f"{adapter.value}_gate")
+        if len(gates) == 1:
+            spans = _named(_children(observations, gates[0].get("id")), EXTRACTOR)
+            if len(spans) == 1:
+                holding.append(adapter)
     return CheckRow(
-        "the root in error, as LangGraph re-raises the drop",
-        level == ERROR_LEVEL,
-        f"level {level or '-'}",
+        f"each kept adapter's gate holds its {EXTRACTOR} span",
+        len(holding) == len(kept),
+        ", ".join(f"{adapter.value}_gate > {EXTRACTOR}" for adapter in holding) or "none",
+    )
+
+
+def _no_gate_row(observations: Sequence[Mapping[str, Any]]) -> CheckRow:
+    found = _named(observations, DROPPED_GATE)
+    return CheckRow(
+        f"no gate after the dropped {DROPPED.value}",
+        not found,
+        f"{len(found)} {DROPPED_GATE} run(s)",
     )
 
 
 def _handler_row(
     observations: Sequence[Mapping[str, Any]], root: Mapping[str, Any] | None
 ) -> CheckRow:
-    found = [] if root is None else _named(_children(observations, root.get("id")), ERROR_HANDLER)
+    found = (
+        [] if root is None else _named(_descendants(observations, root.get("id")), ERROR_HANDLER)
+    )
     return CheckRow(
         f"{ERROR_HANDLER} under the root",
         len(found) == 1,
@@ -538,10 +620,11 @@ def check_trace(trace: Mapping[str, Any], *, content: bool = False) -> list[Chec
     adapter_rows, nodes = _adapter_rows(observations, root)
     return [
         root_row,
-        _root_level_row(root),
         *adapter_rows,
         _dropped_row(nodes),
         _handler_row(observations, root),
+        _gate_rows(observations, root),
+        _no_gate_row(observations),
         _text_row(trace, content=content),
     ]
 

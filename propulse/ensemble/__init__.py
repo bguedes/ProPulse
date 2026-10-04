@@ -9,14 +9,17 @@ root reaches this package; the API sees it through a service protocol.
 recruiter-optimised and pre-balanced. Each composes its messages from its versioned prompt
 (:mod:`propulse.ensemble.prompting`) and makes one call through the adaptation stage's seams,
 reached through the :class:`~propulse.ports.adaptation.CandidateSource` port, so through the
-injected gateway: every token is metered, capped and audited like any other. Each call's budget
+injected gateway: every token is metered, capped and audited like any other. Each candidate is
+then gated through the same port (story 4.2): a candidate failing the claim, language or tone
+gate is discarded and audited, and the run is ``ok``, ``degraded`` or ``no_survivor``. A gate
+node's timeout is the ``CLAIM_EXTRACTOR`` call budget plus the same margin. Each call's budget
 is its role's call budget from ``config/models.toml``, and its node's timeout that budget plus
 :data:`~propulse.domain.ensemble.NODE_TIMEOUT_MARGIN_S`, a safety net behind the gateway's own
 deadline. A node that times out or raises is dropped and never run again; its gateway call
 retries as its row allows (:mod:`propulse.ensemble.graph`). A run returns only once every call
 it started has ended, so nothing it started audits after ``ensemble.completed``.
 
-Nothing is persisted, gated or judged yet (stories 4.2 and 4.3). ``langgraph`` and
+Nothing is persisted or judged yet (story 4.3). ``langgraph`` and
 ``langchain_core`` are imported on the first run, not at import, so booting the app imports
 neither, nor the tracing SDK they bring with them. With tracing on (story 4.8), the graph run
 is traced through ``langchain-core``'s run tree, which the tracing adapter points at the user's
@@ -30,12 +33,13 @@ from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, Final
 
-from propulse.domain.adaptation import AdaptInputs
+from propulse.domain.adaptation import AdaptInputs, GatedAttempt
 from propulse.domain.cv import CvDocument
 from propulse.domain.ensemble import (
     NODE_TIMEOUT_MARGIN_S,
     EnsembleAdapter,
     EnsembleRun,
+    ensemble_gate_run_key,
     ensemble_run_key,
 )
 from propulse.domain.hashing import short_hash
@@ -84,9 +88,10 @@ class Ensemble:
         """Wire the Ensemble; nothing from LangGraph or LangChain is imported yet.
 
         Args:
-            source: The adaptation stage's seams: the inputs and one adapter call.
+            source: The adaptation stage's seams: the inputs, one adapter call, one gate.
             budgets: Each adapter role's call budget, in seconds (``call_budget`` of
-                ``config/models.toml``): its gateway call's budget.
+                ``config/models.toml``): its gateway call's budget; and the
+                ``CLAIM_EXTRACTOR`` call budget, which sets each gate node's timeout.
             chain_versions: The short hash of each adapter role's chain rows.
             prompts: Each adapter's system prompt; ``ensemble/prompts/<adapter>.md`` with the
                 shared fidelity rules, by default.
@@ -94,12 +99,13 @@ class Ensemble:
             node_margin_s: What each node's timeout adds to its call budget, in seconds.
 
         Raises:
-            ValueError: An adapter role has no positive finite budget.
+            ValueError: An adapter role or ``CLAIM_EXTRACTOR`` has no positive finite budget.
             KeyError: An adapter role has no chain version.
         """
         self._source = source
         self._prompts = dict(load_prompts() if prompts is None else prompts)
         self._budgets = {adapter: _budget(budgets, adapter.role) for adapter in EnsembleAdapter}
+        self._gate_budget = _budget(budgets, LlmRole.CLAIM_EXTRACTOR)
         self._config = config_version(self._prompts, chain_versions)
         self._clock = clock
         self._margin = node_margin_s
@@ -125,6 +131,10 @@ class Ensemble:
         """The adapter's node timeout: its call budget plus the margin, in seconds."""
         return self._budgets[adapter] + self._margin
 
+    def gate_timeout_s(self) -> float:
+        """A gate node's timeout: the ``CLAIM_EXTRACTOR`` call budget plus the margin, in s."""
+        return self._gate_budget + self._margin
+
     def run(self, offer: Offer) -> EnsembleRun:
         """Run the three adapters at once on ``offer``; call it outside an event loop.
 
@@ -132,8 +142,8 @@ class Ensemble:
             offer: The Offer, hydrated and scored.
 
         Returns:
-            Every candidate written, and every node dropped with its reason; each adapter is
-            in exactly one of the two.
+            Every candidate written and every node dropped with its reason, each adapter in
+            exactly one of the two; every candidate a survivor or discarded with its gates.
 
         Raises:
             OfferNotHydrated: The Offer's full text is missing; nothing was called.
@@ -161,6 +171,10 @@ class Ensemble:
             adapter: ensemble_run_key(adapter, offer.id, digest, self._config)
             for adapter in EnsembleAdapter
         }
+        gate_run_keys = {
+            adapter: ensemble_gate_run_key(adapter, offer.id, digest, self._config)
+            for adapter in EnsembleAdapter
+        }
         messages = {
             adapter: adapter_messages(templates[adapter], inputs) for adapter in EnsembleAdapter
         }
@@ -176,6 +190,9 @@ class Ensemble:
                 run_keys=run_keys,
                 budgets=self._budgets,
                 generate=self._generate,
+                gate=self._gate,
+                gate_run_keys=gate_run_keys,
+                gate_budget_s=self._gate_budget,
                 pool=pool,
                 clock=self._clock,
             )
@@ -183,7 +200,7 @@ class Ensemble:
         finally:
             pool.shutdown(wait=True, cancel_futures=True)  # a timed-out call ends at its deadline
         elapsed = max(0, round((self._clock() - started) * _MS_PER_S))
-        events.emit_outcome(offer, outcome, run_keys, digest, elapsed)
+        events.emit_outcome(offer, outcome, run_keys, gate_run_keys, digest, elapsed)
         return outcome
 
     def _generate(
@@ -199,6 +216,12 @@ class Ensemble:
             inputs, messages, run_key, role=role, budget_s=budget_s
         )
 
+    def _gate(
+        self, inputs: AdaptInputs, candidate: CvDocument, run_key: str, budget_s: float
+    ) -> GatedAttempt:
+        """One candidate gated through the port, its extractor call within ``budget_s``."""
+        return self._source.gate(inputs, candidate, run_key, budget_s=budget_s)
+
     def _graph(self) -> "tuple[EnsembleGraph, dict[EnsembleAdapter, ChatPromptTemplate]]":
         """The compiled graph and each adapter's template, built once."""
         with self._lock:
@@ -207,7 +230,8 @@ class Ensemble:
                 from propulse.ensemble.prompting import build_template
 
                 specs = [
-                    NodeSpec(adapter, self.node_timeout_s(adapter)) for adapter in EnsembleAdapter
+                    NodeSpec(adapter, self.node_timeout_s(adapter), self.gate_timeout_s())
+                    for adapter in EnsembleAdapter
                 ]
                 templates = {
                     adapter: build_template(self._prompts[adapter]) for adapter in EnsembleAdapter

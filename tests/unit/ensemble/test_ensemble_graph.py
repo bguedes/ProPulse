@@ -1,4 +1,7 @@
-"""Story 4.1: three adapters, one graph, running at once; drops, run keys and audit entries."""
+"""Story 4.1: three adapters, one graph, running at once; drops, run keys and audit entries.
+
+The gates of story 4.2 run on every candidate here too: the persona's adapted CV passes them.
+"""
 
 import os
 import subprocess
@@ -194,8 +197,9 @@ def test_when_every_node_fails_every_adapter_is_dropped(sink: RecordingSink) -> 
     assert _adapters(run) == ([], list(EnsembleAdapter))
     assert {d.reason for d in run.dropped} == {"RuntimeError"}
     [completed] = sink.by_event(COMPLETED_EVENT)
-    assert completed.status == "failed"
+    assert completed.status == "no_survivor"
     assert completed.level == "error"
+    assert source.gate_calls == []  # a dropped adapter's candidate is never gated
 
 
 @pytest.mark.parametrize(
@@ -263,6 +267,8 @@ def test_the_audit_trail_names_each_node_and_holds_no_cv_text(sink: RecordingSin
         NODE_COMPLETED_EVENT,
         NODE_COMPLETED_EVENT,
         NODE_DROPPED_EVENT,
+        "ensemble.candidate_kept",
+        "ensemble.candidate_kept",
         COMPLETED_EVENT,
     ]
     assert all(entry.component == "ensemble" for entry in sink.entries)
@@ -280,7 +286,7 @@ def test_the_audit_trail_names_each_node_and_holds_no_cv_text(sink: RecordingSin
     }
     [completed] = sink.by_event(COMPLETED_EVENT)
     assert completed.status == "ok"
-    assert completed.payload == {"candidates": 2, "dropped": 1}
+    assert completed.payload == {"candidates": 2, "dropped": 1, "survivors": 2, "discarded": 0}
     dumped = sink.dumps()
     assert ADAPTED_MARKER not in dumped
     assert target.description is not None and target.description not in dumped
@@ -322,16 +328,20 @@ def test_a_role_without_a_budget_is_refused() -> None:
         Ensemble(ScriptedSource(), budgets=partial, chain_versions=CHAINS)
 
 
-def test_the_graph_fans_out_from_start_and_joins_at_end() -> None:
-    from propulse.ensemble.graph import NodeSpec
+def test_the_graph_fans_out_from_start_to_one_chain_per_adapter_joining_at_end() -> None:
+    from propulse.ensemble.graph import NodeSpec, build_chain
 
-    graph = build_graph([NodeSpec(adapter, 1.0) for adapter in EnsembleAdapter])
+    graph = build_graph([NodeSpec(adapter, 1.0, 1.0) for adapter in EnsembleAdapter])
     drawn = graph.get_graph()
     edges = {(edge.source, edge.target) for edge in drawn.edges}
 
     for adapter in EnsembleAdapter:
-        assert ("__start__", adapter.value) in edges
-        assert (adapter.value, "__end__") in edges
+        assert ("__start__", f"{adapter.value}_chain") in edges
+        assert (f"{adapter.value}_chain", "__end__") in edges
+        chain = build_chain(NodeSpec(adapter, 1.0, 1.0))
+        inner = {(edge.source, edge.target) for edge in chain.get_graph().edges}
+        gate = f"{adapter.value}_gate"
+        assert inner == {("__start__", adapter.value), (adapter.value, gate), (gate, "__end__")}
     assert ensemble_name(graph) == "ensemble"
 
 
@@ -353,7 +363,7 @@ def test_an_adapter_left_unaccounted_after_a_clean_run_is_dropped_no_candidate()
         cv_version=1,
         cv_document=adapted_document(),
     )
-    graph = build_graph([NodeSpec(EnsembleAdapter.ATS, 1.0)])
+    graph = build_graph([NodeSpec(EnsembleAdapter.ATS, 1.0, 1.0)])
     pool = ThreadPoolExecutor(max_workers=1)
     scope = RunScope(
         inputs=inputs,
@@ -361,6 +371,9 @@ def test_an_adapter_left_unaccounted_after_a_clean_run_is_dropped_no_candidate()
         run_keys={EnsembleAdapter.ATS: "0" * 16, EnsembleAdapter.BALANCED: "1" * 16},
         budgets={EnsembleAdapter.ATS: 1.0, EnsembleAdapter.BALANCED: 1.0},
         generate=lambda *args: adapted_document(),
+        gate=ScriptedSource().as_gate,
+        gate_run_keys={EnsembleAdapter.ATS: "2" * 16, EnsembleAdapter.BALANCED: "3" * 16},
+        gate_budget_s=1.0,
         pool=pool,
         clock=lambda: 0.0,
     )
@@ -370,6 +383,7 @@ def test_an_adapter_left_unaccounted_after_a_clean_run_is_dropped_no_candidate()
         pool.shutdown()
 
     assert [c.adapter for c in run.candidates] == [EnsembleAdapter.ATS]
+    assert [s.adapter for s in run.survivors] == [EnsembleAdapter.ATS]
     assert [(d.adapter, d.reason) for d in run.dropped] == [
         (EnsembleAdapter.BALANCED, NO_CANDIDATE_REASON)
     ]
@@ -441,7 +455,7 @@ def _cancelled_node(timeout_s: float, cancel_after_s: float) -> BaseException:
     from concurrent.futures import ThreadPoolExecutor
     from types import SimpleNamespace
 
-    from propulse.ensemble.graph import _adapter_node
+    from propulse.ensemble.graph import _adapter_node, empty_state
 
     release = threading.Event()
     pool = ThreadPoolExecutor(max_workers=1)
@@ -459,15 +473,16 @@ def _cancelled_node(timeout_s: float, cancel_after_s: float) -> BaseException:
         run_keys={EnsembleAdapter.ATS: "0" * 16},
         budgets={EnsembleAdapter.ATS: 1.0},
         generate=lambda *args: (release.wait(5), adapted_document())[1],
+        gate=ScriptedSource().as_gate,
+        gate_run_keys={EnsembleAdapter.ATS: "2" * 16},
+        gate_budget_s=1.0,
         pool=pool,
         clock=time.monotonic,
     )
     node = _adapter_node(EnsembleAdapter.ATS, timeout_s)
 
     async def run() -> BaseException:
-        task = asyncio.ensure_future(
-            node({"completed": [], "dropped": []}, runtime=SimpleNamespace(context=scope))
-        )
+        task = asyncio.ensure_future(node(empty_state(), runtime=SimpleNamespace(context=scope)))
         await asyncio.sleep(cancel_after_s)
         task.cancel()
         try:

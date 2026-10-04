@@ -1,10 +1,13 @@
-"""Story 4.1 acceptance: ``offer ensemble N`` through the composed app, on a scripted gateway.
+"""Stories 4.1 and 4.2 acceptance: ``offer ensemble N`` through the composed app.
 
 The app is booted by ``main`` on a real keyed store in ``tmp_path``; the gateway answers by
-role, and records every call's role, schema and budget.
+role, and records every call's role, schema and budget. Its extractor pairs every item of a
+candidate with the claims it restates, except the invented bullet, so a candidate carrying it
+is discarded by the real claim gate.
 """
 
 import io
+import json
 import shutil
 import threading
 import time
@@ -20,6 +23,7 @@ from pydantic import BaseModel
 from propulse import main as entry
 from propulse.api.offer_client import OfferClient
 from propulse.config.models import call_budget, load_model_config
+from propulse.domain.claim_diff import ClaimExtraction
 from propulse.domain.cv import CvDocument
 from propulse.domain.ensemble import ADAPTER_ROLES
 from propulse.domain.llm import ChatMessage, LlmRole
@@ -28,6 +32,7 @@ from tests.fixtures.adaptation import ADAPTED_MARKER, adapted_document
 from tests.fixtures.boot import CLI_HEADERS, BodyServe, Probe, green_gate_env
 from tests.fixtures.cv.fakes import DOCX_FIXTURE, NoRefusals
 from tests.fixtures.cv.persona import faithful_document
+from tests.fixtures.ensemble import INVENTED, invented_document, unsupported
 
 EXAMPLE = Path(__file__).resolve().parents[2] / "criteria.example.toml"
 OFFER_TEXT = "PROPULSE-OFFER-4-1: We build RAG platforms for the Paris office."
@@ -35,9 +40,13 @@ WAIT_S = 10.0
 
 
 class Gateway:
-    """Answers by role; records each call's role, schema and budget."""
+    """Answers by role; records each call's role, schema and budget.
 
-    def __init__(self) -> None:
+    ``documents`` replaces an adapter role's answer.
+    """
+
+    def __init__(self, documents: dict[LlmRole, CvDocument] | None = None) -> None:
+        self.documents = documents or {}
         self.calls: list[tuple[LlmRole, type[BaseModel], float]] = []
         self.meter = NoRefusals()
         self._lock = threading.Lock()
@@ -56,7 +65,11 @@ class Gateway:
         if role is LlmRole.CV_IMPORTER:
             return schema.model_validate(faithful_document().model_dump())
         if role in ADAPTER_ROLES.values():
-            return schema.model_validate(adapted_document().model_dump())
+            document = self.documents.get(role, adapted_document())
+            return schema.model_validate(document.model_dump())
+        if role is LlmRole.CLAIM_EXTRACTOR:
+            extraction: ClaimExtraction = unsupported(messages)
+            return schema.model_validate(extraction.model_dump())
         answer = ScorerOutput(
             score=90,
             rationale="Strong RAG fit.",
@@ -94,10 +107,10 @@ def _wait_scored(app: FastAPI) -> dict[str, Any]:
         time.sleep(0.02)
 
 
-def test_offer_ensemble_reports_three_candidates_from_three_ensemble_calls(
-    data_dir: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    gateway = Gateway()
+def _ensemble_through_the_app(
+    gateway: Gateway, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> dict[str, Any]:
+    """Boot the app on ``gateway``, import the CV, add and score Offer #1, then run the CLI."""
     monkeypatch.setattr(entry, "build_gateway", lambda settings, config, **wiring: gateway)
     seen: dict[str, Any] = {}
 
@@ -114,9 +127,19 @@ def test_offer_ensemble_reports_three_candidates_from_three_ensemble_calls(
         seen["out"] = capsys.readouterr().out
 
     assert entry.main(BodyServe(body), probe=Probe()) == entry.EXIT_OK
+    return seen
+
+
+def test_offer_ensemble_reports_three_candidates_from_three_ensemble_calls(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    gateway = Gateway()
+
+    seen = _ensemble_through_the_app(gateway, monkeypatch, capsys)
 
     assert seen["code"] == 0
-    assert "3 candidates, 0 dropped" in seen["out"]
+    assert "3 kept, 0 discarded, 0 dropped" in seen["out"]
+    assert "Status: ok" in seen["out"]
     for adapter in ("ats", "recruiter", "balanced"):
         assert f"  {adapter}" in seen["out"]
     assert ADAPTED_MARKER not in seen["out"]
@@ -127,6 +150,34 @@ def test_offer_ensemble_reports_three_candidates_from_three_ensemble_calls(
         assert schema is CvDocument  # the CV_ADAPTER shape
         assert budget == call_budget(routing, role)
     assert not any(role is LlmRole.CV_ADAPTER for role, _, _ in gateway.calls)
+    extractions = [call for call in gateway.calls if call[0] is LlmRole.CLAIM_EXTRACTOR]
+    assert len(extractions) == 3  # every candidate gated, once
+    assert all(schema is ClaimExtraction for _, schema, _ in extractions)
+    assert {budget for _, _, budget in extractions} == {
+        call_budget(routing, LlmRole.CLAIM_EXTRACTOR)
+    }
+
+
+def test_a_fabricating_recruiter_is_discarded_by_claims_and_audited_once(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    gateway = Gateway({LlmRole.ENSEMBLE_RECRUITER: invented_document()})
+
+    seen = _ensemble_through_the_app(gateway, monkeypatch, capsys)
+
+    assert seen["code"] == 0
+    out = seen["out"]
+    assert "2 kept, 1 discarded, 0 dropped" in out
+    [recruiter] = [line for line in out.splitlines() if line.startswith("  recruiter")]
+    assert "discarded" in recruiter and "by claims (fabricated:" in recruiter
+    assert "Status: ok" in out
+    assert INVENTED not in out and ADAPTED_MARKER not in out
+    audit = [json.loads(line) for line in out.splitlines() if line.startswith("{")]
+    [discarded] = [line for line in audit if line["event"] == "ensemble.candidate_discarded"]
+    assert discarded["payload"]["adapter"] == "recruiter"
+    assert discarded["payload"]["gates"] == ["claims"]
+    [completed] = [line for line in audit if line["event"] == "ensemble.completed"]
+    assert completed["status"] == "ok" and completed["payload"]["discarded"] == 1
 
 
 def test_offer_ensemble_on_an_unknown_offer_is_refused_before_any_call(

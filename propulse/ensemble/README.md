@@ -3,22 +3,23 @@
 The one agentic component of ProPulse ([ADR-0001](../../docs/adr/0001-agents-live-in-exactly-one-place.md), AD-12).
 LangGraph and `langchain-core` are imported here and nowhere else; an import-linter contract fails the build otherwise.
 
-## What runs today (story 4.1)
+## What runs today (stories 4.1 and 4.2)
 
 ```mermaid
 graph LR
-  START --> ats
-  START --> recruiter
-  START --> balanced
-  ats --> END
-  recruiter --> END
-  balanced --> END
+  START --> ats --> ats_gate --> END
+  START --> recruiter --> recruiter_gate --> END
+  START --> balanced --> balanced_gate --> END
 ```
+
+Each `adapter → adapter_gate` pair is its own chain subgraph (`<adapter>_chain`), so a chain gates its candidate as soon as its adapter is done, and a dropped node stays in its chain.
 
 - Three adapter nodes run concurrently: `ats` (role `ENSEMBLE_ATS`), `recruiter` (`ENSEMBLE_RECRUITER`) and `balanced` (`ENSEMBLE_BALANCED`).
 - Each composes its messages with a `langchain-core` `ChatPromptTemplate` from `prompts/<adapter>.md`, and makes one call through the injected LLM gateway. No LangChain chat model exists.
 - Each node's timeout is its role's call budget in `config/models.toml` plus a 30-second margin, so the gateway's own deadline ends a slow call first. A node that times out or raises is dropped and never run again (its gateway call retries as its `models.toml` row allows), and the others' candidates are kept.
-- Nothing is persisted, gated or judged yet: stories 4.2 and 4.3.
+- Every candidate is gated before the Judge sees it (story 4.2): its gate node runs the AD-11 gates through the same port, one `CLAIM_EXTRACTOR` call then the pure comparator, tone, language and keyword checks. A fabrication or a dropped required claim, the wrong language or a tone violation discards the candidate entirely, audited as `ensemble.candidate_discarded` with the gates and rule codes, never its text. A missing keyword only flags a survivor. A gate node's timeout is the `CLAIM_EXTRACTOR` call budget plus the same margin; a gate that times out or raises discards its candidate. A dropped adapter has no gate.
+- The run is `ok` with two survivors or more, `degraded` with one and `no_survivor` with none, with the reason named (`recruiter discarded by tone; ats dropped: timeout`).
+- Nothing is persisted or judged yet: story 4.3.
 
 Try it: `uv run python -m companion offer ensemble N` on a hydrated, scored Offer.
 
@@ -37,9 +38,9 @@ A reproducible demo traces one Ensemble run to your own Langfuse. It runs the re
 What to look for in Langfuse, under Traces:
 
 - One trace named `ensemble`: the graph run.
-- Under it, three runs started together: `ats`, `recruiter` and `balanced`, one per adapter node. Their bars overlap on the timeline: the nodes run at once.
-- In each node, one generation named after its role (`ENSEMBLE_ATS`, `ENSEMBLE_RECRUITER`, `ENSEMBLE_BALANCED`): the gateway call, with its provider, model, latency, tokens, cost and hashes.
-- `ats` in error, with the status message `NodeDropped('timeout')`, and beside it `__error_handler__ats`, the run that recorded the drop. Its generation ends later: the gateway call ran on to its own end after the node was dropped.
-- The `ensemble` run in error too: LangGraph 1.2.12 raises the handled timeout again when the run ends, and the Ensemble folds it (see `graph.py`). The two other candidates are kept.
+- Under it, three chain runs started together, `ats_chain`, `recruiter_chain` and `balanced_chain`, each holding its subgraph's run (`<adapter>_graph`; LangGraph traces a subgraph node and its run apart). Their bars overlap on the timeline: the chains run at once.
+- In each chain, the adapter node (`ats`, `recruiter`, `balanced`), holding one generation named after its role (`ENSEMBLE_ATS`, `ENSEMBLE_RECRUITER`, `ENSEMBLE_BALANCED`): the gateway call, with its provider, model, latency, tokens, cost and hashes. Beside it, its gate node (`recruiter_gate`, `balanced_gate`), holding one `CLAIM_EXTRACTOR` generation.
+- `ats` in error, with the status message `NodeDropped('timeout')`, and beside it `__error_handler__ats`, the run that recorded the drop; no `ats_gate` runs. Its generation ends later: the gateway call ran on to its own end after the node was dropped.
+- The `ensemble` run is not in error: the drop stayed in its chain. The two other candidates pass their gates and are kept.
 
 The spans carry metadata and hashes only, never CV or Offer text; the check asserts it. `PROPULSE_TRACES_CONTENT=1` (or `--content`) adds the prompts and the outputs to the spans, which is safe here only because the demo's data is anonymised; pass `--content` to the check as well, which then skips the text check.

@@ -259,7 +259,14 @@ class AdaptStage:
         budget = self._budget if budget_s is None else budget_s
         return generate_candidate(self._gateway, inputs, messages, this_run, budget, role=role)
 
-    def gate(self, inputs: AdaptInputs, candidate: CvDocument, this_run: str) -> GatedAttempt:
+    def gate(
+        self,
+        inputs: AdaptInputs,
+        candidate: CvDocument,
+        this_run: str,
+        *,
+        budget_s: float | None = None,
+    ) -> GatedAttempt:
         """The AD-11 gate on ``candidate``. An Ensemble entry point (story 4.1).
 
         Pure apart from its one ``CLAIM_EXTRACTOR`` call through the gateway. The source header
@@ -269,6 +276,8 @@ class AdaptStage:
             inputs: The run's inputs, from :meth:`inputs_of`.
             candidate: The candidate CV.
             this_run: The run key the extractor call is recorded under.
+            budget_s: The extractor call's budget in seconds; the stage's
+                ``extractor_budget_s`` by default. An Ensemble gate node passes its own.
 
         Returns:
             The restored candidate with its claim, tone, keyword and language verdicts.
@@ -277,8 +286,9 @@ class AdaptStage:
             CostCapExceeded: The cost cap refused the call.
             LlmError: The call failed.
         """
+        budget = self._extractor_budget if budget_s is None else budget_s
         return gate_candidate(
-            self._gateway, self._extract_prompt, inputs, candidate, this_run, self._extractor_budget
+            self._gateway, self._extract_prompt, inputs, candidate, this_run, budget
         )
 
     def persist(

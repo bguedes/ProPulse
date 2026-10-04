@@ -5,7 +5,9 @@ A run whose every attempt failed the claim gate (story 3.4) is a rejection, stor
 that nothing reading adaptations can ever export it.
 
 :class:`CandidateSource` is how the Ensemble (story 4.1) reaches the adaptation stage's seams
-without importing the pipeline (AD-1): the composition root binds it to ``AdaptStage``.
+without importing the pipeline (AD-1): the composition root binds it to ``AdaptStage``. Its
+``gate`` (story 4.2) runs the AD-11 gates on one candidate, so every candidate is gated before
+the Judge sees it.
 """
 
 from typing import Protocol
@@ -14,6 +16,7 @@ from uuid import UUID
 from propulse.domain.adaptation import (
     Adaptation,
     AdaptInputs,
+    GatedAttempt,
     NewAdaptation,
     NewRejection,
     Rejection,
@@ -74,7 +77,7 @@ class RejectionRepository(Protocol):
 
 
 class CandidateSource(Protocol):
-    """The adaptation stage's two seams an Ensemble node needs: its inputs and one call."""
+    """The adaptation stage's seams an Ensemble node needs: its inputs, one call, one gate."""
 
     def inputs_of(self, offer: Offer) -> AdaptInputs:
         """The run's inputs, once every precondition holds; nothing is audited.
@@ -97,6 +100,26 @@ class CandidateSource(Protocol):
         budget_s: float | None,
     ) -> CvDocument:
         """One adapter call through the gateway as ``role``, the source header put back.
+
+        Raises:
+            CostCapExceeded: The cost cap refused the call.
+            LlmError: The call failed.
+        """
+        ...
+
+    def gate(
+        self,
+        inputs: AdaptInputs,
+        candidate: CvDocument,
+        this_run: str,
+        *,
+        budget_s: float | None = None,
+    ) -> GatedAttempt:
+        """The AD-11 gates on ``candidate``: one extractor call, then the pure checks.
+
+        One ``CLAIM_EXTRACTOR`` call through the gateway, recorded under ``this_run`` within
+        ``budget_s`` (the source's own extractor budget when ``None``), then the comparator,
+        tone, language and keyword checks, the source header put back first.
 
         Raises:
             CostCapExceeded: The cost cap refused the call.

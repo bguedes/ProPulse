@@ -818,20 +818,32 @@ def wire_posting_matches(
 
 
 def wire_ensemble(
-    adapter: AdaptStage, routing: ModelConfig, budgets: Mapping[LlmRole, float]
+    adapter: AdaptStage,
+    routing: ModelConfig,
+    budgets: Mapping[LlmRole, float],
+    extractor_budget_s: float,
 ) -> Ensemble:
-    """The Ensemble, its ``CandidateSource`` port bound to the adaptation stage (story 4.1).
+    """The Ensemble, its ``CandidateSource`` port bound to the adaptation stage (stories 4.1, 4.2).
+
+    The stage's ``inputs_of``, ``generate_candidate`` and ``gate`` are the port: each candidate
+    is gated by the same AD-11 gate as the baseline adaptation. One difference is the Ensemble's
+    own: a tone violation discards a candidate there (AD-26, amended 2026-10-03), while the
+    baseline only flags it. The extractor call runs within ``extractor_budget_s``, which the
+    Ensemble passes to ``gate``.
 
     Args:
         adapter: The adaptation stage, whose seams the Ensemble's nodes call.
         routing: The validated model routing, for the adapter roles' chain versions.
         budgets: Each adapter role's call budget, in seconds.
+        extractor_budget_s: The ``CLAIM_EXTRACTOR`` call budget, in seconds: with the node
+            margin, each gate node's timeout.
 
     Returns:
         The Ensemble; nothing from LangGraph is imported until its first run.
     """
     chains = {role: chain_version(routing, role) for role in ADAPTER_ROLES.values()}
-    return Ensemble(adapter, budgets=budgets, chain_versions=chains)
+    every = {**budgets, LlmRole.CLAIM_EXTRACTOR: extractor_budget_s}
+    return Ensemble(adapter, budgets=every, chain_versions=chains)
 
 
 def wire_services(
@@ -1031,6 +1043,9 @@ def wire_services(
         ensemble=(
             None
             if ensemble_budgets is None
-            else EnsembleService(manual.get, wire_ensemble(adapter, routing, ensemble_budgets).run)
+            else EnsembleService(
+                manual.get,
+                wire_ensemble(adapter, routing, ensemble_budgets, extract_budget_s).run,
+            )
         ),
     )

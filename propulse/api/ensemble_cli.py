@@ -1,10 +1,11 @@
 """``offer ensemble N``: run the Ensemble's three adapters on one Offer, and say what each did.
 
-It calls ``POST /api/offers/{ref}/ensemble`` (story 4.1), waiting as long as the slowest
-adapter's timeout allows, then prints one line for the run and one per adapter: its status,
-its duration, and the candidate's section headings or the reason it was dropped. It never
-prints CV text, and nothing is stored. A run where every adapter was dropped exits 1 with a
-remedy on stderr.
+It calls ``POST /api/offers/{ref}/ensemble`` (stories 4.1 and 4.2), waiting as long as the
+slowest adapter→gate chain's timeouts allow, then prints one line for the run, one per adapter
+and the run's status. An adapter is ``kept`` (its durations, section headings and any missing
+keywords), ``discarded`` (the gates that rejected it, with their rule codes) or ``dropped``
+(its reason). It never prints CV text, and nothing is stored. ``ok`` and ``degraded`` exit 0;
+``no_survivor`` exits 1 with a remedy on stderr naming the gates, or the drop reasons.
 """
 
 import argparse
@@ -13,7 +14,7 @@ from typing import Final
 
 from propulse import observability
 from propulse.api.common import COST_CAP_EXCEEDED
-from propulse.api.ensemble import CandidateView, DroppedView, EnsembleRunView
+from propulse.api.ensemble import CandidateView, DiscardedView, DroppedView, EnsembleRunView
 from propulse.api.offer_client import OfferClient, ensemble_read_timeout
 from propulse.config.models import (
     DEFAULT_MODELS_PATH,
@@ -23,9 +24,18 @@ from propulse.config.models import (
     load_model_config,
 )
 from propulse.config.providers import DEFAULT_PROVIDERS_PATH, load_endpoints
-from propulse.domain.ensemble import ADAPTER_ROLES, NODE_TIMEOUT_MARGIN_S, TIMEOUT_REASON
+from propulse.domain.ensemble import (
+    ADAPTER_ROLES,
+    NODE_TIMEOUT_MARGIN_S,
+    TIMEOUT_REASON,
+    DiscardGate,
+    GateFailure,
+    RunStatus,
+)
+from propulse.domain.llm import LlmRole
 
 ENSEMBLE_FAILED: Final = "ensemble_failed"
+NO_SURVIVOR: Final = "ensemble_no_survivor"
 COST_CAP_REASON: Final = "CostCapExceeded"
 EXIT_OK: Final = 0
 EXIT_FAILED: Final = 1
@@ -36,17 +46,19 @@ _ADAPTER_WIDTH: Final = 10
 def ensemble_timeout(
     models_path: Path = DEFAULT_MODELS_PATH, providers_path: Path = DEFAULT_PROVIDERS_PATH
 ) -> float:
-    """The read timeout of ``offer ensemble``: the slowest node's timeout, plus a margin.
+    """The read timeout of ``offer ensemble``: the slowest chain's timeouts, plus a margin.
 
-    Each node's timeout is its role's call budget plus ``NODE_TIMEOUT_MARGIN_S``.
+    Each node's timeout is its role's call budget plus ``NODE_TIMEOUT_MARGIN_S``; a chain is
+    its adapter node, then its gate node, whose role is ``CLAIM_EXTRACTOR``.
 
     Raises:
         ModelConfigError: The routing file is not valid.
         ImportBudgetError: A budget or the timeout is not a positive finite number.
     """
     routing = load_model_config(models_path, load_endpoints(providers_path))
+    gate = call_budget(routing, LlmRole.CLAIM_EXTRACTOR) + NODE_TIMEOUT_MARGIN_S
     return ensemble_read_timeout(
-        call_budget(routing, role) + NODE_TIMEOUT_MARGIN_S for role in ADAPTER_ROLES.values()
+        call_budget(routing, role) + NODE_TIMEOUT_MARGIN_S + gate for role in ADAPTER_ROLES.values()
     )
 
 
@@ -57,30 +69,96 @@ def _seconds(duration_ms: int) -> str:
 def _candidate_line(candidate: CandidateView) -> str:
     sections = ", ".join(candidate.sections)
     name = candidate.adapter.value.ljust(_ADAPTER_WIDTH)
-    return f"  {name} ok       {_seconds(candidate.duration_ms)}  sections: {sections}"
+    timing = f"{_seconds(candidate.duration_ms)}, gate {_seconds(candidate.gate_duration_ms)}"
+    missing = (
+        f"; missing keywords: {', '.join(candidate.missing_keywords)}"
+        if candidate.missing_keywords
+        else ""
+    )
+    return f"  {name} kept       {timing}  sections: {sections}{missing}"
+
+
+def _failure(failure: GateFailure) -> str:
+    """The gate with its rule codes; a gate error or timeout spelled as the run's reason does."""
+    if failure.gate in (DiscardGate.ERROR, DiscardGate.TIMEOUT) or not failure.codes:
+        return failure.label
+    return f"{failure.gate.value} ({', '.join(failure.codes)})"
+
+
+def _discarded_line(discarded: DiscardedView) -> str:
+    name = discarded.adapter.value.ljust(_ADAPTER_WIDTH)
+    gates = "; ".join(_failure(failure) for failure in discarded.failures)
+    timing = f"{_seconds(discarded.duration_ms)}, gate {_seconds(discarded.gate_duration_ms)}"
+    return f"  {name} discarded  {timing}  by {gates}"
 
 
 def _dropped_line(dropped: DroppedView) -> str:
     name = dropped.adapter.value.ljust(_ADAPTER_WIDTH)
-    return f"  {name} dropped  {_seconds(dropped.duration_ms)}  reason: {dropped.reason}"
+    return f"  {name} dropped    {_seconds(dropped.duration_ms)}  reason: {dropped.reason}"
 
 
 def render_ensemble(run: EnsembleRunView) -> list[str]:
-    """The run's lines: a heading, then one per adapter in adapter order; never CV text."""
+    """The run's lines: a heading, one per adapter in adapter order, then the status."""
     by_adapter = {
-        **{candidate.adapter: _candidate_line(candidate) for candidate in run.candidates},
+        **{candidate.adapter: _candidate_line(candidate) for candidate in run.survivors},
+        **{discarded.adapter: _discarded_line(discarded) for discarded in run.discarded},
         **{dropped.adapter: _dropped_line(dropped) for dropped in run.dropped},
     }
     order = list(ADAPTER_ROLES)
     heading = (
-        f"Offer #{run.display_no}: Ensemble ran {len(by_adapter)} adapters at once, "
-        f"{len(run.candidates)} candidates, {len(run.dropped)} dropped (nothing stored)"
+        f"Offer #{run.display_no}: Ensemble ran {len(by_adapter)} adapters at once: "
+        f"{len(run.survivors)} kept, {len(run.discarded)} discarded, {len(run.dropped)} "
+        "dropped (nothing stored)"
     )
-    return [heading, *(by_adapter[adapter] for adapter in order if adapter in by_adapter)]
+    status = f"Status: {run.status.value}" + ("" if run.reason is None else f": {run.reason}")
+    lines = [by_adapter[adapter] for adapter in order if adapter in by_adapter]
+    return [heading, *lines, status]
+
+
+def _capped(run: EnsembleRunView) -> bool:
+    """Whether the cost cap refused every gate call that discarded, and every dropped call."""
+    gates = [f for d in run.discarded for f in d.failures]
+    refused = all(f.gate is DiscardGate.ERROR and f.codes == (COST_CAP_REASON,) for f in gates)
+    return refused and all(dropped.reason == COST_CAP_REASON for dropped in run.dropped)
+
+
+def no_survivor_remedy(run: EnsembleRunView) -> str:
+    """The stderr line of a run without a survivor, chosen by why, as ``offer adapt`` does.
+
+    Every adapter dropped: :func:`no_candidate_remedy`. Every gate and adapter call refused by
+    the cost cap: the cap, since running again would be refused again. A gate that timed out:
+    the ``timeout_s`` of the ``CLAIM_EXTRACTOR`` row. Otherwise the gates that discarded, and
+    that a discarded candidate is never repaired.
+    """
+    if not run.discarded:
+        return no_candidate_remedy(run)
+    no = run.display_no
+    reason = run.reason or "no candidate survived"
+    again = f"then run `uv run python -m companion offer ensemble {no}` again"
+    failures = [f for d in run.discarded for f in d.failures]
+    if _capped(run):
+        return (
+            f"{COST_CAP_EXCEEDED}: no candidate was gated: the cost cap refused the calls "
+            f"({reason}); running it again is refused again until monthly_cap_eur in "
+            "config/pricing.toml is raised or the month turns"
+        )
+    if any(f.gate is DiscardGate.TIMEOUT for f in failures):
+        return (
+            f"{NO_SURVIVOR}: no candidate passed the gates, at least one gate on its timeout "
+            f"({reason}): raise timeout_s of the CLAIM_EXTRACTOR row in config/models.toml, "
+            f"or use a faster model, {again}"
+        )
+    gates = ", ".join(dict.fromkeys(f.gate.value for f in failures))
+    return (
+        f"{NO_SURVIVOR}: no candidate passed the gates ({gates}): {reason}. A discarded "
+        f"candidate is never repaired: run `uv run python -m companion offer ensemble {no}` "
+        f"again for new candidates, or `uv run python -m companion offer adapt {no}`, which "
+        "retries with each gate's findings"
+    )
 
 
 def no_candidate_remedy(run: EnsembleRunView) -> str:
-    """The stderr line of a run without a candidate, chosen by why the adapters were dropped.
+    """The stderr line of a run whose every adapter was dropped, chosen by why.
 
     Every adapter refused by the cost cap names the cap, as ``offer adapt`` does; any timeout
     names the ``timeout_s`` of the ``ENSEMBLE_*`` rows; anything else, the model server. A run
@@ -116,9 +194,9 @@ def run_ensemble(
     """Run the Ensemble on ``args.ref`` and print what each adapter did.
 
     Returns:
-        0 with at least one candidate; 1 when there is none (the remedy follows the drop
-        reasons), the routing is not valid, or stdout failed. The app's own refusals raise
-        ``OfferApiError``.
+        0 when the run is ``ok`` or ``degraded``; 1 when it has no survivor (the remedy names
+        the gates, or follows the drop reasons), the routing is not valid, or stdout failed.
+        The app's own refusals raise ``OfferApiError``.
     """
     try:
         timeout = ensemble_timeout(models_path, providers_path)
@@ -128,7 +206,7 @@ def run_ensemble(
     run = client.ensemble(args.ref, read_timeout_s=timeout)
     if not observability.write_offer_lines(render_ensemble(run)):
         return EXIT_FAILED
-    if not run.candidates:
-        observability.write_cv_error([no_candidate_remedy(run)])
+    if run.status is RunStatus.NO_SURVIVOR:
+        observability.write_cv_error([no_survivor_remedy(run)])
         return EXIT_FAILED
     return EXIT_OK
