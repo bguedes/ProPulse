@@ -26,6 +26,10 @@ Each `adapter → adapter_gate` pair is its own chain subgraph (`<adapter>_chain
 
 Try it: `uv run python -m companion offer ensemble N` on a hydrated, scored Offer.
 
+## In generation (story 4.3b)
+
+With `PROPULSE_ENSEMBLE=1` (off by default), every generation runs the baseline adaptation, then the Ensemble, inside the same `adapt` job stage (`propulse/pipeline/ensemble_adoption.py`). The Judge's winner is stored as the Offer's adapted CV under the baseline's cache key, so the package, the Brief, the answers and Copy Package read it. A keyword-flagged winner may replace a clean baseline: the Judge scored keyword recall and picked it anyway. Without a winner the current adaptation stays, and the Application Brief names why. An Offer adapted before the switch was turned on keeps its baseline until a forced run (`offer adapt N --force`); turning the switch off again brings the baseline rules back.
+
 ## Reading the graph in a trace viewer
 
 > Screenshot to come: `docs/img/ensemble-trace.png`, the demo trace below as Langfuse shows it (to be added by Bruno).

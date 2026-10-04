@@ -9,7 +9,10 @@ job, its latest frozen package version (story 3.10B; read once, shown beside the
 and, whether or not a current adaptation exists, on the Application, Epic 3 retro S3), and its
 Application's status with what Bruno marked submitted (story 3.11). Each
 model-produced part is marked with the provider and model the cost ledger names for the
-artifact's run key and producing role (``SCORER``, ``CV_ADAPTER``, ``ANSWER_DRAFTER``).
+artifact's run key and producing role (``SCORER``, ``CV_ADAPTER``, ``ANSWER_DRAFTER``; for an
+adopted Ensemble winner, the winning adapter's role). The CV says which source wrote it,
+``baseline`` or ``ensemble`` (story 4.3b), and a baseline the Ensemble fell back to carries the
+recorded reason.
 
 The latest job is read first, then the artifacts: each read is its own transaction, and a
 stage's artifact commits before its job finishes, so a job seen finished always finds its
@@ -48,6 +51,8 @@ from propulse.domain.brief import (
 )
 from propulse.domain.components import Component
 from propulse.domain.cv_structure import section_regularity
+from propulse.domain.ensemble import EnsembleAdapter
+from propulse.domain.ensemble_adoption import EnsembleFallback
 from propulse.domain.jobs import Job
 from propulse.domain.llm import LlmRole
 from propulse.domain.offers import Offer
@@ -71,6 +76,7 @@ type PageUrl = Callable[[int], str]
 type LatestPackage = Callable[[UUID], PackageSnapshot | None]
 type ApplicationOf = Callable[[UUID], Application | None]
 type SubmittedOf = Callable[[UUID], ApplicationTransition | None]
+type FallbackOf = Callable[[str], EnsembleFallback | None]
 
 
 class _Unread:
@@ -98,6 +104,7 @@ class BriefReader:
         application: ApplicationOf | None = None,
         submitted: SubmittedOf | None = None,
         local_endpoints: Collection[str] = frozenset(),
+        fallback: FallbackOf | None = None,
     ) -> None:
         """Wire the reader.
 
@@ -120,6 +127,8 @@ class BriefReader:
                 (``ApplicationTransitionRepository.submitted``); without it, none is shown.
             local_endpoints: The ``providers.toml`` endpoints on this machine, whose markers
                 are ``local``.
+            fallback: The latest Ensemble fallback against an adaptation's run key
+                (``EnsembleFallbackRepository.latest_for``); without it, none is shown.
         """
         self._find = find
         self._scores = scores
@@ -133,6 +142,7 @@ class BriefReader:
         self._application_of = application
         self._submitted_of = submitted
         self._local_endpoints = frozenset(local_endpoints)
+        self._fallback_of = fallback
 
     def brief(self, ref: UUID | int) -> BriefView:
         """The Brief of the Offer ``ref``.
@@ -210,6 +220,8 @@ class BriefReader:
             return None
 
     def _cv(self, offer: Offer, adaptation: Adaptation, version: int | None) -> BriefCv:
+        winner = adaptation.ensemble_winner
+        role = LlmRole.CV_ADAPTER if winner is None else EnsembleAdapter(winner).role
         return BriefCv(
             cv_document=adaptation.cv_document,
             target_language=adaptation.target_language,
@@ -217,10 +229,22 @@ class BriefReader:
             tone_violations=adaptation.tone_violations,
             missing_keywords=adaptation.missing_keywords,
             section_regularity=section_regularity(adaptation.cv_document),
-            marker=self._marker(offer, adaptation.run_key, LlmRole.CV_ADAPTER),
+            marker=self._marker(offer, adaptation.run_key, role),
             package_url=self._page_url(offer.display_no),
             package_version=version,
+            source=adaptation.source,
+            ensemble_fallback=None if adaptation.adopted else self._fallback(offer, adaptation),
         )
+
+    def _fallback(self, offer: Offer, adaptation: Adaptation) -> str | None:
+        if self._fallback_of is None:
+            return None
+        try:
+            found = self._fallback_of(adaptation.run_key)
+        except Exception as err:  # the CV still shows, without its banner; only the type
+            _record(offer, "ensemble_fallback", err)
+            return None
+        return None if found is None else found.reason
 
     def _package_version(self, offer: Offer) -> int | None:
         try:

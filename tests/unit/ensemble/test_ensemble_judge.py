@@ -481,3 +481,17 @@ def test_a_run_shows_the_judge_exactly_its_survivors() -> None:
             dropped=(),
             judge_order=(ATS, RECRUITER),
         )
+
+
+def test_a_long_run_reason_is_cut_in_the_completed_payload(sink: RecordingSink) -> None:
+    from propulse.domain.ensemble import DroppedNode, EnsembleAdapter, EnsembleRun
+    from propulse.ensemble.events import COMPLETED_EVENT, MAX_PAYLOAD_TEXT, emit_completed
+
+    nodes = tuple(DroppedNode(adapter=adapter, reason="x" * 100) for adapter in EnsembleAdapter)
+    run = EnsembleRun(dropped=nodes)
+    assert run.reason is not None and len(run.reason) > MAX_PAYLOAD_TEXT
+
+    emit_completed(offer(), run, "a" * 16, 5, run_id=None)
+
+    [entry] = sink.by_event(COMPLETED_EVENT)
+    assert entry.payload["reason"] == run.reason[:MAX_PAYLOAD_TEXT]

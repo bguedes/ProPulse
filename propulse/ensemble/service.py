@@ -1,7 +1,8 @@
 """The Ensemble's service: find an Offer by number or id, then run the Ensemble or read its run.
 
 It backs ``POST /api/offers/{ref}/ensemble`` and ``offer ensemble N`` (stories 4.1 to 4.3), and
-``GET /api/offers/{ref}/ensemble/latest`` (story 4.3). A run is stored once it ends, and what
+``GET /api/offers/{ref}/ensemble/latest`` (story 4.3), and generation's adapt step when
+``PROPULSE_ENSEMBLE`` is on (story 4.3b). A run is stored once it ends, and what
 is answered is the stored run, read back as written; the latest run is read from the store,
 never recomputed. One run per Offer at a time: a second request while one runs is refused,
 never queued, so a retried request cannot start more calls on the same Offer.

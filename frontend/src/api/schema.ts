@@ -522,6 +522,8 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** @enum {string} */
+        AdaptationSource: "baseline" | "ensemble";
         /**
          * AnswerEnvelope
          * @description The envelope of ``PUT`` and ``DELETE /api/offers/{ref}/answers/{field}``.
@@ -711,10 +713,15 @@ export interface components {
          *         tone_violations: The tone rules it breaks; empty when it passed the tone gate.
          *         missing_keywords: The matched keywords its opening lacks.
          *         section_regularity: The standard structure checks' result.
-         *         marker: The CV adapter's model; ``None`` without a ledger row.
+         *         marker: The model that wrote it: the CV adapter's for the baseline, the winning
+         *             adapter's for an Ensemble winner; ``None`` without a ledger row.
          *         package_url: The package page.
          *         package_version: The Offer's latest frozen package version (story 3.10B); ``None``
          *             before its first copy or when the snapshots cannot be read.
+         *         source: ``baseline`` for the single-prompt adaptation, ``ensemble`` for the Judge's
+         *             winner (story 4.3b).
+         *         ensemble_fallback: Why the Ensemble gave no CV, so the baseline stayed; ``None``
+         *             otherwise, and always for an Ensemble winner.
          */
         BriefCv: {
             cv_document: components["schemas"]["CvDocument"];
@@ -737,6 +744,10 @@ export interface components {
             package_url: string;
             /** Package Version */
             package_version?: number | null;
+            /** @default baseline */
+            source: components["schemas"]["AdaptationSource"];
+            /** Ensemble Fallback */
+            ensemble_fallback?: string | null;
         };
         /**
          * BriefJob

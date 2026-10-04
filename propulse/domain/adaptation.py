@@ -13,14 +13,18 @@ the tone gate (story 3.5) or the keyword gate (story 3.6) is stored as an adapta
 
 The header is Bruno's own: :func:`keep_header` puts the source CV's header back on the model's
 document, so a name, a contact or a headline is never rewritten.
+
+Every adaptation names its ``source`` (story 4.3b): ``baseline`` for the single-prompt stage's,
+``ensemble`` for an Ensemble winner adopted under the same cache key, which then also names the
+stored Ensemble run and the winning adapter.
 """
 
 import json
 from collections.abc import Iterable
-from typing import Final
+from typing import Final, Literal, Self
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from propulse.domain.claim_diff import ClaimDiff, Finding
 from propulse.domain.claims import Claim
@@ -32,6 +36,12 @@ from propulse.domain.run_keys import stage_run_key
 from propulse.domain.tone import ToneVerdict, ToneViolation
 
 STAGE: Final = "adapt"
+type AdaptationSource = Literal["baseline", "ensemble"]
+"""Who wrote an adaptation: the single-prompt stage, or the Ensemble's winner (story 4.3b)."""
+type EnsembleWinner = Literal["ats", "recruiter", "balanced"]
+"""The adapter an adopted Ensemble winner came from: an ``EnsembleAdapter`` value."""
+BASELINE: Final = "baseline"
+ENSEMBLE: Final = "ensemble"
 HYDRATED: Final[frozenset[Hydration]] = frozenset({"pasted", "driven"})
 _KEY_PATTERN: Final = r"^[0-9a-f]{16}$"
 
@@ -171,6 +181,11 @@ class NewAdaptation(BaseModel):
         tone_violations: The tone gate's violations on the stored CV; empty when it passed.
         missing_keywords: The keywords absent from the stored CV's opening sections; empty
             when the keyword gate passed.
+        source: ``baseline`` for the single-prompt stage's, ``ensemble`` for an adopted
+            Ensemble winner (story 4.3b).
+        ensemble_run_id: The stored Ensemble run the winner came from; set exactly when the
+            source is ``ensemble``.
+        ensemble_winner: The winning adapter; set exactly when the source is ``ensemble``.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -184,11 +199,28 @@ class NewAdaptation(BaseModel):
     prompt_version: str
     tone_violations: tuple[ToneViolation, ...] = ()
     missing_keywords: tuple[str, ...] = ()
+    source: AdaptationSource = BASELINE
+    ensemble_run_id: UUID | None = None
+    ensemble_winner: EnsembleWinner | None = None
+
+    @model_validator(mode="after")
+    def _ensemble_names_its_run(self) -> Self:
+        adopted = self.source == ENSEMBLE
+        if adopted != (self.ensemble_run_id is not None) or adopted != (
+            self.ensemble_winner is not None
+        ):
+            raise ValueError("an Ensemble winner names its run and its adapter, and only it")
+        return self
 
     @property
     def flagged(self) -> bool:
         """Whether a flagging gate, tone or keywords, failed on the stored CV."""
         return bool(self.tone_violations or self.missing_keywords)
+
+    @property
+    def adopted(self) -> bool:
+        """Whether it is an Ensemble winner (story 4.3b)."""
+        return self.source == ENSEMBLE
 
 
 class Adaptation(NewAdaptation):

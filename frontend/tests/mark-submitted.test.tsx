@@ -84,6 +84,7 @@ function briefWith(application: BriefApplication | null, version: number | null 
       marker: null,
       package_url: `http://127.0.0.1:8000${PAGE}`,
       package_version: version,
+      source: "baseline",
     },
     complete: true,
     application,

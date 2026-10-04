@@ -4,7 +4,8 @@
 the domain unit of work. Rows are append-only (migration ``0009`` triggers), one per adaptation
 run. An Offer's latest row, by creation time then id, is its current adaptation. Its tone flags
 (story 3.5, migration ``0017``) and its missing keywords (story 3.6, migration ``0018``) are
-JSON lists.
+JSON lists. Its source, and for an adopted Ensemble winner its run id and winning adapter, are
+columns of migration ``0028`` (story 4.3b).
 
 :class:`StoreRejections` implements :class:`propulse.ports.adaptation.RejectionRepository`: one
 append-only row (migration ``0016`` triggers) per run whose every attempt failed a blocking
@@ -18,10 +19,11 @@ from typing import Final
 from uuid import UUID
 
 from pydantic import BaseModel, TypeAdapter, ValidationError
-from sqlalchemy import ForeignKey, Integer, Select, Text, select
+from sqlalchemy import CheckConstraint, ForeignKey, Integer, Select, Text, select
 from sqlalchemy.exc import OperationalError, SQLAlchemyError
 from sqlalchemy.orm import Mapped, mapped_column
 
+from propulse.adapters.store.append_only import ADAPTATION_SOURCE_CHECK, ADAPTATION_WINNER_CHECK
 from propulse.adapters.store.audit_log import StoreBase
 from propulse.adapters.store.sessions import StoreSessions
 from propulse.domain.adaptation import Adaptation, NewAdaptation, NewRejection, Rejection
@@ -64,6 +66,13 @@ class AdaptationRow(StoreBase):
     created_at: Mapped[str] = mapped_column(Text)
     tone_violations: Mapped[str] = mapped_column(Text, default="[]")
     missing_keywords: Mapped[str] = mapped_column(Text, default="[]")
+    source: Mapped[str] = mapped_column(
+        Text, CheckConstraint(ADAPTATION_SOURCE_CHECK), default="baseline"
+    )
+    ensemble_run_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    ensemble_winner: Mapped[str | None] = mapped_column(
+        Text, CheckConstraint(ADAPTATION_WINNER_CHECK), nullable=True
+    )
 
 
 class RejectionRow(StoreBase):
@@ -89,6 +98,11 @@ def _system_clock() -> datetime:
     return datetime.now(UTC)
 
 
+def optional_id(value: UUID | None) -> str | None:
+    """``value`` as stored: its text, or ``NULL``."""
+    return None if value is None else str(value)
+
+
 def to_adaptation(row: AdaptationRow) -> Adaptation:
     """Rebuild the stored adaptation from ``row``.
 
@@ -106,6 +120,9 @@ def to_adaptation(row: AdaptationRow) -> Adaptation:
             prompt_version=row.prompt_version,
             tone_violations=_TONE.validate_json(row.tone_violations),
             missing_keywords=_KEYWORDS.validate_json(row.missing_keywords),
+            source=row.source,  # validated by the model
+            ensemble_run_id=None if row.ensemble_run_id is None else UUID(row.ensemble_run_id),
+            ensemble_winner=row.ensemble_winner,  # validated by the model
             created_at=row.created_at,
         )
     except (ValidationError, ValueError) as err:
@@ -144,6 +161,9 @@ class StoreAdaptations:
             prompt_version=adaptation.prompt_version,
             tone_violations=_json_list(adaptation.tone_violations),
             missing_keywords=_KEYWORDS.dump_json(adaptation.missing_keywords).decode("utf-8"),
+            source=adaptation.source,
+            ensemble_run_id=optional_id(adaptation.ensemble_run_id),
+            ensemble_winner=adaptation.ensemble_winner,
             created_at=format_timestamp(self._clock()),
         )
         try:

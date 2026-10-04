@@ -33,7 +33,8 @@ candidate's generation apart from its gate. The gate entries carry the gate's ke
   (``None`` without one), the stored run's id (``None`` without a repository), and the run's
   status: ``ok`` with two survivors or more,
   ``degraded`` with one, ``no_survivor`` with none, ``judge_unavailable`` when the Judge gave
-  no decision, with the reason when it is not ``ok``. It comes last, once the run is stored.
+  no decision, with the reason when it is not ``ok`` (cut to 200 characters; the stored run
+  keeps it whole). It comes last, once the run is stored.
 """
 
 from collections.abc import Callable, Mapping
@@ -66,6 +67,9 @@ SCORE_NAMES: Final = (
     "section_header_regularity",
 )
 """The four scores of ``judge.scored``, each a tuple in the order of its ``adapters``."""
+MAX_PAYLOAD_TEXT: Final = 200
+"""The longest payload string an entry carries; a longer run reason is cut there, and stays
+whole in the stored run."""
 SKIP_CODES: Final[dict[type[Exception], str]] = {
     OfferNotHydrated: "offer_not_hydrated",
     OfferNotScored: "offer_not_scored",
@@ -261,7 +265,7 @@ def emit_completed(
         input_hash=input_hash,
         status=run.status.value,
         duration_ms=duration_ms,
-        payload=counts if reason is None else {**counts, "reason": reason},
+        payload=counts if reason is None else {**counts, "reason": reason[:MAX_PAYLOAD_TEXT]},
     )
 
 

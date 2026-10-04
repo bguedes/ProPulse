@@ -77,6 +77,7 @@ function adapted(version: number | null = null): BriefView {
       marker: null,
       package_url: `http://127.0.0.1:8000${PAGE}`,
       package_version: version,
+      source: "baseline",
     },
     complete: true,
   };

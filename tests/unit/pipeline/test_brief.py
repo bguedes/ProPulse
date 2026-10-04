@@ -6,11 +6,12 @@ from uuid import UUID
 import pytest
 
 from propulse import observability
-from propulse.domain.adaptation import Adaptation, NewRejection, Rejection
+from propulse.domain.adaptation import Adaptation, NewAdaptation, NewRejection, Rejection
 from propulse.domain.answers import AnswerDraft, AnswerView, DraftedAnswer, NewAnswerDraft
 from propulse.domain.applications import ApplicationAction, ApplicationStatus
 from propulse.domain.ats import AtsTarget
 from propulse.domain.brief import ModelMarker
+from propulse.domain.ensemble_adoption import EnsembleFallback
 from propulse.domain.ids import uuid7
 from propulse.domain.jobs import Job, JobResult, JobStatus, JobSummary
 from propulse.domain.llm import LlmRole
@@ -812,3 +813,131 @@ def test_without_the_submitted_read_the_application_is_shown_unmarked() -> None:
     view = reader.brief(rig.offer.id)
 
     assert view.application is not None and view.application.submitted is None
+
+
+# --------------------------------------------------------------------------- the CV's source (4.3b)
+
+WINNER = "PROPULSE-ENSEMBLE-WINNER Architect of retrieval platforms."
+REASON = "no candidate survived: ats dropped: timeout"
+
+
+class _Fallbacks:
+    """The fallbacks by adaptation run key; ``fail`` makes every read raise it."""
+
+    def __init__(self) -> None:
+        self.rows: dict[str, EnsembleFallback] = {}
+        self.fail: Exception | None = None
+
+    def latest_for(self, adaptation_run_key: str) -> EnsembleFallback | None:
+        if self.fail is not None:
+            raise self.fail
+        return self.rows.get(adaptation_run_key)
+
+
+def _with_fallbacks(rig: Rig, fallbacks: _Fallbacks) -> BriefReader:
+    return BriefReader(
+        rig.find,
+        rig.scores,
+        rig.package.current,
+        rig.book.read,
+        rig.latest_job,
+        rig.producers,
+        fill=rig.fill,
+        page_url=lambda n: PAGE.format(n=n),
+        latest_package=rig.snapshots.latest_for_offer,
+        application=rig.applications.for_offer,
+        submitted=rig.transitions.submitted,
+        fallback=fallbacks.latest_for,
+    )
+
+
+def _fallback(rig: Rig, run_key: str) -> EnsembleFallback:
+    return EnsembleFallback(
+        id=uuid7(),
+        created_at="2026-10-03T08:00:00.000Z",
+        offer_id=rig.offer.id,
+        adaptation_run_key=run_key,
+        reason=REASON,
+    )
+
+
+def _adopt(rig: Rig, baseline_key: str) -> Adaptation:
+    """An Ensemble winner (recruiter) stored under the baseline's cache key."""
+    [baseline] = [row for row in rig.adaptations.rows if row.run_key == baseline_key]
+    won = adapted_document().model_copy(update={"summary": (WINNER,)})
+    fields = baseline.model_dump(exclude={"created_at"})
+    return rig.adaptations.add(
+        NewAdaptation.model_validate(
+            fields
+            | {
+                "run_key": "9" * 16,
+                "cv_document": won,
+                "source": "ensemble",
+                "ensemble_run_id": uuid7(),
+                "ensemble_winner": "recruiter",
+            }
+        )
+    )
+
+
+def test_a_baseline_cv_says_so_and_carries_no_fallback_without_one() -> None:
+    rig = Rig()
+    rig.complete()
+    fallbacks = _Fallbacks()
+
+    view = _with_fallbacks(rig, fallbacks).brief(rig.offer.id)
+
+    assert view.cv is not None
+    assert (view.cv.source, view.cv.ensemble_fallback) == ("baseline", None)
+    assert rig.reader.brief(rig.offer.id).cv == view.cv  # no reader, no fallback either
+
+
+def test_an_ensemble_winner_is_the_cv_marked_with_the_winning_adapters_model() -> None:
+    rig = Rig()
+    _, adapt_key, _ = rig.complete()
+    adopted = _adopt(rig, adapt_key)
+    rig.producers.rows = {
+        **rig.producers.rows,
+        (adopted.run_key, "ENSEMBLE_RECRUITER"): ("anthropic", "claude-opus-5"),
+    }
+    fallbacks = _Fallbacks()
+    fallbacks.rows = {adopted.run_key: _fallback(rig, adopted.run_key)}  # never shown for a winner
+
+    view = _with_fallbacks(rig, fallbacks).brief(rig.offer.id)
+
+    assert view.cv is not None
+    assert view.cv.source == "ensemble" and view.cv.ensemble_fallback is None
+    assert view.cv.cv_document.summary == (WINNER,)
+    assert view.cv.marker == ModelMarker(
+        provider="anthropic", model="claude-opus-5", locality="hosted"
+    )
+    assert (adopted.run_key, LlmRole.ENSEMBLE_RECRUITER) in rig.producers.reads
+
+
+def test_a_baseline_the_ensemble_fell_back_to_carries_its_reason() -> None:
+    rig = Rig()
+    _, adapt_key, _ = rig.complete()
+    fallbacks = _Fallbacks()
+    fallbacks.rows = {adapt_key: _fallback(rig, adapt_key)}
+
+    view = _with_fallbacks(rig, fallbacks).brief(rig.offer.id)
+
+    assert view.cv is not None
+    assert (view.cv.source, view.cv.ensemble_fallback) == ("baseline", REASON)
+    assert view.cv.marker is not None and view.cv.marker.model == "claude-sonnet-5"
+    dumped = view.model_dump(mode="json")["cv"]
+    assert dumped["source"] == "baseline" and dumped["ensemble_fallback"] == REASON
+
+
+def test_an_unreadable_fallback_leaves_the_cv_without_its_banner(sink: RecordingSink) -> None:
+    rig = Rig()
+    rig.complete()
+    fallbacks = _Fallbacks()
+    fallbacks.fail = StoreUnavailable("PROPULSE-SECRET the store is locked")
+
+    view = _with_fallbacks(rig, fallbacks).brief(rig.offer.id)
+
+    assert view.cv is not None and view.cv.ensemble_fallback is None
+    [entry] = sink.by_event(PART_FAILED_EVENT)
+    assert entry.payload == {"part": "ensemble_fallback", "error_type": "StoreUnavailable"}
+    assert "PROPULSE-SECRET" not in sink.dumps()

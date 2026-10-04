@@ -129,6 +129,7 @@ function complete(row: Offer = hydrated(), changes: Partial<BriefView> = {}): Br
       section_regularity: { checks: 7, passed: 6, score: 6 / 7, failed: ["summary"] },
       marker: HOSTED,
       package_url: `http://127.0.0.1:8000${PAGE}`,
+      source: "baseline",
     },
     answers: { views: row.answers ?? [], marker: LOCAL },
     complete: true,
@@ -619,6 +620,104 @@ describe("Copy section", () => {
   });
 });
 
+// ------------------------------------------------------------------------ the Ensemble's CV (4.3b)
+const NEWLINE = "\n";
+const FALLBACK = "no candidate survived: ats discarded by claims; recruiter discarded by tone; balanced dropped: timeout";
+
+function withCv(changes: Partial<NonNullable<BriefView["cv"]>>): BriefView {
+  const base = complete();
+  if (!present(base.cv)) throw new Error("no CV");
+  return { ...base, cv: { ...base.cv, ...changes } };
+}
+
+function present<T>(value: T | null | undefined): value is T {
+  return value !== null && value !== undefined;
+}
+
+describe("the CV's source", () => {
+  it("names an Ensemble winner in the facts row, the tab and the caption, with no notice", () => {
+    renderBrief(hydrated(), withCv({ source: "ensemble" }));
+    const cv = section("Adapted CV · excerpt");
+    const card = cv.querySelector<HTMLElement>("[data-part='cv-preview-card']");
+
+    expect(theBrief().querySelector("[data-part='adaptation-mode']")).toHaveTextContent("Ensemble adaptation");
+    expect(card?.querySelector("[data-part='cv-tab']")).toHaveTextContent("Ensemble · adapted");
+    expect(card?.querySelector("[data-part='cv-caption']")).toHaveTextContent(
+      "Adapted for: Solution Architect at Acme · Ensemble winner, picked by the Judge",
+    );
+    expect(cv.querySelector("[data-part='ensemble-fallback']")).toBeNull();
+  });
+
+  it("names the baseline when the source is left out, as before the Ensemble", () => {
+    const base = complete();
+    const cv: Record<string, unknown> = { ...base.cv };
+    delete cv["source"];
+    renderBrief(hydrated(), { ...base, cv } as BriefView);
+
+    expect(theBrief().querySelector("[data-part='adaptation-mode']")).toHaveTextContent("baseline adaptation");
+    expect(section("Adapted CV · excerpt").querySelector("[data-part='cv-tab']")).toHaveTextContent(
+      "baseline · adapted",
+    );
+  });
+
+  it("puts a polite notice over a baseline the Ensemble fell back to, never an alert", () => {
+    renderBrief(hydrated(), withCv({ ensemble_fallback: FALLBACK }));
+    const cv = section("Adapted CV · excerpt");
+    const notice = within(cv).getByRole("status", { name: "Ensemble fallback" });
+
+    expect(notice).toHaveTextContent(
+      `The Ensemble gave no usable winner (${FALLBACK}); this is the baseline adaptation.`,
+    );
+    expect(notice).toHaveAttribute("data-part", "ensemble-fallback");
+    expect(within(cv).queryByRole("alert")).toBeNull();
+    expect(cv.querySelector("[data-part='cv-tab']")).toHaveTextContent("baseline · adapted");
+    expect(theBrief().querySelector("[data-part='adaptation-mode']")).toHaveTextContent("baseline adaptation");
+  });
+
+  it.each([
+    ["an empty", ""],
+    ["a null", null],
+  ])("shows no notice and copies no fallback line for %s fallback", async (_, fallback) => {
+    const user = userEvent.setup();
+    const write = vi.spyOn(navigator.clipboard, "writeText");
+    renderBrief(hydrated(), withCv({ ensemble_fallback: fallback }));
+    const cv = section("Adapted CV · excerpt");
+
+    expect(cv.querySelector("[data-part='ensemble-fallback']")).toBeNull();
+    expect(within(cv).queryByRole("status", { name: "Ensemble fallback" })).toBeNull();
+    await user.click(within(cv).getByRole("button", { name: /Copy section/ }));
+    expect(String(write.mock.lastCall?.[0] ?? "")).not.toContain("gave no usable winner");
+  });
+
+  it("still copies the CV section with the fallback named, and keeps Copy Package", async () => {
+    const user = userEvent.setup();
+    const write = vi.spyOn(navigator.clipboard, "writeText");
+    renderBrief(hydrated(), withCv({ ensemble_fallback: "the Judge was unavailable: timeout" }));
+
+    await user.click(within(section("Adapted CV · excerpt")).getByRole("button", { name: /Copy section/ }));
+
+    const copied = String(write.mock.lastCall?.[0] ?? "");
+    expect(copied.split(NEWLINE).slice(0, 2)).toEqual(["--- Adapted CV · excerpt ---", "baseline · adapted"]);
+    expect(copied).toContain(
+      "The Ensemble gave no usable winner (the Judge was unavailable: timeout); this is the baseline adaptation.",
+    );
+    expect(within(theBrief()).getByRole("button", { name: /Copy Package/ })).toBeEnabled();
+  });
+
+  it("copies an Ensemble winner's card under its own tab", async () => {
+    const user = userEvent.setup();
+    const write = vi.spyOn(navigator.clipboard, "writeText");
+    renderBrief(hydrated(), withCv({ source: "ensemble" }));
+
+    await user.click(within(section("Adapted CV · excerpt")).getByRole("button", { name: /Copy section/ }));
+
+    const copied = String(write.mock.lastCall?.[0] ?? "");
+    expect(copied.split(NEWLINE)[1]).toBe("Ensemble · adapted");
+    expect(copied).toContain("Adapted for: Solution Architect at Acme · Ensemble winner, picked by the Judge");
+    expect(copied).not.toContain("gave no usable winner");
+  });
+});
+
 // ------------------------------------------------------------------------ the client
 function answering(status: number, body: unknown): { fetcher: Fetcher; sent: string[] } {
   const sent: string[] = [];
@@ -666,6 +765,8 @@ describe("the Brief client", () => {
     ["an unreadable job summary", { ...complete(), job: { job_id: JOB_ID, status: "finished", summary: { cache_hit: 1 } } }],
     ["no field list", { ...complete(), field_list: null }],
     ["a complete flag that is not a boolean", { ...complete(), complete: "yes" }],
+    ["an unknown CV source", { ...complete(), cv: { ...complete().cv, source: "judge" } }],
+    ["a fallback that is not text", { ...complete(), cv: { ...complete().cv, ensemble_fallback: 3 } }],
   ])("refuses %s", async (_, data) => {
     await expect(readBrief(5, answering(200, { ...OK, data }).fetcher)).rejects.toMatchObject({
       code: "unreadable",

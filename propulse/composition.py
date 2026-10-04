@@ -18,7 +18,8 @@ drafts, and Bruno's edits beside them; and the Application Brief's read (3.9A); 
 the Scorer's ``on_scored`` hook, the read of the top candidate's posting (8.4a), and the careers
 health each read appends and the Watcher state lists (8.5); and the Ensemble (4.1), bound to
 the adaptation stage through the ``CandidateSource`` port, its Judge on the gateway and its runs
-stored (4.3), behind its routes. This module
+stored (4.3), behind its routes and, with ``PROPULSE_ENSEMBLE`` on, after the baseline in
+generation's adapt step, its winner adopted (4.3b). This module
 and :mod:`propulse.main` are the only importers of :mod:`propulse.ensemble` (AD-12).
 """
 
@@ -65,6 +66,7 @@ from propulse.adapters.store import (
     StoreCareersHealth,
     StoreCostLedger,
     StoreCriteria,
+    StoreEnsembleFallbacks,
     StoreEnsembleRuns,
     StoreInputs,
     StoreJobs,
@@ -94,7 +96,8 @@ from propulse.domain.careers import DegradedSource, in_registry
 from propulse.domain.components import Component
 from propulse.domain.cv import CvDocument
 from propulse.domain.employers import EMPTY_REGISTRY, EmployerRegistry
-from propulse.domain.ensemble import ADAPTER_ROLES
+from propulse.domain.ensemble import ADAPTER_ROLES, EnsembleAdapter
+from propulse.domain.ensemble_record import EnsembleRecord
 from propulse.domain.jobs import StageName
 from propulse.domain.llm import LlmRole, Provider
 from propulse.domain.offers import Offer
@@ -111,8 +114,10 @@ from propulse.pipeline.answer_book import AnswerBook
 from propulse.pipeline.brief import BriefReader
 from propulse.pipeline.cv_import import CvImportStage
 from propulse.pipeline.cv_inputs import CvInputsService
+from propulse.pipeline.ensemble_adoption import EnsembleAdapt
 from propulse.pipeline.field_list import FieldListValues
 from propulse.pipeline.generation import (
+    AdaptRun,
     GenerationService,
     GenerationWorker,
     JobRunner,
@@ -132,8 +137,10 @@ from propulse.pipeline.stages.answers import AnswersStage
 from propulse.pipeline.stages.discover import DiscoverStage
 from propulse.pipeline.stages.score import ScoreStage
 from propulse.pipeline.submission import Submission
+from propulse.ports.adaptation import AdaptationRepository
 from propulse.ports.careers import CareersFetcher
-from propulse.ports.ensemble import EnsembleRunRepository
+from propulse.ports.cost import CostLedger
+from propulse.ports.ensemble import EnsembleFallbackRepository, EnsembleRunRepository
 from propulse.ports.llm import LLMGateway
 from propulse.ports.packages import PackageSnapshotRepository
 from propulse.ports.settings import SettingsRepository
@@ -864,11 +871,87 @@ def _ensemble_service(
     routing: ModelConfig,
     budgets: Mapping[LlmRole, float],
     extractor_budget_s: float,
-) -> EnsembleService:
-    """The Ensemble's service: each run stored, the latest read back (story 4.3)."""
+) -> tuple[EnsembleService, Ensemble]:
+    """The Ensemble's service and the Ensemble itself (stories 4.3, 4.3b).
+
+    The service stores each run and reads the latest back; the Ensemble's prompt versions are
+    what an adopted winner records.
+    """
     runs = StoreEnsembleRuns(sessions)
     ensemble = wire_ensemble(adapter, gateway, routing, budgets, extractor_budget_s, runs)
-    return EnsembleService(find, ensemble.record, runs.latest_for_offer)
+    return EnsembleService(find, ensemble.record, runs.latest_for_offer), ensemble
+
+
+UNWIRED_EVENT: Final = "ensemble.unwired"
+UNWIRED_REASON: Final = "no Ensemble call budgets were loaded from config/models.toml"
+
+
+def ensemble_on(settings: Settings, budgets: Mapping[LlmRole, float] | None) -> bool:
+    """Whether generation runs the Ensemble: ``PROPULSE_ENSEMBLE`` set, and its budgets loaded.
+
+    A set switch without budgets is audited as ``ensemble.unwired``, a warning naming why
+    (asked once per boot), and generation keeps the baseline alone.
+    """
+    if not settings.ensemble:
+        return False
+    if budgets is None:
+        observability.emit(
+            UNWIRED_EVENT,
+            component=Component.ENSEMBLE,
+            level="warning",
+            status="unwired",
+            payload={"reason": UNWIRED_REASON},
+        )
+        return False
+    return True
+
+
+def wire_generation_adapt(
+    adapter: AdaptStage,
+    ensemble: tuple[EnsembleService, Ensemble] | None,
+    *,
+    adaptations: AdaptationRepository,
+    fallbacks: EnsembleFallbackRepository,
+    ledger: CostLedger,
+) -> AdaptRun:
+    """The generation job's ``adapt`` run: the baseline alone, or the baseline then the Ensemble.
+
+    Without an Ensemble (``PROPULSE_ENSEMBLE`` off, the default), it is ``AdaptStage.run``
+    itself: generation is unchanged. With one, it is :class:`EnsembleAdapt` (story 4.3b), whose
+    Ensemble runs through the service's one-run-per-Offer guard, so a run started from the CLI
+    and one started by generation never overlap on the same Offer.
+
+    Args:
+        adapter: The adaptation stage.
+        ensemble: The Ensemble's service and the Ensemble, or ``None`` to leave it out.
+        adaptations: The adaptations, where a winner is stored.
+        fallbacks: Where a kept baseline's reason is recorded.
+        ledger: The cost ledger.
+    """
+    if ensemble is None:
+        return adapter.run
+    service, wired = ensemble
+
+    def run_ensemble(offer: Offer) -> EnsembleRecord:
+        _, stored = service.run(offer.id)
+        return stored
+
+    def input_hash(offer: Offer) -> str:
+        return adapter.inputs_of(offer).input_hash()
+
+    def prompt_versions() -> dict[EnsembleAdapter, str]:
+        return wired.prompt_versions
+
+    return EnsembleAdapt(
+        adapter.run,
+        run_ensemble,
+        adaptations=adaptations,
+        fallbacks=fallbacks,
+        ledger=ledger,
+        input_hash=input_hash,
+        adapt_config=adapter.config_version,
+        prompt_versions=prompt_versions,
+    ).run
 
 
 def wire_services(
@@ -961,6 +1044,7 @@ def wire_services(
         on_criteria=worker.enqueue_stale,
         parked=worker.parked,
     )
+    enabled = ensemble_on(settings, ensemble_budgets)  # read once: one warning per boot
     adapter = AdaptStage(
         gateway,
         inputs=inputs,
@@ -973,6 +1057,7 @@ def wire_services(
         extractor_budget_s=extract_budget_s,
         extractor_chain_version=chain_version(routing, LlmRole.CLAIM_EXTRACTOR),
         page_url=page_url,
+        reuse_adopted=enabled,
     )
     manual = ManualOfferService(
         offers,
@@ -1020,8 +1105,23 @@ def wire_services(
         latest_job=jobs.latest_for_offer,
         answers_cache_key=drafter.cache_key,
     )
+    ensemble = (
+        None
+        if ensemble_budgets is None
+        else _ensemble_service(
+            sessions, manual.get, adapter, gateway, routing, ensemble_budgets, extract_budget_s
+        )
+    )
+    fallbacks = StoreEnsembleFallbacks(sessions)
+    generation_adapt = wire_generation_adapt(
+        adapter,
+        ensemble if enabled else None,
+        adaptations=adaptations,
+        fallbacks=fallbacks,
+        ledger=ledger,
+    )
     stages: dict[StageName, StageRun] = {
-        "adapt": adapt_stage(adapter.run),
+        "adapt": adapt_stage(generation_adapt),
         "answers": answers_stage(drafter.run),
     }
     generator = GenerationWorker(JobRunner(jobs, manual.get, stages), jobs)
@@ -1050,6 +1150,7 @@ def wire_services(
             application=applications.for_offer,
             submitted=transitions.submitted,
             local_endpoints=local_endpoints(routing),
+            fallback=fallbacks.latest_for,
         ),
         submission=Submission(manual.get, applications, transitions),
         settings=StoreSettings(sessions),
@@ -1066,11 +1167,5 @@ def wire_services(
         ),
         resolver=resolver,
         posting_matches=posting_matches,
-        ensemble=(
-            None
-            if ensemble_budgets is None
-            else _ensemble_service(
-                sessions, manual.get, adapter, gateway, routing, ensemble_budgets, extract_budget_s
-            )
-        ),
+        ensemble=None if ensemble is None else ensemble[0],
     )

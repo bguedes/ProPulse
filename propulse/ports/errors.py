@@ -466,7 +466,10 @@ class CareersHealthAppendOnlyViolation(StoreError):  # noqa: N818 - named like i
 
 
 class EnsembleRunsAppendOnlyViolation(StoreError):  # noqa: N818 - named like its siblings
-    """The database refused to change or delete a stored Ensemble run (story 4.3)."""
+    """The database refused to change or delete a stored Ensemble run (story 4.3) or fallback.
+
+    A fallback is a baseline adaptation kept because the Ensemble gave no CV (story 4.3b).
+    """
 
 
 class PostingMatchRefused(Exception):  # noqa: N818 - named like the other refusals

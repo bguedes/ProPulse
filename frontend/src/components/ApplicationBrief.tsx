@@ -7,13 +7,14 @@ import { type GenerationApi, offerPackagePath, packagePath, SERVER_GENERATION } 
 import type { OfferDetail as Offer } from "../api/offers";
 import { type PackageApi, SERVER_PACKAGE } from "../api/package";
 import {
-  BASELINE_ADAPTATION,
+  adaptationMode,
   BRIEF_LOADING,
   briefFileLine,
   checkLabel,
   claimCheckFailed,
   cvFlags,
   cvRejected,
+  ensembleFallback,
   languageCheckFailed,
   MARGIN_APPLY,
   MARGIN_LISTING,
@@ -53,6 +54,7 @@ import {
 import { BriefRow, BriefSection } from "./BriefSection";
 import { CopyPackageButton, useCopyPackage } from "./CopyPackageButton";
 import { cvPlainLines, CvPreviewCard } from "./CvPreviewCard";
+import { EnsembleFallbackNotice } from "./EnsembleFallbackNotice";
 import { FieldAnticipationPanel, fieldClipboardText } from "./FieldAnticipationPanel";
 import { GenerationPanel, goTo, PackageLink } from "./GenerationPanel";
 import { InlineErrorBanner } from "./InlineErrorBanner";
@@ -113,7 +115,9 @@ function cvMeta(cv: BriefCv): string[] {
 
 /** The CV's meta lines and lists, as copied: `Tone flags: banned phrase: leverage`. */
 function cvMetaText(cv: BriefCv): string[] {
+  const fallback = cv.ensemble_fallback ?? "";
   return [
+    ...(fallback === "" ? [] : [ensembleFallback(fallback)]),
     ...cvMeta(cv),
     ...cvLists(cv).flatMap((list) => list.items.map((item) => `${list.heading.replace(/:$/, "")}: ${item}`)),
   ];
@@ -165,7 +169,17 @@ function AdaptedCv({ brief, navigate }: { brief: BriefView; navigate: (path: str
   if (present(cv)) {
     return (
       <>
-        <CvPreviewCard cv={cv.cv_document} offerTitle={brief.title} company={brief.company} />
+        {present(cv.ensemble_fallback) && cv.ensemble_fallback !== "" ? (
+          <div className="mb-3">
+            <EnsembleFallbackNotice reason={cv.ensemble_fallback} />
+          </div>
+        ) : null}
+        <CvPreviewCard
+          cv={cv.cv_document}
+          offerTitle={brief.title}
+          company={brief.company}
+          source={cv.source ?? "baseline"}
+        />
         <CvDetails cv={cv} />
         {packagePath(cv.package_url) === null ? (
           <div className="mt-3">
@@ -190,7 +204,8 @@ function AdaptedCv({ brief, navigate }: { brief: BriefView; navigate: (path: str
 /** The CV section's text, as `Copy section` writes it. */
 function cvText(brief: BriefView): string {
   if (present(brief.cv)) {
-    return [...cvPlainLines(brief.cv.cv_document, brief.title, brief.company), ...cvMetaText(brief.cv)].join("\n");
+    const source = brief.cv.source ?? "baseline";
+    return [...cvPlainLines(brief.cv.cv_document, brief.title, brief.company, source), ...cvMetaText(brief.cv)].join("\n");
   }
   if (present(brief.rejection)) return rejectionMessage(brief.rejection);
   return NO_ADAPTATION;
@@ -237,8 +252,10 @@ interface ApplicationBriefProps {
  * the main pane, which scrolls it. A sticky header (the file line, the title, the company and
  * location, the facts row with the dream toggle, the URLs in its margin); then, in two columns (a
  * 140px margin holding each section's annotations, a 1px vermillion rule, the prose), the
- * generation panel, the fit rationale, the adapted CV, the open-ended answers and the expected
- * fields, in that order; the Ensemble summary and the cover letter render nothing yet. A sticky
+ * generation panel, the fit rationale, the adapted CV (its source, `baseline` or `Ensemble`, named
+ * in the facts row and on its card, under a notice when the Ensemble fell back to the baseline,
+ * story 4.3b), the open-ended answers and the expected fields, in that order; the deliberation
+ * overlay (story 4.4) and the cover letter render nothing yet. A sticky
  * footer holds the actions that exist once a CV exists: `Copy Package` (key `C`), the package
  * link, the latest package version and, once a package is frozen, `Mark as submitted` (key `M`,
  * confirmed by a second press), replaced by `Submitted · v<N> · <date>` once the Application is
@@ -325,7 +342,7 @@ export function ApplicationBrief({
                 <span>{relevance(score, offer.paused)}</span>
                 <span>{sourceLabel(offer.source)}</span>
                 <span>{targetAts(brief?.field_list ?? offer.field_list)}</span>
-                <span>{BASELINE_ADAPTATION}</span>
+                <span data-part="adaptation-mode">{adaptationMode(brief?.cv?.source)}</span>
                 <button
                   type="button"
                   aria-pressed={offer.is_dream}

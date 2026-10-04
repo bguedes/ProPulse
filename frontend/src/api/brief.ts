@@ -26,11 +26,13 @@ export type BriefJob = Schemas["BriefJob"];
 export type ModelMarker = Schemas["ModelMarker"];
 export type CvDocument = Schemas["CvDocument"];
 export type Locality = Schemas["Locality"];
+export type AdaptationSource = Schemas["AdaptationSource"];
 
 const BRIEF_PATH = "/api/offers/{ref}/brief" satisfies keyof paths;
 
 /** Every closed value the Brief carries, exhaustively: a value added to the schema fails the type-check. */
 const LOCALITY_SET = { local: true, hosted: true } as const satisfies Record<Locality, true>;
+const SOURCE_SET = { baseline: true, ensemble: true } as const satisfies Record<AdaptationSource, true>;
 const LANGUAGE_SET = { en: true, fr: true } as const satisfies Record<
   Schemas["TargetLanguage"],
   true
@@ -178,7 +180,9 @@ function isCv(value: unknown): boolean {
     isRegularity(value["section_regularity"]) &&
     optional(value["marker"], isModelMarker) &&
     typeof value["package_url"] === "string" &&
-    optional(value["package_version"], isPackageVersion)
+    optional(value["package_version"], isPackageVersion) &&
+    (value["source"] === undefined || member(SOURCE_SET, value["source"])) &&
+    optional(value["ensemble_fallback"], isString)
   );
 }
 

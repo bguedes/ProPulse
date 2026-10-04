@@ -1,5 +1,5 @@
-import type { CvDocument } from "../api/brief";
-import { adaptedFor, CV_TAB } from "../copy/brief";
+import type { AdaptationSource, CvDocument } from "../api/brief";
+import { adaptedFor, cvTab } from "../copy/brief";
 import { SEP } from "../copy/offers";
 
 /** A position's employer and period: `Acme · 2021 – 2024`, or the employer alone. */
@@ -11,14 +11,19 @@ function employerLine(employer: string, period: string): string {
  * The card as plain lines, for `Copy section`: the tab, the name and headline, each position's
  * role, employer and period, its bullets led by `§`, then the caption.
  */
-export function cvPlainLines(cv: CvDocument, title: string, company: string): string[] {
+export function cvPlainLines(
+  cv: CvDocument,
+  title: string,
+  company: string,
+  source: AdaptationSource = "baseline",
+): string[] {
   const header = [cv.header.name, cv.header.headline ?? ""].filter((line) => line !== "");
   const positions = (cv.experience ?? []).flatMap((entry) => [
     entry.role,
     employerLine(entry.employer, entry.period_text ?? ""),
     ...(entry.bullets ?? []).map((bullet) => `§ ${bullet}`),
   ]);
-  return [CV_TAB, ...header, ...positions, adaptedFor(title, company)];
+  return [cvTab(source), ...header, ...positions, adaptedFor(title, company, source)];
 }
 
 interface CvPreviewCardProps {
@@ -26,16 +31,19 @@ interface CvPreviewCardProps {
   /** The Offer's title and company, named by the caption. */
   offerTitle: string;
   company: string;
+  /** Who wrote it, named by the tab and the caption: the baseline (the default) or the Ensemble. */
+  source?: AdaptationSource;
 }
 
 /**
  * The adapted CV's excerpt (DESIGN.md `cv-preview-card`): paper-aged, a 1px ink-faded border, a
- * vermillion tab strip at the top-left (`baseline · adapted`: no Judge yet), the header name and
+ * vermillion tab strip at the top-left naming its source (`baseline · adapted`, or
+ * `Ensemble · adapted` for the Judge's winner, story 4.3b), the header name and
  * headline, each position's role (serif bold) and employer (serif italic) with its period, its
  * bullets led by a vermillion `§` hidden from assistive technology, then a dashed divider and
  * the caption naming the Offer it was adapted for.
  */
-export function CvPreviewCard({ cv, offerTitle, company }: CvPreviewCardProps) {
+export function CvPreviewCard({ cv, offerTitle, company, source = "baseline" }: CvPreviewCardProps) {
   const headline = cv.header.headline ?? "";
   return (
     <div data-part="cv-preview-card" className="border border-text-annotation bg-surface-card">
@@ -43,7 +51,7 @@ export function CvPreviewCard({ cv, offerTitle, company }: CvPreviewCardProps) {
         data-part="cv-tab"
         className="inline-block bg-accent-signal px-3 py-1 font-mono text-data-tag text-surface-base uppercase"
       >
-        {CV_TAB}
+        {cvTab(source)}
       </p>
       <div className="px-5 pt-3 pb-4">
         <p className="font-serif text-card-title text-text-primary">{cv.header.name}</p>
@@ -70,7 +78,7 @@ export function CvPreviewCard({ cv, offerTitle, company }: CvPreviewCardProps) {
         ))}
         <hr className="mt-4 border-0 border-t border-dashed border-text-annotation" />
         <p data-part="cv-caption" className="mt-2 font-serif text-body-narrative text-text-annotation italic">
-          {adaptedFor(offerTitle, company)}
+          {adaptedFor(offerTitle, company, source)}
         </p>
       </div>
     </div>

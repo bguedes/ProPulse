@@ -38,6 +38,17 @@ class KeptClean:
     current: Adaptation
 
 
+def reusable(adaptation: Adaptation, *, reuse_adopted: bool = False) -> bool:
+    """Whether ``adaptation`` stays current: clean, or a winner while the Ensemble is on.
+
+    Story 4.3b. The one predicate behind both the cache hit and :func:`store_gated`'s refusal
+    to store a flagged result over it. The Judge scored a winner's keyword recall, so its
+    keyword flags do not call for a re-run; with the Ensemble off, a winner is treated as any
+    flagged row.
+    """
+    return not adaptation.flagged or (reuse_adopted and adaptation.adopted)
+
+
 def read_inputs(offer: Offer, scores: ScoreRepository, inputs: InputsRepository) -> AdaptInputs:
     """A run's inputs, once every precondition holds; nothing is emitted.
 
@@ -152,8 +163,10 @@ def store_gated(
     this_run: str,
     cache_key: str,
     prompt_version: str,
+    *,
+    reuse_adopted: bool = False,
 ) -> Adaptation | Rejection | KeptClean:
-    """Store ``gated``, never a flagged adaptation over a clean one under ``cache_key``.
+    """Store ``gated``, never a flagged adaptation over a :func:`reusable` one under ``cache_key``.
 
     Args:
         adaptations: The append-only adaptations.
@@ -164,10 +177,11 @@ def store_gated(
         this_run: The run's key, fresh for this run.
         cache_key: The key a run on these inputs uses before any force.
         prompt_version: The short hash of the adapter's prompt.
+        reuse_adopted: Whether the Ensemble is on, so an adopted winner counts as reusable.
 
     Returns:
         The stored rejection when ``gated`` failed a blocking gate; :class:`KeptClean`, nothing
-        stored, when it is flagged and a clean adaptation is current under ``cache_key``; else
+        stored, when it is flagged and a reusable adaptation is current under ``cache_key``; else
         the stored adaptation, its flags kept.
 
     Raises:
@@ -179,7 +193,7 @@ def store_gated(
         )
     if gated.flagged:
         current = adaptations.latest_cached(cache_key)
-        if current is not None and not current.flagged:
+        if current is not None and reusable(current, reuse_adopted=reuse_adopted):
             return KeptClean(current)
     return adaptations.add(
         new_adaptation(offer, inputs, gated, this_run, cache_key, prompt_version)

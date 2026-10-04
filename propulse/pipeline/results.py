@@ -23,6 +23,8 @@ class StageResult[T: BaseModel](BaseModel):
         duration_ms: How long the run took.
         artifact: The artifact, when ``ok``.
         cache_hit: The artifact was a stored result, returned without a model call.
+        kept_current: A rerun's flagged result was left unstored, so the adaptation already
+            current under its key stays current (the adaptation stage's ``KeptClean``).
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -33,3 +35,4 @@ class StageResult[T: BaseModel](BaseModel):
     duration_ms: int = Field(default=0, ge=0)
     artifact: T | None = None
     cache_hit: bool = False
+    kept_current: bool = False

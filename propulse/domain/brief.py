@@ -17,11 +17,12 @@ A marker's ``locality`` is ``local`` for ``ollama`` and ``lmstudio``, and for an
 
 from collections.abc import Collection
 from ipaddress import ip_address
-from typing import Final, Literal
+from typing import Final, Literal, Self
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from propulse.domain.adaptation import AdaptationSource
 from propulse.domain.answers import AnswerView
 from propulse.domain.applications import ApplicationStatus
 from propulse.domain.ats import AtsTarget
@@ -129,10 +130,15 @@ class BriefCv(_Part):
         tone_violations: The tone rules it breaks; empty when it passed the tone gate.
         missing_keywords: The matched keywords its opening lacks.
         section_regularity: The standard structure checks' result.
-        marker: The CV adapter's model; ``None`` without a ledger row.
+        marker: The model that wrote it: the CV adapter's for the baseline, the winning
+            adapter's for an Ensemble winner; ``None`` without a ledger row.
         package_url: The package page.
         package_version: The Offer's latest frozen package version (story 3.10B); ``None``
             before its first copy or when the snapshots cannot be read.
+        source: ``baseline`` for the single-prompt adaptation, ``ensemble`` for the Judge's
+            winner (story 4.3b).
+        ensemble_fallback: Why the Ensemble gave no CV, so the baseline stayed; ``None``
+            otherwise, and always for an Ensemble winner.
     """
 
     cv_document: CvDocument
@@ -144,6 +150,14 @@ class BriefCv(_Part):
     marker: ModelMarker | None = None
     package_url: str
     package_version: int | None = Field(default=None, ge=1)
+    source: AdaptationSource = "baseline"
+    ensemble_fallback: str | None = None
+
+    @model_validator(mode="after")
+    def _no_fallback_for_a_winner(self) -> Self:
+        if self.source == "ensemble" and self.ensemble_fallback is not None:
+            raise ValueError("an Ensemble winner carries no fallback")
+        return self
 
 
 class BriefRejection(_Part):

@@ -215,6 +215,7 @@ def flagged_kept_result(
         ),
         run_key=run_key,
         duration_ms=elapsed(),
+        kept_current=True,
     )
 
 

@@ -3,7 +3,7 @@
  * no "we", no exclamation, no progress theatre.
  */
 import type { AnswerLanguage } from "../api/answers";
-import type { ModelMarker } from "../api/brief";
+import type { AdaptationSource, ModelMarker } from "../api/brief";
 import type { AtsTarget } from "../api/offers";
 import { ATS_NAMES, fileLine, LANGUAGE_NAMES, SECTION_ANSWERS, SECTION_FIELDS } from "./offers";
 
@@ -22,8 +22,14 @@ export function targetAts(target: AtsTarget): string {
   return `ATS: ${target.recognised ? ATS_NAMES[target.ats] : "unrecognised"}`;
 }
 
-/** The adaptation mode: the Ensemble state until Epic 4 adds the Judge. */
+/** The adaptation mode in the facts row: the baseline's, or the Ensemble's (story 4.3b). */
 export const BASELINE_ADAPTATION = "baseline adaptation";
+export const ENSEMBLE_ADAPTATION = "Ensemble adaptation";
+
+/** The facts row's adaptation mode, by the CV's source; the baseline's without a CV. */
+export function adaptationMode(source: AdaptationSource | null | undefined): string {
+  return source === "ensemble" ? ENSEMBLE_ADAPTATION : BASELINE_ADAPTATION;
+}
 
 // ------------------------------------------------------------------ the section names
 export const SECTION_FIT = "Fit rationale";
@@ -52,12 +58,36 @@ export const MISSED = "Missed";
 export const NOT_SCORED = "Not scored yet: the Scorer has not rated this Offer.";
 
 // ------------------------------------------------------------------ the adapted CV
-/** The tab strip of the CV card: no Judge weighting yet. */
+/** The tab strip of the CV card, naming its source: the baseline's. */
 export const CV_TAB = "baseline · adapted";
+/** The tab strip of an Ensemble winner's card (story 4.3b). */
+export const CV_TAB_ENSEMBLE = "Ensemble · adapted";
 
-/** The caption under the card: `Adapted for: <title> at <company> · baseline adaptation, ...`. */
-export function adaptedFor(title: string, company: string): string {
+/** The CV card's tab strip, by its source. */
+export function cvTab(source: AdaptationSource = "baseline"): string {
+  return source === "ensemble" ? CV_TAB_ENSEMBLE : CV_TAB;
+}
+
+/**
+ * The caption under the card: `Adapted for: <title> at <company> · baseline adaptation, ...`, or
+ * `... · Ensemble winner, picked by the Judge` for an Ensemble winner.
+ */
+export function adaptedFor(title: string, company: string, source: AdaptationSource = "baseline"): string {
+  if (source === "ensemble") return `Adapted for: ${title} at ${company} · Ensemble winner, picked by the Judge`;
   return `Adapted for: ${title} at ${company} · baseline adaptation, no Judge weighting yet`;
+}
+
+/** The notice's accessible name, over a baseline the Ensemble fell back to. */
+export const ENSEMBLE_FALLBACK_LABEL = "Ensemble fallback";
+
+/**
+ * Why the CV is the baseline although the Ensemble ran (story 4.3b): its reason, verbatim from
+ * the server (statuses, adapters, gates and error types only). A transient reason (the cost cap,
+ * a run in progress, a model unavailable, the store) already ends with "re-run generation with
+ * force to try the Ensemble again".
+ */
+export function ensembleFallback(reason: string): string {
+  return `The Ensemble gave no usable winner (${reason}); this is the baseline adaptation.`;
 }
 
 /** The tone and keyword flag counts: `2 tone flags · 1 keyword flag`. */

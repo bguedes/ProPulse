@@ -35,6 +35,10 @@ from propulse.adapters.store.careers_health import CareersHealthRow, StoreCareer
 from propulse.adapters.store.cost_ledger import CostLedgerRow, StoreCostLedger
 from propulse.adapters.store.criteria import CriteriaVersionRow, StoreCriteria
 from propulse.adapters.store.engine import build_engine
+from propulse.adapters.store.ensemble_fallbacks import (
+    EnsembleFallbackRow,
+    StoreEnsembleFallbacks,
+)
 from propulse.adapters.store.ensemble_runs import (
     EnsembleCandidateRow,
     EnsembleRunRow,
@@ -87,6 +91,7 @@ __all__ = [
     "CostLedgerRow",
     "CriteriaVersionRow",
     "EnsembleCandidateRow",
+    "EnsembleFallbackRow",
     "EnsembleRunRow",
     "InputVersionRow",
     "JobEventRow",
@@ -116,6 +121,7 @@ __all__ = [
     "StoreCareersHealth",
     "StoreCostLedger",
     "StoreCriteria",
+    "StoreEnsembleFallbacks",
     "StoreEnsembleRuns",
     "StoreInputs",
     "StoreJobs",

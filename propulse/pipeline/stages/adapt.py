@@ -7,7 +7,8 @@ each gate rejected, up to :data:`MAX_ATTEMPTS` attempts. Then the usable attempt
 flags (the earliest on a tie) is stored as the adaptation, flagged; else the last attempt is
 stored as a rejection, never exported, and the result is ``failed``. A flagged result is never
 stored over a clean adaptation under the same key. A clean ``ok`` result under the same run key
-(AD-8) is returned without a call, as a zero-cost cache hit, unless the run is forced; the
+(AD-8), or, while the Ensemble is on, an Ensemble winner adopted under it (story 4.3b), is
+returned without a call, as a zero-cost cache hit, unless the run is forced; the
 configuration version folds in both prompts, both chains, the comparator and the three gates.
 
 Preconditions raise before any call, each after an ``offer.adapt_skipped`` entry:
@@ -58,7 +59,7 @@ from propulse.pipeline.stages.adapt_prompts import (
     load_prompt,
 )
 from propulse.pipeline.stages.adapt_reasons import MAX_ATTEMPTS
-from propulse.pipeline.stages.adapt_records import KeptClean, read_inputs, store_gated
+from propulse.pipeline.stages.adapt_records import KeptClean, read_inputs, reusable, store_gated
 from propulse.ports.adaptation import AdaptationRepository, RejectionRepository
 from propulse.ports.cost import CostLedger
 from propulse.ports.errors import CostCapExceeded, LlmError, StoreError
@@ -123,6 +124,7 @@ class AdaptStage:
         page_url: PageUrl = events.relative_page,
         clock: Callable[[], float] = time.monotonic,
         nonce: Callable[[], str] = _new_nonce,
+        reuse_adopted: bool = False,
     ) -> None:
         """Wire the stage.
 
@@ -143,6 +145,9 @@ class AdaptStage:
             page_url: The package page of an Offer number, named by a rejection's reason.
             clock: A monotonic clock in seconds, for the duration.
             nonce: A fresh string per forced run, so a forced run key is new.
+            reuse_adopted: Whether the Ensemble is on (``PROPULSE_ENSEMBLE``, story 4.3b): an
+                adopted winner is then a cache hit even when keyword-flagged, and a flagged
+                rerun is never stored over it. Off, a winner is treated as any flagged row.
         """
         self._gateway = gateway
         self._inputs = inputs
@@ -163,6 +168,10 @@ class AdaptStage:
         self._clock = clock
         self._nonce = nonce
         self._lock = threading.Lock()
+        self._reuse_adopted = reuse_adopted
+
+    def _reusable(self, cached: Adaptation) -> bool:
+        return reusable(cached, reuse_adopted=self._reuse_adopted)
 
     @property
     def prompt_version(self) -> str:
@@ -317,7 +326,16 @@ class AdaptStage:
             StoreError: A row could not be read or written.
         """
         rows = (self._adaptations, self._rejections)
-        return store_gated(*rows, offer, inputs, gated, this_run, cache_key, self.prompt_version)
+        return store_gated(
+            *rows,
+            offer,
+            inputs,
+            gated,
+            this_run,
+            cache_key,
+            self.prompt_version,
+            reuse_adopted=self._reuse_adopted,
+        )
 
     def _run(
         self, offer: Offer, inputs: AdaptInputs, *, force: bool, progress: Progress
@@ -328,7 +346,7 @@ class AdaptStage:
         key = run_key(offer.id, digest, self._config)
         try:
             cached = self._adaptations.latest_cached(key)
-            if cached is not None and not cached.flagged and not force:
+            if cached is not None and self._reusable(cached) and not force:
                 self._ledger.record_cache_hit(ROLE.value, key, cached.run_key)
                 return events.cache_hit_result(cached, key, digest, elapsed)
             ran_before = cached is not None or self._rejections.latest_cached(key) is not None

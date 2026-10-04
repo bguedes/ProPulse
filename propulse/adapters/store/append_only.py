@@ -289,6 +289,16 @@ ENSEMBLE_CANDIDATES_REPLACE_REJECTED: Final = (
     "ensemble_candidates is append-only: a candidate is written once"
 )
 
+ENSEMBLE_FALLBACKS_UPDATE_REJECTED: Final = (
+    "ensemble_fallbacks is append-only: updates are rejected"
+)
+ENSEMBLE_FALLBACKS_DELETE_REJECTED: Final = (
+    "ensemble_fallbacks is append-only: deletes are rejected"
+)
+ENSEMBLE_FALLBACKS_REPLACE_REJECTED: Final = (
+    "ensemble_fallbacks is append-only: a fallback is written once"
+)
+
 ENSEMBLE_RUNS_TRIGGER_MESSAGES: Final = frozenset(
     {
         ENSEMBLE_RUNS_UPDATE_REJECTED,
@@ -297,7 +307,23 @@ ENSEMBLE_RUNS_TRIGGER_MESSAGES: Final = frozenset(
         ENSEMBLE_CANDIDATES_UPDATE_REJECTED,
         ENSEMBLE_CANDIDATES_DELETE_REJECTED,
         ENSEMBLE_CANDIDATES_REPLACE_REJECTED,
+        ENSEMBLE_FALLBACKS_UPDATE_REJECTED,
+        ENSEMBLE_FALLBACKS_DELETE_REJECTED,
+        ENSEMBLE_FALLBACKS_REPLACE_REJECTED,
     }
 )
-"""The ``ensemble_runs`` and ``ensemble_candidates`` messages (migration ``0027``), mapped onto
+"""The ``ensemble_runs`` and ``ensemble_candidates`` messages (migration ``0027``) and the
+``ensemble_fallbacks`` ones (migration ``0028``), mapped onto
 ``EnsembleRunsAppendOnlyViolation``."""
+
+ADAPTATION_SOURCE_CHECK: Final = "source IN ('baseline', 'ensemble')"
+"""The ``adaptations.source`` check (migration ``0028``), mirrored on the ORM row."""
+ADAPTATION_WINNER_CHECK: Final = (
+    "(ensemble_winner IS NULL OR ensemble_winner IN ('ats', 'recruiter', 'balanced')) "
+    "AND ((source = 'ensemble') = "
+    "(ensemble_run_id IS NOT NULL AND ensemble_winner IS NOT NULL))"
+)
+"""The ``adaptations.ensemble_winner`` check (migration ``0028``): a known adapter, and the
+source, the run id and the winner held together; mirrored on the ORM row."""
+ENSEMBLE_FALLBACK_REASON_CHECK: Final = "length(reason) BETWEEN 1 AND 700"
+"""The ``ensemble_fallbacks.reason`` check (migration ``0028``), mirrored on the ORM row."""

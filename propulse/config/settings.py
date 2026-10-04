@@ -75,6 +75,10 @@ class Settings(BaseSettings):
             the ``propulse/langfuse-public-key`` keychain item.
         langfuse_secret_key: The Langfuse secret key (``PROPULSE_LANGFUSE_SECRET_KEY``), from
             the ``propulse/langfuse-secret-key`` keychain item.
+        ensemble: Whether generation runs the Ensemble after the baseline adaptation and adopts
+            the Judge's winner (``PROPULSE_ENSEMBLE=1``, story 4.3b); off by default until
+            story 4.7's evaluation shows it beats the single prompt. Off, generation is
+            unchanged.
     """
 
     model_config = SettingsConfigDict(
@@ -101,6 +105,7 @@ class Settings(BaseSettings):
     traces_content: bool = False
     langfuse_public_key: SecretStr | None = None
     langfuse_secret_key: SecretStr | None = None
+    ensemble: bool = False
 
     @field_validator("traces_url")
     @classmethod

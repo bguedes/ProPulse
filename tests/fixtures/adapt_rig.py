@@ -38,6 +38,7 @@ class Rig:
         language: TargetLanguage = "en",
         extractor: tuple[RoleReply, ...] = (faithful_extractor,),
         matched: tuple[str, ...] | None = None,
+        reuse_adopted: bool = False,
     ) -> None:
         self.gateway = RoleGateway(
             {
@@ -57,6 +58,7 @@ class Rig:
         if matched is not None:
             score = score.model_copy(update={"matched": matched})
         self.scores.add(score)
+        self.reuse_adopted = reuse_adopted
         self.stage = self.build()
         self.drafts = MemoryAnswerDrafts()
         self.answers: AnswersStage = build_answers_stage(
@@ -83,6 +85,7 @@ class Rig:
             extractor_chain_version=extractor_chain,
             prompt=prompt,
             extract_prompt=extract_prompt,
+            reuse_adopted=self.reuse_adopted,
         )
 
     def adapter_calls(self) -> list[list[ChatMessage]]:

@@ -35,6 +35,9 @@ services:
       # to add prompts and outputs to the spans (AD-32).
       - PROPULSE_TRACES_URL
       - PROPULSE_TRACES_CONTENT
+      # Non-secret: 1 runs the Ensemble after the baseline adaptation in every generation and
+      # adopts the Judge's winner; unset keeps the baseline alone (story 4.3b).
+      - PROPULSE_ENSEMBLE
       # Non-secret first-run settings; unset means the defaults (story 1.7).
       - OLLAMA_BASE_URL
       - LMSTUDIO_BASE_URL
