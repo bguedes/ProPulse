@@ -31,6 +31,7 @@ dependencies = [
 companion = [
     "keyring==25.7.0",
     "platformdirs==4.11.12",
+    "playwright==1.63.0",
 ]
 dev = [
     "ruff>=0.16.8",
@@ -89,7 +90,7 @@ testpaths = ["tests"]
 addopts = [
     "--strict-markers",
     "-m",
-    "not samples",
+    "not samples and not browser",
     "--cov=propulse",
     "--cov=companion",
     "--cov-report=term-missing",
@@ -97,6 +98,7 @@ addopts = [
 ]
 markers = [
     "samples: reads Bruno's git-excluded samples/ digests; run on demand with `uv run pytest -m samples --no-cov`",
+    "browser: drives the installed Edge or Chrome, headed, on local fixture forms; run with `uv run pytest -m browser --no-cov` (CI: under xvfb-run, PROPULSE_BROWSER_CHANNEL=chrome)",
 ]
 
 [tool.coverage.run]

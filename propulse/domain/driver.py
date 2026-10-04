@@ -1,0 +1,285 @@
+"""The form driver's boundary objects (AD-19, AD-30, ADR-0008): one owning model per shape.
+
+The container builds a :class:`FormRequest` or a :class:`FillPlan`, the host companion's driver
+answers with an :class:`ObservedForm` or a :class:`FillResult`, and the same models travel as
+JSON over the loopback protocol (AD-29). The companion imports them; nothing here imports the
+companion.
+
+Nothing here can ask for a submit. A plan says which control gets which value and nothing else;
+the only submit-related shapes are :class:`SubmitControl`, which records a control the driver
+found and left alone (``touched`` is always ``False``), and the ``submit_controls`` lists that
+carry them. A result never carries a typed value: only references, labels, kinds and, for an
+upload, the file's name.
+
+The driver has no submit operation, but a page's own script can act on the events a fill fires.
+The driver declines controls that carry an inline ``on*`` handler, and it watches the page while
+it fills: a request that is not a GET, a main-frame navigation or a popup stops the fill with
+``page_acted``, records what happened as :class:`PageAction` entries, and carries
+:data:`PAGE_ACTED_NOTICE`. A script attached with ``addEventListener`` cannot be seen beforehand;
+it is detected after the fact.
+"""
+
+from enum import StrEnum, unique
+from typing import Annotated, Final, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from propulse.domain.hosts import host_of
+
+MAX_URL_LENGTH: Final = 2048
+MAX_REFERENCE_LENGTH: Final = 1024
+MAX_LABEL_LENGTH: Final = 500
+MAX_VALUE_LENGTH: Final = 20_000
+MAX_ENTRIES: Final = 200
+MAX_CONTROLS: Final = 500
+URL_SCHEMES: Final = ("http://", "https://")
+
+BROWSER_REMEDY: Final = (
+    "install Microsoft Edge (Windows) or Google Chrome (macOS, Linux), or set "
+    "PROPULSE_BROWSER_CHANNEL to msedge or chrome in the shell that runs the companion"
+)
+"""The named remedy a ``driver_unavailable`` result carries when no browser could start."""
+
+CHANNEL_REMEDY: Final = "unset or fix PROPULSE_BROWSER_CHANNEL: msedge or chrome"
+"""The remedy when ``PROPULSE_BROWSER_CHANNEL`` names no supported browser."""
+
+COMPANION_REMEDY: Final = (
+    "start ProPulse with `uv run python -m companion start`, which serves the form driver"
+)
+"""The remedy when the container cannot reach the companion at all."""
+
+PAGE_ACTED_NOTICE: Final = (
+    "the page itself acted while the form was being filled and may have sent the form: "
+    "check the employer's site before marking anything as submitted"
+)
+"""What a ``page_acted`` result says, plainly, to Bruno and in the audit."""
+
+Reference = Annotated[str, Field(min_length=1, max_length=MAX_REFERENCE_LENGTH)]
+Label = Annotated[str, Field(max_length=MAX_LABEL_LENGTH)]
+
+
+@unique
+class DriverStatus(StrEnum):
+    """How a driver operation ended: a closed set (story 6.2 adds its walls)."""
+
+    OK = "ok"
+    HOST_REFUSED = "host_refused"
+    DRIVER_BUSY = "driver_busy"
+    DRIVER_UNAVAILABLE = "driver_unavailable"
+    NAVIGATION_FAILED = "navigation_failed"
+    WINDOW_CLOSED = "window_closed"
+    FAILED = "failed"
+    DEADLINE = "deadline"
+    """The operation ran out of time; a fill reports what it set before."""
+    PAGE_ACTED = "page_acted"
+    """During a fill the page sent a request that is not a GET, navigated or opened a popup."""
+    FORM_IN_FRAME = "form_in_frame"
+    """The page holds form or submit controls inside a frame, which is not driven yet."""
+    NO_FORM = "no_form"
+    """The main frame holds no form control, even after waiting for a client-rendered form."""
+
+
+@unique
+class ControlKind(StrEnum):
+    """What an observed form control is, as far as the driver can tell without running script."""
+
+    TEXT = "text"
+    EMAIL = "email"
+    TEL = "tel"
+    URL = "url"
+    NUMBER = "number"
+    DATE = "date"
+    TEXTAREA = "textarea"
+    SELECT = "select"
+    FILE = "file"
+    RADIO = "radio"
+    CHECKBOX = "checkbox"
+    PASSWORD = "password"  # pragma: allowlist secret
+    CUSTOM = "custom"
+    """A custom widget (an ARIA combobox, a styled div): read, never driven."""
+    OTHER = "other"
+
+
+@unique
+class FilledKind(StrEnum):
+    """How a control was set: typed, selected, uploaded, or a native radio or checkbox set."""
+
+    TEXT = "text"
+    SELECT = "select"
+    FILE = "file"
+    CHOICE = "choice"
+
+
+@unique
+class DeclineReason(StrEnum):
+    """Why a plan entry was left alone; nothing was called on its control."""
+
+    MISSING = "missing"
+    CUSTOM_WIDGET = "custom_widget"
+    ACTION_CONTROL = "action_control"
+    """The control is submit-like: a button, a link, a submit or image input."""
+    CREDENTIAL = "credential"
+    NOT_FILLABLE = "not_fillable"
+    NOT_PLAIN_CHOICE = "not_plain_choice"
+    """Not a plain native radio or checkbox: another type spelling, a role, a form override
+    attribute, or an enclosing button or link."""
+    PAGE_SCRIPT_ATTACHED = "page_script_attached"
+    """The control, an ancestor or its form carries an inline ``on*`` handler."""
+    IN_SHADOW_ROOT = "in_shadow_root"
+    """The control lives in a shadow root, where the ancestor checks cannot see."""
+    CONTROL_CHANGED = "control_changed"
+    """The control's label or kind is no longer what the read saw."""
+    INVALID_VALUE = "invalid_value"
+    FILL_FAILED = "fill_failed"
+
+
+@unique
+class PageActionKind(StrEnum):
+    """What the page itself did while a form was being filled."""
+
+    REQUEST = "request"
+    NAVIGATION = "navigation"
+    POPUP = "popup"
+
+
+@unique
+class SubmitKind(StrEnum):
+    """The shape of a submit-like control the driver found (and never touched)."""
+
+    BUTTON = "button"
+    """A ``<button>`` with no type, ``type=submit``, or a name from the submit-word list."""
+    INPUT = "input"
+    """An ``<input type=submit>``."""
+    IMAGE = "image"
+    """An ``<input type=image>``."""
+    INPUT_BUTTON = "input_button"
+    """An ``<input type=button|reset>`` whose name matches the submit-word list."""
+    ROLE_BUTTON = "role_button"
+    ROLE_LINK = "role_link"
+    LINK = "link"
+    FORM_ACTION = "form_action"
+    """A ``<form>``'s ``action`` target, recorded and never requested."""
+
+
+class _Frozen(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+
+def _checked_url(value: str) -> str:
+    url = value.strip()
+    if not url.lower().startswith(URL_SCHEMES) or not host_of(url):
+        raise ValueError("must be an http or https URL with a host")
+    return url
+
+
+class FormRequest(_Frozen):
+    """Read the form at ``url``."""
+
+    url: str = Field(max_length=MAX_URL_LENGTH)
+
+    @field_validator("url")
+    @classmethod
+    def _is_http(cls, value: str) -> str:
+        return _checked_url(value)
+
+
+class ObservedControl(_Frozen):
+    """One form control as read: never its current value."""
+
+    reference: Reference
+    label: Label
+    kind: ControlKind
+    required: bool = False
+    maxlength: int | None = Field(default=None, ge=0)
+
+
+class SubmitControl(_Frozen):
+    """A submit-like control found before anything was set; always untouched."""
+
+    label: Label
+    kind: SubmitKind
+    touched: Literal[False] = False
+
+
+class PageAction(_Frozen):
+    """One thing the page did during a fill: a method and a host, never a body or a query."""
+
+    kind: PageActionKind
+    method: str | None = Field(default=None, max_length=16)
+    host: str = Field(default="", max_length=MAX_URL_LENGTH)
+
+
+class ObservedForm(_Frozen):
+    """What ``read_form`` saw, or why it saw nothing."""
+
+    host: str = Field(max_length=MAX_URL_LENGTH)
+    status: DriverStatus
+    controls: tuple[ObservedControl, ...] = Field(default=(), max_length=MAX_CONTROLS)
+    controls_truncated: bool = False
+    submit_controls: tuple[SubmitControl, ...] = Field(default=(), max_length=MAX_CONTROLS)
+    submit_controls_truncated: bool = False
+    remedy: str | None = None
+
+
+class FillEntry(_Frozen):
+    """Set the control ``reference`` to ``value`` (``true``/``false`` for a radio or checkbox).
+
+    ``label`` and ``kind`` are what the read saw; the driver declines the entry as
+    ``control_changed`` when the control it finds no longer matches them.
+    """
+
+    reference: Reference
+    label: Label
+    kind: ControlKind
+    value: str = Field(max_length=MAX_VALUE_LENGTH)
+
+
+class FillPlan(_Frozen):
+    """Fill the form at ``url`` with ``entries``; there is no field that could ask for more."""
+
+    url: str = Field(max_length=MAX_URL_LENGTH)
+    entries: tuple[FillEntry, ...] = Field(default=(), max_length=MAX_ENTRIES)
+
+    @field_validator("url")
+    @classmethod
+    def _is_http(cls, value: str) -> str:
+        return _checked_url(value)
+
+
+class FilledControl(_Frozen):
+    """A control the driver set: where and how, never the value (an upload names its file)."""
+
+    reference: Reference
+    label: Label
+    kind: FilledKind
+    file_name: str | None = Field(default=None, max_length=MAX_LABEL_LENGTH)
+
+
+class DeclinedControl(_Frozen):
+    """A plan entry the driver left alone, and why."""
+
+    reference: Reference
+    label: Label
+    reason: DeclineReason
+
+
+class FillResult(_Frozen):
+    """What ``fill_form`` set, what it declined, and the submit controls it left untouched.
+
+    ``page_actions`` and ``notice`` are set when the page itself acted during the fill.
+    """
+
+    host: str = Field(max_length=MAX_URL_LENGTH)
+    status: DriverStatus
+    filled: tuple[FilledControl, ...] = Field(default=(), max_length=MAX_ENTRIES)
+    declined: tuple[DeclinedControl, ...] = Field(default=(), max_length=MAX_ENTRIES)
+    submit_controls: tuple[SubmitControl, ...] = Field(default=(), max_length=MAX_CONTROLS)
+    submit_controls_truncated: bool = False
+    page_actions: tuple[PageAction, ...] = Field(default=(), max_length=MAX_ENTRIES)
+    notice: str | None = None
+    remedy: str | None = None
+
+
+def request_host(url: str) -> str:
+    """The host a result names for ``url``: its parsed host, or an empty string."""
+    return host_of(url.strip()) or ""

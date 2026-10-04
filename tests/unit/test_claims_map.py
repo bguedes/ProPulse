@@ -3,7 +3,8 @@
 ``docs/claims.md`` holds one table, Claim | Proof | Kind | What it checks. Every link in it must
 resolve to a file in the repository, and a ``#anchor`` to a heading of that file (or of the page
 itself). A ``CI gate`` row's proof is a test file, ``pyproject.toml`` or the CI workflow, and a
-row citing the workflow or ``pyproject.toml`` names a step the workflow really runs; an ``ADR``
+row citing the workflow or ``pyproject.toml`` names a step the workflow really runs, and so does a
+row citing a test the main ``pytest`` step deselects (the ``browser`` witness); an ``ADR``
 row's proof is a decision record under ``docs/adr/``. Every claim has at least one ``CI gate``
 row, except those allowed below with a reason. When ``README.md`` exists, every bullet under its
 ``## What this repository claims`` heading must be a claim of the table, and it must link
@@ -51,7 +52,7 @@ class Claim(StrEnum):
     """The load-bearing claims the map must hold, each as the table words it."""
 
     AGENTS_IN_ENSEMBLE = "Agents live in exactly one place, the Ensemble"
-    NEVER_SUBMITS = "ProPulse never submits an application"
+    NEVER_SUBMITS = "ProPulse has no operation that submits an application"
     LOCAL_FIRST = (
         "Inference is local first; a role runs on a hosted model only when the user chooses one,"
         " and the shipped `models.toml` gives the Judge a hosted fallback that a stored Anthropic"
@@ -70,12 +71,7 @@ class Claim(StrEnum):
     COVERAGE = "The backend coverage figure is the one CI measures"
 
 
-ADR_ONLY_ALLOWED: dict[Claim, str] = {
-    Claim.NEVER_SUBMITS: (
-        "the form driver whose interface lacks a submit operation (ADR-0008) is not built yet "
-        "(epics 5 and 6 are deferred); its interface test becomes this claim's CI gate"
-    ),
-}
+ADR_ONLY_ALLOWED: dict[Claim, str] = {}
 """Claims that may stand on a decision record alone, each with the reason."""
 
 WORKFLOW_STEPS: dict[Claim, str] = {
@@ -85,6 +81,12 @@ WORKFLOW_STEPS: dict[Claim, str] = {
     Claim.COVERAGE: "run: uv run --locked python scripts/coverage_badge.py --check",
 }
 """For each claim citing the workflow, the step it relies on, as the workflow writes it."""
+TEST_STEPS: dict[Path, str] = {
+    Path("tests/integration/test_form_driver_browser.py"): (
+        "- name: form driver on a real browser (the zero-/submitted witness)"
+    ),
+}
+"""Test files deselected from the main ``pytest`` step, and the workflow step that runs them."""
 PYPROJECT_STEP = "run: uv run --locked lint-imports"
 """``pyproject.toml`` proves a claim through its import-linter contracts, run by this step."""
 
@@ -254,6 +256,8 @@ def step_problems(rows: list[ClaimRow], source: Path, root: Path, workflow: str)
                 problems.append(f"{row.claim}: cites the workflow, but names no step to check")
             elif step not in workflow:
                 problems.append(f"{row.claim}: the workflow has no step `{step}`")
+        elif relative in TEST_STEPS and TEST_STEPS[relative] not in workflow:
+            problems.append(f"{row.claim}: the workflow has no step `{TEST_STEPS[relative]}`")
     return problems
 
 
@@ -623,3 +627,25 @@ def test_a_readme_without_the_section_or_the_link_fails() -> None:
     assert readme_problems(empty, rows) == [
         f"the README's '{README_HEADING}' section lists no claim"
     ]
+
+
+def test_a_deselected_test_needs_the_step_that_runs_it(tmp_path: Path) -> None:
+    witness = tmp_path / "tests" / "integration" / "test_form_driver_browser.py"
+    witness.parent.mkdir(parents=True)
+    witness.write_text("", encoding="utf-8")
+    source = tmp_path / "docs" / "claims.md"
+    source.parent.mkdir()
+    rows = [
+        ClaimRow(
+            str(Claim.NEVER_SUBMITS),
+            "[t](../tests/integration/test_form_driver_browser.py)",
+            CI_GATE,
+            "it",
+        )
+    ]
+    step = TEST_STEPS[Path("tests/integration/test_form_driver_browser.py")]
+
+    assert step_problems(rows, source, tmp_path, "steps: []") == [
+        f"{Claim.NEVER_SUBMITS}: the workflow has no step `{step}`"
+    ]
+    assert step_problems(rows, source, tmp_path, f"      {step}\n") == []

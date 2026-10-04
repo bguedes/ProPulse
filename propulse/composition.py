@@ -19,7 +19,8 @@ the Scorer's ``on_scored`` hook, the read of the top candidate's posting (8.4a),
 health each read appends and the Watcher state lists (8.5); and the Ensemble (4.1), bound to
 the adaptation stage through the ``CandidateSource`` port, its Judge on the gateway and its runs
 stored (4.3), behind its routes and, with ``PROPULSE_ENSEMBLE`` on, after the baseline in
-generation's adapt step, its winner adopted (4.3b). This module
+generation's adapt step, its winner adopted (4.3b); and form driving (6.1): the host
+companion's form driver through its loopback client, audited, which no route uses yet. This module
 and :mod:`propulse.main` are the only importers of :mod:`propulse.ensemble` (AD-12).
 """
 
@@ -43,6 +44,7 @@ from propulse.adapters.careers import (
     read_posting,
     search_workday,
 )
+from propulse.adapters.driver import CompanionFormDriver
 from propulse.adapters.export import FileExporter, host_path, on_host
 from propulse.adapters.llm.probe import (
     LMSTUDIO_PROBE_PATHS,
@@ -119,6 +121,7 @@ from propulse.pipeline.cv_inputs import CvInputsService
 from propulse.pipeline.ensemble_adoption import EnsembleAdapt
 from propulse.pipeline.ensemble_override import EnsembleOverrides
 from propulse.pipeline.field_list import FieldListValues
+from propulse.pipeline.form_driving import FormDriving
 from propulse.pipeline.generation import (
     GenerationService,
     GenerationWorker,
@@ -564,6 +567,8 @@ class Services:
         ensemble: The Ensemble's demo service (story 4.1); ``None`` without its budgets.
         ensemble_overrides: Bruno's choices over the Judge's pick (story 4.5); ``None``
             without the Ensemble's budgets.
+        form_driving: The host companion's form driver, audited (story 6.1); no route uses
+            it yet (stories 6.4 and 6.5).
     """
 
     cv: CvInputsService
@@ -587,6 +592,7 @@ class Services:
     posting_matches: PostingMatches | None = None
     ensemble: EnsembleService | None = None
     ensemble_overrides: EnsembleOverrides | None = None
+    form_driving: FormDriving | None = None
 
     def start_resolver(self) -> Callable[[], None]:
         """Start the resolution worker, if any; return what stops it (a no-op without one)."""
@@ -1018,6 +1024,11 @@ def wire_ensemble_adapt(
     )
 
 
+def wire_form_driving(settings: Settings) -> FormDriving:
+    """The audited form driving service over the companion's loopback client (story 6.1)."""
+    return FormDriving(CompanionFormDriver(settings.companion_url, settings.companion_token))
+
+
 def wire_services(
     settings: Settings,
     sessions: StoreSessions,
@@ -1243,4 +1254,5 @@ def wire_services(
         posting_matches=posting_matches,
         ensemble=None if ensemble is None else ensemble[0],
         ensemble_overrides=overrides,
+        form_driving=wire_form_driving(settings),
     )

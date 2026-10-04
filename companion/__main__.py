@@ -65,7 +65,9 @@ def _parser() -> argparse.ArgumentParser:
         help="fetch the key, start the protocol, run Docker Compose",
         description=(
             "Fetch the store key from the OS keychain, start the host protocol, then run the app "
-            "with Docker Compose. Docker Desktop must be running. Stop it with Ctrl+C."
+            "with Docker Compose. Docker Desktop must be running. Stop it with Ctrl+C. "
+            "The form driver it serves opens a visible browser window and fills a form only; "
+            "it has no submit operation."
         ),
         epilog=examples(START),
         formatter_class=FORMATTER,

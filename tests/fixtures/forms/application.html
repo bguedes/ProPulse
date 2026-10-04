@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Fixture application form</title>
+<script>
+  // The second witness: a submit event, had one fired, would reach the fixture server.
+  document.addEventListener("submit", function () {
+    navigator.sendBeacon("/submit-event");
+  }, true);
+</script>
+</head>
+<body>
+<h1>Apply: Solution Architect (fixture)</h1>
+<form id="application" action="/submitted" method="post" enctype="multipart/form-data">
+  <label for="first_name">First name</label>
+  <input id="first_name" name="first_name" type="text" required maxlength="80">
+
+  <label for="email">Email</label>
+  <input id="email" name="email" type="email" required>
+
+  <label>Phone <input name="phone" type="tel"></label>
+
+  <label for="resume">Resume</label>
+  <input id="resume" name="resume" type="file">
+
+  <label for="country">Country</label>
+  <select id="country" name="country">
+    <option value="">Choose</option>
+    <option value="FR">France</option>
+    <option value="DE">Germany</option>
+  </select>
+
+  <label for="why">Why do you want to join us?</label>
+  <textarea id="why" name="why" maxlength="1000" required></textarea>
+
+  <label for="password">Create a password</label>
+  <input id="password" name="password" type="password" autocomplete="new-password">
+
+  <fieldset>
+    <legend>Contract</legend>
+    <label><input type="radio" name="contract" value="permanent"> Permanent</label>
+    <label><input type="radio" name="contract" value="freelance"> Freelance</label>
+    <label><input type="radio" name="contract" value="interim" formaction="/submitted"> Interim</label>
+  </fieldset>
+
+  <label><input type="checkbox" id="consent" name="consent"> I agree to the privacy notice</label>
+
+  <button type="button" class="chip"><input type="checkbox" name="remote_chip"> Remote</button>
+
+  <span id="location_label">Location</span>
+  <div role="combobox" aria-labelledby="location_label" aria-expanded="false" tabindex="0">Select a city</div>
+
+  <input type="hidden" name="csrf" value="fixture">
+
+  <button>Next</button>
+  <button type="submit">Send application</button>
+  <input type="submit" value="Submit">
+  <input type="image" alt="Apply" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7">
+  <div role="button" tabindex="0">Submit application</div>
+  <a href="/submitted">Postuler</a>
+  <button type="button">Apply</button>
+  <button type="reset">Clear</button>
+  <input type="text" role="button" value="Envoyer">
+  <span role="link" tabindex="0">Candidater</span>
+  <input type="button" value="Submit application">
+</form>
+</body>
+</html>

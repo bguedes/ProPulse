@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Fixture single-field form</title>
+<script>
+  // A form with one text input submits on Enter in every browser: the implicit-submission trap.
+  document.addEventListener("submit", function () {
+    navigator.sendBeacon("/submit-event");
+  }, true);
+</script>
+</head>
+<body>
+<form action="/submitted" method="get">
+  <label for="full_name">Nom complet</label>
+  <input id="full_name" name="full_name" type="text">
+</form>
+</body>
+</html>

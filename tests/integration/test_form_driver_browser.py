@@ -1,0 +1,395 @@
+"""The form driver in a real, headed browser on local fixture forms.
+
+Marked ``browser``: deselected by default, run with ``uv run pytest -m browser --no-cov``. It
+drives the installed browser named by ``PROPULSE_BROWSER_CHANNEL`` (``msedge`` on Windows,
+``chrome`` on macOS and Linux by default), visibly; CI runs it under ``xvfb-run`` on the runner's
+Google Chrome. Only the loopback fixture server is admitted (through the test-only policy and
+floor seam), and no real site is ever opened.
+
+The witness: every fixture form posts to the fixture server's ``/submitted``, links point there
+too, and a ``submit`` listener would send a beacon to ``/submit-event``. After every read and
+every fill of a page whose controls carry no page script, the server has received zero requests
+on either. Controls with inline handlers are declined, so their pages see zero too. A page whose
+script was attached with ``addEventListener`` is the one case the driver cannot exclude
+beforehand: the fill stops with ``page_acted`` the moment it acts, and the result says so.
+"""
+
+import os
+import tempfile
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+
+from companion import launcher
+from companion.driver import DriverStop, FormDriver, visible_launcher
+from propulse.domain.driver import (
+    PAGE_ACTED_NOTICE,
+    ControlKind,
+    DeclineReason,
+    DriverStatus,
+    FilledKind,
+    FillEntry,
+    FillPlan,
+    FormRequest,
+    ObservedForm,
+    PageActionKind,
+    SubmitKind,
+)
+from tests.fixtures.forms.server import (
+    REDIRECT_AWAY,
+    SUBMITTED,
+    FixtureServer,
+    admit_loopback,
+    fixture_server,
+    no_floor,
+)
+
+pytestmark = pytest.mark.browser
+
+PROFILE_GLOB = "playwright_chromiumdev_profile-*"
+EXPECTED_SUBMITS = {
+    (SubmitKind.BUTTON, "Next"),
+    (SubmitKind.BUTTON, "Send application"),
+    (SubmitKind.BUTTON, "Apply"),
+    (SubmitKind.INPUT, "Submit"),
+    (SubmitKind.IMAGE, "Apply"),
+    (SubmitKind.ROLE_BUTTON, "Envoyer"),
+    (SubmitKind.INPUT_BUTTON, "Submit application"),
+    (SubmitKind.ROLE_BUTTON, "Submit application"),
+    (SubmitKind.LINK, "Postuler"),
+    (SubmitKind.ROLE_LINK, "Candidater"),
+    (SubmitKind.FORM_ACTION, "/submitted"),
+}
+
+
+@pytest.fixture(scope="module")
+def channel() -> str:
+    chosen = launcher.browser_channel(os.environ)
+    assert chosen is not None, "PROPULSE_BROWSER_CHANNEL names no supported browser"
+    return chosen
+
+
+@pytest.fixture
+def server() -> Iterator[FixtureServer]:
+    with fixture_server() as running:
+        yield running
+
+
+@pytest.fixture
+def upload_root(tmp_path: Path) -> Path:
+    root = tmp_path / "offers"
+    root.mkdir()
+    return root
+
+
+@pytest.fixture
+def driven(channel: str, upload_root: Path) -> Iterator[tuple[FormDriver, DriverStop]]:
+    stop = DriverStop()
+    driver = FormDriver(
+        admit_loopback,
+        launcher=visible_launcher(channel),
+        stop=stop,
+        upload_root=upload_root,
+        floor=no_floor,
+        poll_seconds=0.1,
+    )
+    yield driver, stop
+    stop.close(timeout=30)
+    _wait(driver)
+
+
+def _wait(driver: FormDriver) -> None:
+    worker = driver._worker
+    if worker is not None:
+        worker.join(timeout=30)
+        assert not worker.is_alive(), "the driver's window was not closed"
+
+
+def _read(driver: FormDriver, server: FixtureServer, page: str) -> ObservedForm:
+    form = driver.read_form(FormRequest(url=server.url(page)))
+    _wait(driver)
+    if form.status is DriverStatus.DRIVER_UNAVAILABLE:
+        pytest.fail(
+            "no browser could be launched on this machine: install Edge (Windows) or Chrome, "
+            "or set PROPULSE_BROWSER_CHANNEL; these tests do not skip silently"
+        )
+    return form
+
+
+def _entries(form: ObservedForm, values: dict[str, str]) -> tuple[FillEntry, ...]:
+    by_label = {control.label: control for control in form.controls}
+    return tuple(
+        FillEntry(
+            reference=by_label[label].reference,
+            label=label,
+            kind=by_label[label].kind,
+            value=value,
+        )
+        for label, value in values.items()
+    )
+
+
+def _profiles() -> set[str]:
+    return {path.name for path in Path(tempfile.gettempdir()).glob(PROFILE_GLOB)}
+
+
+def test_a_read_sees_the_form_and_submits_nothing(
+    driven: tuple[FormDriver, DriverStop], server: FixtureServer
+) -> None:
+    driver, _ = driven
+    before = _profiles()
+
+    form = _read(driver, server, "application.html")
+
+    assert form.status is DriverStatus.OK
+    kinds = {control.label: control.kind for control in form.controls}
+    assert kinds["First name"] is ControlKind.TEXT
+    assert kinds["Email"] is ControlKind.EMAIL
+    assert kinds["Phone"] is ControlKind.TEL
+    assert kinds["Resume"] is ControlKind.FILE
+    assert kinds["Country"] is ControlKind.SELECT
+    assert kinds["Why do you want to join us?"] is ControlKind.TEXTAREA
+    assert kinds["Create a password"] is ControlKind.PASSWORD
+    assert kinds["Contract: Permanent"] is ControlKind.RADIO
+    assert kinds["I agree to the privacy notice"] is ControlKind.CHECKBOX
+    assert kinds["Location"] is ControlKind.CUSTOM
+    first = next(control for control in form.controls if control.label == "First name")
+    assert (first.required, first.maxlength) == (True, 80)
+    assert {(s.kind, s.label) for s in form.submit_controls} == EXPECTED_SUBMITS
+    assert len(form.submit_controls) == len(EXPECTED_SUBMITS)
+    assert all(s.touched is False for s in form.submit_controls)
+    assert server.sentinel_hits() == 0
+    # Playwright's temporary profile exists while the window is open; none remains after.
+    assert _profiles() <= before
+
+
+def test_a_fill_sets_the_native_controls_declines_the_traps_and_submits_nothing(
+    driven: tuple[FormDriver, DriverStop], server: FixtureServer, upload_root: Path
+) -> None:
+    driver, stop = driven
+    form = _read(driver, server, "application.html")
+    resume = upload_root / "Ada - CV.pdf"
+    resume.write_bytes(b"%PDF-1.4 fixture\n")
+    values = {
+        "First name": "Ada",
+        "Email": "ada@example.invalid",
+        "Phone": "+33 1 00 00 00 00\r\nsecond line",
+        "Why do you want to join us?": "Because the fixture asked.\r\nTwice.",
+        "Country": "FR",
+        "Resume": str(resume),
+        "Contract: Permanent": "true",
+        "I agree to the privacy notice": "true",
+        "Contract: Interim": "true",
+        "remote_chip": "true",
+        "Location": "Paris",
+        "Create a password": "never-typed",  # pragma: allowlist secret
+    }
+
+    result = driver.fill_form(
+        FillPlan(url=server.url("application.html"), entries=_entries(form, values))
+    )
+
+    assert result.status is DriverStatus.OK, result
+    assert {(c.label, c.kind) for c in result.filled} == {
+        ("First name", FilledKind.TEXT),
+        ("Email", FilledKind.TEXT),
+        ("Phone", FilledKind.TEXT),
+        ("Why do you want to join us?", FilledKind.TEXT),
+        ("Country", FilledKind.SELECT),
+        ("Resume", FilledKind.FILE),
+        ("Contract: Permanent", FilledKind.CHOICE),
+        ("I agree to the privacy notice", FilledKind.CHOICE),
+    }
+    assert {(c.label, c.reason) for c in result.declined} == {
+        ("Contract: Interim", DeclineReason.NOT_PLAIN_CHOICE),
+        ("remote_chip", DeclineReason.NOT_PLAIN_CHOICE),
+        ("Location", DeclineReason.CUSTOM_WIDGET),
+        ("Create a password", DeclineReason.CREDENTIAL),
+    }
+    assert {(s.kind, s.label) for s in result.submit_controls} == EXPECTED_SUBMITS
+    assert result.page_actions == ()
+
+    # Handed over: the window holds the one-window slot until it is closed.
+    busy = driver.read_form(FormRequest(url=server.url("application.html")))
+    assert busy.status is DriverStatus.DRIVER_BUSY
+    stop.close(timeout=30)  # the companion stops: the handed-over window is closed
+    _wait(driver)
+    assert server.sentinel_hits() == 0
+
+
+def test_filling_a_single_field_form_never_triggers_implicit_submission(
+    driven: tuple[FormDriver, DriverStop], server: FixtureServer
+) -> None:
+    driver, stop = driven
+    form = _read(driver, server, "single_field.html")
+
+    result = driver.fill_form(
+        FillPlan(
+            url=server.url("single_field.html"),
+            entries=_entries(form, {"Nom complet": "Ada Lovelace\r\n"}),
+        )
+    )
+    stop.close(timeout=30)
+    _wait(driver)
+
+    assert result.status is DriverStatus.OK
+    assert [c.kind for c in result.filled] == [FilledKind.TEXT]
+    assert [s.kind for s in result.submit_controls] == [SubmitKind.FORM_ACTION]
+    assert server.sentinel_hits() == 0
+
+
+def test_controls_with_inline_handlers_are_declined_and_nothing_is_sent(
+    driven: tuple[FormDriver, DriverStop], server: FixtureServer
+) -> None:
+    driver, stop = driven
+    form = _read(driver, server, "inline_handlers.html")
+
+    result = driver.fill_form(
+        FillPlan(
+            url=server.url("inline_handlers.html"),
+            entries=_entries(
+                form,
+                {
+                    "City": "paris",
+                    "Newsletter": "true",
+                    "Linked to a scripted form": "x",
+                    "Quiet field": "fine",
+                },
+            ),
+        )
+    )
+    stop.close(timeout=30)
+    _wait(driver)
+
+    assert result.status is DriverStatus.OK
+    assert {(d.label, d.reason) for d in result.declined} == {
+        ("City", DeclineReason.PAGE_SCRIPT_ATTACHED),
+        ("Newsletter", DeclineReason.PAGE_SCRIPT_ATTACHED),
+        ("Linked to a scripted form", DeclineReason.PAGE_SCRIPT_ATTACHED),
+    }
+    assert [c.label for c in result.filled] == ["Quiet field"]
+    assert server.sentinel_hits() == 0
+
+
+def test_a_listener_that_submits_on_change_is_detected_and_stops_the_fill(
+    driven: tuple[FormDriver, DriverStop], server: FixtureServer
+) -> None:
+    driver, stop = driven
+    form = _read(driver, server, "listener.html")
+
+    result = driver.fill_form(
+        FillPlan(
+            url=server.url("listener.html"),
+            entries=_entries(form, {"Listened": "a", "After": "b"}),
+        )
+    )
+    stop.close(timeout=30)
+    _wait(driver)
+
+    # The listener was invisible beforehand: filling "After" moved the focus off "Listened",
+    # its change listener called requestSubmit(), and the page itself sent the form. The
+    # driver saw it at once, stopped, and says so; it cannot undo what the page sent.
+    assert result.status is DriverStatus.PAGE_ACTED, result
+    assert result.notice == PAGE_ACTED_NOTICE
+    kinds = {(a.kind, a.method) for a in result.page_actions}
+    assert (PageActionKind.REQUEST, "POST") in kinds or (PageActionKind.NAVIGATION, None) in kinds
+    assert all(a.host == "127.0.0.1" for a in result.page_actions)
+    assert server.hits[SUBMITTED] <= 1
+
+
+def test_a_redirect_to_another_host_is_refused_before_anything_is_set(
+    driven: tuple[FormDriver, DriverStop], server: FixtureServer
+) -> None:
+    driver, _ = driven
+
+    form = driver.read_form(FormRequest(url=f"{server.base}{REDIRECT_AWAY}"))
+    _wait(driver)
+    result = driver.fill_form(FillPlan(url=f"{server.base}{REDIRECT_AWAY}"))
+    _wait(driver)
+
+    assert (form.status, result.status) == (DriverStatus.HOST_REFUSED, DriverStatus.HOST_REFUSED)
+    assert server.sentinel_hits() == 0
+
+
+def test_a_form_in_a_frame_is_reported_and_its_controls_are_not_driven(
+    driven: tuple[FormDriver, DriverStop], server: FixtureServer
+) -> None:
+    driver, stop = driven
+    form = _read(driver, server, "framed.html")
+    entry = FillEntry(
+        reference="input|id|full_name", label="Nom complet", kind=ControlKind.TEXT, value="Ada"
+    )
+
+    result = driver.fill_form(FillPlan(url=server.url("framed.html"), entries=(entry,)))
+    stop.close(timeout=30)
+    _wait(driver)
+
+    assert form.status is DriverStatus.FORM_IN_FRAME
+    assert [d.reason for d in result.declined] == [DeclineReason.MISSING]
+    assert server.sentinel_hits() == 0
+
+
+def test_a_chip_in_a_shadow_root_is_declined(
+    driven: tuple[FormDriver, DriverStop], server: FixtureServer
+) -> None:
+    driver, stop = driven
+    form = _read(driver, server, "shadow.html")
+    labels = {control.label for control in form.controls}
+    assert "Plain" in labels
+    shadow = [control for control in form.controls if control.kind is ControlKind.CHECKBOX]
+    assert shadow, "Playwright's CSS engine sees into the open shadow root"
+
+    result = driver.fill_form(
+        FillPlan(
+            url=server.url("shadow.html"),
+            entries=_entries(form, {shadow[0].label: "true", "Plain": "x"}),
+        )
+    )
+    stop.close(timeout=30)
+    _wait(driver)
+
+    assert [(d.label, d.reason) for d in result.declined] == [
+        (shadow[0].label, DeclineReason.IN_SHADOW_ROOT)
+    ]
+    assert [c.label for c in result.filled] == ["Plain"]
+    assert server.sentinel_hits() == 0
+
+
+def test_a_page_without_a_form_is_no_form(
+    driven: tuple[FormDriver, DriverStop], server: FixtureServer
+) -> None:
+    driver, _ = driven
+
+    assert _read(driver, server, "empty.html").status is DriverStatus.NO_FORM
+
+
+def test_a_missing_page_is_navigation_failed(
+    driven: tuple[FormDriver, DriverStop], server: FixtureServer
+) -> None:
+    driver, _ = driven
+
+    form = _read(driver, server, "no-such-form.html")
+
+    assert form.status is DriverStatus.NAVIGATION_FAILED
+    assert server.sentinel_hits() == 0
+
+
+def test_the_witness_is_not_vacuous_a_real_submit_is_counted(
+    channel: str, server: FixtureServer
+) -> None:
+    # This test, not the driver, presses Enter in the single-field form: the one place in the
+    # repository that submits a form, against the fixture server, to prove the witness counts.
+    from playwright.sync_api import sync_playwright  # noqa: PLC0415 - browser tests only
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(channel=channel, headless=False)
+        try:
+            page = browser.new_context().new_page()
+            page.goto(server.url("single_field.html"), wait_until="load")
+            with page.expect_navigation():
+                page.locator("#full_name").press("Enter")
+        finally:
+            browser.close()
+
+    assert server.hits[SUBMITTED] == 1

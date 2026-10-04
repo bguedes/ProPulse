@@ -79,6 +79,11 @@ class Settings(BaseSettings):
             the Judge's winner (``PROPULSE_ENSEMBLE=1``, story 4.3b); off by default until
             story 4.7's evaluation shows it beats the single prompt. Off, generation is
             unchanged.
+        companion_url: The host companion's protocol (``PROPULSE_COMPANION_URL``), for example
+            ``http://host.docker.internal:<port>``, set by ``companion start``; ``None`` leaves
+            the form driver unavailable (story 6.1).
+        companion_token: Its per-start bearer token (``PROPULSE_COMPANION_TOKEN``), set by
+            ``companion start``; never logged, never put in a response.
     """
 
     model_config = SettingsConfigDict(
@@ -106,6 +111,8 @@ class Settings(BaseSettings):
     langfuse_public_key: SecretStr | None = None
     langfuse_secret_key: SecretStr | None = None
     ensemble: bool = False
+    companion_url: str | None = None
+    companion_token: SecretStr | None = None
 
     @field_validator("traces_url")
     @classmethod

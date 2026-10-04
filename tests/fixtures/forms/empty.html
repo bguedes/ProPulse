@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Fixture page without a form</title>
+<script>
+  document.addEventListener("submit", function () {
+    navigator.sendBeacon("/submit-event");
+  }, true);
+</script>
+</head>
+<body>
+<h1>This posting is closed</h1>
+<p>No form here.</p>
+</body>
+</html>

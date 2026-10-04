@@ -64,7 +64,7 @@ jobs:
         run: uv run --locked ruff format --check .
 
       - name: mypy
-        run: uv run --locked mypy --strict propulse/domain propulse/pipeline propulse/ensemble companion propulse/config propulse/main.py propulse/adapters/store propulse/adapters/llm propulse/adapters/careers propulse/adapters/render propulse/ports propulse/observability propulse/api
+        run: uv run --locked mypy --strict propulse/domain propulse/pipeline propulse/ensemble companion propulse/config propulse/main.py propulse/adapters/store propulse/adapters/llm propulse/adapters/careers propulse/adapters/render propulse/adapters/driver propulse/ports propulse/observability propulse/api
 
       - name: import-linter
         run: uv run --locked lint-imports
@@ -78,7 +78,17 @@ jobs:
           grep -Eq '^[^ ]+ \(head\)$' <<< "$heads"
 
       - name: pytest (the OpenAPI drift test included)
+        # pyproject's addopts deselect the `browser` tests here: they need a display, and run
+        # in the next step.
         run: uv run --locked pytest --cov-report=json
+
+      - name: form driver on a real browser (the zero-/submitted witness)
+        # The `browser` tests drive the runner's installed Google Chrome, headed under xvfb-run,
+        # on local fixture forms only (story 6.1, decision 6). No `playwright install`: the
+        # companion never downloads a browser. A submit reaching a fixture fails the build.
+        env:
+          PROPULSE_BROWSER_CHANNEL: chrome
+        run: xvfb-run --auto-servernum uv run --locked pytest -m browser --no-cov
 
       - name: Ensemble evaluation gate (committed results only, no model call)
         run: uv run --locked python scripts/eval_gate.py eval/baseline.json eval/latest.json

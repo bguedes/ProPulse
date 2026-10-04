@@ -31,6 +31,15 @@ Without the URL (in the companion's environment, or in the project's ``.env``, w
 reads too) they are never read. ``PROPULSE_TRACES_URL`` and ``PROPULSE_TRACES_CONTENT``
 are not secret: ``docker-compose.yml`` passes them through by name.
 
+The protocol serves the visible form driver's ``read_form`` and ``fill_form`` (story 6.1,
+ADR-0008). ``start`` builds the driver with the fail-closed host policy ``REFUSE_ALL``, which
+refuses every host until story 6.2 supplies the employer-ATS allowlist, and with the installed
+browser named by ``PROPULSE_BROWSER_CHANNEL`` in the companion's own environment (``msedge`` on
+Windows, ``chrome`` on macOS and Linux, by default). That setting is not secret and never
+reaches the container. The driver uploads files only from the host data directory's ``offers``
+folder. When the companion stops, it closes a window handed over after a fill, says so on
+stderr, and waits for the driver to finish before it returns.
+
 ``audit``, ``gate``, ``cost``, ``cv``, ``offer``, ``criteria`` and ``watch`` run their
 ``propulse.main`` commands inside the running
 container with ``docker compose exec``, so the key never leaves the container's own
@@ -53,6 +62,15 @@ import platformdirs
 from keyring.backend import KeyringBackend
 
 from companion import console
+from companion.driver import (
+    CHANNELS,
+    REFUSE_ALL,
+    BrowserLauncher,
+    DriverStop,
+    FormDriver,
+    HostPolicy,
+    visible_launcher,
+)
 from companion.keys import (
     ANTHROPIC_KEY_ACCOUNT,
     SERVICE,
@@ -65,7 +83,7 @@ from companion.keys import (
     read_langfuse_keys,
     read_llm_key,
 )
-from companion.protocol import CompanionServer
+from companion.protocol import CompanionServer, operations
 from propulse.config.providers import (
     DEFAULT_PROVIDERS_PATH,
     KEY_VARIABLE_PREFIX,
@@ -73,6 +91,7 @@ from propulse.config.providers import (
     key_variable,
     load_endpoints,
 )
+from propulse.domain.driver import CHANNEL_REMEDY
 
 DB_KEY_VAR: Final = "PROPULSE_DB_KEY"
 TOKEN_VAR: Final = "PROPULSE_COMPANION_TOKEN"
@@ -87,6 +106,11 @@ LANGFUSE_PUBLIC_KEY_VAR: Final = "PROPULSE_LANGFUSE_PUBLIC_KEY"
 LANGFUSE_SECRET_KEY_VAR: Final = "PROPULSE_LANGFUSE_SECRET_KEY"
 LANGFUSE_KEY_VARS: Final = frozenset({LANGFUSE_PUBLIC_KEY_VAR, LANGFUSE_SECRET_KEY_VAR})
 TRACES_URL_VAR: Final = "PROPULSE_TRACES_URL"
+BROWSER_CHANNEL_VAR: Final = "PROPULSE_BROWSER_CHANNEL"
+WINDOWS_CHANNEL: Final = "msedge"
+OTHER_CHANNEL: Final = "chrome"
+UPLOAD_DIR_NAME: Final = "offers"
+"""The exported packages' folder in the host data directory (the export adapter's ``offers``)."""
 # The codes the app maps to a remedy; propulse.main.KEYCHAIN_STATUS_REMEDIES is kept in sync.
 STATUS_UNAVAILABLE: Final = "unavailable"
 STATUS_UNSAFE_BACKEND: Final = "unsafe_backend"
@@ -198,6 +222,7 @@ class StartRunner(Protocol):
 
 type ComposeProbe = Callable[[list[str], dict[str, str]], tuple[int, str]]
 type BackendFactory = Callable[[], KeyringBackend]
+type LauncherFactory = Callable[[str], BrowserLauncher]
 
 
 def default_host_data_dir() -> Path:
@@ -911,6 +936,46 @@ def compose_override(names: Sequence[str]) -> str:
     return "".join(f"{line}\n" for line in [*lines, *entries])
 
 
+def browser_channel(env: Mapping[str, str], platform: str = sys.platform) -> str | None:
+    """The browser channel the form driver uses: ``PROPULSE_BROWSER_CHANNEL``, or the default.
+
+    Args:
+        env: The companion's own environment.
+        platform: ``sys.platform``; Windows defaults to ``msedge``, anything else to ``chrome``.
+
+    Returns:
+        ``msedge`` or ``chrome``; ``None`` when the variable names another channel.
+    """
+    default = WINDOWS_CHANNEL if platform == "win32" else OTHER_CHANNEL
+    channel = (env.get(BROWSER_CHANNEL_VAR) or "").strip() or default
+    return channel if channel in CHANNELS else None
+
+
+def upload_root(host_data_dir: Path) -> Path:
+    """The only directory the form driver uploads from: the exported packages' folder."""
+    return host_data_dir / UPLOAD_DIR_NAME
+
+
+def _form_driver(
+    base: Mapping[str, str],
+    policy: HostPolicy,
+    launcher_factory: LauncherFactory,
+    stop: DriverStop,
+    host_data_dir: Path,
+) -> FormDriver:
+    """The driver the protocol serves; a refused channel leaves every operation unavailable."""
+    channel = browser_channel(base)
+    if channel is None:
+        console.remedy(f"{BROWSER_CHANNEL_VAR} names no supported browser", CHANNEL_REMEDY)
+    raw = channel or (base.get(BROWSER_CHANNEL_VAR) or "").strip()
+    return FormDriver(
+        policy,
+        launcher=launcher_factory(raw),
+        stop=stop,
+        upload_root=upload_root(host_data_dir),
+    )
+
+
 def start(
     *,
     backend_factory: BackendFactory = keyring.get_keyring,
@@ -919,6 +984,8 @@ def start(
     base_env: Mapping[str, str] | None = None,
     providers_path: Path = DEFAULT_PROVIDERS_PATH,
     env_file: Path = ENV_FILE,
+    host_policy: HostPolicy = REFUSE_ALL,
+    launcher_factory: LauncherFactory = visible_launcher,
 ) -> int:
     """Start ProPulse: data directory, key, token, protocol server, then Compose.
 
@@ -936,6 +1003,8 @@ def start(
         base_env: The environment the child inherits; ``os.environ`` by default.
         providers_path: The endpoints file whose keys are passed; the shipped one by default.
         env_file: The project's ``.env``, read only for ``PROPULSE_TRACES_URL``.
+        host_policy: The hosts the form driver may open; ``REFUSE_ALL`` until story 6.2.
+        launcher_factory: Builds the driver's visible-browser launcher for a channel.
 
     Returns:
         The process exit code: Compose's own, 1 when the companion refuses to start or when
@@ -944,6 +1013,7 @@ def start(
     """
     server: CompanionServer | None = None
     exited_env: dict[str, str] | None = None
+    stop_driver = DriverStop()
     try:
         base = os.environ if base_env is None else base_env
         # The directory is confirmed before key custody: a new key could never open an existing
@@ -959,7 +1029,8 @@ def start(
         langfuse = _langfuse_keys(backend, base, env_file)
         token = None if status is not None else secrets.token_urlsafe(TOKEN_BYTES)
         if token is not None:
-            server = CompanionServer(token)
+            driver = _form_driver(base, host_policy, launcher_factory, stop_driver, host_data_dir)
+            server = CompanionServer(token, operations(driver))
             server.start()
         env = compose_env(
             base,
@@ -1001,6 +1072,7 @@ def start(
     finally:
         if exited_env is not None:
             compose_down(stopper, exited_env)
+        stop_driver.close()  # a handed-over window is closed and named on stderr, then joined
         if server is not None:
             server.stop()
             console.say("propulse companion: stopped")

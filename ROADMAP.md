@@ -32,9 +32,9 @@ Built means implemented, with its tests green in CI; some of its stories are sti
   scheduled clean-up.
 - **Epic 6: the form fills itself.** A visible browser that pre-fills an employer's form.
 
-The submit boundary is claimed now: ProPulse never submits an application
-([ADR-0008](docs/adr/0008-visible-browser-pre-fill-and-the-submit-boundary.md)). Only the form
-pre-fill feature is deferred, and the repository does not claim it.
+The submit boundary is claimed now: ProPulse has no operation that submits an application
+([ADR-0008](docs/adr/0008-visible-browser-pre-fill-and-the-submit-boundary.md)). The form
+driver is built (story 6.1); the pre-fill feature that uses it is still to come.
 
 ## Pending from the author
 

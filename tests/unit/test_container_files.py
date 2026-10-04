@@ -286,3 +286,42 @@ def test_compose_passes_the_tracing_settings_by_name_and_never_the_langfuse_keys
     names = [line.partition("=")[0] for line in _content(ENV_EXAMPLE)]
     assert {"PROPULSE_TRACES_URL", "PROPULSE_TRACES_CONTENT"} <= set(names)
     assert not launcher.LANGFUSE_KEY_VARS & set(names)
+
+
+def test_playwright_is_a_companion_dependency_and_never_reaches_the_image() -> None:
+    project = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    runtime = project["project"]["dependencies"]
+    groups = project["dependency-groups"]
+
+    assert not any(spec.lower().startswith("playwright") for spec in runtime)
+    assert [spec for spec in groups["companion"] if spec.startswith("playwright")] == [
+        "playwright==1.63.0"
+    ]
+    assert not any(spec.startswith("playwright") for spec in groups["dev"])
+    # The image installs the runtime dependencies only: no companion group, so no Playwright.
+    assert "RUN uv sync --locked --no-default-groups --no-install-project" in _content(DOCKERFILE)
+    lock = (REPO_ROOT / "uv.lock").read_text(encoding="utf-8")
+    assert 'name = "playwright"\nversion = "1.63.0"' in lock
+
+
+def test_no_step_downloads_a_browser() -> None:
+    for path in (CI_WORKFLOW, DOCKERFILE):
+        assert not any("playwright install" in line for line in _content(path)), path
+
+
+def test_ci_runs_the_browser_tests_headed_on_the_installed_chrome() -> None:
+    text = CI_WORKFLOW.read_text(encoding="utf-8")
+
+    assert "xvfb-run --auto-servernum uv run --locked pytest -m browser --no-cov" in text
+    assert "PROPULSE_BROWSER_CHANNEL: chrome" in text
+    assert "propulse/adapters/driver" in text  # mypy --strict covers the client
+
+
+def test_the_browser_channel_is_documented_but_never_passed_to_the_container() -> None:
+    comments = " ".join(line for line in _lines(ENV_EXAMPLE) if line.startswith("#"))
+
+    assert launcher.BROWSER_CHANNEL_VAR in comments
+    assert launcher.BROWSER_CHANNEL_VAR not in [
+        line.partition("=")[0] for line in _content(ENV_EXAMPLE)
+    ]
+    assert launcher.BROWSER_CHANNEL_VAR not in COMPOSE.read_text(encoding="utf-8")

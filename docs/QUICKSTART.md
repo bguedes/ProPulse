@@ -6,7 +6,7 @@ LM Studio or Ollama) are named as prerequisites. Where Windows PowerShell and th
 differ, both are shown.
 
 ProPulse is a single-user tool. It runs on your machine, reads your CV from a folder on your
-machine, and never submits an application.
+machine, and has no operation that submits an application.
 
 ## Prerequisites
 
@@ -44,6 +44,11 @@ machine, and never submits an application.
     role you route to a hosted model in `models.toml`;
   - a self-hosted Langfuse, only if you want traces of the model calls
     ([ADR-0011](adr/0011-traces-stay-on-the-users-machine.md)).
+  - Microsoft Edge (Windows) or Google Chrome (macOS, Linux) installed, for the optional form
+    pre-fill, which drives that browser visibly and has no submit operation
+    ([ADR-0008](adr/0008-visible-browser-pre-fill-and-the-submit-boundary.md)). To use the other
+    one, set `PROPULSE_BROWSER_CHANNEL` to `msedge` or `chrome` in the shell that runs
+    `companion start`. Nothing is downloaded.
 
 ## Steps
 

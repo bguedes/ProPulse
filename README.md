@@ -5,8 +5,8 @@
 ProPulse is a local, single-user job-search companion. It reads job-alert digests, scores each
 offer against one person's CV and criteria, finds the posting on the employer's own site, drafts
 an adapted CV and the answers the application form will ask, and leaves sending to the human. Its
-only user is its author, Bruno Guedes. It is not a service, it is not multi-tenant, and it never
-submits an application.
+only user is its author, Bruno Guedes. It is not a service, it is not multi-tenant, and it has no
+operation that submits an application.
 
 <!-- screenshot-slot: docs/img/dashboard.png -->
 *Screenshot pending: the dashboard, at `docs/img/dashboard.png`, is not taken yet.*
@@ -64,7 +64,7 @@ imports the CV before it shows the dashboard.
 ## What this repository claims
 
 - Agents live in exactly one place, the Ensemble.
-- ProPulse never submits an application.
+- ProPulse has no operation that submits an application.
 - Inference is local first; a role runs on a hosted model only when the user chooses one, and the shipped `models.toml` gives the Judge a hosted fallback that a stored Anthropic key switches on.
 - The store is encrypted at rest; its key is never written to disk, and the container cannot reach the keychain.
 - Traces stay on the user's machine.

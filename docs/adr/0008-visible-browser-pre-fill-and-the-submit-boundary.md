@@ -1,6 +1,6 @@
 # ADR-0008 — A visible browser may fill the form. Only a hand may submit it.
 
-- **Status:** Accepted. **Amended by [ADR-0010](0010-employer-postings-are-read-where-employers-publish-them.md) on 2026-09-30:** posting reads move from the driver to a GET-only careers fetcher. The driver keeps `read_form` and `fill_form`.
+- **Status:** Accepted. **Amended by [ADR-0010](0010-employer-postings-are-read-where-employers-publish-them.md) on 2026-09-30:** posting reads move from the driver to a GET-only careers fetcher. The driver keeps `read_form` and `fill_form`. **Amended 2026-10-04** (see the amendment below): the driver may set a plain native radio or checkbox through one audited helper, declines controls with inline handlers, and stops a fill when the page itself acts; submitting stays absent, and the residual risk of page scripts is stated.
 - **Date:** 2026-09-22
 - **Binds:** FR-3, FR-6, FR-8, FR-13 · **Spine invariants:** AD-5, AD-6, AD-7, AD-29, AD-30
 - **Supersedes:** [ADR-0004](0004-propulse-never-connects-to-a-recruiter-system.md)
@@ -57,3 +57,20 @@ The invariant that survives from ADR-0004 is not *no connection*. It is **no hid
 **The weakest link is field mapping.** Matching "salary expectation" to a control whose label is whatever the employer wrote is the part most likely to be quietly wrong, and a wrong mapping types a right answer into a wrong box. Below a confidence threshold the driver leaves the field empty and says so rather than guessing. Where that threshold sits is unresolved.
 
 **The compliance position is now a narrower claim, and has to be stated as one.** "We never connect to a recruiter's system" was simple and absolute. "We drive a visible browser as the user, on public employer forms, and never submit" is more defensible in substance and requires more care in how it is described — including in the public README, where overclaiming would be worse than the original limitation.
+
+## Amendment — 2026-10-04
+
+Taken by the user while story 6.1 built the driver (decisions 5 and the "detection and stop" decision of the same day). Employer forms ask yes-or-no questions as native radio buttons and checkboxes: the contract type, the right to work, the privacy consent. Setting them needs Playwright's `check`, which the first reading of this record ruled out together with every other call that clicks.
+
+**The driver may set a plain native radio or checkbox, through one audited helper.** What is checked before every call: the element is an `<input>` whose `type` is exactly `radio` or `checkbox`; it carries no `role` other than `radio` or `checkbox`, and no `formaction`, `formmethod` or `formtarget`; and it sits inside no button, no link, and no element whose role is `button` or `link`. A target that fails any condition is declined as `not_plain_choice`, and nothing is called on it. Every call the helper makes is recorded in the result, and audited by label and reference like a typed field, never by its value. These checks are structural: they say what the element is, not what scripts on the page will do with it.
+
+**The submit capability stays absent rather than guarded.** The driver still has no API that clicks, presses a key, dispatches an event or runs page script. A static test fails the build if any of them is named in the driver's code, and if `check`, `uncheck` or `set_checked` appears anywhere but inside that one helper. Custom widgets (ARIA comboboxes, styled divs) are still declined and reported, never clicked.
+
+**Page scripts are declined where they can be seen, and detected where they cannot.** Setting a value fires the page's own events, and a page script can answer them by sending the form. Two rules follow:
+
+- A target whose element, an ancestor or its form carries an inline `on*` handler (`onchange`, `onclick`, `oninput` and the rest) is declined as `page_script_attached`. So is a target inside a shadow root, where the ancestor checks cannot see.
+- While a fill runs, the page is watched passively, through its `request`, `framenavigated` and `popup` events; nothing is intercepted, and JavaScript stays on. After each value is set, a request that is not a GET, a main-frame navigation or a popup stops the fill at once with the status `page_acted`. The result and the audit record what happened (method and host, never a body or a query) and say plainly that the page itself may have sent the form, so the user checks the employer's site before marking anything. The page's URL is checked again after it loads and before every value is set: a redirect or a refresh to another host stops with `host_refused`.
+
+**The residual risk, stated.** The driver has no submit operation, and fields with inline handlers are declined. A page script attached with `addEventListener` can still act on a fill's events: such a script is invisible to the driver beforehand. It is detected after the fact and stops the fill, but it cannot be excluded in advance, and what the page sent before the stop has been sent. A test fixture shows exactly this case.
+
+The cost is a narrower margin, and it is named here: `check` is implemented by Playwright as a click on the element, and every set fires events the page may act on. The structural checks, the static confinement, the declined inline handlers and the stop on the page's own action are what keep the margin small; they do not close it. The architecture spine's AD-5 records the widened verbs in the same dated amendment.

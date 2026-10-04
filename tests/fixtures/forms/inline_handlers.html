@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Fixture inline handlers</title>
+<script>
+  document.addEventListener("submit", function () {
+    navigator.sendBeacon("/submit-event");
+  }, true);
+</script>
+</head>
+<body>
+<form action="/submitted" method="post">
+  <label for="city">City</label>
+  <select id="city" name="city" onchange="this.form.submit()">
+    <option value="">Choose</option>
+    <option value="paris">Paris</option>
+  </select>
+  <label><input type="checkbox" id="newsletter" name="newsletter" onclick="this.form.submit()"> Newsletter</label>
+  <label for="quiet">Quiet field</label>
+  <input id="quiet" name="quiet" type="text">
+</form>
+<form id="loud" action="/submitted" method="post" oninput="this.submit()"></form>
+<label for="linked">Linked to a scripted form</label>
+<input id="linked" name="linked" type="text" form="loud">
+</body>
+</html>

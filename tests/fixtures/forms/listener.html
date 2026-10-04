@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Fixture change listener</title>
+<script>
+  document.addEventListener("submit", function () {
+    navigator.sendBeacon("/submit-event");
+  }, true);
+</script>
+</head>
+<body>
+<form id="listened_form" action="/submitted" method="post">
+  <label for="listened">Listened</label>
+  <input id="listened" name="listened" type="text">
+  <label for="after">After</label>
+  <input id="after" name="after" type="text">
+</form>
+<script>
+  // Attached by addEventListener: invisible to the driver beforehand, seen when it acts.
+  document.getElementById("listened").addEventListener("change", function () {
+    document.getElementById("listened_form").requestSubmit();
+  });
+</script>
+</body>
+</html>

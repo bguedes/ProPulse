@@ -25,6 +25,12 @@ destination set equals ``{host of PROPULSE_TRACES_URL}``, and is empty when it i
 export, recorded at the OTLP exporter's HTTP transport, is a ``POST`` of protobuf to exactly
 ``<url>/v1/traces`` with the Basic authorization, and the LangSmith client's own API URL is the
 collector too, so nothing reaches LangSmith's hosted platform.
+
+The form driver's client (story 6.1, AD-29; the container-to-companion link named under AD-5's
+form-driver row): its only destination is ``PROPULSE_COMPANION_URL``, every request is a ``POST``
+to ``/ops/read_form`` or ``/ops/fill_form`` carrying the bearer token, from a client that trusts
+no proxy and follows no redirect. The employer's host is reached only by the companion's visible
+browser, on the host, never from the container.
 """
 
 import json
@@ -46,6 +52,7 @@ from propulse.adapters.careers import (
     read_posting,
     search_workday,
 )
+from propulse.adapters.driver import CompanionFormDriver
 from propulse.adapters.llm import build_gateway
 from propulse.adapters.llm.anthropic_provider import AnthropicProvider
 from propulse.adapters.llm.lmstudio_provider import LmStudioProvider
@@ -58,6 +65,7 @@ from propulse.config.pricing import load_pricing
 from propulse.config.providers import DEFAULT_PROVIDERS_PATH, EndpointConfig, load_endpoints
 from propulse.config.settings import Settings
 from propulse.domain.careers import FetchStatus
+from propulse.domain.driver import FillPlan, FormRequest
 from propulse.domain.employers import (
     ATS_API_HOSTS,
     GREENHOUSE_API_HOST,
@@ -545,3 +553,45 @@ def test_the_trace_destination_is_exactly_the_collector_over_otlp_post(
         named = {name.lower(): value for name, value in headers.items()}
         assert named["content-type"] == "application/x-protobuf"
         assert named["authorization"].startswith("Basic ")
+
+
+COMPANION_URL = "http://host.docker.internal:50123"
+
+
+def test_the_driver_client_reaches_only_the_companion_with_its_token_and_no_proxy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for variable in ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY"):  # never honoured: trust_env off
+        monkeypatch.setenv(variable, PROXY)
+    monkeypatch.setenv("PROPULSE_COMPANION_URL", COMPANION_URL)
+    monkeypatch.setenv("PROPULSE_COMPANION_TOKEN", "per-start-token")
+    clients: list[dict[str, Any]] = []
+
+    class RecordingClient(httpx.Client):
+        def __init__(self, **kwargs: Any) -> None:  # noqa: ANN401 - httpx.Client's own kwargs
+            clients.append(kwargs)
+            super().__init__(**kwargs)
+
+    monkeypatch.setattr(httpx, "Client", RecordingClient)
+    seen: list[httpx.Request] = []
+
+    def companion(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(302, headers={"Location": "https://boards.greenhouse.io/"})
+
+    settings = Settings()
+    driver = CompanionFormDriver(
+        settings.companion_url, settings.companion_token, transport=httpx.MockTransport(companion)
+    )
+    form_url = "https://boards.greenhouse.io/acme/jobs/1"
+    driver.read_form(FormRequest(url=form_url))
+    driver.fill_form(FillPlan(url=form_url))
+
+    assert [(r.method, str(r.url)) for r in seen] == [
+        ("POST", f"{COMPANION_URL}/ops/read_form"),
+        ("POST", f"{COMPANION_URL}/ops/fill_form"),
+    ]  # the redirect was not followed: the employer host is never reached from the container
+    assert all(r.headers["Authorization"] == "Bearer per-start-token" for r in seen)
+    assert len(clients) == 2
+    assert all(kwargs.get("trust_env", True) is False for kwargs in clients)
+    assert all(kwargs.get("follow_redirects", True) is False for kwargs in clients)

@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Fixture shadow chip</title>
+<script>
+  document.addEventListener("submit", function () {
+    navigator.sendBeacon("/submit-event");
+  }, true);
+</script>
+</head>
+<body>
+<form action="/submitted" method="post">
+  <div id="chips">
+    <template shadowrootmode="open">
+      <label><input type="checkbox" name="remote_shadow"> Remote</label>
+    </template>
+  </div>
+  <label for="plain">Plain</label>
+  <input id="plain" name="plain" type="text">
+</form>
+</body>
+</html>

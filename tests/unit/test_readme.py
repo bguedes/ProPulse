@@ -315,7 +315,7 @@ def test_the_preamble_holds_the_what_paragraph_then_the_one_screenshot_slot() ->
         "only user is its author",
         "not a service",
         "not multi-tenant",
-        "never submits an application",
+        "has no operation that submits an application",
     ):
         assert phrase in flat(head)
 

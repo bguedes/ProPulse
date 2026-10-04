@@ -11,6 +11,7 @@ from typing import Any
 import keyring
 import platformdirs
 import pytest
+from fake_browser import FakeLauncher, FakePage, fixture_pages
 from keyring.backend import KeyringBackend
 from keyring.backends import fail
 from keyring.errors import KeyringError
@@ -18,6 +19,7 @@ from keyring_double import MemoryKeyring
 
 from companion import __main__ as cli
 from companion import launcher
+from companion.driver._driver import HANDED_OVER_CLOSING
 from companion.keys import (
     ANTHROPIC_KEY_ACCOUNT,
     DB_KEY_ACCOUNT,
@@ -26,9 +28,12 @@ from companion.keys import (
     get_or_create_db_key,
 )
 from companion.protocol import LOOPBACK
+from propulse.adapters.export.cv_file import OFFERS_DIR
 from propulse.api import server
 from propulse.config.settings import DB_FILE_NAME, Settings
+from propulse.domain.driver import CHANNEL_REMEDY
 from propulse.main import KEYCHAIN_STATUS_REMEDIES
+from tests.fixtures.forms.server import admit_loopback
 from tests.unit.companion.support import DownRecorder
 
 URL = re.compile(r"http://host\.docker\.internal:(\d+)")
@@ -279,7 +284,7 @@ def test_ctrl_c_during_the_keychain_step_exits_130(capsys: pytest.CaptureFixture
 def test_bind_failure_names_a_remedy(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    def refuse_bind(token: str) -> object:
+    def refuse_bind(token: str, operations: object) -> object:
         raise OSError("address in use")
 
     monkeypatch.setattr(launcher, "CompanionServer", refuse_bind)
@@ -1083,7 +1088,7 @@ def test_error_mode_mints_no_token_and_starts_no_protocol_server(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    def no_server(token: str) -> None:
+    def no_server(token: str, operations: object) -> None:
         raise AssertionError("error mode must not start the companion protocol server")
 
     monkeypatch.setattr(launcher, "CompanionServer", no_server)
@@ -1095,3 +1100,158 @@ def test_error_mode_mints_no_token_and_starts_no_protocol_server(
     assert code == launcher.EXIT_FAILURE
     _assert_error_mode(runner, "unsafe_backend")
     assert "propulse companion: no protocol; starting Compose" in capsys.readouterr().err
+
+
+# --------------------------------------------------------------------------- the form driver
+
+
+@pytest.mark.parametrize(
+    ("env", "platform", "channel"),
+    [
+        ({}, "win32", "msedge"),
+        ({}, "darwin", "chrome"),
+        ({}, "linux", "chrome"),
+        ({launcher.BROWSER_CHANNEL_VAR: "chrome"}, "win32", "chrome"),
+        ({launcher.BROWSER_CHANNEL_VAR: " msedge "}, "darwin", "msedge"),
+        ({launcher.BROWSER_CHANNEL_VAR: ""}, "win32", "msedge"),
+        ({launcher.BROWSER_CHANNEL_VAR: "chromium"}, "win32", None),
+        ({launcher.BROWSER_CHANNEL_VAR: "firefox"}, "darwin", None),
+    ],
+)
+def test_the_browser_channel_is_the_setting_or_the_platform_default(
+    env: dict[str, str], platform: str, channel: str | None
+) -> None:
+    assert launcher.browser_channel(env, platform) == channel
+
+
+class DriverProbe:
+    """Stands in for Compose: posts one driver operation through the live protocol."""
+
+    def __init__(self, operation: str, body: dict[str, object]) -> None:
+        self.operation = operation
+        self.body = body
+        self.answers: list[dict[str, Any]] = []
+
+    def __call__(self, argv: list[str], env: dict[str, str]) -> int:
+        match = URL.fullmatch(env[launcher.URL_VAR])
+        assert match is not None
+        payload = json.dumps(self.body).encode()
+        connection = http.client.HTTPConnection(LOOPBACK, int(match.group(1)), timeout=10)
+        try:
+            connection.request(
+                "POST",
+                f"/ops/{self.operation}",
+                body=payload,
+                headers={
+                    "Authorization": f"Bearer {env[launcher.TOKEN_VAR]}",
+                    "Content-Type": "application/json",
+                },
+            )
+            self.answers.append(json.loads(connection.getresponse().read()))
+        finally:
+            connection.close()
+        return 0
+
+
+class CountingFactory:
+    def __init__(self, launcher_seam: Any = None) -> None:  # noqa: ANN401
+        self.channels: list[str] = []
+        self.seam = launcher_seam
+
+    def __call__(self, channel: str) -> Any:  # noqa: ANN401
+        self.channels.append(channel)
+        return self.seam if self.seam is not None else _never_launch
+
+
+def _never_launch() -> Any:  # noqa: ANN401
+    raise AssertionError("REFUSE_ALL must never launch a browser")
+
+
+def test_start_serves_the_driver_behind_refuse_all(monkeypatch: pytest.MonkeyPatch) -> None:
+    probe = DriverProbe("read_form", {"url": "https://boards.greenhouse.io/acme/jobs/1"})
+    factory = CountingFactory()
+
+    code = launcher.start(
+        runner=probe,
+        base_env={**BASE_ENV, launcher.BROWSER_CHANNEL_VAR: "chrome"},
+        launcher_factory=factory,
+    )
+
+    assert code == 0
+    [answer] = probe.answers
+    assert answer["data"]["status"] == "host_refused"
+    assert answer["data"]["host"] == "boards.greenhouse.io"
+    assert factory.channels == ["chrome"]
+
+
+def test_the_browser_channel_never_reaches_the_container() -> None:
+    runner = RecordingRunner()
+
+    launcher.start(runner=runner, base_env={**BASE_ENV, launcher.BROWSER_CHANNEL_VAR: "chrome"})
+
+    compose = (launcher.PROJECT_ROOT / launcher.COMPOSE_FILE).read_text(encoding="utf-8")
+    assert launcher.BROWSER_CHANNEL_VAR not in compose
+
+
+PUBLIC_BASE = "https://jobs.example.com"
+
+
+def admit_public_fixture(scheme: str, host: str, port: int | None) -> bool:
+    """A test policy for a public-looking fixture host, which the production floor admits."""
+    return (scheme, host) == ("https", "jobs.example.com")
+
+
+def test_an_unsupported_channel_names_its_own_remedy_and_leaves_the_driver_unavailable(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    probe = DriverProbe("read_form", {"url": f"{PUBLIC_BASE}/single_field.html"})
+
+    code = launcher.start(
+        runner=probe,
+        base_env={**BASE_ENV, launcher.BROWSER_CHANNEL_VAR: "chromium"},
+        host_policy=admit_public_fixture,
+    )
+
+    assert code == 0
+    answer = probe.answers[0]["data"]
+    assert answer["status"] == "driver_unavailable"
+    assert answer["remedy"] == CHANNEL_REMEDY
+    err = capsys.readouterr().err
+    assert launcher.BROWSER_CHANNEL_VAR in err
+    assert CHANNEL_REMEDY in err
+
+
+def test_the_production_floor_holds_whatever_policy_start_is_given() -> None:
+    probe = DriverProbe("read_form", {"url": "http://127.0.0.1:9/form.html"})
+    factory = CountingFactory()
+
+    launcher.start(
+        runner=probe, base_env=BASE_ENV, host_policy=admit_loopback, launcher_factory=factory
+    )
+
+    assert probe.answers[0]["data"]["status"] == "host_refused"  # no window was launched
+
+
+def test_the_upload_root_is_the_export_adapters_offers_folder(tmp_path: Path) -> None:
+    assert launcher.UPLOAD_DIR_NAME == OFFERS_DIR
+    assert launcher.upload_root(tmp_path) == tmp_path / OFFERS_DIR
+
+
+def test_stopping_the_companion_closes_a_handed_over_window_says_so_and_waits(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    fake = FakeLauncher(lambda: FakePage(fixture_pages(PUBLIC_BASE)))
+    probe = DriverProbe("fill_form", {"url": f"{PUBLIC_BASE}/single_field.html"})
+
+    code = launcher.start(
+        runner=probe,
+        base_env=BASE_ENV,
+        host_policy=admit_public_fixture,
+        launcher_factory=CountingFactory(fake),
+    )
+
+    assert code == 0
+    assert probe.answers[0]["data"]["status"] == "ok"
+    [browser] = fake.browsers
+    assert browser.closed.is_set()  # start returned only after the stop closed the window
+    assert HANDED_OVER_CLOSING in capsys.readouterr().err
