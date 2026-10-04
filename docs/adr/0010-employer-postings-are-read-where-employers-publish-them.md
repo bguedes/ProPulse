@@ -1,6 +1,6 @@
 # ADR-0010 — Employer postings are read where employers publish them
 
-- **Status:** Accepted
+- **Status:** Accepted. **Amended 2026-10-04** (see the amendment below): discovery proposes, the user declares. ProPulse may propose a registry entry, from a public Greenhouse, Lever or Ashby board probed by slug or from an apply URL the user pasted, and the user declares it in one action; only declared entries are read.
 - **Date:** 2026-09-30
 - **Binds:** FR-1a · **Spine invariants:** AD-5, AD-6, AD-29, AD-30
 - **Amends:** [ADR-0008](0008-visible-browser-pre-fill-and-the-submit-boundary.md) (posting reads leave the driver)
@@ -53,3 +53,27 @@ The invariant from ADR-0008 survives with its meaning made explicit. *Hidden* me
 **Fragile in one named place.** `/wday/cxs` can change without notice. It fails loudly into `degraded` rather than quietly into an empty list, and the Workday sitemap and the paste remain behind it. The same holds for every reader (story 8.5): each index and detail read appends its source's health to the append-only `careers_health` table, a source that answered with content and yielded nothing parsed is `degraded` with a named cause, and the morning list names every degraded employer and source until a later `ok` read clears it. Each reader is contract-tested against fixtures captured from its live source, and the recurring ToS-drift checklist ([`docs/compliance/tos-drift-checklist.md`](../compliance/tos-drift-checklist.md)) covers every registry host and the endpoint.
 
 **The line moved, and this record says so.** ADR-0004 warned that once one legitimate reason to connect exists, *"the boundary is a judgement call rather than a fact."* This decision answers with a boundary that is again a fact a test can assert: a declared host set, one verb, no identity. If a later change wants a host that is not declared, a verb that is not GET, or a source that is not published for machines, it is a new ADR, not a configuration change.
+
+## Amendment — 2026-10-04
+
+**Discovery proposes, the user declares.** Approved by the user on 2026-10-04.
+
+**Context.** After the registry was built, the user's store held 157 digest offers, 155 of them snippet-only, because no entry had been written. Each new employer in a digest costs a manual lookup of its ATS and a hand-written entry. The user asked for applying to need as close to zero manual work as possible.
+
+**Decision.** The boundary *"hosts are declared, not discovered"* keeps its meaning and gains a second way to declare. ProPulse may **propose** a registry entry. The user **declares** it with one explicit action. Only a declared entry is read.
+
+- **Where a declaration lives.** In the file `config/employers.toml`, or as an entry accepted in the app, stored append-only in the encrypted store with its provenance and evidence (AD-23). The permitted hosts are derived from both, per run. The file wins a collision, and a click never fails boot. A revocation is one action and removes the entry's hosts at the next run. The companion does not write the file (AD-29).
+- **What discovery may send.** Only GETs to the three public ATS API hosts this record already declares, on their documented list endpoints, for board slugs derived from a digest company's name alone. No other host is contacted to discover anything. A proposal derived from a URL the user pasted sends nothing to that URL's host before the user accepts it.
+- **What makes a proposal.** A board is proposed only when it lists a posting matching one of that company's digest offers, at the resolution floor, with the location check. A board that merely exists is not proposed.
+- **What discovery may never do.** Use a search engine, read LinkedIn or a job board, probe candidate hosts on an employer's or an ATS's domain, or accept on the user's behalf. Accepting an entry never widens the form driver's allowlist.
+- **One click on the Brief.** Accepting a proposal from an offer's Brief also confirms that offer's match, since the user sees that posting's title, location and host, as story 8.4c treats a URL the user chose. Accepting from the morning list confirms no match.
+
+**Alternatives considered.** A search engine to find careers domains: a new destination class, a third party that learns which employers the user targets, and terms and cost issues. Declined. Guessing Workday tenant hosts (`<tenant>.wd<N>.myworkdayjobs.com`): about twenty GETs per company to undeclared hosts, and the career-site name still cannot be guessed. Declined, and deferred behind an ADR of its own if it is ever wanted. Auto-accepting a board with a title match: discovery without declaration. Declined.
+
+**Consequences.**
+
+**Good.** A new start-up or scale-up employer on Greenhouse, Lever or Ashby costs one click. A large employer on Workday, Phenom or SuccessFactors costs one pasted URL, once per employer and not per offer.
+
+**Costly.** Two append-only tables, a registry read per run instead of once at boot, and a contract test whose declared set now has two sources. The ToS-drift checklist must pick up hosts accepted in the app at its next run.
+
+**Known limitation.** Measured on 2026-09-30, guessing boards from company names found clean matches for about one offer in five, and none at the large French employers. Coverage of those employers still depends on the user declaring them, from the file or from a pasted URL.

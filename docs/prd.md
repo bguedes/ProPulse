@@ -100,12 +100,14 @@ _Backlog origin: 1.1_
 
 #### FR-1a: Resolution and hydration from the employer's published sources
 
-*Added 2026-09-30 ([ADR-0010](adr/0010-employer-postings-are-read-where-employers-publish-them.md)).* For Offers above the score threshold whose company is in Bruno's target-employer registry, ProPulse can find the same posting on the employer's own careers site and read its full description and apply URL. It reads with GET requests only, and only from sources published for machines: sitemaps listed in `robots.txt`, JSON-LD `JobPosting`, public ATS APIs. Each match is a candidate that Bruno confirms before generation. An unmatched Offer keeps the paste path. Realizes UJ-1.
+*Added 2026-09-30 ([ADR-0010](adr/0010-employer-postings-are-read-where-employers-publish-them.md)). Amended 2026-10-04.* For Offers above the score threshold, or whose text is too thin to score (FR-2), whose company is in Bruno's target-employer registry, ProPulse can find the same posting on the employer's own careers site and read its full description and apply URL. It reads with GET requests only, and only from sources published for machines: sitemaps listed in `robots.txt`, JSON-LD `JobPosting`, public ATS APIs. Each match is a candidate that Bruno confirms before generation. An unmatched Offer keeps the paste path. The registry is the file Bruno writes plus the entries he accepts in the app. For a digest company not in it, ProPulse may propose an entry, from a public Greenhouse, Lever or Ashby board that lists one of that company's offers, or from an apply URL Bruno pasted. Nothing is read from a proposed entry until Bruno accepts it. Realizes UJ-1.
 
 **Consequences (testable):**
 - Given 17 digest Offers from registry employers (the 2026-09-30 measurement corpus), at least 12 reach `fetched` with the correct posting after the overnight run.
 - Given a `fetched` Offer that Bruno has not confirmed, FR-4, FR-5 and FR-6 refuse to run.
 - Given any request the fetcher issues, its host is in the declared set (registry hosts plus three public ATS API hosts), its verb is GET, and it carries no cookie or credential.
+- Given a digest company not in the registry whose public Greenhouse, Lever or Ashby board lists one of its offers, a proposal appears on the morning list after the overnight run, and nothing from that board is read for resolution until Bruno accepts it. *(Added 2026-10-04.)*
+- Given a pasted apply URL on an undeclared host, no request reaches that host before Bruno accepts the proposed entry. *(Added 2026-10-04.)*
 
 **Out of Scope:** LinkedIn and every job board, for every purpose; any form endpoint; any browser.
 
@@ -114,10 +116,11 @@ _Backlog origin: 1.1_
 The Scorer can compute a Relevance Score for each collected Offer, using Bruno's canonical profile and stated criteria (location: Paris region, hybrid, or remote in Europe; working language: English or French; seniority, GenAI/architecture fit, sector). Realizes UJ-1.
 
 **Consequences (testable):**
-- Every persisted Offer has a Score in `[0, 100]` and a short, human-readable rationale ("matches: RAG, LangChain, Paris hybrid; misses: 10+ years explicit").
+- Every persisted Offer with enough text to judge has a Score in `[0, 100]` and a short, human-readable rationale ("matches: RAG, LangChain, Paris hybrid; misses: 10+ years explicit").
 - An Offer that requires a language Bruno does not speak (for example German) is scored as a mismatch, whatever its skills match, and its rationale names the language.
 - Offers below a configurable threshold do not appear on the default Application Brief queue but remain queryable in the local store.
 - Re-scoring an Offer with the same profile and criteria is idempotent (same Score, same rationale).
+- Given an Offer whose only text is its title, company and location (below the scorable floor), no model is called and the Offer shows "texte insuffisant" instead of a number. *(Added 2026-10-04, quick fix QF-2.)*
 
 **Notes:** `[ASSUMPTION]` Bruno's canonical profile is provided as a structured file at a known path; format to be defined in Solutioning.
 
