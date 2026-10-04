@@ -159,12 +159,12 @@ def test_a_nameless_cv_is_titled_cv() -> None:
 @pytest.mark.parametrize(
     ("host", "expected"),
     [
-        ("C:\\Users\\bruno\\ProPulse", "C:\\Users\\bruno\\ProPulse\\inbox\\cv.docx"),
-        ("C:\\Users\\bruno\\ProPulse\\", "C:\\Users\\bruno\\ProPulse\\inbox\\cv.docx"),
-        ("\\\\nas\\bruno\\ProPulse", "\\\\nas\\bruno\\ProPulse\\inbox\\cv.docx"),
+        ("C:\\Users\\alex\\ProPulse", "C:\\Users\\alex\\ProPulse\\inbox\\cv.docx"),
+        ("C:\\Users\\alex\\ProPulse\\", "C:\\Users\\alex\\ProPulse\\inbox\\cv.docx"),
+        ("\\\\nas\\alex\\ProPulse", "\\\\nas\\alex\\ProPulse\\inbox\\cv.docx"),
         (
-            "/Users/bruno/Library/Application Support/ProPulse",
-            "/Users/bruno/Library/Application Support/ProPulse/inbox/cv.docx",
+            "/Users/alex/Library/Application Support/ProPulse",
+            "/Users/alex/Library/Application Support/ProPulse/inbox/cv.docx",
         ),
         (None, "/data/inbox/cv.docx"),
         ("   ", "/data/inbox/cv.docx"),
@@ -194,7 +194,7 @@ def test_a_dot_dot_path_is_normalised_before_it_is_placed() -> None:
 
 
 def test_the_export_writes_the_offer_file_and_answers_its_host_path(tmp_path: Path) -> None:
-    settings = Settings(data_dir=tmp_path, host_data_dir="C:\\Users\\bruno\\ProPulse")
+    settings = Settings(data_dir=tmp_path, host_data_dir="C:\\Users\\alex\\ProPulse")
     exporter = FileExporter(settings, render_docx, render_pdf)
     offer_id = uuid7()
 
@@ -202,13 +202,13 @@ def test_the_export_writes_the_offer_file_and_answers_its_host_path(tmp_path: Pa
 
     written = tmp_path / OFFERS_DIR / str(offer_id) / "v1" / CV_FILE
     assert written.is_file()
-    assert result.host_path == f"C:\\Users\\bruno\\ProPulse\\offers\\{offer_id}\\v1\\{CV_FILE}"
+    assert result.host_path == f"C:\\Users\\alex\\ProPulse\\offers\\{offer_id}\\v1\\{CV_FILE}"
     assert result.file_hash == short_hash(written.read_bytes())
     assert _texts(written.read_bytes())[0] == "Alex Example"
     assert sorted(path.name for path in written.parent.iterdir()) == [CV_FILE, PDF_FILE]
     assert exporter.host_path(offer_id, 1, faithful_document()) == result.host_path
     pdf = written.parent / PDF_FILE
-    assert result.pdf_host_path == f"C:\\Users\\bruno\\ProPulse\\offers\\{offer_id}\\v1\\{PDF_FILE}"
+    assert result.pdf_host_path == f"C:\\Users\\alex\\ProPulse\\offers\\{offer_id}\\v1\\{PDF_FILE}"
     assert exporter.pdf_host_path(offer_id, 1, faithful_document()) == result.pdf_host_path
     assert pdf.read_bytes() == render_pdf(faithful_document(), "en")
     assert result.pdf_file_hash == short_hash(pdf.read_bytes())
@@ -288,7 +288,7 @@ def test_a_pdf_without_a_matching_cv_docx_is_kept(tmp_path: Path) -> None:
     offer_id = uuid7()
     folder = tmp_path / OFFERS_DIR / str(offer_id) / "v1"
     folder.mkdir(parents=True)
-    (folder / "Acme - CV.pdf").write_bytes(b"a PDF Bruno dropped here")
+    (folder / "Acme - CV.pdf").write_bytes(b"a PDF the user dropped here")
 
     exporter.export(offer_id, 1, faithful_document(), "en")
 

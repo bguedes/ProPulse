@@ -68,7 +68,7 @@ const GREENHOUSE: AtsTarget = {
   source: "anticipated",
   registry_version: "1",
   fields: [
-    expectedField("First name", { value: "Bruno" }),
+    expectedField("First name", { value: "Alex" }),
     expectedField("Email", { kind: "contact", value: "" }),
   ],
 };
@@ -93,7 +93,7 @@ function hydrated(changes: Partial<Offer> = {}): Offer {
 }
 
 const CV_DOCUMENT = {
-  header: { name: "Bruno Guedes", headline: "GenAI solution architect", location_text: "", contacts: [] },
+  header: { name: "Alex Example", headline: "GenAI solution architect", location_text: "", contacts: [] },
   summary: ["Architect."],
   experience: [
     {
@@ -326,7 +326,7 @@ describe("the complete Brief", () => {
 
     expect(card).toHaveClass("bg-surface-card", "border-text-annotation");
     expect(card.querySelector("[data-part='cv-tab']")).toHaveTextContent("baseline · adapted");
-    expect(card).toHaveTextContent("Bruno Guedes");
+    expect(card).toHaveTextContent("Alex Example");
     expect(card).toHaveTextContent("GenAI solution architect");
     expect(within(card).getByText("Principal Architect")).toHaveClass("font-bold");
     expect(within(card).getByText("Oracle · 2019 – 2025")).toHaveClass("italic");
@@ -525,7 +525,7 @@ describe("Copy section", () => {
       "Fit rationale",
       "--- Fit rationale ---\nScore 91 / 100 · high\nStrong RAG match.\nMatched: RAG, OCI\nMissed: none",
     ],
-    ["Fields the recruiter form expects", "--- Fields the recruiter form expects ---\nFirst name: Bruno\nEmail"],
+    ["Fields the recruiter form expects", "--- Fields the recruiter form expects ---\nFirst name: Alex\nEmail"],
   ])("copies %s as its marker line and its text, then shows the toast", async (name, text) => {
     const user = userEvent.setup();
     const write = vi.spyOn(navigator.clipboard, "writeText");
@@ -548,7 +548,7 @@ describe("Copy section", () => {
       [
         "--- Adapted CV · excerpt ---",
         "baseline · adapted",
-        "Bruno Guedes",
+        "Alex Example",
         "GenAI solution architect",
         "Principal Architect",
         "Oracle · 2019 – 2025",
@@ -607,13 +607,13 @@ describe("Copy section", () => {
   it("builds the card's lines without a headline, a period or bullets", () => {
     // The generated type marks the defaulted lists required; an older answer may still omit them.
     const bare = {
-      header: { name: "Bruno Guedes" },
+      header: { name: "Alex Example" },
       experience: [{ employer: "Oracle", role: "Architect" }],
     } as unknown as CvDocument;
 
     expect(cvPlainLines(bare, "Role", "Co")).toEqual([
       "baseline · adapted",
-      "Bruno Guedes",
+      "Alex Example",
       "Architect",
       "Oracle",
       "Adapted for: Role at Co · baseline adaptation, no Judge weighting yet",
@@ -719,7 +719,7 @@ describe("the CV's source", () => {
     expect(copied).not.toContain("gave no usable winner");
   });
 
-  it("names a candidate Bruno chose over the Judge's pick: Ensemble · your choice (story 4.5)", async () => {
+  it("names a candidate the user chose over the Judge's pick: Ensemble · your choice (story 4.5)", async () => {
     const user = userEvent.setup();
     const write = vi.spyOn(navigator.clipboard, "writeText");
     renderBrief(hydrated(), withCv({ source: "ensemble", overridden: true }));
@@ -744,7 +744,7 @@ describe("the CV's source", () => {
     expect(caption?.textContent).not.toContain("Judge");
   });
 
-  it("refuses a Brief whose baseline claims to be Bruno's choice", () => {
+  it("refuses a Brief whose baseline claims to be the user's choice", () => {
     const view = withCv({ source: "baseline", overridden: true });
 
     expect(isBriefView(view)).toBe(false);

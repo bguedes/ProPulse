@@ -23,13 +23,13 @@ from propulse.domain.export import first_phone, linkedin_link, profile_link
 from propulse.domain.hosts import host_of, is_on
 
 HEADER = CvHeader(
-    name="Bruno  Da Silva Guedes",
+    name="Alex  Da Costa Example",
     contacts=(
-        "bruno@example.com | +33 6 12 34 56 78",
-        "linkedin.com/in/bruno-1234567",
+        "alex@example.com | +33 6 39 98 00 00",
+        "linkedin.com/in/alex-1234567",
     ),
 )
-CV_PATH = "C:\\Users\\bruno\\ProPulse\\offers\\x\\Bruno - CV.docx"
+CV_PATH = "C:\\Users\\alex\\ProPulse\\offers\\x\\Alex - CV.docx"
 GENERIC_LABELS = (
     "First name",
     "Last name",
@@ -186,11 +186,11 @@ def test_values_come_from_the_cv_header_and_the_export_path() -> None:
     target = with_values(anticipate("https://careers.acme.fr/job/9"), HEADER, CV_PATH)
 
     fields = _by_label(target)
-    assert fields["First name"].value == "Bruno Da Silva"
-    assert fields["Last name"].value == "Guedes"
-    assert fields["Email"].value == "bruno@example.com"
-    assert fields["Phone"].value == "+33 6 12 34 56 78"
-    assert fields["LinkedIn"].value == "https://linkedin.com/in/bruno-1234567"
+    assert fields["First name"].value == "Alex Da Costa"
+    assert fields["Last name"].value == "Example"
+    assert fields["Email"].value == "alex@example.com"
+    assert fields["Phone"].value == "+33 6 39 98 00 00"
+    assert fields["LinkedIn"].value == "https://linkedin.com/in/alex-1234567"
     assert fields["CV"].value == CV_PATH
     assert fields["Cover letter / motivation"].value == ""
     assert fields["Why this role"].value == ""
@@ -202,7 +202,7 @@ def test_values_fill_the_full_name_and_leave_a_website_and_a_choice_empty() -> N
         with_values(anticipate("https://a.wd1.myworkdayjobs.com/x"), HEADER, CV_PATH)
     )
 
-    assert lever["Full name"].value == "Bruno Da Silva Guedes"
+    assert lever["Full name"].value == "Alex Da Costa Example"
     assert lever["Resume/CV"].value == CV_PATH
     assert lever["Website"].value == ""
     assert workday["How did you hear about us?"].value == ""
@@ -220,10 +220,10 @@ def test_values_keep_the_rest_of_the_target() -> None:
 
 
 def test_a_header_without_contacts_gives_empty_values() -> None:
-    target = with_values(anticipate(None), CvHeader(name="Bruno"), "")
+    target = with_values(anticipate(None), CvHeader(name="Alex"), "")
 
     fields = _by_label(target)
-    assert (fields["First name"].value, fields["Last name"].value) == ("Bruno", "")
+    assert (fields["First name"].value, fields["Last name"].value) == ("Alex", "")
     assert fields["Email"].value == fields["Phone"].value == fields["LinkedIn"].value == ""
 
 
@@ -243,17 +243,17 @@ def test_an_unlisted_label_keeps_its_value() -> None:
 @pytest.mark.parametrize(
     ("name", "split"),
     [
-        ("Bruno Guedes", ("Bruno", "Guedes")),
-        ("Bruno", ("Bruno", "")),
+        ("Alex Example", ("Alex", "Example")),
+        ("Alex", ("Alex", "")),
         ("  Jean   Paul  Sartre ", ("Jean Paul", "Sartre")),
-        ("GUEDES Bruno", ("Bruno", "GUEDES")),
-        ("Bruno GUEDES", ("Bruno", "GUEDES")),
-        ("DA SILVA GUEDES Bruno", ("Bruno", "DA SILVA GUEDES")),
-        ("Guedes, Bruno", ("Bruno", "Guedes")),
-        ("Da Silva Guedes,  Bruno Jean", ("Bruno Jean", "Da Silva Guedes")),
-        ("Guedes,", ("Guedes", "")),
-        ("BRUNO GUEDES", ("BRUNO", "GUEDES")),
-        ("Bruno D Guedes", ("Bruno D", "Guedes")),
+        ("EXAMPLE Alex", ("Alex", "EXAMPLE")),
+        ("Alex EXAMPLE", ("Alex", "EXAMPLE")),
+        ("DA COSTA EXAMPLE Alex", ("Alex", "DA COSTA EXAMPLE")),
+        ("Example, Alex", ("Alex", "Example")),
+        ("Da Costa Example,  Alex Jean", ("Alex Jean", "Da Costa Example")),
+        ("Example,", ("Example", "")),
+        ("ALEX EXAMPLE", ("ALEX", "EXAMPLE")),
+        ("Alex D Example", ("Alex D", "Example")),
         ("", ("", "")),
     ],
 )
@@ -289,39 +289,39 @@ def test_a_suffix_match_needs_a_dot() -> None:
 
 
 def test_a_linkedin_field_takes_only_a_linkedin_link() -> None:
-    github_only = CvHeader(name="Bruno", contacts=("https://github.com/bruno",))
-    both = ("https://github.com/bruno", "LinkedIn: www.linkedin.com/in/bruno")
+    github_only = CvHeader(name="Alex", contacts=("https://github.com/alex",))
+    both = ("https://github.com/alex", "LinkedIn: www.linkedin.com/in/alex")
 
     fields = _by_label(with_values(anticipate(None), github_only, CV_PATH))
 
     assert fields["LinkedIn"].value == ""
     assert linkedin_link(github_only.contacts) == ""
-    assert linkedin_link(both) == "https://www.linkedin.com/in/bruno"
+    assert linkedin_link(both) == "https://www.linkedin.com/in/alex"
     assert linkedin_link(("https://notlinkedin.com/in/x",)) == ""
     # The 3.1 clipboard block keeps its fallback to the first URL.
-    assert profile_link(github_only.contacts) == "https://github.com/bruno"
+    assert profile_link(github_only.contacts) == "https://github.com/alex"
 
 
 @pytest.mark.parametrize(
     ("contact", "phone"),
     [
-        ("+33 6 12 34 56 78", "+33 6 12 34 56 78"),
-        ("06 12 34 56 78", "06 12 34 56 78"),
-        ("(+33) 6 12 34 56 78", "(+33) 6 12 34 56 78"),
-        ("Tel: (+33) 6 12 34 56 78.", "(+33) 6 12 34 56 78"),
-        ("06.12.34.56.78", "06.12.34.56.78"),
+        ("+33 6 39 98 00 00", "+33 6 39 98 00 00"),
+        ("06 39 98 00 00", "06 39 98 00 00"),
+        ("(+33) 6 39 98 00 00", "(+33) 6 39 98 00 00"),
+        ("Tel: (+33) 6 39 98 00 00.", "(+33) 6 39 98 00 00"),
+        ("06.39.98.00.00", "06.39.98.00.00"),
         ("(01) 23-45-67-89", "(01) 23-45-67-89"),
-        ("Tel (06 12 34 56 78)", "(06 12 34 56 78)"),
-        ("06 12 34 56 78)", "06 12 34 56 78"),
+        ("Tel (06 39 98 00 00)", "(06 39 98 00 00)"),
+        ("06 39 98 00 00)", "06 39 98 00 00"),
         ("Né le 12.03.1985 | Paris", ""),
         ("2015-2023 freelance", ""),
         ("2015 - 2023", ""),
         ("1985-03-12", ""),
         ("12-03-1985", ""),
-        ("Né le 12.03.1985 | 06 12 34 56 78", "06 12 34 56 78"),
+        ("Né le 12.03.1985 | 06 39 98 00 00", "06 39 98 00 00"),
         ("Paris 75011", ""),
-        ("linkedin.com/in/bruno-1234567", ""),
-        ("bruno1234567@example.com", ""),
+        ("linkedin.com/in/alex-1234567", ""),
+        ("alex1234567@example.com", ""),
     ],
 )
 def test_the_first_phone_number(contact: str, phone: str) -> None:

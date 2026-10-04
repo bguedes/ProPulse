@@ -390,7 +390,7 @@ def test_a_failing_stdout_is_reported() -> None:
 
 
 GREENHOUSE_URL = "https://boards.greenhouse.io/acme/jobs/1"
-FIELD_PATH = "C:\\Users\\bruno\\ProPulse\\offers\\{offer_id}\\Alex Example - CV.docx"
+FIELD_PATH = "C:\\Users\\alex\\ProPulse\\offers\\{offer_id}\\Alex Example - CV.docx"
 
 
 def _fields_app(version: InputVersion | None) -> TestClient:

@@ -1,8 +1,8 @@
-"""Story 4.6 acceptance: Bruno re-runs the Ensemble alone, through the composed app.
+"""Story 4.6 acceptance: the user re-runs the Ensemble alone, through the composed app.
 
 The app is booted by ``main`` on a real keyed store in ``tmp_path``, with ``PROPULSE_ENSEMBLE``
 set and every role on a local model (the Judge's hosted fallback is priced in the estimate).
-``offer adapt 1`` runs a generation, whose Judge picks ``ats``, adopted. Bruno then overrules it
+``offer adapt 1`` runs a generation, whose Judge picks ``ats``, adopted. the user then overrules it
 for ``balanced``, reads the estimate and re-runs from the overlay, the Judge now picking
 ``recruiter``: a new run is stored, no baseline adaptation is recomputed (no ``CV_ADAPTER``
 call), recruiter's CV is adopted, and the earlier override does not carry over to the new run.
@@ -95,7 +95,7 @@ def _audited(printed: str, event: str) -> list[dict[str, Any]]:
     return [line for line in found if line.get("event") == event]
 
 
-def test_bruno_reruns_the_ensemble_alone_and_its_new_winner_is_adopted(
+def test_the_user_reruns_the_ensemble_alone_and_its_new_winner_is_adopted(
     data_dir: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     gateway = SwitchingJudge({LlmRole.ENSEMBLE_RECRUITER: recruiter_document()})

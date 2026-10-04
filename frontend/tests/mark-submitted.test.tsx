@@ -41,7 +41,7 @@ const THIS_YEAR = new Date().getUTCFullYear();
 const DAY = THIS_YEAR === 2026 ? "30 September" : "30 September 2026";
 
 const CV_DOCUMENT = {
-  header: { name: "Bruno Guedes", headline: "Architect", location_text: "", contacts: [] },
+  header: { name: "Alex Example", headline: "Architect", location_text: "", contacts: [] },
   summary: ["Architect."],
   experience: [],
   education: [],
@@ -65,7 +65,7 @@ function hydrated(): Offer {
       recognised: true,
       source: "anticipated",
       registry_version: "1",
-      fields: [expectedField("First name", { value: "Bruno" })],
+      fields: [expectedField("First name", { value: "Alex" })],
     },
     job: null,
     answers: [],

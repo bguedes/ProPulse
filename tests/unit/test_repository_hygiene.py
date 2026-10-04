@@ -60,3 +60,34 @@ def test_only_the_example_employer_registry_is_tracked_under_config() -> None:
     tracked = [path for path in _tracked() if PurePosixPath(path).parts[0] == "config"]
 
     assert set(tracked) <= {"config/employers.example.toml"}
+
+
+PRIVATE = (
+    "criteria.toml",
+    "samples/digest.eml",
+    "tests/fixtures/careers/captured/MAPPING.local.md",
+)
+"""Personal files that live in the working folder: a user's criteria, the real job-alert
+e-mails, and the local key back from the anonymised careers captures (story 7.4)."""
+
+
+@pytest.mark.parametrize("path", PRIVATE)
+def test_a_private_file_is_ignored_and_never_tracked(path: str) -> None:
+    git = shutil.which("git")
+    if git is None:
+        pytest.skip("git is not installed")
+    ignored = subprocess.run(
+        [git, "check-ignore", "--no-index", "-q", path], cwd=REPO_ROOT, check=False
+    )
+
+    assert ignored.returncode == 0
+    tracked = _tracked()
+    assert path not in tracked
+    assert not [name for name in tracked if name.startswith("samples/")]
+
+
+def test_the_private_ignore_rules_are_anchored_to_the_repository_root() -> None:
+    rules = (REPO_ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
+
+    assert "/criteria.toml" in rules
+    assert "/samples/" in rules

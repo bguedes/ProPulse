@@ -1,0 +1,13 @@
+# Opt-in local hooks (story 7.4). CI scans only the tree that was pushed, so a secret it catches
+# is already in history; this hook catches it before the commit exists. Enable it once with
+#   uvx pre-commit install
+# It runs the same detect-secrets version (the locked dev dependency) with the same baseline.
+repos:
+  - repo: local
+    hooks:
+      - id: detect-secrets
+        name: detect-secrets
+        entry: uv run --locked detect-secrets-hook --baseline .secrets.baseline
+        language: system
+        pass_filenames: true
+        exclude: ^\.secrets\.baseline$

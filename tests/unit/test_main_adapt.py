@@ -31,7 +31,7 @@ from tests.fixtures.cv.fakes import DOCX_FIXTURE, NoRefusals
 from tests.fixtures.cv.persona import faithful_document
 
 EXAMPLE = Path(__file__).resolve().parents[2] / "criteria.example.toml"
-HOST_DIR = "C:\\Users\\bruno\\ProPulse"
+HOST_DIR = "C:\\Users\\alex\\ProPulse"
 OFFER_TEXT = "PROPULSE-OFFER-3-1: Nous construisons des plateformes RAG."
 WAIT_S = 10.0
 

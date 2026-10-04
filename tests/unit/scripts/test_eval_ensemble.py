@@ -2,7 +2,7 @@
 
 The real gateway (shipped routing, every local row answered by a script), the real adaptation
 stage and the real Ensemble run on ten fake Offers and the synthetic persona's CV. No model is
-called and nothing of Bruno's is read.
+called and nothing of the user's is read.
 """
 
 import importlib.util

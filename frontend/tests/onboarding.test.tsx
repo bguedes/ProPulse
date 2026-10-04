@@ -13,7 +13,7 @@ import { deferred, fakeSettings, osColourScheme, quietMorning } from "./support"
 
 const MODEL_REMEDY =
   "start LM Studio's local server on the host, or set LMSTUDIO_BASE_URL; ProPulse tried http://host.docker.internal:1234";
-const CV_PATH = "C:\\Users\\bruno\\AppData\\Local\\ProPulse\\inbox\\cv.docx";
+const CV_PATH = "C:\\Users\\alex\\AppData\\Local\\ProPulse\\inbox\\cv.docx";
 const CV_REMEDY = `put your master CV at ${CV_PATH}, or point PROPULSE_CV_SOURCE at it`;
 
 function check(

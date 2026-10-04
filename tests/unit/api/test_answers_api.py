@@ -1,4 +1,4 @@
-"""The drafted answers on the Offer detail, and Bruno's edits of them (story 3.8)."""
+"""The drafted answers on the Offer detail, and the user's edits of them (story 3.8)."""
 
 from collections.abc import Iterator
 from typing import Any

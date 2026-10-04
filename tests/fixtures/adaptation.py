@@ -34,7 +34,7 @@ from tests.fixtures.scoring import new_score
 
 ADAPTED_MARKER: Final = "PROPULSE-ADAPTED-MARKER"
 """A string only the adapted CV holds; it must never reach stdout."""
-HOST_PATH: Final = "C:\\Users\\bruno\\ProPulse\\offers\\{offer_id}\\v{version}\\{name} - CV.docx"
+HOST_PATH: Final = "C:\\Users\\alex\\ProPulse\\offers\\{offer_id}\\v{version}\\{name} - CV.docx"
 
 
 def adapted_document(*, rewrite_header: bool = False) -> CvDocument:

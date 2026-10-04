@@ -1,5 +1,5 @@
 /**
- * Story 4.6: Bruno re-runs the Ensemble from the deliberation overlay. `Re-run Ensemble` sits in
+ * Story 4.6: the user re-runs the Ensemble from the deliberation overlay. `Re-run Ensemble` sits in
  * the overlay's header; its accessible name states the estimate read when the overlay opened
  * (free on local models, euros against what is left of the cap, or unavailable). While the
  * re-run runs, the control is disabled and busy, the cards are dimmed and a polite line says so;

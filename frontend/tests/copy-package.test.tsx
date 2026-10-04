@@ -28,12 +28,12 @@ import { ToastProvider } from "../src/toast/ToastProvider";
 import { briefOf, expectedField, offer } from "./morning-support";
 import { type Deferred, deferred } from "./support";
 
-const HOST_PATH = "C:\\Users\\Bruno\\ProPulse\\offers\\x\\v1\\Bruno Guedes - CV.docx";
+const HOST_PATH = "C:\\Users\\Alex\\ProPulse\\offers\\x\\v1\\Alex Example - CV.docx";
 const PAGE = "/offers/5/package";
-const BLOCK = "--- First name ---\nBruno\n--- CV file ---\n" + HOST_PATH;
+const BLOCK = "--- First name ---\nAlex\n--- CV file ---\n" + HOST_PATH;
 
 const CV_DOCUMENT = {
-  header: { name: "Bruno Guedes", headline: "Architect", location_text: "", contacts: [] },
+  header: { name: "Alex Example", headline: "Architect", location_text: "", contacts: [] },
   summary: ["Architect."],
   experience: [],
   education: [],
@@ -57,7 +57,7 @@ function hydrated(): Offer {
       recognised: true,
       source: "anticipated",
       registry_version: "1",
-      fields: [expectedField("First name", { value: "Bruno" })],
+      fields: [expectedField("First name", { value: "Alex" })],
     },
     job: null,
     answers: [],

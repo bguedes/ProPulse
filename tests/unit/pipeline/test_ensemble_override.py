@@ -1,4 +1,4 @@
-"""Story 4.5: Bruno overrules the Judge, through every row of the matrix, on in-memory stores.
+"""Story 4.5: the user overrules the Judge, through every row of the matrix, on in-memory stores.
 
 The service reads the latest stored run, refuses a stale run, an unkept candidate, changed
 inputs or a submitted Application (again under the write lock), and appends the override with
@@ -481,7 +481,7 @@ def test_a_chosen_adaptation_is_reused_as_a_cache_hit_even_with_the_ensemble_off
     current = rig.current()
 
     assert current is not None and current.flagged  # its keyword flag would call for a re-run
-    assert reusable(current, reuse_adopted=False)  # but Bruno's choice stays (AD-23)
+    assert reusable(current, reuse_adopted=False)  # but the user's choice stays (AD-23)
     unjudged = current.model_copy(update={"ensemble_overridden": False, "ensemble_unjudged": True})
     assert reusable(unjudged, reuse_adopted=False)
     judges = current.model_copy(update={"ensemble_overridden": False})

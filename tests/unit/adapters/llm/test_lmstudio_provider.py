@@ -21,7 +21,7 @@ from tests.unit.adapters.llm.support import InMemoryLedger, ignore_usage
 
 BASE = "http://lmstudio.test:1234"
 CHAT_URL = f"{BASE}/v1/chat/completions"
-SECRET_PROMPT = "Bruno's CV says: led the RAG platform at ACME"
+SECRET_PROMPT = "Alex's CV says: led the RAG platform at ACME"
 MESSAGES = (
     ChatMessage(role="system", content="Score it."),
     ChatMessage(role="user", content=SECRET_PROMPT),

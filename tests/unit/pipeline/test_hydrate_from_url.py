@@ -1,4 +1,4 @@
-"""Story 8.4c: a pasted apply URL, read for Bruno; the reader and the hydrate service."""
+"""Story 8.4c: a pasted apply URL, read for the user; the reader and the hydrate service."""
 
 from collections.abc import Iterator
 from uuid import UUID

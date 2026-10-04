@@ -371,7 +371,7 @@ def test_a_missing_server_entry_is_refused_naming_the_provider() -> None:
 def test_the_url_shown_is_the_origin_never_a_path_or_credentials(
     data_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    raw = "http://bruno:secret@lmstudio.test:1234/v1"
+    raw = "http://alex:secret@lmstudio.test:1234/v1"
     monkeypatch.setenv("LMSTUDIO_BASE_URL", raw)
     serve, probe = Serve(), Probe(down=frozenset({raw}))
 

@@ -216,7 +216,7 @@ def test_all_green_serves_the_ready_page_and_a_healthy_api(
 def test_a_missing_cv_fails_after_inference_and_names_the_host_path(
     data_dir: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setenv("PROPULSE_HOST_DATA_DIR", "C:\\Users\\bruno\\AppData\\Local\\ProPulse")
+    monkeypatch.setenv("PROPULSE_HOST_DATA_DIR", "C:\\Users\\alex\\AppData\\Local\\ProPulse")
     serve, probe = CaptureServe(), Probe()
 
     assert entry.main(serve, probe=probe) == entry.EXIT_OK
@@ -225,7 +225,7 @@ def test_a_missing_cv_fails_after_inference_and_names_the_host_path(
     outcomes = [check["outcome"] for check in body["checks"]]
     assert outcomes == ["pass", "pass", "fail"]
     cv = body["checks"][2]
-    host_cv = "C:\\Users\\bruno\\AppData\\Local\\ProPulse\\inbox\\cv.docx"
+    host_cv = "C:\\Users\\alex\\AppData\\Local\\ProPulse\\inbox\\cv.docx"
     assert cv["resolved"] == host_cv
     assert host_cv in cv["remedy"]
     assert set(probe.urls) == {INFERENCE}  # the model is checked before the CV
@@ -832,7 +832,7 @@ def test_a_cv_source_outside_the_data_dir_is_labelled_a_container_path(
 ) -> None:
     elsewhere = tmp_path_factory.mktemp("elsewhere") / "cv.docx"
     monkeypatch.setenv("PROPULSE_CV_SOURCE", str(elsewhere))
-    monkeypatch.setenv("PROPULSE_HOST_DATA_DIR", "/Users/bruno/ProPulse")
+    monkeypatch.setenv("PROPULSE_HOST_DATA_DIR", "/Users/alex/ProPulse")
     serve = CaptureServe()
 
     entry.main(serve, probe=Probe())
@@ -845,13 +845,13 @@ def test_a_cv_source_outside_the_data_dir_is_labelled_a_container_path(
 def test_a_host_path_is_not_labelled_a_container_path(
     data_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PROPULSE_HOST_DATA_DIR", "/Users/bruno/ProPulse")
+    monkeypatch.setenv("PROPULSE_HOST_DATA_DIR", "/Users/alex/ProPulse")
     serve = CaptureServe()
 
     entry.main(serve, probe=Probe())
 
     remedy = serve.client().get("/api/gate").json()["data"]["checks"][2]["remedy"]
-    assert "/Users/bruno/ProPulse/inbox/cv.docx," in remedy
+    assert "/Users/alex/ProPulse/inbox/cv.docx," in remedy
     assert "inside the container" not in remedy
 
 

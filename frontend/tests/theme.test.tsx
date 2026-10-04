@@ -47,7 +47,7 @@ describe("the colour mode", () => {
     expect(theme()).toBe("daylight");
   });
 
-  it("follows later OS changes until Bruno picks, then ignores them", async () => {
+  it("follows later OS changes until the user picks, then ignores them", async () => {
     const os = osColourScheme(false);
     const settings = fakeSettings(null);
     render(<App onboarding={greenOnboarding()} settings={settings} morning={quietMorning()} />);
@@ -143,7 +143,7 @@ describe("the colour mode", () => {
     expect(theme()).toBe("daylight");
   });
 
-  it("keeps Bruno's pick when the stored preference arrives after it", async () => {
+  it("keeps the user's pick when the stored preference arrives after it", async () => {
     osColourScheme(false);
     const read = deferred<UiSettings>();
     const settings = { ...fakeSettings(null), read: () => read.promise };

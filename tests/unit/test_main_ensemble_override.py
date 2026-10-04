@@ -1,8 +1,8 @@
-"""Story 4.5 acceptance: Bruno overrules the Judge, through the composed app.
+"""Story 4.5 acceptance: the user overrules the Judge, through the composed app.
 
 The app is booted by ``main`` on a real keyed store in ``tmp_path`` with ``PROPULSE_ENSEMBLE``
 set and a Judge that picks ``ats``. ``offer adapt 1`` runs a generation job, which adopts the
-Judge's ats. Then Bruno chooses recruiter in the overlay's run: the override is stored, audited
+Judge's ats. Then the user chooses recruiter in the overlay's run: the override is stored, audited
 ``judge.overridden`` (ats to recruiter), the Brief says the CV is his choice, and the package
 frozen afterwards carries recruiter's CV. Choosing ats again returns to the Judge's pick.
 """
@@ -99,7 +99,7 @@ def _exported(data_dir: Path, offer_id: str) -> str:
     return "\n".join(paragraph.text for paragraph in docx.Document(str(written)).paragraphs)
 
 
-def test_bruno_overrules_the_judge_and_the_frozen_package_carries_his_choice(
+def test_the_user_overrules_the_judge_and_the_frozen_package_carries_his_choice(
     data_dir: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     gateway = AtsJudge({LlmRole.ENSEMBLE_RECRUITER: recruiter_document()})

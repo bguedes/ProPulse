@@ -45,7 +45,7 @@ FILE_BUDGET: Final = 260
 CHOICE_BUDGET: Final = 100
 NAME_SEPARATOR: Final = " "
 SURNAME_FIRST_SEPARATOR: Final = ","
-"""``Guedes, Bruno``: the surname, a comma, then the given names."""
+"""``Example, Alex``: the surname, a comma, then the given names."""
 MIN_SURNAME_LETTERS: Final = 2
 
 
@@ -327,7 +327,7 @@ def anticipate(url: str | None) -> AtsTarget:
 def split_name(name: str) -> tuple[str, str]:
     """``name`` as first and last name.
 
-    ``Last, First`` splits at the comma; a word all in capitals (``GUEDES Bruno``) is the last
+    ``Last, First`` splits at the comma; a word all in capitals (``EXAMPLE Alex``) is the last
     name wherever it stands, unless every word is; otherwise the split is at the last space.
     One word is a first name.
     """
@@ -345,7 +345,7 @@ def split_name(name: str) -> tuple[str, str]:
 
 
 def _is_capitalised_surname(word: str) -> bool:
-    """Whether ``word`` is written all in capitals, as a surname often is (``GUEDES``)."""
+    """Whether ``word`` is written all in capitals, as a surname often is (``EXAMPLE``)."""
     letters = [char for char in word if char.isalpha()]
     return len(letters) >= MIN_SURNAME_LETTERS and all(char.isupper() for char in letters)
 

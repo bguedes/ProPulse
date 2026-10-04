@@ -40,7 +40,7 @@ KEY_VARIABLE = "PROPULSE_LLM_KEY_ACME"
 BASE = "https://api.acme.test/compat/v1"
 CHAT_URL = f"{BASE}/chat/completions"
 HOST = "api.acme.test"
-SECRET_PROMPT = "Bruno's CV says: led the RAG platform at ACME"
+SECRET_PROMPT = "Alex's CV says: led the RAG platform at ACME"
 MESSAGES = (
     ChatMessage(role="system", content="Score it."),
     ChatMessage(role="user", content=SECRET_PROMPT),

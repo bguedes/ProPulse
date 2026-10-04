@@ -1,5 +1,5 @@
 /**
- * Story 4.5: Bruno overrules the Judge in the deliberation overlay. Each kept card is a button;
+ * Story 4.5: the user overrules the Judge in the deliberation overlay. Each kept card is a button;
  * clicking it (or Enter / Space on it) records the choice with no confirm dialog, moves the
  * `SELECTED` stamp and the vermillion treatment to it, labels it `Your choice` while the Judge's
  * card keeps `Judge's pick`, and a toast confirms. Choosing the Judge's pick again returns the

@@ -50,7 +50,7 @@ def _entry(period: str, employer: str = "Acme", role: str = "Architect") -> Expe
 
 def _cv(**changes: object) -> CvDocument:
     base = CvDocument(
-        header=CvHeader(name="Bruno Guedes"),
+        header=CvHeader(name="Alex Example"),
         summary=("Architect of data platforms.",),
         experience=(_entry("03/2021 - today"), _entry("2017 - 2021"), _entry("2012 - 2017")),
         education=(CredentialEntry(title="MSc"),),

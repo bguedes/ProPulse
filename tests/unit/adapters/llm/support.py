@@ -79,7 +79,7 @@ def routing(*rows: ModelRow) -> ModelConfig:
     return ModelConfig(rows=table)
 
 
-SECRET_PROMPT = "Bruno's CV says: led the RAG platform at ACME"
+SECRET_PROMPT = "Alex's CV says: led the RAG platform at ACME"
 SECRET_OUTPUT = "matches RAG and OCI"
 MESSAGES = (
     ChatMessage(role="system", content="You score job offers."),

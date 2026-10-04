@@ -1,9 +1,10 @@
-"""Story 8.5's acceptance: when Thales' careers site changes, ``GET /api/watcher`` says so.
+"""Story 8.5's acceptance: when an employer's careers site changes, ``GET /api/watcher`` says so.
 
-The real resolution worker resolves a Thales offer through a scripted run that answers the
-captured Thales sitemap, changed so that no URL reads as a posting; the real careers health
-store records it, and the Watcher state the app answers lists Thales ``degraded``
-``no_posting_urls``. A later offer resolved on the captured sitemap as it was clears it.
+The real resolution worker resolves a Tailspin Systems offer through a scripted run that
+answers the captured Tailspin Systems sitemap (anonymised, story 7.4), changed so that no URL
+reads as a posting; the real careers health store records it, and the Watcher state the app
+answers lists Tailspin Systems ``degraded`` ``no_posting_urls``. A later offer resolved on the
+captured sitemap as it was clears it.
 """
 
 from collections.abc import Callable
@@ -44,13 +45,18 @@ from tests.unit.adapters.careers.readers import FakeRun
 from tests.unit.api.support import report_green
 
 THRESHOLD = 70
-INDEX, CHILD = "thales_sitemap.xml", "thales_child.xml"
-THALES = Employer(name="Thales", aliases=("Thales",), kind=AtsKind.PHENOM, sitemaps=(url(INDEX),))
-REGISTRY = EmployerRegistry((THALES,))
+INDEX, CHILD = "tailspin_sitemap.xml", "tailspin_child.xml"
+TAILSPIN = Employer(
+    name="Tailspin Systems",
+    aliases=("Tailspin Systems",),
+    kind=AtsKind.PHENOM,
+    sitemaps=(url(INDEX),),
+)
+REGISTRY = EmployerRegistry((TAILSPIN,))
 
 
-def _thales(child: bytes) -> FakeRun:
-    """The captured Thales index; its captured child answers ``child``, the others nothing."""
+def _tailspin(child: bytes) -> FakeRun:
+    """The captured Tailspin index; its captured child answers ``child``, the others nothing."""
     parsed = parse_sitemap(body(INDEX))
     assert isinstance(parsed, tuple)
     pages: dict[str, FetchResult | bytes] = dict.fromkeys(parsed[1], EMPTY_URLSET)
@@ -62,7 +68,7 @@ def _offer(offers: StoreOffers, native_id: str, title: str) -> Offer:
         source="linkedin",
         native_id=native_id,
         title=title,
-        company="Thales",
+        company="Tailspin Systems",
         location="Paris",
         listing_url=f"https://www.linkedin.com/jobs/view/{native_id}",
         snippet="snippet",
@@ -109,7 +115,7 @@ def _watcher(sessions: StoreSessions) -> TestClient:
     return TestClient(app, base_url="http://localhost")
 
 
-def test_a_changed_thales_sitemap_is_listed_until_a_good_read_clears_it(
+def test_a_changed_tailspin_sitemap_is_listed_until_a_good_read_clears_it(
     make_engine: Callable[..., Engine],
 ) -> None:
     engine = make_engine()
@@ -117,22 +123,22 @@ def test_a_changed_thales_sitemap_is_listed_until_a_good_read_clears_it(
     sessions = StoreSessions(engine)
     offers, resolutions = StoreOffers(sessions), StoreResolutions(sessions)
     client = _watcher(sessions)
-    broken = _offer(offers, "4242", "Operational Marketing Specialist")
+    broken = _offer(offers, "4242", "Delivery Lead")
 
-    _resolve(sessions, _thales(changed_sitemap(CHILD)), broken)
+    _resolve(sessions, _tailspin(changed_sitemap(CHILD)), broken)
 
     attempt = resolutions.latest_for_offer(broken.id)
     assert attempt is not None
     assert attempt.status is ResolutionStatus.NOT_FOUND_ON_EMPLOYER_SITE
     [listed] = client.get(WATCHER_PATH).json()["data"]["careers_degraded"]
     assert (listed["employer"], listed["source"], listed["cause"]) == (
-        "Thales",
+        "Tailspin Systems",
         "sitemap",
         "no_posting_urls",
     )
 
-    healthy = _offer(offers, "4343", "Operational Marketing Specialist H/F")
-    _resolve(sessions, _thales(body(CHILD)), healthy)
+    healthy = _offer(offers, "4343", "Delivery Lead H/F")
+    _resolve(sessions, _tailspin(body(CHILD)), healthy)
 
     assert client.get(WATCHER_PATH).json()["data"]["careers_degraded"] == []
     again = resolutions.latest_for_offer(healthy.id)

@@ -1,9 +1,11 @@
 """The captured careers fixtures (story 8.5), and the changed shapes derived from them.
 
 ``tests/fixtures/careers/captured/`` holds what ``scripts/capture_careers_fixtures.py`` read
-from the live sources, with a ``manifest.json`` naming each file's URL. Each ``changed_*``
-function derives, from one captured file, the shape a site that changed would answer: the same
-answer with the one thing its reader relies on renamed or removed.
+from the live sources, anonymised before commit (story 7.4, ``ANONYMISED.md``): fictitious
+employers on ``.example`` hosts, with a ``manifest.json`` naming each file's URL. Their
+registry entries are :data:`REGISTRY`. Each ``changed_*`` function derives, from one captured
+file, the shape a site that changed would answer: the same answer with the one thing its
+reader relies on renamed or removed.
 """
 
 import json
@@ -20,6 +22,39 @@ EMPTY_URLSET = (
     b'<?xml version="1.0" encoding="UTF-8"?>'
     b'<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"></urlset>'
 )
+NORTHWIND_HOST = "northwind.wd103.myworkdayjobs.example"
+REGISTRY: dict[str, Employer] = {
+    entry.name: entry
+    for entry in (
+        Employer(
+            name="Contoso Group",
+            aliases=("Contoso Group",),
+            kind=AtsKind.SUCCESSFACTORS,
+            sitemaps=("https://careers.contoso.example/sitemap.xml",),
+        ),
+        Employer(
+            name="Northwind Consulting",
+            aliases=("Northwind Consulting",),
+            kind=AtsKind.WORKDAY,
+            host=NORTHWIND_HOST,
+            tenant="northwind",
+            sites=("NorthwindCareers", "NorthwindLeadershipCareers"),
+        ),
+        Employer(
+            name="Fabrikam Advisory",
+            aliases=("Fabrikam Advisory",),
+            kind=AtsKind.PHENOM,
+            sitemaps=("https://careers.fabrikam.example/global/en/sitemap_index.xml",),
+        ),
+        Employer(
+            name="Tailspin Systems",
+            aliases=("Tailspin Systems",),
+            kind=AtsKind.PHENOM,
+            sitemaps=("https://careers.tailspin.example/fr/fr/sitemap_index.xml",),
+        ),
+    )
+}
+"""The fictitious employers the anonymised captures belong to, as registry entries."""
 _JOB_SEGMENT = re.compile(rb"/job/")
 _LD_BLOCK = re.compile(rb"<script[^>]*application/ld\+json[^>]*>.*?</script>", re.DOTALL | re.I)
 _BODY = re.compile(rb"<body\b[^>]*>.*</body>", re.DOTALL | re.I)

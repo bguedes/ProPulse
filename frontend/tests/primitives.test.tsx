@@ -183,7 +183,7 @@ describe("the toast", () => {
   });
 
   it("shows Copy Package's typed variant, its host path in its own case", () => {
-    const path = "/Users/Bruno/ProPulse/offers/x/v2/Bruno Guedes - CV.docx";
+    const path = "/Users/Alex/ProPulse/offers/x/v2/Alex Example - CV.docx";
     const { result } = renderHook(() => useToast(), { wrapper });
     const region = screen.getByRole("status");
 

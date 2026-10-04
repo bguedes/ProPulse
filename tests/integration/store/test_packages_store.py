@@ -32,7 +32,7 @@ from propulse.ports.errors import (
 from tests.fixtures.adaptation import adapted_document
 
 CLOCK = datetime(2026, 9, 30, 8, 0, tzinfo=UTC)
-PATH = "C:\\Users\\bruno\\ProPulse\\offers\\x\\v{version}\\Alex Example - CV.docx"
+PATH = "C:\\Users\\alex\\ProPulse\\offers\\x\\v{version}\\Alex Example - CV.docx"
 BLOCK = "--- First name ---\nAlex\n--- CV file ---\nC:\\x.docx"
 COPY_ROW = (
     "INSERT INTO package_snapshots SELECT 'y', application_id, offer_id, {version}, created_at, "

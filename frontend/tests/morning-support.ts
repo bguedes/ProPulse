@@ -182,7 +182,7 @@ export function postingMatch(rank = 1, changes: Partial<PostingMatch> = {}): Pos
   };
 }
 
-/** A `fetched` Offer: snippet only on the server, its found posting `match` awaiting Bruno. */
+/** A `fetched` Offer: snippet only on the server, its found posting `match` awaiting the user. */
 export function fetchedOffer(displayNo: number, match: PostingMatch = postingMatch()): OfferDetail {
   return offer(displayNo, { hydration: "fetched", description: null, posting_match: match });
 }

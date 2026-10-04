@@ -847,10 +847,20 @@ def test_a_redirected_sitemap_sends_its_validators_on_the_first_hop_only(
 def test_spacing_holds_between_two_runs_open_at_once_on_two_threads(
     tmp_path: Path, sink: RecordingSink
 ) -> None:
-    scale = 100.0  # one fetcher second is 10 ms of real time
+    # Virtual time that advances only when the fetcher pauses: deterministic, unlike real time
+    # whose ~15 ms Windows resolution made this test flaky. Without the fetcher's shared lock
+    # both threads would send at the same virtual instant and the interval check would fail.
+    now = [0.0]
+    tick = threading.Lock()
 
     def clock() -> float:
-        return time_module.monotonic() * scale
+        with tick:
+            return now[0]
+
+    def pause(seconds: float) -> None:
+        with tick:
+            now[0] += seconds
+        time_module.sleep(0)  # let the other thread run
 
     sent: list[float] = []
     record = threading.Lock()
@@ -868,7 +878,7 @@ def test_spacing_holds_between_two_runs_open_at_once_on_two_threads(
         version=VERSION,
         transport=httpx.MockTransport(handle),
         clock=clock,
-        pause=lambda seconds: time_module.sleep(seconds / scale),
+        pause=pause,
         now=FakeTime().wall_clock,
     )
     start = threading.Barrier(2)

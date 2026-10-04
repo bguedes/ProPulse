@@ -1,7 +1,7 @@
 """Story 4.9: the trace check, on a recorded Langfuse answer, and the demo's scripted build.
 
 No network: the check reads ``tests/fixtures/langfuse/ensemble_trace.json``, the observations
-Bruno's Langfuse returned for a demo run with the content flag off (trace
+the user's Langfuse returned for a demo run with the content flag off (trace
 ``a48149740f5a2cbc3dc2aae23ebd0f44``, story 4.3: the ``judge`` run and its ``JUDGE`` span
 included), trimmed to the fields the check reads; and the demo runs untraced.
 """

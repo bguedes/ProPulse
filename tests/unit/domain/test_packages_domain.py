@@ -15,7 +15,7 @@ from propulse.domain.packages import (
 )
 from tests.fixtures.adaptation import adapted_document
 
-PATH = "C:\\Users\\bruno\\ProPulse\\offers\\x\\v1\\Alex Example - CV.docx"
+PATH = "C:\\Users\\alex\\ProPulse\\offers\\x\\v1\\Alex Example - CV.docx"
 UNKNOWN = "https://careers.acme.fr/job/9"
 MOTIVATION = "Cover letter / motivation"
 WHY = "Why this role"
@@ -84,7 +84,7 @@ def test_an_answer_keeps_its_lines_and_escapes_a_marker_line() -> None:
 
 
 def test_the_host_path_keeps_its_spacing_and_loses_only_line_breaks() -> None:
-    path = "/Users/bruno/Library/Application Support/Pro  Pulse/v1/cv.docx"
+    path = "/Users/alex/Library/Application Support/Pro  Pulse/v1/cv.docx"
 
     assert PackageBlock.of(anticipate(UNKNOWN), (), path).entries[-1].value == path
     broken = PackageBlock.of(anticipate(UNKNOWN), (), "/data/a\r\nb\tc")

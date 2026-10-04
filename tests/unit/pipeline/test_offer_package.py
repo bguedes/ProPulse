@@ -582,7 +582,7 @@ def test_a_reused_version_whose_file_is_missing_gets_it_written_again(
 ) -> None:
     rig = _frozen_rig()
     rig.service.package(1)
-    rig.exporter.files = {}  # Bruno deleted the version's files
+    rig.exporter.files = {}  # the user deleted the version's files
 
     again = rig.service.package(1)
 
@@ -595,12 +595,12 @@ def test_a_reused_version_whose_file_is_missing_gets_it_written_again(
 def test_a_version_whose_path_moved_is_not_reused(sink: RecordingSink) -> None:
     rig = _frozen_rig()
     first = rig.service.package(1)
-    rig.exporter.template = HOST_PATH.replace("C:\\Users\\bruno", "D:\\bruno")
+    rig.exporter.template = HOST_PATH.replace("C:\\Users\\alex", "D:\\alex")
 
     again = rig.service.package(1)
 
     assert (again.version, again.created) == (2, True)
-    assert again.host_path.startswith("D:\\bruno") and first.host_path.startswith("C:")
+    assert again.host_path.startswith("D:\\alex") and first.host_path.startswith("C:")
     assert again.block.endswith(again.host_path)
 
 
@@ -997,7 +997,7 @@ def test_a_newly_asked_question_without_draft_or_edit_is_refused(sink: Recording
     _nothing_written(rig, sink)
 
 
-def test_a_blank_edit_of_a_stale_answer_is_bruno_s_choice_and_freezes(
+def test_a_blank_edit_of_a_stale_answer_is_the_user_s_choice_and_freezes(
     sink: RecordingSink,
 ) -> None:
     rig = _frozen_rig()

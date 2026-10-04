@@ -248,12 +248,12 @@ NO_MODEL_ROUTES: Final = frozenset(
         ("POST", "/api/offers/{ref}/hydrate"),  # stores pasted text; scoring is queued
         ("POST", "/api/offers/{ref}/posting-match/confirm"),  # stores the read; scoring queued
         ("POST", "/api/offers/{ref}/posting-match/reject"),  # reads a posting; no model
-        ("PUT", "/api/offers/{ref}/answers/{field}"),  # stores Bruno's edit of an answer
+        ("PUT", "/api/offers/{ref}/answers/{field}"),  # stores the user's edit of an answer
         ("DELETE", "/api/offers/{ref}/answers/{field}"),  # clears it
         ("GET", "/api/criteria"),
         ("PUT", "/api/criteria"),
         ("POST", "/api/offers/{ref}/package"),  # exports the stored adaptation
-        ("POST", "/api/offers/{ref}/application/mark-submitted"),  # records Bruno's action
+        ("POST", "/api/offers/{ref}/application/mark-submitted"),  # records the user's action
         ("GET", "/api/jobs/{job_id}"),  # reads a stored job
         ("GET", "/api/jobs/{job_id}/events"),  # streams its stored events
         ("GET", "/offers/{ref}/package"),

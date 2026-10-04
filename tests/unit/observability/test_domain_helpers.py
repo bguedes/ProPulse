@@ -24,7 +24,7 @@ AD18_COMPONENTS = {
     "store",
     "launcher",
     "generator",  # story 3.7: the generation jobs' own entries
-    "answer_drafter",  # story 3.8: the answers stage and Bruno's answer edits
+    "answer_drafter",  # story 3.8: the answers stage and the user's answer edits
     "careers",  # story 8.2: the careers fetcher's runs
 }
 FIXED_MS = 1_790_000_000_123

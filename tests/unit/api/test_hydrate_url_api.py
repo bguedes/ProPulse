@@ -1,4 +1,4 @@
-"""Story 8.4c through the API and the CLI: a pasted apply URL alone, read for Bruno."""
+"""Story 8.4c through the API and the CLI: a pasted apply URL alone, read for the user."""
 
 import argparse
 import io

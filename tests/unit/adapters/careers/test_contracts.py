@@ -6,7 +6,6 @@ or a posting with text; and each reads a changed shape derived from that fixture
 """
 
 from collections.abc import Callable
-from pathlib import Path
 
 import pytest
 
@@ -15,7 +14,6 @@ from propulse.adapters.careers.fetcher import JSON_TYPE
 from propulse.adapters.careers.postings import read_posting
 from propulse.adapters.careers.sitemaps import RULES, SITEMAP_INDEX, parse_sitemap, read_sitemap
 from propulse.adapters.careers.workday_search import search
-from propulse.config.employers import load_employers
 from propulse.domain.careers import (
     NO_PARSED_POSTINGS,
     NO_POSTING_URLS,
@@ -30,6 +28,7 @@ from propulse.domain.employers import AtsKind, Employer
 from propulse.domain.postings import ReadStatus
 from tests.unit.adapters.careers.captured import (
     EMPTY_URLSET,
+    REGISTRY,
     board,
     body,
     candidate,
@@ -43,9 +42,7 @@ from tests.unit.adapters.careers.captured import (
 )
 from tests.unit.adapters.careers.readers import FakeRun
 
-EXAMPLE = Path(__file__).resolve().parents[4] / "config" / "employers.example.toml"
-REGISTRY = {entry.name: entry for entry in load_employers(EXAMPLE).employers}
-ACCENTURE = REGISTRY["Accenture"]
+NORTHWIND = REGISTRY["Northwind Consulting"]
 MIN_TEXT = 200
 """A real posting reads into more text than this."""
 DEGRADED_POSTING = (HealthStatus.DEGRADED, POSTING_UNPARSEABLE)
@@ -58,10 +55,10 @@ def _employer(name: str) -> Employer:
 # ----------------------------------------------------------------------- sitemaps (index)
 
 SITEMAPS = [
-    ("thales_child.xml", AtsKind.PHENOM),
-    ("bcg_child.xml", AtsKind.PHENOM),
-    ("capgemini_sitemap.xml", AtsKind.SUCCESSFACTORS),
-    ("accenture_sitemap.xml", AtsKind.WORKDAY),
+    ("tailspin_child.xml", AtsKind.PHENOM),
+    ("fabrikam_child.xml", AtsKind.PHENOM),
+    ("contoso_sitemap.xml", AtsKind.SUCCESSFACTORS),
+    ("northwind_sitemap.xml", AtsKind.WORKDAY),
 ]
 
 
@@ -78,7 +75,7 @@ def test_a_captured_sitemap_reads_into_postings(name: str, kind: AtsKind) -> Non
 
 
 def test_the_workday_sitemap_reads_each_posting_location() -> None:
-    name = "accenture_sitemap.xml"
+    name = "northwind_sitemap.xml"
 
     result = read_sitemap(
         FakeRun(pages={url(name): body(name)}), "A", url(name), RULES[AtsKind.WORKDAY]
@@ -87,7 +84,7 @@ def test_the_workday_sitemap_reads_each_posting_location() -> None:
     assert all(posting.location for posting in result.postings)
 
 
-@pytest.mark.parametrize("prefix", ["thales", "bcg"])
+@pytest.mark.parametrize("prefix", ["tailspin", "fabrikam"])
 def test_a_captured_phenom_index_lists_its_child_and_reads_through_it(prefix: str) -> None:
     index, child = f"{prefix}_sitemap.xml", f"{prefix}_child.xml"
     parsed = parse_sitemap(body(index))
@@ -117,9 +114,9 @@ def test_a_changed_sitemap_is_degraded_no_posting_urls(name: str, kind: AtsKind)
 # ----------------------------------------------------------------------- pages (detail)
 
 PAGES = [
-    ("thales_posting.html", "Thales"),
-    ("bcg_posting.html", "BCG"),
-    ("capgemini_posting.html", "Capgemini"),
+    ("tailspin_posting.html", "Tailspin Systems"),
+    ("fabrikam_posting.html", "Fabrikam Advisory"),
+    ("contoso_posting.html", "Contoso Group"),
 ]
 
 
@@ -146,10 +143,10 @@ def test_a_phenom_page_without_its_job_posting_is_degraded(name: str, employer: 
 
 
 def test_a_successfactors_page_rendered_client_side_is_degraded() -> None:
-    name = "capgemini_posting.html"
+    name = "contoso_posting.html"
     run = FakeRun(pages={url(name): ok(url(name), changed_page_shell(name))})
 
-    read = read_posting(run, _employer("Capgemini"), candidate(url(name)))
+    read = read_posting(run, _employer("Contoso Group"), candidate(url(name)))
 
     assert read.status is ReadStatus.UNPARSEABLE
     assert detail_health(read.status, read.cause) == DEGRADED_POSTING
@@ -160,18 +157,18 @@ def test_a_successfactors_page_rendered_client_side_is_degraded() -> None:
 
 def _workday_posting() -> str:
     """The public URL whose ``/wday/cxs`` JSON was captured."""
-    detail = url("accenture_detail.json")
-    return detail.replace("/wday/cxs/accenture/", "/")
+    detail = url("northwind_detail.json")
+    return detail.replace("/wday/cxs/northwind/", "/")
 
 
 def _workday_run(answer: bytes) -> FakeRun:
-    return FakeRun(pages={url("accenture_detail.json"): ok(url("accenture_detail.json"), answer)})
+    return FakeRun(pages={url("northwind_detail.json"): ok(url("northwind_detail.json"), answer)})
 
 
 def test_a_captured_workday_detail_reads_into_text() -> None:
-    run = _workday_run(body("accenture_detail.json"))
+    run = _workday_run(body("northwind_detail.json"))
 
-    read = read_posting(run, ACCENTURE, candidate(_workday_posting()))
+    read = read_posting(run, NORTHWIND, candidate(_workday_posting()))
 
     assert read.status is ReadStatus.OK
     assert read.description_length > MIN_TEXT
@@ -179,9 +176,9 @@ def test_a_captured_workday_detail_reads_into_text() -> None:
 
 
 def test_a_changed_workday_detail_is_degraded() -> None:
-    changed = renamed("accenture_detail.json", "jobPostingInfo", "postingInfo")
+    changed = renamed("northwind_detail.json", "jobPostingInfo", "postingInfo")
 
-    read = read_posting(_workday_run(changed), ACCENTURE, candidate(_workday_posting()))
+    read = read_posting(_workday_run(changed), NORTHWIND, candidate(_workday_posting()))
 
     assert (read.status, read.cause) == (ReadStatus.UNPARSEABLE, WRONG_SHAPE)
     assert detail_health(read.status, read.cause) == DEGRADED_POSTING
@@ -189,23 +186,23 @@ def test_a_changed_workday_detail_is_degraded() -> None:
 
 def _cxs(answer: bytes) -> FakeRun:
     return FakeRun(
-        search_answer=lambda call: ok(url("accenture_cxs.json"), answer, "application/json")
+        search_answer=lambda call: ok(url("northwind_cxs.json"), answer, "application/json")
     )
 
 
 def test_a_captured_workday_search_reads_into_postings() -> None:
-    result = search(_cxs(body("accenture_cxs.json")), ACCENTURE, ACCENTURE.sites[0], "Architect")
+    result = search(_cxs(body("northwind_cxs.json")), NORTHWIND, NORTHWIND.sites[0], "Architect")
 
     assert result.status is IndexStatus.OK
     assert len(result.postings) == 5
-    assert all(p.url.startswith(f"https://{ACCENTURE.host}/") for p in result.postings)
+    assert all(p.url.startswith(f"https://{NORTHWIND.host}/") for p in result.postings)
     assert health_of(result) == (HealthStatus.OK, None)
 
 
 def test_a_changed_workday_search_is_degraded_no_parsed_postings() -> None:
-    changed = without("accenture_cxs.json", "externalPath", inside="jobPostings")
+    changed = without("northwind_cxs.json", "externalPath", inside="jobPostings")
 
-    result = search(_cxs(changed), ACCENTURE, ACCENTURE.sites[0], "Architect")
+    result = search(_cxs(changed), NORTHWIND, NORTHWIND.sites[0], "Architect")
 
     assert (result.status, result.cause) == (IndexStatus.UNPARSEABLE, NO_PARSED_POSTINGS)
     assert health_of(result) == (HealthStatus.DEGRADED, NO_PARSED_POSTINGS)

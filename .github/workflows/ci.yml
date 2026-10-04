@@ -27,6 +27,13 @@ jobs:
       - name: Install dependencies
         run: uv sync --locked
 
+      - name: secret-scan
+        # Every tracked file against the reviewed baseline (story 7.4): a new secret fails the
+        # build, naming the file and the line, never the value. docs/compliance/secrets-baseline.md
+        # justifies each baseline entry.
+        shell: bash
+        run: git ls-files -z | xargs -0 uv run --locked detect-secrets-hook --baseline .secrets.baseline
+
       - name: Set up Node
         uses: actions/setup-node@v4
         with:

@@ -5,6 +5,9 @@
 *.user.toml
 # The employer registry is user configuration; only the example is committed (story 8.1)
 config/employers.toml
+# Criteria edited from criteria.example.toml are personal preferences, piped to the store, never
+# committed (story 7.4)
+/criteria.toml
 
 # Personal data (CVs, encrypted store, generated documents)
 data/
@@ -13,6 +16,11 @@ data/
 *.sqlite3
 *.db-wal
 *.db-shm
+# Real job-alert e-mails, read only by the on-demand `samples` tests (story 2.3); until story 7.4
+# they were excluded only by a local .git/info/exclude
+/samples/
+# The local key from the anonymised careers captures back to the real employers (story 7.4)
+/tests/fixtures/careers/captured/*.local.md
 
 # The Ensemble evaluation corpus holds real Offers: it lives in the host data directory and is
 # never committed, even if copied here (story 4.7). Only eval/baseline.json, eval/latest.json

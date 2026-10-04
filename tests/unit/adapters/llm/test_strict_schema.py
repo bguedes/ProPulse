@@ -152,7 +152,7 @@ def test_the_cv_document_is_strict() -> None:
 
 def test_nulls_for_defaulted_cv_fields_are_dropped_and_validate() -> None:
     reply = {
-        "header": {"name": "Bruno", "headline": None, "contacts": None},
+        "header": {"name": "Alex", "headline": None, "contacts": None},
         "summary": None,
         "experience": [{"employer": "ACME", "role": "Architect", "bullets": None}],
         "education": [],

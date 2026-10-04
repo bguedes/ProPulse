@@ -17,6 +17,14 @@ small (:data:`MAX_POSTINGS` posting entries, :data:`MAX_OTHERS` others, :data:`M
 their shape is kept as captured. Line endings become LF. Run it again when a reader changes,
 then update the contract tests.
 
+What it writes is real employers' postings and stays private: never commit it as captured.
+Anonymise it first, by the procedure in ``tests/fixtures/careers/captured/ANONYMISED.md``
+(fictitious names, ``.example`` hosts, renumbered ids, fictitious posting bodies), and run
+``tests/unit/adapters/careers/test_captured_anonymised.py`` before committing (story 7.4). Which
+real employer each fictitious name stands for is kept only locally, in
+``tests/fixtures/careers/captured/MAPPING.local.md`` (git-ignored, ``*.local.md``); never
+commit that key.
+
 An empty board answer is skipped for the next candidate. Usage, everything or only some::
 
     uv run python scripts/capture_careers_fixtures.py

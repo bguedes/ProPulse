@@ -1,6 +1,6 @@
 """Story 3.11: ``POST /api/offers/{ref}/application/mark-submitted``, one named action.
 
-Epic 3 retro (S4): its body names the version Bruno pasted, refused when a newer one was frozen.
+Epic 3 retro (S4): its body names the version the user pasted, refused when a newer one was frozen.
 """
 
 from collections.abc import Iterator
