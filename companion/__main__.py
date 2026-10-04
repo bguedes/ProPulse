@@ -98,7 +98,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     commands.add_parser(
         OFFER,
-        help="add, hydrate, list, show, score or adapt Offers",
+        help="add, hydrate, list, show, score, adapt or ensemble Offers",
         add_help=False,
     )
     commands.add_parser(

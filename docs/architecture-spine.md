@@ -366,7 +366,7 @@ Only the composition root knows a concrete adapter exists. Every other arrow int
 | sqlcipher3 | 0.6.2 | checked 2026-09-22, PyPI — **not** `sqlcipher3-binary`, which is x86_64-Linux only and breaks the Apple Silicon target |
 | keyring (host launcher only) | 25.7.0 | checked 2026-09-22, PyPI — Windows Credential Locker and macOS Keychain backends |
 | LangGraph | 1.2.12 | checked 2026-09-22, PyPI — `add_node(timeout=...)` requires 1.2, so this pin is load-bearing for AD-12 |
-| langchain-core | to check on PyPI at story 4.1 | allowed inside `propulse/ensemble` only (AD-12, amended 2026-10-03) |
+| langchain-core | 1.6.6 | checked 2026-10-03, PyPI — allowed inside `propulse/ensemble` only (AD-12, amended 2026-10-03) |
 | langsmith[otel] | 0.14.4 | checked 2026-10-03, PyPI — OpenTelemetry-only mode, no LangSmith account (AD-32, ADR-0011) |
 | opentelemetry-exporter-otlp-proto-http | 1.45.0 | checked 2026-10-03, PyPI — the OTLP exporter to the self-hosted Langfuse (AD-5 sixth class, AD-32) |
 | ollama Python client | 0.6.2 | checked 2026-09-22, PyPI — structured outputs via JSON Schema |

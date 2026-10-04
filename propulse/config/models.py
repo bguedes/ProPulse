@@ -32,6 +32,7 @@ from propulse.config.providers import (
 from propulse.config.providers import (
     ModelConfigError as ModelConfigError,  # re-exported: every caller imports it from here
 )
+from propulse.domain.ensemble import ADAPTER_ROLES
 from propulse.domain.hashing import short_hash
 from propulse.domain.llm import LlmRole, Provider
 
@@ -160,6 +161,45 @@ def cv_import_budget(config: ModelConfig) -> float:
         ImportBudgetError: The sum is not a positive finite number.
     """
     return call_budget(config, LlmRole.CV_IMPORTER)
+
+
+@dataclass(frozen=True)
+class CallBudgets:
+    """The call budgets the serving app wires, each from :func:`call_budget`, in seconds.
+
+    Attributes:
+        cv_import: One ``CV_IMPORTER`` call.
+        score: One ``SCORER`` call.
+        adapt: One ``CV_ADAPTER`` call.
+        extract: One ``CLAIM_EXTRACTOR`` call.
+        answer: One ``ANSWER_DRAFTER`` call.
+        ensemble: Each Ensemble adapter role's call (story 4.1).
+    """
+
+    cv_import: float
+    score: float
+    adapt: float
+    extract: float
+    answer: float
+    ensemble: Mapping[LlmRole, float]
+
+    @classmethod
+    def of(cls, config: "ModelConfig") -> "CallBudgets":
+        """Every budget of ``config``.
+
+        Raises:
+            ImportBudgetError: A budget is not a positive finite number; it names the row.
+        """
+        return cls(
+            cv_import=cv_import_budget(config),
+            score=call_budget(config, LlmRole.SCORER),
+            adapt=call_budget(config, LlmRole.CV_ADAPTER),
+            extract=call_budget(config, LlmRole.CLAIM_EXTRACTOR),
+            answer=call_budget(config, LlmRole.ANSWER_DRAFTER),
+            ensemble=MappingProxyType(
+                {role: call_budget(config, role) for role in ADAPTER_ROLES.values()}
+            ),
+        )
 
 
 OUTPUT_FIELDS: Final = (

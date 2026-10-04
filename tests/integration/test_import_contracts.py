@@ -184,13 +184,12 @@ def test_ring_leak_in_observability_breaks_observability_contract(
 ) -> None:
     result = _lint(tmp_path, {"propulse/observability/emitter.py": statement})
 
-    # The pipeline imports observability (story 1.8's CV stage emits), so a forbidden import
-    # there reaches the pipeline indirectly and breaks its contract too; importing the
-    # pipeline itself is not forbidden to the pipeline. sqlite3 is also a database driver, so
-    # it breaks the store's contract as well.
-    via_pipeline = () if "propulse.pipeline" in statement else (PIPELINE,)
+    # The pipeline and the Ensemble import observability (they emit), so a forbidden import
+    # there reaches them indirectly and breaks their contract too: importing the pipeline is
+    # forbidden to the Ensemble (story 4.1). sqlite3 is also a database driver, so it breaks the
+    # store's contract as well.
     drivers = (STORE_OWNS_DRIVERS,) if "sqlite3" in statement else ()
-    also_broken = (*via_pipeline, *drivers)
+    also_broken = (PIPELINE, *drivers)
     _assert_broken(result, OBSERVABILITY, "propulse.observability.emitter", also_broken)
 
 
@@ -206,7 +205,9 @@ def test_pipeline_and_ensemble_do_not_import_each_other(
 ) -> None:
     result = _lint(tmp_path, {path: statement})
 
-    _assert_broken(result, PIPELINE, importer)
+    # The Ensemble carries LangGraph since story 4.1, so a pipeline reaching it breaks both.
+    also_broken = (LANGGRAPH,) if "ensemble" in statement else ()
+    _assert_broken(result, PIPELINE, importer, also_broken)
 
 
 def test_intra_ring_imports_stay_allowed(tmp_path: Path) -> None:
@@ -420,3 +421,18 @@ def test_the_tracing_adapter_may_import_the_sdks_and_main_may_import_it(tmp_path
     }
 
     _assert_clean(_lint(tmp_path, additions))
+
+
+def test_the_composition_root_wires_the_ensemble_carrying_langgraph(tmp_path: Path) -> None:
+    # Story 4.1: propulse.composition builds the Ensemble, so it is exempt beside main.
+    additions = {"propulse/composition.py": "\nfrom propulse.ensemble.graph import build_graph\n"}
+
+    _assert_clean(_lint(tmp_path, additions))
+
+
+def test_a_langchain_model_client_in_the_ensemble_breaks_the_langchain_contract(
+    tmp_path: Path,
+) -> None:
+    result = _lint(tmp_path, {"propulse/ensemble/chat.py": "import langchain_openai\n"})
+
+    _assert_broken(result, LANGCHAIN, "propulse.ensemble.chat")

@@ -156,14 +156,10 @@ def test_model_clients_live_in_the_llm_adapter() -> None:
     assert ignored == {(importer, client) for importer in exempt for client in MODEL_CLIENTS}
 
 
-def test_tracing_lives_in_the_tracing_adapter_and_later_the_ensemble() -> None:
+def test_tracing_lives_in_the_tracing_adapter_only() -> None:
+    # Story 4.1: the Ensemble is traced through langchain-core's run tree, with no direct import.
     contract = _contract(TRACING_CONTRACT)
-    exempt = {
-        "propulse.adapters.tracing",
-        "propulse.adapters.tracing.**",
-        "propulse.ensemble",
-        "propulse.ensemble.**",
-    }
+    exempt = {"propulse.adapters.tracing", "propulse.adapters.tracing.**"}
     ignored = {tuple(rule.split(" -> ")) for rule in contract["ignore_imports"]}
 
     assert contract["type"] == "forbidden"
@@ -177,6 +173,17 @@ def test_every_ring_but_ensemble_is_a_langgraph_containment_source() -> None:
     rings = {f"propulse.{ring}" for ring in RINGS if ring != "ensemble"}
 
     assert rings <= sources
+
+
+def test_only_the_composition_root_may_reach_the_ensemble() -> None:
+    contract = _contract("LangGraph is contained in the Ensemble")
+    roots = {"propulse.main", "propulse.composition"}
+    ignored = {tuple(rule.split(" -> ")) for rule in contract["ignore_imports"]}
+
+    assert roots <= set(contract["source_modules"])
+    assert ignored == {
+        (root, target) for root in roots for target in ("propulse.ensemble", "propulse.ensemble.**")
+    }
 
 
 @pytest.mark.parametrize("name", RING_CONTRACTS)

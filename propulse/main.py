@@ -69,10 +69,10 @@ the serving app's CV endpoints on ``http://127.0.0.1:8000`` (AD-13): they never 
 ``cv import`` prints the summary, then asks before saving; ``--yes`` skips the question.
 
 ``offer add --url U --title T --company C [--location L]`` (text on stdin), ``offer show
-N|UUID``, ``offer list [--all]``, ``offer score N|UUID [--force]`` and ``offer adapt N|UUID
-[--force]`` are clients of the Offer endpoints in the same way (stories 2.10, 2.4, 3.1); so are
-``criteria show`` and ``criteria set`` (TOML on stdin), and ``watch run`` and ``watch status``
-(story 2.3).
+N|UUID``, ``offer list [--all]``, ``offer score N|UUID [--force]``, ``offer adapt N|UUID
+[--force]`` and ``offer ensemble N|UUID`` are clients of the Offer endpoints in the same way
+(stories 2.10, 2.4, 3.1, 4.1); so are ``criteria show`` and ``criteria set`` (TOML on stdin),
+and ``watch run`` and ``watch status`` (story 2.3).
 
 A server that cannot start (the port is taken) exits 4 with a remedy; an invalid model routing
 exits 5.
@@ -150,11 +150,10 @@ from propulse.config.careers import DEFAULT_CAREERS_PATH, load_careers_config
 from propulse.config.employers import load_employers
 from propulse.config.models import (
     DEFAULT_MODELS_PATH,
+    CallBudgets,
     ImportBudgetError,
     ModelConfig,
     ModelConfigError,
-    call_budget,
-    cv_import_budget,
     load_model_config,
 )
 from propulse.config.pricing import DEFAULT_PRICING_PATH, load_pricing
@@ -163,7 +162,6 @@ from propulse.config.settings import DB_FILE_NAME, DB_KEY_ITEM, Settings
 from propulse.config.watcher import DEFAULT_WATCHER_PATH, load_watcher_config
 from propulse.domain.components import Component
 from propulse.domain.cost import MonthSpend, month_of
-from propulse.domain.llm import LlmRole
 from propulse.domain.preconditions import CheckOutcome, CheckResult
 from propulse.observability import AuditCriteria
 from propulse.observability.query import SINCE_BEFORE_UNTIL
@@ -380,13 +378,7 @@ def _serve(
     except ModelConfigError as err:  # Pricing, Watcher, Employers and CareersConfigError too
         return _refuse(str(err), EXIT_MODEL_CONFIG_INVALID)
     try:
-        budgets = (
-            cv_import_budget(model_config),
-            call_budget(model_config, LlmRole.SCORER),
-            call_budget(model_config, LlmRole.CV_ADAPTER),
-            call_budget(model_config, LlmRole.CLAIM_EXTRACTOR),
-            call_budget(model_config, LlmRole.ANSWER_DRAFTER),
-        )
+        budgets = CallBudgets.of(model_config)
     except ImportBudgetError as err:  # it names the row only
         return _refuse(str(err), EXIT_MODEL_CONFIG_INVALID)
     if settings.db_key is None:
@@ -438,16 +430,17 @@ def _serve(
                     sessions,
                     gateway if tracing is None else tracing.wrap(gateway),
                     model_config,
-                    cv_budget_s=budgets[0],
-                    score_budget_s=budgets[1],
-                    adapt_budget_s=budgets[2],
-                    extract_budget_s=budgets[3],
-                    answer_budget_s=budgets[4],
+                    cv_budget_s=budgets.cv_import,
+                    score_budget_s=budgets.score,
+                    adapt_budget_s=budgets.adapt,
+                    extract_budget_s=budgets.extract,
+                    answer_budget_s=budgets.answer,
                     watcher=watcher,
                     pricing=pricing,
                     refusals=gateway.meter,
                     employers=employers,
                     careers=careers,
+                    ensemble_budgets=budgets.ensemble,
                 )
                 gate = build_gate(
                     settings,

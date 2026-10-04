@@ -1,4 +1,4 @@
-"""The ``offer`` command: ``add``, ``hydrate``, ``show``, ``list``, ``score`` and ``adapt``.
+"""The ``offer`` command: ``add``, ``hydrate``, ``show``, ``list``, ``score``, ``adapt`` and more.
 
 ``offer add --url U --title T --company C [--location L]`` adds a manual Offer; when it
 duplicates an Offer that holds only a snippet, that Offer takes the text instead (story 3.2).
@@ -24,6 +24,10 @@ for as long as the ``CV_ADAPTER`` and ``CLAIM_EXTRACTOR`` rows allow an adaptati
 Ctrl+C, past that deadline, or when the app stops answering, it says that the job keeps running
 in the app and that ``offer adapt N`` follows it again. A job that ends ``degraded`` or
 ``failed`` is named on stderr, as ``cost_cap_exceeded`` or ``adapt_failed`` with its reason.
+
+``ensemble`` runs the Ensemble's three adapters at once on the Offer (story 4.1) and prints
+each one's status, duration and section headings, never CV text; see
+:mod:`propulse.api.ensemble_cli`.
 """
 
 import argparse
@@ -36,6 +40,7 @@ from uuid import UUID
 from propulse import observability
 from propulse.api.cli_help import FORMATTER, examples, powershell_note
 from propulse.api.common import COST_CAP_EXCEEDED, INVALID_INPUT
+from propulse.api.ensemble_cli import run_ensemble
 from propulse.api.jobs import JobView
 from propulse.api.offer_client import (
     OfferApiError,
@@ -66,6 +71,7 @@ OFFER_SHOW: Final = "show"
 OFFER_LIST: Final = "list"
 OFFER_SCORE: Final = "score"
 OFFER_ADAPT: Final = "adapt"
+OFFER_ENSEMBLE: Final = "ensemble"
 UTF8_BOM_BYTES: Final = 3
 MAX_STDIN_BYTES: Final = 4 * MAX_TEXT_LENGTH + UTF8_BOM_BYTES
 """The most UTF-8 bytes a valid text can take, plus 3 for a leading BOM (which is dropped);
@@ -103,14 +109,14 @@ def stdin_is_terminal() -> bool:
 
 
 def add_offer_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
-    """Add ``offer add``, ``hydrate``, ``show``, ``list``, ``score`` and ``adapt``."""
+    """Add ``offer add``, ``hydrate``, ``show``, ``list``, ``score``, ``adapt`` and ``ensemble``."""
     offer = commands.add_parser(
         OFFER_COMMAND,
-        help="add, hydrate, list, show, score or adapt Offers, through the running app",
+        help="add, hydrate, list, show, score, adapt or ensemble Offers, through the running app",
         description=(
-            "Add, hydrate, list, show, score and adapt Offers. The usual path: `offer list`, "
-            "then `offer hydrate N` if the Offer only has a snippet, then `offer adapt N`. It "
-            "needs the app running."
+            "Add, hydrate, list, show, score and adapt Offers, or run the Ensemble on one. The "
+            "usual path: `offer list`, then `offer hydrate N` if the Offer only has a snippet, "
+            "then `offer adapt N`. It needs the app running."
         ),
         epilog=examples(
             "offer list",
@@ -213,6 +219,20 @@ def add_offer_parser(commands: "argparse._SubParsersAction[argparse.ArgumentPars
     adapter.add_argument(
         "--force", action="store_true", help="call the model even if these inputs were adapted"
     )
+    ensembler = actions.add_parser(
+        OFFER_ENSEMBLE,
+        help="run the Ensemble's three adapters at once on one Offer, and show what each did",
+        description=(
+            "Run the Ensemble on one hydrated, scored Offer: three adapters (ATS, recruiter, "
+            "balanced) each write a candidate CV at the same time. Print each one's status, "
+            "duration and sections, or why it was dropped. Nothing is stored or submitted. It "
+            "waits at most the slowest ENSEMBLE_* row's call budget in models.toml (timeout_s "
+            "x (1 + max_retries)) plus 90 seconds: about 16 minutes with the shipped file."
+        ),
+        epilog=examples("offer ensemble 3"),
+        formatter_class=FORMATTER,
+    )
+    ensembler.add_argument("ref", type=offer_ref, help="its number, from `offer list`, or its UUID")
 
 
 def _refused(line: str, code: int) -> int:
@@ -402,6 +422,8 @@ def run_offer(
             return _score(client, args, models_path, providers_path)
         if args.offer_command == OFFER_ADAPT:
             return _adapt(client, args, models_path, providers_path)
+        if args.offer_command == OFFER_ENSEMBLE:
+            return run_ensemble(client, args, models_path, providers_path)
         offers, hidden = client.queue(include_all=args.all)
         return _written(observability.render_offers(offers, hidden=hidden))
     except OfferApiError as err:

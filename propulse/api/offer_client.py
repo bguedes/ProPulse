@@ -15,7 +15,7 @@ the container, never opens the store: it calls the endpoints of :mod:`propulse.a
 import builtins
 import math
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import Any, Final, NoReturn
 from uuid import UUID
 
@@ -25,6 +25,7 @@ from pydantic import BaseModel, ConfigDict, StrictBool, TypeAdapter, ValidationE
 from propulse.api.common import CLIENT_HEADER, CLIENT_VALUE
 from propulse.api.criteria import CRITERIA_PATH, UNCHANGED_META
 from propulse.api.cv_client import BAD_RESPONSE, CONNECT_TIMEOUT_SECONDS, TIMED_OUT, UNREACHABLE
+from propulse.api.ensemble import ENSEMBLE_PATH, EnsembleRunView
 from propulse.api.jobs import GENERATE_PATH, JOB_PATH, JobView
 from propulse.api.offers import HYDRATE_PATH, OFFER_PATH, OFFERS_PATH, SCORE_PATH
 from propulse.api.package import ADAPT_PATH
@@ -46,6 +47,8 @@ ADAPT_ATTEMPTS: Final = 3
 ADAPT_RUNS: Final = 2
 """A request's own run, and the one it may wait behind."""
 MAX_ADAPT_READ_TIMEOUT_SECONDS: Final = 6 * 60 * 60.0
+ENSEMBLE_MARGIN_SECONDS: Final = 60.0
+"""What the Ensemble may need beyond its slowest node: reading the inputs and the prompts."""
 FOLLOW_POLL_S: Final = 1.0
 """How often ``offer adapt`` reads its job's snapshot, in seconds."""
 FOLLOW_RETRIES: Final = 3
@@ -78,6 +81,28 @@ def score_read_timeout(call_budget_s: float) -> float:
             "timeout_s or max_retries for SCORER in models.toml"
         )
     return min(timeout, MAX_SCORE_READ_TIMEOUT_SECONDS)
+
+
+def ensemble_read_timeout(node_budgets_s: Iterable[float]) -> float:
+    """The read timeout of ``POST .../ensemble``: the slowest node's timeout, plus a margin.
+
+    The nodes run at once, each stopped at its own timeout, so the run lasts at most the
+    longest of them.
+
+    Returns:
+        ``max(node_budgets_s) + 60``, in seconds, at most six hours.
+
+    Raises:
+        ImportBudgetError: The timeout is not a positive finite number.
+    """
+    timeout = max(node_budgets_s, default=0.0) + ENSEMBLE_MARGIN_SECONDS
+    if not (math.isfinite(timeout) and timeout > ENSEMBLE_MARGIN_SECONDS):
+        raise ImportBudgetError(
+            "the Ensemble read timeout is not a positive finite number of seconds: lower "
+            "timeout_s or max_retries for ENSEMBLE_ATS, ENSEMBLE_RECRUITER or ENSEMBLE_BALANCED "
+            "in models.toml"
+        )
+    return min(timeout, MAX_ADAPT_READ_TIMEOUT_SECONDS)
 
 
 def adapt_read_timeout(adapter_budget_s: float, extractor_budget_s: float) -> float:
@@ -265,6 +290,13 @@ class OfferClient:
         path = ADAPT_PATH.format(ref=ref) + ("?force=true" if force else "")
         data = self._call("POST", path, read_timeout_s=read_timeout_s)
         return self._parse(lambda: Adapted.model_validate(data))
+
+    def ensemble(
+        self, ref: UUID | int, *, read_timeout_s: float = READ_TIMEOUT_SECONDS
+    ) -> EnsembleRunView:
+        """``POST /api/offers/{ref}/ensemble``: the three adapters' outcomes, no CV text."""
+        data = self._call("POST", ENSEMBLE_PATH.format(ref=ref), read_timeout_s=read_timeout_s)
+        return self._parse(lambda: EnsembleRunView.model_validate(data))
 
     def generate(self, ref: UUID | int, *, force: bool = False) -> JobStarted:
         """``POST /api/offers/{ref}/generate``, with ``?force=true`` when ``force``.

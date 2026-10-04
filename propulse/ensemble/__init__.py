@@ -1,7 +1,216 @@
-"""Ensemble ring: the single agentic stage and the only home of LangGraph (AD-12).
+"""Ensemble ring: the single agentic stage and the only home of LangGraph (AD-12, ADR-0001).
 
 It may import only ``propulse.domain``, ``propulse.ports`` and ``propulse.observability``,
-plus ``langgraph``, and never an I/O library, ``propulse.pipeline`` or a LangChain model
-client. Nodes receive the LLM gateway by injection. Only ``propulse.main`` may reach this
-package once it carries LangGraph; the pipeline sees it through a port.
+plus ``langgraph`` and ``langchain_core`` (its prompts and runnables, never a chat model), and
+never an I/O library, ``propulse.pipeline`` or a LangChain model client. Only the composition
+root reaches this package; the API sees it through a service protocol.
+
+:class:`Ensemble` runs three adapters at once on one Offer (story 4.1): ATS-optimised,
+recruiter-optimised and pre-balanced. Each composes its messages from its versioned prompt
+(:mod:`propulse.ensemble.prompting`) and makes one call through the adaptation stage's seams,
+reached through the :class:`~propulse.ports.adaptation.CandidateSource` port, so through the
+injected gateway: every token is metered, capped and audited like any other. Each call's budget
+is its role's call budget from ``config/models.toml``, and its node's timeout that budget plus
+:data:`~propulse.domain.ensemble.NODE_TIMEOUT_MARGIN_S`, a safety net behind the gateway's own
+deadline. A node that times out or raises is dropped and never run again; its gateway call
+retries as its row allows (:mod:`propulse.ensemble.graph`). A run returns only once every call
+it started has ended, so nothing it started audits after ``ensemble.completed``.
+
+Nothing is persisted, gated or judged yet (stories 4.2 and 4.3). ``langgraph`` and
+``langchain_core`` are imported on the first run, not at import, so booting the app imports
+neither, nor the tracing SDK they bring with them. With tracing on (story 4.8), the graph run
+is traced through ``langchain-core``'s run tree, which the tracing adapter points at the user's
+collector, with no import of ``langsmith`` here.
 """
+
+import math
+import threading
+import time
+from collections.abc import Callable, Mapping
+from concurrent.futures import ThreadPoolExecutor
+from typing import TYPE_CHECKING, Final
+
+from propulse.domain.adaptation import AdaptInputs
+from propulse.domain.cv import CvDocument
+from propulse.domain.ensemble import (
+    NODE_TIMEOUT_MARGIN_S,
+    EnsembleAdapter,
+    EnsembleRun,
+    ensemble_run_key,
+)
+from propulse.domain.hashing import short_hash
+from propulse.domain.llm import ChatMessage, LlmRole
+from propulse.domain.offers import Offer
+from propulse.ensemble import events
+from propulse.ensemble.prompt_files import config_version, load_prompts
+from propulse.ports.adaptation import CandidateSource
+
+if TYPE_CHECKING:
+    from langchain_core.prompts import ChatPromptTemplate
+
+    from propulse.ensemble.graph import EnsembleGraph
+
+WORKER_PREFIX: Final = "ensemble"
+_MS_PER_S: Final = 1000
+
+__all__ = ["Ensemble"]
+
+
+def _budget(budgets: Mapping[LlmRole, float], role: LlmRole) -> float:
+    """The role's budget, in seconds.
+
+    Raises:
+        ValueError: It is missing, or not a positive finite number.
+    """
+    budget = budgets.get(role)
+    if budget is None or not (math.isfinite(budget) and budget > 0):
+        raise ValueError(f"{role.value} needs a positive finite call budget, in seconds")
+    return budget
+
+
+class Ensemble:
+    """Runs the three adapters concurrently on one Offer; see the module docstring."""
+
+    def __init__(
+        self,
+        source: CandidateSource,
+        *,
+        budgets: Mapping[LlmRole, float],
+        chain_versions: Mapping[LlmRole, str],
+        prompts: Mapping[EnsembleAdapter, str] | None = None,
+        clock: Callable[[], float] = time.monotonic,
+        node_margin_s: float = NODE_TIMEOUT_MARGIN_S,
+    ) -> None:
+        """Wire the Ensemble; nothing from LangGraph or LangChain is imported yet.
+
+        Args:
+            source: The adaptation stage's seams: the inputs and one adapter call.
+            budgets: Each adapter role's call budget, in seconds (``call_budget`` of
+                ``config/models.toml``): its gateway call's budget.
+            chain_versions: The short hash of each adapter role's chain rows.
+            prompts: Each adapter's system prompt; ``ensemble/prompts/<adapter>.md`` with the
+                shared fidelity rules, by default.
+            clock: A monotonic clock, in seconds, for the durations.
+            node_margin_s: What each node's timeout adds to its call budget, in seconds.
+
+        Raises:
+            ValueError: An adapter role has no positive finite budget.
+            KeyError: An adapter role has no chain version.
+        """
+        self._source = source
+        self._prompts = dict(load_prompts() if prompts is None else prompts)
+        self._budgets = {adapter: _budget(budgets, adapter.role) for adapter in EnsembleAdapter}
+        self._config = config_version(self._prompts, chain_versions)
+        self._clock = clock
+        self._margin = node_margin_s
+        self._lock = threading.Lock()
+        self._compiled: tuple[EnsembleGraph, dict[EnsembleAdapter, ChatPromptTemplate]] | None
+        self._compiled = None
+
+    @property
+    def config_version(self) -> str:
+        """The short hash of the three prompts, the user template and the three chains."""
+        return self._config
+
+    @property
+    def prompt_versions(self) -> dict[EnsembleAdapter, str]:
+        """Each adapter's prompt hash."""
+        return {adapter: short_hash(text) for adapter, text in self._prompts.items()}
+
+    def budget_s(self, adapter: EnsembleAdapter) -> float:
+        """The adapter's call budget, in seconds."""
+        return self._budgets[adapter]
+
+    def node_timeout_s(self, adapter: EnsembleAdapter) -> float:
+        """The adapter's node timeout: its call budget plus the margin, in seconds."""
+        return self._budgets[adapter] + self._margin
+
+    def run(self, offer: Offer) -> EnsembleRun:
+        """Run the three adapters at once on ``offer``; call it outside an event loop.
+
+        Args:
+            offer: The Offer, hydrated and scored.
+
+        Returns:
+            Every candidate written, and every node dropped with its reason; each adapter is
+            in exactly one of the two.
+
+        Raises:
+            OfferNotHydrated: The Offer's full text is missing; nothing was called.
+            OfferNotScored: The Offer has no Score; nothing was called.
+            NoCvImported: No CV is imported; nothing was called.
+            StoreError: The Score, the CV or the claims' flags could not be read.
+            Exception: Anything failing after the inputs were read (building the graph or the
+                messages, say), after an ``ensemble.failed`` entry naming its type.
+        """
+        inputs = events.audited_inputs(offer, self._source.inputs_of)
+        try:
+            return self._run(offer, inputs)
+        except Exception as err:  # audited, then raised to the caller unchanged
+            events.emit_failed(offer, err)
+            raise
+
+    def _run(self, offer: Offer, inputs: AdaptInputs) -> EnsembleRun:
+        """Run the graph on ``inputs``; every call it started has ended when it returns."""
+        from propulse.ensemble.graph import RunScope, run_graph  # LangGraph: first run only
+        from propulse.ensemble.prompting import adapter_messages
+
+        graph, templates = self._graph()
+        digest = inputs.input_hash()
+        run_keys = {
+            adapter: ensemble_run_key(adapter, offer.id, digest, self._config)
+            for adapter in EnsembleAdapter
+        }
+        messages = {
+            adapter: adapter_messages(templates[adapter], inputs) for adapter in EnsembleAdapter
+        }
+        started = self._clock()
+        events.emit_started(offer, digest, self._config, len(EnsembleAdapter))
+        pool = ThreadPoolExecutor(
+            max_workers=len(EnsembleAdapter), thread_name_prefix=WORKER_PREFIX
+        )
+        try:
+            scope = RunScope(
+                inputs=inputs,
+                messages=messages,
+                run_keys=run_keys,
+                budgets=self._budgets,
+                generate=self._generate,
+                pool=pool,
+                clock=self._clock,
+            )
+            outcome = run_graph(graph, scope)
+        finally:
+            pool.shutdown(wait=True, cancel_futures=True)  # a timed-out call ends at its deadline
+        elapsed = max(0, round((self._clock() - started) * _MS_PER_S))
+        events.emit_outcome(offer, outcome, run_keys, digest, elapsed)
+        return outcome
+
+    def _generate(
+        self,
+        inputs: AdaptInputs,
+        messages: list[ChatMessage],
+        run_key: str,
+        role: LlmRole,
+        budget_s: float,
+    ) -> CvDocument:
+        """One adapter call through the port, as ``role``, within ``budget_s``."""
+        return self._source.generate_candidate(
+            inputs, messages, run_key, role=role, budget_s=budget_s
+        )
+
+    def _graph(self) -> "tuple[EnsembleGraph, dict[EnsembleAdapter, ChatPromptTemplate]]":
+        """The compiled graph and each adapter's template, built once."""
+        with self._lock:
+            if self._compiled is None:
+                from propulse.ensemble.graph import NodeSpec, build_graph
+                from propulse.ensemble.prompting import build_template
+
+                specs = [
+                    NodeSpec(adapter, self.node_timeout_s(adapter)) for adapter in EnsembleAdapter
+                ]
+                templates = {
+                    adapter: build_template(self._prompts[adapter]) for adapter in EnsembleAdapter
+                }
+                self._compiled = (build_graph(specs), templates)
+            return self._compiled

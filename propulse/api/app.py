@@ -16,11 +16,11 @@ are injected by the composition root, so this ring never imports an adapter.
 In normal mode (story 2.8), ``GET /`` and ``/assets`` serve the built frontend whether the gate
 is green or red, so the shell renders the first-run panels from ``GET /api/gate``. While red,
 only the routes that call a model are refused, with 503 ``preconditions_failed``: exactly
-``POST /api/offers/{ref}/score``, ``POST /api/offers/{ref}/adapt`` and
+``POST /api/offers/{ref}/score``, ``POST /api/offers/{ref}/adapt``,
 ``POST /api/offers/{ref}/generate`` (story 3.7, whose job endpoints of :mod:`propulse.api.jobs`
-are otherwise read as usual). Every other route answers
-as usual, so a dashboard already onboarded stays browsable while the local model is down; the
-CV import stays open too (a down model fails the import itself). ``/api/health`` keeps
+are otherwise read as usual) and ``POST /api/offers/{ref}/ensemble`` (story 4.1). Every other
+route answers as usual, so a dashboard already onboarded stays browsable while the local model
+is down; the CV import stays open too (a down model fails the import itself). ``/api/health`` keeps
 answering 503 while red.
 
 Once the gate is green, ``GET /`` serves the built frontend (story 2.5), ``index.html`` from the
@@ -59,6 +59,7 @@ from propulse.api.common import HTTP_OK, HTTP_UNAVAILABLE, NO_STORE, failure, ok
 from propulse.api.cost import CostSource, build_cost_router
 from propulse.api.criteria import CriteriaService, build_criteria_router
 from propulse.api.cv import CvService, build_cv_router
+from propulse.api.ensemble import ENSEMBLE_ACTION, EnsembleRunner, build_ensemble_router
 from propulse.api.gate import FirstRunSource, GateEnvelope, ServeMode, gate_data
 from propulse.api.gate_page import render_gate_page
 from propulse.api.jobs import JobService, build_jobs_router
@@ -89,7 +90,7 @@ GATE_PATH: Final = "/api/gate"
 HEALTH_PATH: Final = "/api/health"
 UNGUARDED: Final = frozenset({PAGE_PATH, GATE_PATH, HEALTH_PATH})
 OFFERS_PREFIX: Final = "/api/offers/"
-MODEL_ACTIONS: Final = frozenset({"score", "adapt", "generate"})
+MODEL_ACTIONS: Final = frozenset({"score", "adapt", "generate", ENSEMBLE_ACTION})
 """The Offer actions that call a model: refused in normal mode while the gate is red."""
 MODEL_METHOD: Final = "POST"
 GATE_TTL_SECONDS: Final = 2.0
@@ -250,6 +251,7 @@ def create_app(
     field_values: FieldValues | None = None,
     criteria: CriteriaService | None = None,
     package: PackageService | None = None,
+    ensemble: EnsembleRunner | None = None,
     jobs: JobService | None = None,
     latest_jobs: LatestJobs | None = None,
     answers: AnswerViews | None = None,
@@ -281,6 +283,8 @@ def create_app(
             mode.
         package: The thin slice's service (story 3.1), whose routes and package page then sit
             behind the guard; none in error mode.
+        ensemble: The Ensemble's demo service (story 4.1), whose model route then sits behind
+            the guard; none in error mode.
         jobs: The generation jobs (story 3.7), whose routes then sit behind the guard; none
             in error mode.
         latest_jobs: Reads an Offer's latest generation job for its detail (story 3.7B);
@@ -372,6 +376,8 @@ def create_app(
         app.include_router(build_criteria_router(criteria))
     if package is not None:
         app.include_router(build_package_router(package))
+    if ensemble is not None:
+        app.include_router(build_ensemble_router(ensemble))
     if submission is not None:
         app.include_router(build_applications_router(submission))
     if jobs is not None:

@@ -11,6 +11,8 @@ dependencies = [
     "fastapi==0.141.1",
     "httpx==0.28.1",
     "httpx2==2.13.1",
+    "langchain-core==1.6.6",
+    "langgraph==1.2.12",
     "langsmith[otel]==0.14.4",
     "ollama==0.6.2",
     "opentelemetry-exporter-otlp-proto-http==1.45.0",
@@ -155,7 +157,10 @@ forbidden_modules = [
 
 [[tool.importlinter.contracts]]
 # Listing pipeline and ensemble as both source and forbidden forbids each from importing the
-# other, while each may still import its own submodules.
+# other, while each may still import its own submodules. The Ensemble does without a direct
+# import of langsmith or opentelemetry (story 4.1): with tracing on, its graph is traced through
+# langchain-core's run tree, which the tracing adapter points at the user's collector, so the
+# tracing SDKs stay forbidden here as in every other ring.
 name = "Pipeline and Ensemble depend only on domain, ports and observability"
 type = "forbidden"
 source_modules = ["propulse.pipeline", "propulse.ensemble"]
@@ -204,7 +209,8 @@ allowed_importers = ["propulse.main", "propulse.composition"]
 
 [[tool.importlinter.contracts]]
 # Direct and indirect imports are both checked, so reaching LangGraph through propulse.ensemble
-# breaks the contract. The composition root's single edge into the Ensemble is the one exemption.
+# breaks the contract. The composition root's edges into the Ensemble (propulse.main and
+# propulse.composition, which wires it since story 4.1) are the one exemption.
 name = "LangGraph is contained in the Ensemble"
 type = "forbidden"
 source_modules = [
@@ -216,13 +222,21 @@ source_modules = [
     "propulse.observability",
     "propulse.config",
     "propulse.main",
+    "propulse.composition",
     "companion",
 ]
 forbidden_modules = ["langgraph", "langchain_core"]
-ignore_imports = ["propulse.main -> propulse.ensemble", "propulse.main -> propulse.ensemble.**"]
+ignore_imports = [
+    "propulse.main -> propulse.ensemble",
+    "propulse.main -> propulse.ensemble.**",
+    "propulse.composition -> propulse.ensemble",
+    "propulse.composition -> propulse.ensemble.**",
+]
 unmatched_ignore_imports_alerting = "none"
 
 [[tool.importlinter.contracts]]
+# langchain-core (prompts, runnables) is allowed in the Ensemble only, by the contract above;
+# every other langchain package, each of which holds or builds a model client, is banned.
 name = "No LangChain model client anywhere"
 type = "forbidden"
 source_modules = ["propulse", "companion"]
@@ -236,6 +250,11 @@ forbidden_modules = [
     "langchain_google_genai",
     "langchain_groq",
     "langchain_huggingface",
+    "langchain_classic",
+    "langchain_aws",
+    "langchain_deepseek",
+    "langchain_xai",
+    "langchain_openrouter",
 ]
 
 [[tool.importlinter.contracts]]
@@ -311,9 +330,10 @@ unmatched_ignore_imports_alerting = "none"
 
 [[tool.importlinter.contracts]]
 # Story 4.8 (ADR-0011, AD-32): the LangSmith SDK and OpenTelemetry are imported directly only
-# inside the tracing adapter (and, from story 4.1, the Ensemble). Its own imports are the one
-# exemption. Indirect chains are allowed so the composition root may import the adapter, whose
-# package imports neither until tracing is switched on.
+# inside the tracing adapter. Its own imports are the one exemption. The Ensemble needs none
+# (story 4.1): langchain-core traces its graph through the SDK's run tree, which only the
+# tracing adapter configures. Indirect chains are allowed so the composition root may import the
+# adapter, whose package imports neither until tracing is switched on.
 name = "Tracing lives in the tracing adapter"
 type = "forbidden"
 source_modules = ["propulse", "companion"]
@@ -324,9 +344,5 @@ ignore_imports = [
     "propulse.adapters.tracing -> opentelemetry",
     "propulse.adapters.tracing.** -> langsmith",
     "propulse.adapters.tracing.** -> opentelemetry",
-    "propulse.ensemble -> langsmith",
-    "propulse.ensemble -> opentelemetry",
-    "propulse.ensemble.** -> langsmith",
-    "propulse.ensemble.** -> opentelemetry",
 ]
 unmatched_ignore_imports_alerting = "none"

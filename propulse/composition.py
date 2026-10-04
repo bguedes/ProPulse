@@ -16,7 +16,9 @@ stages and the one worker that runs them; and the drafted answers (3.8): the ans
 drafts, and Bruno's edits beside them; and the Application Brief's read (3.9A); and resolution
 (8.3b): the careers fetcher over the employer registry, the resolve stage and its worker, fed by
 the Scorer's ``on_scored`` hook, the read of the top candidate's posting (8.4a), and the careers
-health each read appends and the Watcher state lists (8.5).
+health each read appends and the Watcher state lists (8.5); and the Ensemble (4.1), bound to
+the adaptation stage through the ``CandidateSource`` port, behind its demo route. This module
+and :mod:`propulse.main` are the only importers of :mod:`propulse.ensemble` (AD-12).
 """
 
 import os
@@ -90,6 +92,7 @@ from propulse.domain.careers import DegradedSource, in_registry
 from propulse.domain.components import Component
 from propulse.domain.cv import CvDocument
 from propulse.domain.employers import EMPTY_REGISTRY, EmployerRegistry
+from propulse.domain.ensemble import ADAPTER_ROLES
 from propulse.domain.jobs import StageName
 from propulse.domain.llm import LlmRole, Provider
 from propulse.domain.offers import Offer
@@ -100,6 +103,8 @@ from propulse.domain.preconditions import (
     Precondition,
     evaluate,
 )
+from propulse.ensemble import Ensemble
+from propulse.ensemble.service import EnsembleService
 from propulse.pipeline.answer_book import AnswerBook
 from propulse.pipeline.brief import BriefReader
 from propulse.pipeline.cv_import import CvImportStage
@@ -544,6 +549,7 @@ class Services:
         resolver: The resolution worker (story 8.3b); started and stopped by the root.
         posting_matches: The postings found on employers' sites and Bruno's answer to them
             (story 8.4b); ``None`` without careers settings.
+        ensemble: The Ensemble's demo service (story 4.1); ``None`` without its budgets.
     """
 
     cv: CvInputsService
@@ -565,6 +571,7 @@ class Services:
     cost: CostSource | None = None
     resolver: ResolutionWorker | None = None
     posting_matches: PostingMatches | None = None
+    ensemble: EnsembleService | None = None
 
     def start_resolver(self) -> Callable[[], None]:
         """Start the resolution worker, if any; return what stops it (a no-op without one)."""
@@ -587,6 +594,7 @@ class Services:
             field_values=self.field_values,
             criteria=self.scoring,
             package=self.package,
+            ensemble=self.ensemble,
             jobs=self.generation,
             latest_jobs=self.generation,
             answers=self.answers,
@@ -809,6 +817,23 @@ def wire_posting_matches(
     )
 
 
+def wire_ensemble(
+    adapter: AdaptStage, routing: ModelConfig, budgets: Mapping[LlmRole, float]
+) -> Ensemble:
+    """The Ensemble, its ``CandidateSource`` port bound to the adaptation stage (story 4.1).
+
+    Args:
+        adapter: The adaptation stage, whose seams the Ensemble's nodes call.
+        routing: The validated model routing, for the adapter roles' chain versions.
+        budgets: Each adapter role's call budget, in seconds.
+
+    Returns:
+        The Ensemble; nothing from LangGraph is imported until its first run.
+    """
+    chains = {role: chain_version(routing, role) for role in ADAPTER_ROLES.values()}
+    return Ensemble(adapter, budgets=budgets, chain_versions=chains)
+
+
 def wire_services(
     settings: Settings,
     sessions: StoreSessions,
@@ -826,6 +851,7 @@ def wire_services(
     employers: EmployerRegistry = EMPTY_REGISTRY,
     careers: CareersConfig | None = None,
     careers_fetcher: CareersFetcher | None = None,
+    ensemble_budgets: Mapping[LlmRole, float] | None = None,
 ) -> Services:
     """Build the serving services on the open store.
 
@@ -848,6 +874,8 @@ def wire_services(
         careers: The careers fetcher's settings; without them the app has no resolution
             worker and the Scorer hands nothing over.
         careers_fetcher: The careers fetcher; the HTTP one over ``employers`` by default.
+        ensemble_budgets: Each Ensemble adapter role's call budget, in seconds: its node's
+            timeout; without them the app has no Ensemble route.
 
     Returns:
         The services; no worker nor the Watcher's schedule is started.
@@ -1000,4 +1028,9 @@ def wire_services(
         ),
         resolver=resolver,
         posting_matches=posting_matches,
+        ensemble=(
+            None
+            if ensemble_budgets is None
+            else EnsembleService(manual.get, wire_ensemble(adapter, routing, ensemble_budgets).run)
+        ),
     )

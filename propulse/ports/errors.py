@@ -325,6 +325,17 @@ class GenerationRunning(AdaptationError):  # noqa: N818 - named like its sibling
         )
 
 
+class EnsembleBusy(AdaptationError):  # noqa: N818 - named like its siblings
+    """An Ensemble run of the Offer is already in progress (story 4.1); none is started."""
+
+    def __init__(self, display_no: int) -> None:
+        """Build the error; the message tells Bruno to wait for the run, then try again."""
+        super().__init__(
+            f"the Ensemble is already running on Offer #{display_no}: wait for it to finish, "
+            f"then run `uv run python -m companion offer ensemble {display_no}` again"
+        )
+
+
 class AnswersStale(AdaptationError):  # noqa: N818 - named like its siblings
     """An asked answer shows a draft made for another language or other questions.
 
