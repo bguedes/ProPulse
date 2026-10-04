@@ -1,6 +1,6 @@
 # ADR-0001 — Why agents live in exactly one place in ProPulse
 
-- **Status:** Accepted
+- **Status:** Accepted · **Amended 2026-10-03** ([amendment](#amendment--2026-10-03)): `langchain-core` interfaces are allowed inside the Ensemble; LangChain model clients stay banned everywhere.
 - **Date:** 2026-09-22
 - **Binds:** FR-5, FR-11 · **Spine invariant:** AD-12
 - **Supersedes:** nothing
@@ -46,3 +46,16 @@ That is a genuine best-of-N-with-an-evaluator problem: generate several candidat
 **Constraining, deliberately.** Any future feature that feels like it wants an agent will meet friction. That friction is the intended behaviour of this decision, not a side effect of it.
 
 **A live risk.** If the eval shows the Ensemble does not beat a single well-engineered prompt on the five Judge criteria, the honest response is to ship the single prompt and rewrite this ADR to say so. A portfolio artifact that documents a retreat truthfully is worth more than one that quietly keeps a component that does not earn its cost.
+
+## Amendment — 2026-10-03
+
+The text above is kept as written. The correct course of 2026-10-03 changed one line of it, the ban on every LangChain wrapper, and added tracing. The enforceable rule is [AD-12](../architecture-spine.md#ad-12--langgraph-lives-under-the-ensemble-package-and-nowhere-else), amended the same day.
+
+- **`langchain-core` is allowed inside the Ensemble, and only there.** Its interfaces (prompts, runnables, output parsers) may be imported under `propulse/ensemble/` to compose the nodes. The same `import-linter` contract that confines LangGraph confines `langchain_core`, and a violation still fails the build.
+- **No chat model is ever constructed, not even from `langchain-core`.** Ensemble code never builds a chat model (AD-12): no `ChatOllama`, no `ChatAnthropic`, and nothing from `langchain_core.language_models`, which a test forbids the Ensemble to import. The nodes still receive the single LLM gateway by injection ([ADR-0002](0002-ports-and-adapters-with-one-llm-gateway.md)), so every token stays metered, capped and audited.
+- **Every other LangChain package stays banned.** Each of them holds or builds a model client. An `import-linter` contract bans them by name, from `langchain` and `langchain_community` to every provider package, and a test fails when any `langchain*` distribution other than `langchain-core` and its own protocol types (`langchain-protocol`) is installed.
+- **The Ensemble is traced, and the traces stay on the machine.** `langchain-core` carries the LangSmith SDK (`langsmith`) as a dependency and records every graph run, and the model calls under it, in that SDK's run tree. That route is what [ADR-0011](0011-traces-stay-on-the-users-machine.md) configures: the SDK runs in OpenTelemetry-only mode, exports only to the collector named by `PROPULSE_TRACES_URL`, which must be a host on this machine (a self-hosted Langfuse by default), and has its own API URL pointed at that collector. The collector is the sixth destination class of the AD-5 allowlist, and the destination contract test fails on any other. With tracing off, nothing is exported.
+
+**Why.** Portfolio legibility. A reader who knows LangChain sees its vocabulary where they expect it, in the one folder where agents live, and can follow a run in a trace view. It costs nothing to the single-gateway rule: the part of LangChain that would reach a model on its own is the part that stays banned.
+
+**Cost.** One more dependency surface inside the Ensemble: a fast-moving package to pin, upgrade and keep inside its contract, and one that brings the LangSmith SDK with it, so the tracing configuration of ADR-0011 must keep holding for every upgrade.

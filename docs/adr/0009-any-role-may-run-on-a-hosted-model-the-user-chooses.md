@@ -1,6 +1,6 @@
 # ADR-0009 — Any role may run on a hosted model the user chooses
 
-- **Status:** Accepted
+- **Status:** Accepted · **Amended by** [ADR-0011](0011-traces-stay-on-the-users-machine.md) (2026-10-03): the trace collector joins hosted inference as a sixth destination class.
 - **Date:** 2026-09-24
 - **Binds:** FR-2, FR-4, FR-5, FR-6, FR-12, FR-13 · **Spine invariants:** AD-2, AD-3, AD-4, AD-5, AD-14
 - **Amends:** [ADR-0006](0006-local-first-inference-with-a-metered-cloud-fallback.md)

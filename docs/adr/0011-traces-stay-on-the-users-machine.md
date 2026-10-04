@@ -1,6 +1,6 @@
 # ADR-0011 — Traces stay on the user's machine
 
-- **Status:** Accepted
+- **Status:** Accepted · **Amended 2026-10-03** ([amendment](#amendment--2026-10-03-story-42)): each Ensemble adapter runs in its own chain subgraph, so a dropped node no longer marks the root run `ERROR`.
 - **Date:** 2026-10-03
 - **Binds:** FR-5, FR-9b, NFR observability · **Spine invariants:** AD-1, AD-2, AD-5, AD-12, AD-14, AD-32
 - **Amends:** [ADR-0009](0009-any-role-may-run-on-a-hosted-model-the-user-chooses.md) (a sixth destination class beside hosted inference), and through it the AD-5 allowlist
