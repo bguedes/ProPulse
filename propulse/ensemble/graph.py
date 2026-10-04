@@ -5,6 +5,11 @@ async, so LangGraph can enforce its timeout (``add_node(..., timeout=...)``, whi
 supports for async nodes only). The node hands its one gateway call to a worker thread, in a
 copy of its context, so a tracing run tree active in the node is the call's parent (AD-32).
 
+In a trace viewer the graph run is named ``ensemble``, each node run after its adapter, and
+each gateway call after its role. A dropped node's run ends in error: a node that raised names
+its error, and a node LangGraph cancelled at its timeout ends with :class:`NodeDropped`, whose
+message is the reason ``timeout``; its error handler's run, beside it, records the drop.
+
 A node's timeout is its role's call budget plus a margin, so the gateway's own deadline ends a
 slow call first and the node timeout is only a safety net. A node that times out or raises
 reaches its error handler, which records it as dropped with the reason ``timeout`` or the
@@ -24,6 +29,7 @@ import asyncio
 import contextvars
 import functools
 import operator
+import time
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from concurrent.futures import Executor
 from dataclasses import dataclass, field
@@ -52,6 +58,8 @@ GRAPH_NAME: Final = "ensemble"
 NO_CANDIDATE_REASON: Final = "no_candidate"
 """The reason of an adapter the run ended without accounting for, and without an error."""
 _MS_PER_S: Final = 1000
+TIMEOUT_TOLERANCE_S: Final = 0.05
+"""How early a node's timeout may fire and still count as that timeout, in seconds."""
 
 type Generate = Callable[[AdaptInputs, list[ChatMessage], str, LlmRole, float], CvDocument]
 """One adapter call: the inputs, the messages, the run key, the role and the budget."""
@@ -124,6 +132,16 @@ class RunScope:
         return max(0, round((self.clock() - started) * _MS_PER_S))
 
 
+class NodeDropped(Exception):  # noqa: N818 - it names what happened to the node
+    """Ends the run of a node LangGraph cancelled at its timeout, naming the drop reason.
+
+    LangGraph has already raised its own timeout error to the node's error handler and
+    abandoned the node's task, so nothing catches this: it exists so the node's run, hence its
+    span in a trace viewer, ends in error with the reason (story 4.9) instead of a bare
+    cancellation. The message is the reason only.
+    """
+
+
 type EnsembleGraph = CompiledStateGraph[EnsembleState, RunScope, EnsembleState, EnsembleState]
 type NodeUpdate = dict[str, list[NodeDone]]
 type DropUpdate = dict[str, list[DroppedNode]]
@@ -134,12 +152,26 @@ def drop_reason(error: BaseException) -> str:
     return TIMEOUT_REASON if isinstance(error, NodeTimeoutError) else type(error).__name__
 
 
+def _timed_out(begun: float, timeout_s: float) -> bool:
+    """Whether the node's own timeout has elapsed since ``begun``, by the event loop's clock.
+
+    The loop may fire a timer up to its clock resolution early, hence the tolerance.
+    """
+    return time.monotonic() - begun >= timeout_s - TIMEOUT_TOLERANCE_S
+
+
 def _adapter_node(
-    adapter: EnsembleAdapter,
+    adapter: EnsembleAdapter, timeout_s: float
 ) -> Callable[..., Awaitable[NodeUpdate]]:
-    """The adapter's node: one gateway call in a worker thread, in a copy of this context."""
+    """The adapter's node: one gateway call in a worker thread, in a copy of this context.
+
+    A cancellation that arrives once the node's own timeout has elapsed is LangGraph dropping
+    it: the node's run then ends with :class:`NodeDropped`. Any other cancellation (the whole
+    run cancelled, a peer's failure) is raised unchanged.
+    """
 
     async def node(state: EnsembleState, *, runtime: Runtime[RunScope]) -> NodeUpdate:
+        begun = time.monotonic()
         scope = runtime.context
         scope.started[adapter] = scope.clock()
         call = functools.partial(
@@ -152,7 +184,12 @@ def _adapter_node(
         )
         context = contextvars.copy_context()  # the active run tree parents the gateway span
         loop = asyncio.get_running_loop()
-        candidate = await loop.run_in_executor(scope.pool, context.run, call)
+        try:
+            candidate = await loop.run_in_executor(scope.pool, context.run, call)
+        except asyncio.CancelledError:
+            if not _timed_out(begun, timeout_s):
+                raise  # not this node's timeout: the cancellation stands
+            raise NodeDropped(TIMEOUT_REASON) from None  # its run names the reason
         scope.outputs[adapter] = candidate
         done = NodeDone(
             adapter=adapter,
@@ -195,7 +232,7 @@ def build_graph(specs: Sequence[NodeSpec]) -> EnsembleGraph:
         name = spec.adapter.value
         builder.add_node(
             name,
-            _adapter_node(spec.adapter),
+            _adapter_node(spec.adapter, spec.timeout_s),
             timeout=spec.timeout_s,
             error_handler=_drop_handler(spec.adapter),
             metadata={"adapter": name, "role": spec.adapter.role.value},

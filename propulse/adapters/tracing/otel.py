@@ -12,6 +12,8 @@ Imported by :func:`propulse.adapters.tracing.configure` only when tracing is on.
   API key or other endpoint variable is removed, so a client the SDK builds by itself (the
   Ensemble's LangChain runs, story 4.1) takes the same path. Their previous values come back at
   shutdown, or when the start fails.
+- A run that ended in error is exported with the ``ERROR`` status, which the SDK loses on a
+  long run's span (story 4.9, :mod:`propulse.adapters.tracing.status`).
 - A tracing failure never reaches a stage. Every failure is counted, the first included; the
   first one in the process also emits ``tracing.export_failed`` (a warning naming the error type
   only), and :meth:`OtelTracing.shutdown` emits ``tracing.export_failures`` with the total.
@@ -36,6 +38,7 @@ from opentelemetry.sdk.trace import ReadableSpan, TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor, SpanExporter, SpanExportResult
 
 from propulse import observability
+from propulse.adapters.tracing.status import with_error_statuses
 from propulse.adapters.tracing.traced_gateway import TracedGateway, record_call
 from propulse.domain.components import Component
 from propulse.domain.llm_calls import LlmCallRecord
@@ -124,9 +127,14 @@ class _GuardedExporter(SpanExporter):
         self._failures = failures
 
     def export(self, spans: Sequence[ReadableSpan]) -> SpanExportResult:
-        """Export ``spans``; a raise or a failure result is counted and answered ``FAILURE``."""
+        """Export ``spans``, each failed run in error; a raise or a failure result is counted.
+
+        A run that ended in error keeps its ``ERROR`` status, which the SDK loses on a long
+        run (:mod:`propulse.adapters.tracing.status`). A raise or a failure result is counted
+        and answered ``FAILURE``.
+        """
         try:
-            result = self._inner.export(spans)
+            result = self._inner.export(with_error_statuses(spans))
         except Exception as err:  # the collector is down, or anything else: counted only
             self._failures.note_error(err)
             return SpanExportResult.FAILURE

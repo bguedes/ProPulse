@@ -433,3 +433,67 @@ def test_importing_and_building_the_ensemble_imports_no_langgraph() -> None:
 
     assert done.returncode == 0, done.stderr
     assert done.stdout.strip() == "ok"
+
+
+def _cancelled_node(timeout_s: float, cancel_after_s: float) -> BaseException:
+    """Run the ATS node, its call hanging, cancel it after ``cancel_after_s``; what it raised."""
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+    from types import SimpleNamespace
+
+    from propulse.ensemble.graph import _adapter_node
+
+    release = threading.Event()
+    pool = ThreadPoolExecutor(max_workers=1)
+    scope = RunScope(
+        inputs=AdaptInputs(
+            offer_id=UUID(int=1),
+            title="t",
+            company="c",
+            description="d",
+            target_language="en",
+            cv_version=1,
+            cv_document=adapted_document(),
+        ),
+        messages={EnsembleAdapter.ATS: []},
+        run_keys={EnsembleAdapter.ATS: "0" * 16},
+        budgets={EnsembleAdapter.ATS: 1.0},
+        generate=lambda *args: (release.wait(5), adapted_document())[1],
+        pool=pool,
+        clock=time.monotonic,
+    )
+    node = _adapter_node(EnsembleAdapter.ATS, timeout_s)
+
+    async def run() -> BaseException:
+        task = asyncio.ensure_future(
+            node({"completed": [], "dropped": []}, runtime=SimpleNamespace(context=scope))
+        )
+        await asyncio.sleep(cancel_after_s)
+        task.cancel()
+        try:
+            await task
+        except BaseException as err:  # what the node ended with
+            return err
+        raise AssertionError("the node was not cancelled")
+
+    try:
+        return asyncio.run(run())
+    finally:
+        release.set()
+        pool.shutdown()
+
+
+def test_a_node_cancelled_at_its_timeout_ends_naming_the_reason() -> None:
+    from propulse.ensemble.graph import NodeDropped
+
+    raised = _cancelled_node(timeout_s=0.1, cancel_after_s=0.2)
+
+    assert isinstance(raised, NodeDropped) and str(raised) == TIMEOUT_REASON
+
+
+def test_a_node_cancelled_before_its_timeout_stays_cancelled() -> None:
+    import asyncio
+
+    raised = _cancelled_node(timeout_s=10.0, cancel_after_s=0.05)
+
+    assert isinstance(raised, asyncio.CancelledError)  # an outer or peer cancellation stands
