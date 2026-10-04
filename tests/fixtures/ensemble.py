@@ -28,7 +28,7 @@ from propulse.domain.ensemble import (
 from propulse.domain.llm import ChatMessage, LlmRole
 from propulse.domain.offers import Offer
 from propulse.ensemble.prompt_files import config_version, load_judge_prompt, load_prompts
-from propulse.pipeline.stages.adapt_gate import gate_candidate
+from propulse.pipeline.stages.adapt_gate import gate_candidate, gate_messages
 from propulse.pipeline.stages.adapt_prompts import EXTRACT_PROMPT_PATH, load_prompt
 from propulse.ports.errors import LlmSchemaViolation
 from tests.fixtures.adaptation import ADAPTED_MARKER, adapted_document, items_of, pairing
@@ -321,6 +321,10 @@ class ScriptedSource:
             with self._lock:
                 call = GateCall(role, this_run, budget_s, started, time.monotonic())
                 self.gate_calls.append(call)
+
+    def extractor_messages(self, inputs: AdaptInputs, candidate: CvDocument) -> list[ChatMessage]:
+        """The real extractor's messages for ``candidate`` (story 4.6); nothing is called."""
+        return gate_messages(EXTRACT_PROMPT, inputs, candidate)
 
     def by_role(self, role: LlmRole) -> list[Call]:
         with self._lock:

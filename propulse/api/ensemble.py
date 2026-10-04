@@ -34,6 +34,20 @@ submitted with ``application_submitted`` (409), and an adapter the run did not k
 Judge's pick, unchanged by an override) and ``chosen`` (the latest override's adapter while the
 adaptation it adopted is the current one, else ``null``).
 
+Story 4.6: ``POST /api/offers/{ref}/ensemble`` accepts ``X-ProPulse-Client: app`` too, and
+an optional body of exactly ``{"force": <bool>}`` (at most 1 000 bytes; no body means
+``false``). With ``force``, the Ensemble alone is re-run on the same inputs, a fresh run stored
+append-only: the hydration, the field list and the baseline adaptation are never recomputed.
+Before running, the run's projected cost is checked against the live cap: a breach answers
+``cost_cap_exceeded`` (503) and runs nothing; a plan reaching a hosted model that cannot be
+projected answers ``estimate_unavailable`` (503) and runs nothing. A ``Content-Length`` over the
+body cap is refused before the body is read. With generation's Ensemble on, the new winner is
+adopted as the Offer's adapted CV. ``GET /api/offers/{ref}/ensemble/estimate`` answers that
+projection (:class:`EnsembleEstimateView`): one run's projected cost in micro-euros (three
+adapter calls, three extractor calls, one Judge call; 0 on local models), the month's spend
+and the cap, and whether every chain is local. It calls no model; ``estimate_unavailable``
+(500) when no projection or pricing is there.
+
 The work is done by an :class:`EnsembleRunner` and an :class:`EnsembleOverrider` the
 composition root injects, so this ring never imports the Ensemble (AD-12).
 """
@@ -50,15 +64,18 @@ from propulse.api import guard
 from propulse.api.common import (
     APP_CLIENT_VALUE,
     CLIENT_VALUE,
+    COST_CAP_EXCEEDED,
     HTTP_CONFLICT,
     HTTP_ERROR,
     HTTP_FORBIDDEN,
     HTTP_INVALID,
     HTTP_NOT_FOUND,
+    HTTP_UNAVAILABLE,
     INVALID_INPUT,
     error_responses,
     failure,
     ok,
+    report_failure,
 )
 from propulse.api.envelope import Envelope
 from propulse.api.offers import BAD_REF, parse_ref
@@ -70,13 +87,16 @@ from propulse.domain.ensemble import (
     RunStatus,
     section_headings,
 )
+from propulse.domain.ensemble_estimate import EnsembleEstimate
 from propulse.domain.ensemble_override import EnsembleOverride
 from propulse.domain.ensemble_record import CandidateOutcome, CandidateRecord, EnsembleRecord
 from propulse.domain.llm import LlmRole
 from propulse.domain.offers import Offer
 from propulse.ports.errors import (
     ApplicationSubmitted,
+    CostCapExceeded,
     EnsembleBusy,
+    EstimateUnavailable,
     NotSelectable,
     OfferInputInvalid,
     OverrideInputsChanged,
@@ -86,6 +106,14 @@ from propulse.ports.errors import (
 
 ENSEMBLE_PATH: Final = "/api/offers/{ref}/ensemble"
 LATEST_PATH: Final = "/api/offers/{ref}/ensemble/latest"
+ESTIMATE_PATH: Final = "/api/offers/{ref}/ensemble/estimate"
+RUN_CLIENTS: Final = frozenset({APP_CLIENT_VALUE, CLIENT_VALUE})
+MAX_RUN_BODY_BYTES: Final = 1_000
+RUN_BODY_MESSAGE: Final = 'the body must be empty or exactly {"force": true | false}'
+ESTIMATE_UNAVAILABLE: Final = "estimate_unavailable"
+ESTIMATE_UNAVAILABLE_MESSAGE: Final = (
+    "the Ensemble's cost could not be estimated: check the app's output"
+)
 OVERRIDE_PATH: Final = "/api/offers/{ref}/ensemble/override"
 OVERRIDE_CLIENTS: Final = frozenset({APP_CLIENT_VALUE, CLIENT_VALUE})
 OVERRIDE_STALE: Final = "override_stale"
@@ -101,8 +129,9 @@ ENSEMBLE_BUSY: Final = "ensemble_busy"
 ENSEMBLE_NOT_RUN: Final = "ensemble_not_run"
 ROW_INVALID: Final = "a stored Ensemble run could not be read back"
 RUN_ERRORS: Final = error_responses(
-    HTTP_FORBIDDEN, HTTP_NOT_FOUND, HTTP_CONFLICT, HTTP_INVALID, HTTP_ERROR
+    HTTP_FORBIDDEN, HTTP_NOT_FOUND, HTTP_CONFLICT, HTTP_INVALID, HTTP_ERROR, HTTP_UNAVAILABLE
 )
+ESTIMATE_ERRORS: Final = error_responses(HTTP_NOT_FOUND, HTTP_CONFLICT, HTTP_INVALID, HTTP_ERROR)
 LATEST_ERRORS: Final = error_responses(HTTP_NOT_FOUND, HTTP_INVALID, HTTP_ERROR)
 OVERRIDE_ERRORS: Final = error_responses(
     HTTP_FORBIDDEN, HTTP_NOT_FOUND, HTTP_CONFLICT, HTTP_INVALID, HTTP_ERROR
@@ -227,6 +256,57 @@ class EnsembleRunView(BaseModel):
     chosen: EnsembleAdapter | None = None
 
 
+class EnsembleEstimateView(BaseModel):
+    """What ``GET /api/offers/{ref}/ensemble/estimate`` answers: one run's projected cost.
+
+    Attributes:
+        display_no: The Offer's number.
+        projected_micro_eur: One run's projection (three adapter calls, three extractor calls,
+            one Judge call), each at the dearest hosted row of its role's fallback chain,
+            every attempt counted; 0 when every chain runs locally.
+        spent_micro_eur: What the month has spent so far.
+        cap_micro_eur: The monthly cap.
+        remaining_micro_eur: What is left of the cap this month; never negative.
+        breaches_cap: Whether a hosted projection would take the month over its cap; never
+            for a projection of 0.
+        local: Whether every call's whole fallback chain runs on local models.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    display_no: int
+    projected_micro_eur: int = Field(ge=0)
+    spent_micro_eur: int = Field(ge=0)
+    cap_micro_eur: int = Field(ge=0)
+    remaining_micro_eur: int = Field(ge=0)
+    breaches_cap: bool
+    local: bool
+
+
+class EnsembleEstimateViewEnvelope(Envelope[EnsembleEstimateView]):
+    """The envelope of ``GET /api/offers/{ref}/ensemble/estimate``."""
+
+
+class RunBody(BaseModel):
+    """The optional body of ``POST /api/offers/{ref}/ensemble``.
+
+    Attributes:
+        force: Re-run the Ensemble alone, after the pre-run cap check (story 4.6).
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    force: bool = False
+
+
+RUN_BODY: Final[dict[str, Any]] = {
+    "requestBody": {
+        "required": False,
+        "content": {"application/json": {"schema": RunBody.model_json_schema()}},
+    }
+}
+
+
 class OverrideBody(BaseModel):
     """The body of ``POST /api/offers/{ref}/ensemble/override``: the run shown, the choice.
 
@@ -269,6 +349,14 @@ class EnsembleRunner(Protocol):
 
     def latest(self, ref: UUID | int) -> tuple[Offer, EnsembleRecord | None]:
         """The Offer ``ref`` and its latest stored run, or ``None``."""
+        ...
+
+    def rerun(self, ref: UUID | int) -> tuple[Offer, EnsembleRecord]:
+        """Re-run the Ensemble alone on the Offer ``ref``, after the pre-run cap check."""
+        ...
+
+    def estimate(self, ref: UUID | int) -> tuple[Offer, EnsembleEstimate]:
+        """The Offer ``ref`` and one run's projected cost against the month; no model call."""
         ...
 
 
@@ -364,13 +452,21 @@ def _chosen(
 
 
 def _run(
-    service: EnsembleRunner, overrider: EnsembleOverrider | None, ref: UUID | int
+    service: EnsembleRunner,
+    overrider: EnsembleOverrider | None,
+    ref: UUID | int,
+    *,
+    force: bool = False,
 ) -> JSONResponse:
     try:
-        offer, record = service.run(ref)
+        offer, record = service.rerun(ref) if force else service.run(ref)
         view = record_view(offer, record, _chosen(overrider, offer, record))
     except EnsembleBusy as err:  # its message names the Offer and the remedy only
         return failure(ENSEMBLE_BUSY, str(err), HTTP_CONFLICT)
+    except CostCapExceeded as err:  # its message names the amounts and the remedy only
+        return failure(COST_CAP_EXCEEDED, str(err), HTTP_UNAVAILABLE)
+    except EstimateUnavailable as err:  # its message is ours: what is missing, never a secret
+        return failure(ESTIMATE_UNAVAILABLE, str(err), HTTP_UNAVAILABLE)
     except Exception as err:  # every failure becomes an envelope; none leaks a message
         return failure(*classify_error(err))
     return ok(view.model_dump(mode="json"))
@@ -392,6 +488,50 @@ def _latest(
         )
         return failure(ENSEMBLE_NOT_RUN, message, HTTP_NOT_FOUND)
     return ok(view.model_dump(mode="json"))
+
+
+def estimate_view(offer: Offer, estimate: EnsembleEstimate) -> EnsembleEstimateView:
+    """The estimate as answered."""
+    return EnsembleEstimateView(
+        display_no=offer.display_no,
+        projected_micro_eur=estimate.projected_micro_eur,
+        spent_micro_eur=estimate.spent_micro_eur,
+        cap_micro_eur=estimate.cap_micro_eur,
+        remaining_micro_eur=estimate.remaining_micro_eur,
+        breaches_cap=estimate.breaches_cap,
+        local=estimate.local,
+    )
+
+
+def _estimate(service: EnsembleRunner, ref: UUID | int) -> JSONResponse:
+    try:
+        offer, estimate = service.estimate(ref)
+    except EstimateUnavailable as err:  # no projection or pricing: recorded by type
+        report_failure(ESTIMATE_UNAVAILABLE, err)
+        return failure(ESTIMATE_UNAVAILABLE, ESTIMATE_UNAVAILABLE_MESSAGE, HTTP_ERROR)
+    except Exception as err:  # every failure becomes an envelope; none leaks a message
+        return failure(*classify_error(err))
+    return ok(estimate_view(offer, estimate).model_dump(mode="json"))
+
+
+def declared_too_long(request: Request) -> bool:
+    """Whether the request's ``Content-Length`` is over the cap, or not a length at all."""
+    declared = request.headers.get("content-length")
+    if declared is None:
+        return False
+    return not declared.isdigit() or int(declared) > MAX_RUN_BODY_BYTES
+
+
+def parse_run(raw: bytes) -> RunBody | None:
+    """The run's options in ``raw`` (an empty body means none), or ``None`` when invalid."""
+    if len(raw) > MAX_RUN_BODY_BYTES:
+        return None
+    if not raw.strip():
+        return RunBody()
+    try:
+        return RunBody.model_validate_json(raw, strict=True)
+    except ValidationError:  # the body is never echoed back
+        return None
 
 
 def _override(overrider: EnsembleOverrider, ref: UUID | int, body: OverrideBody) -> JSONResponse:
@@ -432,15 +572,34 @@ def build_ensemble_router(
     """
     router = APIRouter()
 
-    @router.post(ENSEMBLE_PATH, response_model=EnsembleRunViewEnvelope, responses=RUN_ERRORS)
-    def ensemble(request: Request, ref: str) -> JSONResponse:
-        refusal = guard.refused(request, (CLIENT_VALUE,))
+    @router.post(
+        ENSEMBLE_PATH,
+        response_model=EnsembleRunViewEnvelope,
+        responses=RUN_ERRORS,
+        openapi_extra=RUN_BODY,
+    )
+    async def ensemble(request: Request, ref: str) -> JSONResponse:
+        refusal = guard.refused(request, RUN_CLIENTS)
         if refusal is not None:
             return refusal
         parsed = parse_ref(ref)
         if parsed is None:
             return failure(*classify_error(OfferInputInvalid("ref", BAD_REF)))
-        return _run(service, overrider, parsed)
+        if declared_too_long(request):  # refused before a byte of it is read
+            return failure(INVALID_INPUT, RUN_BODY_MESSAGE, HTTP_INVALID)
+        body = parse_run(await request.body())
+        if body is None:
+            return failure(INVALID_INPUT, RUN_BODY_MESSAGE, HTTP_INVALID)
+        return await run_in_threadpool(_run, service, overrider, parsed, force=body.force)
+
+    @router.get(
+        ESTIMATE_PATH, response_model=EnsembleEstimateViewEnvelope, responses=ESTIMATE_ERRORS
+    )
+    def estimate(ref: str) -> JSONResponse:
+        parsed = parse_ref(ref)
+        if parsed is None:
+            return failure(*classify_error(OfferInputInvalid("ref", BAD_REF)))
+        return _estimate(service, parsed)
 
     @router.get(LATEST_PATH, response_model=EnsembleRunViewEnvelope, responses=LATEST_ERRORS)
     def latest(ref: str) -> JSONResponse:

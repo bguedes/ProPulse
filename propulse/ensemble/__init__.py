@@ -33,6 +33,12 @@ of the Judge is audited. A stored run is read back for display, never recomputed
 neither, nor the tracing SDK they bring with them. With tracing on (story 4.8), the graph run
 is traced through ``langchain-core``'s run tree, which the tracing adapter points at the user's
 collector, with no import of ``langsmith`` here.
+
+:meth:`Ensemble.planned_calls` (story 4.6) lists the seven calls a run would make, each with the
+messages and schema it would send, so the run's cost can be projected before it runs: the adapters'
+messages and the Judge's are composed exactly as a run composes them, and the baseline CV
+stands in for each candidate the extractors and the Judge would read. Nothing is called and
+nothing is audited.
 """
 
 import math
@@ -44,6 +50,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final
 
 from propulse.domain.adaptation import AdaptInputs, GatedAttempt
+from propulse.domain.claim_diff import ClaimExtraction
 from propulse.domain.cv import CvDocument
 from propulse.domain.ensemble import (
     NODE_TIMEOUT_MARGIN_S,
@@ -56,6 +63,7 @@ from propulse.domain.ensemble import (
     judge_order,
     judge_run_key,
 )
+from propulse.domain.ensemble_estimate import PlannedCall
 from propulse.domain.ensemble_record import EnsembleRecord, record_of
 from propulse.domain.hashing import short_hash
 from propulse.domain.llm import ChatMessage, LlmRole
@@ -224,6 +232,40 @@ class Ensemble:
         if stored is None:  # pragma: no cover - a wired repository always answers a record
             raise RuntimeError("the Ensemble run was not stored")
         return stored
+
+    def planned_calls(self, offer: Offer) -> tuple[PlannedCall, ...]:
+        """The seven calls a run on ``offer`` would make: their roles, messages and schemas.
+
+        Three adapter calls, three extractor calls and one Judge call; the baseline CV stands
+        in for each candidate. No model is called and nothing is audited.
+
+        Raises:
+            OfferNotHydrated: The Offer's full text is missing.
+            OfferNotScored: The Offer has no Score.
+            NoCvImported: No CV is imported.
+            StoreError: The Score, the CV or the claims' flags could not be read.
+        """
+        from propulse.ensemble.prompting import adapter_messages, judge_messages
+
+        inputs = self._source.inputs_of(offer)
+        compiled = self._graph()
+        baseline = inputs.cv_document
+        adapters = [
+            PlannedCall(
+                adapter.role,
+                tuple(adapter_messages(compiled.templates[adapter], inputs)),
+                CvDocument,
+            )
+            for adapter in EnsembleAdapter
+        ]
+        extracted = tuple(self._source.extractor_messages(inputs, baseline))
+        extractors = [
+            PlannedCall(LlmRole.CLAIM_EXTRACTOR, extracted, ClaimExtraction)
+            for _ in EnsembleAdapter
+        ]
+        judged = judge_messages(compiled.judge, inputs, dict.fromkeys(EnsembleAdapter, baseline))
+        judge = PlannedCall(LlmRole.JUDGE, tuple(judged), JudgeDecision)
+        return (*adapters, *extractors, judge)
 
     def _audited(self, offer: Offer) -> _Outcome:
         inputs = events.audited_inputs(offer, self._source.inputs_of)

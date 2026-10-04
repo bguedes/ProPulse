@@ -56,6 +56,17 @@ def generate_candidate(
     return keep_header(output, inputs.cv_document)
 
 
+def gate_messages(
+    extract_prompt: str, inputs: AdaptInputs, candidate: CvDocument
+) -> list[ChatMessage]:
+    """The extractor's messages :func:`gate_candidate` would send for ``candidate``; no call.
+
+    Story 4.6 sizes them to project an Ensemble run's cost before it runs.
+    """
+    restored = keep_header(candidate, inputs.cv_document)
+    return extract_messages(extract_prompt, derive_claims(inputs.cv_document), restored)
+
+
 def gate_candidate(
     gateway: LLMGateway,
     extract_prompt: str,

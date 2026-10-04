@@ -50,6 +50,7 @@ from propulse.adapters.llm.probe import (
     ProbeResult,
     probe_origin,
 )
+from propulse.adapters.llm.projection import CostProjection
 from propulse.adapters.mailbox.imap import ImapMailbox, tls_connect
 from propulse.adapters.mailbox.linkedin_digest import LinkedInDigestParser
 from propulse.adapters.render.docx import render_docx
@@ -119,7 +120,6 @@ from propulse.pipeline.ensemble_adoption import EnsembleAdapt
 from propulse.pipeline.ensemble_override import EnsembleOverrides
 from propulse.pipeline.field_list import FieldListValues
 from propulse.pipeline.generation import (
-    AdaptRun,
     GenerationService,
     GenerationWorker,
     JobRunner,
@@ -141,7 +141,7 @@ from propulse.pipeline.stages.score import ScoreStage
 from propulse.pipeline.submission import Submission
 from propulse.ports.adaptation import AdaptationRepository
 from propulse.ports.careers import CareersFetcher
-from propulse.ports.cost import CostLedger
+from propulse.ports.cost import CostLedger, CostProjector
 from propulse.ports.ensemble import EnsembleFallbackRepository, EnsembleRunRepository
 from propulse.ports.llm import LLMGateway
 from propulse.ports.packages import PackageSnapshotRepository
@@ -869,6 +869,21 @@ def wire_ensemble(
     return Ensemble(adapter, gateway=gateway, budgets=every, chain_versions=chains, runs=runs)
 
 
+@dataclass(frozen=True)
+class EnsembleAdoption:
+    """What adopting an Ensemble winner writes to (story 4.3b), when generation runs it.
+
+    Attributes:
+        adaptations: The adaptations, where a winner is stored.
+        fallbacks: Where a kept adaptation's reason is recorded.
+        ledger: The cost ledger, for the row linking a winner to its own call.
+    """
+
+    adaptations: AdaptationRepository
+    fallbacks: EnsembleFallbackRepository
+    ledger: CostLedger
+
+
 def _ensemble_service(
     sessions: StoreSessions,
     find: Callable[[UUID | int], Offer],
@@ -877,15 +892,39 @@ def _ensemble_service(
     routing: ModelConfig,
     budgets: Mapping[LlmRole, float],
     extractor_budget_s: float,
-) -> tuple[EnsembleService, Ensemble]:
-    """The Ensemble's service and the Ensemble itself (stories 4.3, 4.3b).
+    *,
+    projector: CostProjector | None = None,
+    adoption: EnsembleAdoption | None = None,
+) -> tuple[EnsembleService, Ensemble, EnsembleAdapt | None]:
+    """The Ensemble's service, the Ensemble itself, and generation's adapt step around it.
 
-    The service stores each run and reads the latest back; the Ensemble's prompt versions are
-    what an adopted winner records.
+    The service stores each run and reads the latest back (story 4.3); it estimates a run's
+    cost with ``projector`` and re-runs the Ensemble alone (story 4.6). With ``adoption``
+    (``PROPULSE_ENSEMBLE`` on), generation's adapt step is :class:`EnsembleAdapt` (story 4.3b),
+    whose Ensemble runs through the service's one-run-per-Offer guard, so a run started from
+    the CLI or the overlay and one started by generation never overlap on the same Offer, and
+    a re-run's winner is adopted through the same step. The Ensemble's prompt versions are what
+    an adopted winner records.
     """
     runs = StoreEnsembleRuns(sessions)
     ensemble = wire_ensemble(adapter, gateway, routing, budgets, extractor_budget_s, runs)
-    return EnsembleService(find, ensemble.record, runs.latest_for_offer), ensemble
+
+    def run_ensemble(offer: Offer) -> EnsembleRecord:
+        _, stored = service.run(offer.id)
+        return stored
+
+    adapt = (
+        None if adoption is None else wire_ensemble_adapt(adapter, ensemble, run_ensemble, adoption)
+    )
+    service = EnsembleService(
+        find,
+        ensemble.record,
+        runs.latest_for_offer,
+        plan=ensemble.planned_calls,
+        projector=projector,
+        adopt=None if adapt is None else adapt.adopt,
+    )
+    return service, ensemble, adapt
 
 
 def wire_overrides(
@@ -943,52 +982,40 @@ def ensemble_on(settings: Settings, budgets: Mapping[LlmRole, float] | None) -> 
     return True
 
 
-def wire_generation_adapt(
+def wire_ensemble_adapt(
     adapter: AdaptStage,
-    ensemble: tuple[EnsembleService, Ensemble] | None,
-    *,
-    adaptations: AdaptationRepository,
-    fallbacks: EnsembleFallbackRepository,
-    ledger: CostLedger,
-) -> AdaptRun:
-    """The generation job's ``adapt`` run: the baseline alone, or the baseline then the Ensemble.
+    ensemble: Ensemble,
+    run_ensemble: Callable[[Offer], EnsembleRecord],
+    adoption: EnsembleAdoption,
+) -> EnsembleAdapt:
+    """Generation's ``adapt`` step with the Ensemble after the baseline (story 4.3b).
 
-    Without an Ensemble (``PROPULSE_ENSEMBLE`` off, the default), it is ``AdaptStage.run``
-    itself: generation is unchanged. With one, it is :class:`EnsembleAdapt` (story 4.3b), whose
-    Ensemble runs through the service's one-run-per-Offer guard, so a run started from the CLI
-    and one started by generation never overlap on the same Offer.
+    Without it (``PROPULSE_ENSEMBLE`` off, the default), the step is ``AdaptStage.run`` itself:
+    generation is unchanged.
 
     Args:
         adapter: The adaptation stage.
-        ensemble: The Ensemble's service and the Ensemble, or ``None`` to leave it out.
-        adaptations: The adaptations, where a winner is stored.
-        fallbacks: Where a kept baseline's reason is recorded.
-        ledger: The cost ledger.
+        ensemble: The Ensemble, for its prompt versions.
+        run_ensemble: Runs the Ensemble on an Offer through the service's guard.
+        adoption: Where a winner is stored and a fallback recorded.
     """
-    if ensemble is None:
-        return adapter.run
-    service, wired = ensemble
-
-    def run_ensemble(offer: Offer) -> EnsembleRecord:
-        _, stored = service.run(offer.id)
-        return stored
 
     def input_hash(offer: Offer) -> str:
         return adapter.inputs_of(offer).input_hash()
 
     def prompt_versions() -> dict[EnsembleAdapter, str]:
-        return wired.prompt_versions
+        return ensemble.prompt_versions
 
     return EnsembleAdapt(
         adapter.run,
         run_ensemble,
-        adaptations=adaptations,
-        fallbacks=fallbacks,
-        ledger=ledger,
+        adaptations=adoption.adaptations,
+        fallbacks=adoption.fallbacks,
+        ledger=adoption.ledger,
         input_hash=input_hash,
         adapt_config=adapter.config_version,
         prompt_versions=prompt_versions,
-    ).run
+    )
 
 
 def wire_services(
@@ -1142,14 +1169,22 @@ def wire_services(
         latest_job=jobs.latest_for_offer,
         answers_cache_key=drafter.cache_key,
     )
+    fallbacks = StoreEnsembleFallbacks(sessions)
     ensemble = (
         None
         if ensemble_budgets is None
         else _ensemble_service(
-            sessions, manual.get, adapter, gateway, routing, ensemble_budgets, extract_budget_s
+            sessions,
+            manual.get,
+            adapter,
+            gateway,
+            routing,
+            ensemble_budgets,
+            extract_budget_s,
+            projector=CostProjection(routing, pricing, ledger),
+            adoption=EnsembleAdoption(adaptations, fallbacks, ledger) if enabled else None,
         )
     )
-    fallbacks = StoreEnsembleFallbacks(sessions)
     overrides = (
         None
         if ensemble is None
@@ -1157,13 +1192,8 @@ def wire_services(
             sessions, manual.get, adapter, ensemble[1], applications, adaptations, ledger
         )
     )
-    generation_adapt = wire_generation_adapt(
-        adapter,
-        ensemble if enabled else None,
-        adaptations=adaptations,
-        fallbacks=fallbacks,
-        ledger=ledger,
-    )
+    ensemble_adapt = None if ensemble is None else ensemble[2]
+    generation_adapt = adapter.run if ensemble_adapt is None else ensemble_adapt.run
     stages: dict[StageName, StageRun] = {
         "adapt": adapt_stage(generation_adapt),
         "answers": answers_stage(drafter.run),

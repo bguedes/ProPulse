@@ -77,6 +77,41 @@ KEY_REMEDY: Final = (
 )
 
 
+def byte_estimate(body: object) -> int:
+    """The gateway's input-token estimate of ``body``: its UTF-8 bytes / 3, rounded up.
+
+    ``body`` is serialised exactly as ``httpx`` sends ``json=``: compact separators, no ASCII
+    escaping, no NaN.
+    """
+    serialized = json.dumps(body, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    return math.ceil(len(serialized.encode("utf-8")) / BYTES_PER_TOKEN)
+
+
+def request_body(
+    endpoint: Endpoint, row: ModelRow, messages: Sequence[ChatMessage], schema: type[BaseModel]
+) -> dict[str, object]:
+    """The JSON body sent to ``endpoint`` for ``row``; story 4.6 sizes it without a key."""
+    strict = endpoint.structured_mode == "strict_schema"
+    sampling = {
+        key: value
+        for key, value in (("temperature", row.temperature), ("seed", row.seed))
+        if value is not None
+    }
+    return {
+        "model": row.model,
+        "messages": (
+            [message.model_dump() for message in messages]
+            if strict
+            else with_schema_instruction(messages, schema)
+        ),
+        endpoint.max_tokens_field: row.max_output_tokens,
+        "response_format": response_format(schema) if strict else dict(JSON_OBJECT_FORMAT),
+        **effort_fields(endpoint.reasoning_style, row.effort),
+        **sampling,
+        "stream": False,
+    }
+
+
 class OpenAICompatibleProvider:
     """Calls one declared endpoint; a fresh client per call carries that call's timeout."""
 
@@ -129,26 +164,7 @@ class OpenAICompatibleProvider:
         self, row: ModelRow, messages: Sequence[ChatMessage], schema: type[BaseModel]
     ) -> dict[str, object]:
         """The JSON body :meth:`complete` sends for ``row``."""
-        endpoint = self._endpoint
-        strict = endpoint.structured_mode == "strict_schema"
-        sampling = {
-            key: value
-            for key, value in (("temperature", row.temperature), ("seed", row.seed))
-            if value is not None
-        }
-        return {
-            "model": row.model,
-            "messages": (
-                [message.model_dump() for message in messages]
-                if strict
-                else with_schema_instruction(messages, schema)
-            ),
-            endpoint.max_tokens_field: row.max_output_tokens,
-            "response_format": response_format(schema) if strict else dict(JSON_OBJECT_FORMAT),
-            **effort_fields(endpoint.reasoning_style, row.effort),
-            **sampling,
-            "stream": False,
-        }
+        return request_body(self._endpoint, row, messages, schema)
 
     def count_tokens(
         self,
@@ -166,13 +182,7 @@ class OpenAICompatibleProvider:
             LlmUnavailable: No key (not transient); nothing is sent.
         """
         self._require_key(row)
-        serialized = json.dumps(
-            self.body(row, messages, schema),
-            ensure_ascii=False,
-            separators=(",", ":"),
-            allow_nan=False,
-        )
-        return math.ceil(len(serialized.encode("utf-8")) / BYTES_PER_TOKEN)
+        return byte_estimate(self.body(row, messages, schema))
 
     def complete(
         self,

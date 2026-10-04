@@ -232,9 +232,13 @@ def add_offer_parser(commands: "argparse._SubParsersAction[argparse.ArgumentPars
             "or judge_unavailable (exit 1). The run is stored; nothing is submitted. It waits "
             "at most the slowest ENSEMBLE_* row's call budget in models.toml (timeout_s x (1 + "
             "max_retries)) plus the CLAIM_EXTRACTOR row's and the JUDGE row's, plus 150 "
-            "seconds. With --latest, nothing runs: the latest stored run is printed."
+            "seconds. With --force, the Ensemble alone is re-run after the cost cap check (no "
+            "baseline is recomputed) and its winner adopted when PROPULSE_ENSEMBLE is on. "
+            "With --latest, nothing runs: the latest stored run is printed."
         ),
-        epilog=examples("offer ensemble 3", "offer ensemble 3 --latest"),
+        epilog=examples(
+            "offer ensemble 3", "offer ensemble 3 --force", "offer ensemble 3 --latest"
+        ),
         formatter_class=FORMATTER,
     )
     ensembler.add_argument("ref", type=offer_ref, help="its number, from `offer list`, or its UUID")
@@ -242,6 +246,14 @@ def add_offer_parser(commands: "argparse._SubParsersAction[argparse.ArgumentPars
         "--latest",
         action="store_true",
         help="print the latest stored run instead of running the Ensemble",
+    )
+    ensembler.add_argument(
+        "--force",
+        action="store_true",
+        help=(
+            "re-run the Ensemble alone after the cost cap check, and adopt its winner when "
+            "PROPULSE_ENSEMBLE is on"
+        ),
     )
 
 

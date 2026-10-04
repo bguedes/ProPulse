@@ -41,6 +41,7 @@ import type { ToastMessage } from "../copy/toast";
 import { modalEscapeActive, useEscape } from "../keyboard/useEscape";
 import { useToast } from "../toast/ToastProvider";
 import { type CandidateSlot, type CardChoice, EnsembleCandidateCard } from "./EnsembleCandidateCard";
+import { RerunControl, type RerunState, RerunStatus, useEnsembleRerun } from "./EnsembleRerun";
 import { GhostButton } from "./GhostButton";
 import { InlineErrorBanner } from "./InlineErrorBanner";
 import { localDate } from "./localDate";
@@ -155,14 +156,17 @@ function Candidates({
   run,
   labelId,
   onChoose,
+  busy,
 }: {
   run: EnsembleRunView;
   labelId: string;
   onChoose: ((adapter: EnsembleAdapter) => void) | null;
+  /** A re-run is in flight: the cards are dimmed and offer no choice. */
+  busy: boolean;
 }) {
   const selection = selectionOf(run);
   const choiceFor = (slot: CandidateSlot): CardChoice | null => {
-    if (onChoose === null || slot.outcome !== "kept") return null;
+    if (onChoose === null || busy || slot.outcome !== "kept") return null;
     const { adapter } = slot;
     return {
       name: chooseName(adapter, selection.judge),
@@ -175,7 +179,13 @@ function Candidates({
       <p id={labelId} className="sr-only">
         {CANDIDATES_LABEL}
       </p>
-      <div role="group" aria-labelledby={labelId} data-part="candidates" className="ensemble-candidates">
+      <div
+        role="group"
+        aria-labelledby={labelId}
+        aria-busy={busy ? true : undefined}
+        data-part="candidates"
+        className="ensemble-candidates"
+      >
         {candidateSlots(run).map((slot) => (
           <EnsembleCandidateCard
             key={slot.adapter}
@@ -198,6 +208,8 @@ interface OverlayProps {
   onChoose: ((adapter: EnsembleAdapter) => void) | null;
   /** Why the last choice was not recorded, or `null`. */
   chooseError: string | null;
+  /** The re-run (story 4.6); `null` when the API cannot re-run. */
+  rerun: RerunState | null;
 }
 
 /**
@@ -209,9 +221,11 @@ interface OverlayProps {
  * open, and stays in the accessibility tree. The cards sit three across, one per row below the
  * shared 1280×800 breakpoint (`.ensemble-candidates`). It slides
  * in (`.ensemble-overlay`), without motion under `prefers-reduced-motion`. The heading takes
- * focus on open; `Escape` or `Close` dismisses it.
+ * focus on open; `Escape` or `Close` dismisses it. `Re-run Ensemble` (story 4.6) sits beside
+ * `Close`; while it runs the cards are dimmed and offer no choice, a polite live line says so,
+ * and a refused or failed re-run is the error banner over the run still shown.
  */
-function Overlay({ reading, onClose, onRetry, onChoose, chooseError }: OverlayProps) {
+function Overlay({ reading, onClose, onRetry, onChoose, chooseError, rerun }: OverlayProps) {
   const titleId = useId();
   const candidatesId = useId();
   const heading = useRef<HTMLHeadingElement>(null);
@@ -233,8 +247,20 @@ function Overlay({ reading, onClose, onRetry, onChoose, chooseError }: OverlayPr
         >
           {OVERLAY_TITLE}
         </h3>
-        <GhostButton label={CLOSE_OVERLAY} onClick={onClose} part="close-overlay" />
+        <div className="flex items-baseline gap-3">
+          {rerun === null ? null : <RerunControl state={rerun} />}
+          <GhostButton label={CLOSE_OVERLAY} onClick={onClose} part="close-overlay" />
+        </div>
       </div>
+      {rerun === null ? null : <RerunStatus busy={rerun.busy} />}
+      {rerun === null || rerun.error === null ? null : (
+        <div className="mt-3">
+          <InlineErrorBanner
+            message={rerun.error.message}
+            {...(rerun.error.retry ? { onRetry: rerun.rerun } : {})}
+          />
+        </div>
+      )}
       {reading.kind === "loading" ? (
         <p role="status" data-part="overlay-loading" className="mt-3 font-mono text-row-meta text-text-annotation">
           {OVERLAY_LOADING}
@@ -253,7 +279,12 @@ function Overlay({ reading, onClose, onRetry, onChoose, chooseError }: OverlayPr
               <InlineErrorBanner message={chooseError} onRetry={onRetry} retryLabel={READ_RUN_AGAIN} />
             </div>
           )}
-          <Candidates run={reading.run} labelId={candidatesId} onChoose={onChoose} />
+          <Candidates
+            run={reading.run}
+            labelId={candidatesId}
+            onChoose={onChoose}
+            busy={rerun !== null && rerun.busy}
+          />
         </>
       ) : null}
     </aside>
@@ -283,7 +314,7 @@ export function EnsembleInspector({
 }: {
   displayNo: number;
   api?: EnsembleApi;
-  /** Called once a choice is recorded, so the Brief reads its CV again. */
+  /** Called once a choice is recorded or a re-run ends, so the Brief reads its CV again. */
   onOverridden?: () => void;
 }) {
   const toast = useToast();
@@ -356,10 +387,26 @@ export function EnsembleInspector({
     [override, shown, displayNo, onOverridden, toast],
   );
 
+  // A re-run's new run replaces the one shown, voiding older reads; the Brief reads its CV again,
+  // as an adopted winner may have changed it.
+  const applyRerun = useCallback(
+    (run: EnsembleRunView): void => {
+      ticket.current += 1;
+      setChooseError(null);
+      setReading({ kind: "ready", run });
+      onOverridden?.();
+    },
+    [onOverridden],
+  );
+  const rerun = useEnsembleRerun(displayNo, api, applyRerun, shown === null ? null : shown.run_id);
+  const { readEstimate, clearError } = rerun;
+
   const show = useCallback((): void => {
     setOpen(true);
+    clearError();
     load();
-  }, [load]);
+    readEstimate();
+  }, [load, readEstimate, clearError]);
 
   const close = useCallback((): void => {
     ticket.current += 1;
@@ -418,6 +465,7 @@ export function EnsembleInspector({
           onRetry={load}
           onChoose={override === undefined ? null : choose}
           chooseError={chooseError}
+          rerun={rerun.available ? rerun : null}
         />
       ) : null}
     </>

@@ -52,7 +52,12 @@ from propulse.pipeline.stages.adapt_events import (
     cv_hash,
     gate_failed_lines,
 )
-from propulse.pipeline.stages.adapt_gate import ROLE, gate_candidate, generate_candidate
+from propulse.pipeline.stages.adapt_gate import (
+    ROLE,
+    gate_candidate,
+    gate_messages,
+    generate_candidate,
+)
 from propulse.pipeline.stages.adapt_prompts import (
     EXTRACT_PROMPT_PATH,
     adapt_messages,
@@ -300,6 +305,18 @@ class AdaptStage:
         return gate_candidate(
             self._gateway, self._extract_prompt, inputs, candidate, this_run, budget
         )
+
+    def extractor_messages(self, inputs: AdaptInputs, candidate: CvDocument) -> list[ChatMessage]:
+        """The messages :meth:`gate` would send for ``candidate``; nothing is called (story 4.6).
+
+        Args:
+            inputs: The run's inputs, from :meth:`inputs_of`.
+            candidate: The candidate CV.
+
+        Returns:
+            The extractor's two messages.
+        """
+        return gate_messages(self._extract_prompt, inputs, candidate)
 
     def persist(
         self, offer: Offer, inputs: AdaptInputs, gated: GatedAttempt, this_run: str, cache_key: str

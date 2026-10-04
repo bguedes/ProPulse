@@ -30,6 +30,16 @@ Try it: `uv run python -m companion offer ensemble N` on a hydrated, scored Offe
 
 With `PROPULSE_ENSEMBLE=1` (off by default), every generation runs the baseline adaptation, then the Ensemble, inside the same `adapt` job stage (`propulse/pipeline/ensemble_adoption.py`). The Judge's winner is stored as the Offer's adapted CV under the baseline's cache key, so the package, the Brief, the answers and Copy Package read it. A keyword-flagged winner may replace a clean baseline: the Judge scored keyword recall and picked it anyway. Without a winner the current adaptation stays, and the Application Brief names why. An Offer adapted before the switch was turned on keeps its baseline until a forced run (`offer adapt N --force`); turning the switch off again brings the baseline rules back.
 
+## Re-running it (story 4.6)
+
+The deliberation overlay's `Re-run Ensemble`, or `offer ensemble N --force`, re-runs the Ensemble alone on the same inputs: `POST /api/offers/{ref}/ensemble` with `{"force": true}`, a fresh run stored append-only, under the same one-run-per-Offer guard. The hydration, the field list and the baseline adaptation are never recomputed.
+
+- The estimate, `GET /api/offers/{ref}/ensemble/estimate`, covers the seven calls a run makes (`Ensemble.planned_calls`). Each is sized with the gateway's own byte estimator and priced at the most expensive hosted row of its role's fallback chain, times every attempt that row allows. A chain wholly on local models costs 0. No model is called.
+- The control's accessible name says "estimated free (local models)" only when every chain is local, otherwise "up to €X of €Y left this month", or "up to €X, over the €Y left this month" when the projection would breach the cap.
+- A re-run whose hosted projection would breach the cap is refused `cost_cap_exceeded` before anything runs, and the overlay opens the cost-cap modal over the run still shown. A projection of 0 is never refused. A projection that cannot be made (no pricing, an unreadable ledger) refuses the re-run when its plan reaches a hosted model; a plan wholly on local models runs unchecked.
+- Each request is audited `ensemble.rerun_requested` (the Offer's number, the projected cost, actor `bruno`; status `requested`, `cost_cap`, `unestimated` or `unestimable`).
+- With `PROPULSE_ENSEMBLE=1`, the new winner is adopted through the 4.3b path; a failure there is audited `ensemble.fallback` and the stored run is still answered. An override stays recorded against its own run and does not carry over.
+
 ## Reading the graph in a trace viewer
 
 > Screenshot to come: `docs/img/ensemble-trace.png`, the demo trace below as Langfuse shows it (to be added by Bruno).

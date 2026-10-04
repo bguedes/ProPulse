@@ -3,11 +3,16 @@
 The LLM gateway reads the month-to-date total before each cloud request and records one entry
 after each provider request that reported usage; the ``cost`` command reads the breakdown.
 All money is integer micro-euros; months are UTC ``YYYY-MM``.
+
+:class:`CostProjector` (story 4.6) projects what planned calls would cost on their roles'
+fallback chains, with the gateway's estimator, pricing and projection, and never calls a model.
 """
 
+from collections.abc import Sequence
 from typing import Protocol
 
 from propulse.domain.cost import CostEntry, Producer, RoleSpend
+from propulse.domain.ensemble_estimate import PlannedCall
 from propulse.domain.llm import LlmRole
 
 
@@ -61,6 +66,42 @@ class ModelProducers(Protocol):
 
         Returns:
             The provider, model and endpoint, or ``None`` when no real call is found.
+
+        Raises:
+            StoreError: The ledger could not be read.
+        """
+        ...
+
+
+class CostProjector(Protocol):
+    """Projects planned calls' cost and reads the month's spend and the cap; no model call."""
+
+    @property
+    def cap_micro_eur(self) -> int:
+        """The monthly cap, in micro-euros.
+
+        Raises:
+            EstimateUnavailable: No pricing is loaded.
+        """
+        ...
+
+    def all_local(self, calls: Sequence[PlannedCall]) -> bool:
+        """Whether every call's whole fallback chain runs on local models; needs no pricing."""
+        ...
+
+    def projected_cost(self, calls: Sequence[PlannedCall]) -> int:
+        """The sum, per call, of the most expensive hosted row of its chain, every attempt counted.
+
+        0 for a call whose chain is wholly local.
+
+        Raises:
+            EstimateUnavailable: A chain reaches a hosted row and no pricing is loaded.
+            PricingError: A hosted row's model has no rates.
+        """
+        ...
+
+    def month_to_date(self) -> int:
+        """What the current UTC month has spent, in micro-euros.
 
         Raises:
             StoreError: The ledger could not be read.

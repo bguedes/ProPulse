@@ -1513,6 +1513,105 @@
               }
             },
             "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "description": "The optional body of ``POST /api/offers/{ref}/ensemble``.\n\nAttributes:\n    force: Re-run the Ensemble alone, after the pre-run cap check (story 4.6).",
+                "properties": {
+                  "force": {
+                    "default": false,
+                    "title": "Force",
+                    "type": "boolean"
+                  }
+                },
+                "title": "RunBody",
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/offers/{ref}/ensemble/estimate": {
+      "get": {
+        "summary": "Estimate",
+        "operationId": "estimate_api_offers__ref__ensemble_estimate_get",
+        "parameters": [
+          {
+            "name": "ref",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Ref"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnsembleEstimateViewEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Internal Server Error"
           }
         }
       }
@@ -3773,6 +3872,99 @@
         ],
         "title": "EnsembleAdapter",
         "description": "The three adapters, in the fixed order they are shown and run."
+      },
+      "EnsembleEstimateView": {
+        "properties": {
+          "display_no": {
+            "type": "integer",
+            "title": "Display No"
+          },
+          "projected_micro_eur": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Projected Micro Eur"
+          },
+          "spent_micro_eur": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Spent Micro Eur"
+          },
+          "cap_micro_eur": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Cap Micro Eur"
+          },
+          "remaining_micro_eur": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Remaining Micro Eur"
+          },
+          "breaches_cap": {
+            "type": "boolean",
+            "title": "Breaches Cap"
+          },
+          "local": {
+            "type": "boolean",
+            "title": "Local"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "display_no",
+          "projected_micro_eur",
+          "spent_micro_eur",
+          "cap_micro_eur",
+          "remaining_micro_eur",
+          "breaches_cap",
+          "local"
+        ],
+        "title": "EnsembleEstimateView",
+        "description": "What ``GET /api/offers/{ref}/ensemble/estimate`` answers: one run's projected cost.\n\nAttributes:\n    display_no: The Offer's number.\n    projected_micro_eur: One run's projection (three adapter calls, three extractor calls,\n        one Judge call), each at the dearest hosted row of its role's fallback chain,\n        every attempt counted; 0 when every chain runs locally.\n    spent_micro_eur: What the month has spent so far.\n    cap_micro_eur: The monthly cap.\n    remaining_micro_eur: What is left of the cap this month; never negative.\n    breaches_cap: Whether a hosted projection would take the month over its cap; never\n        for a projection of 0.\n    local: Whether every call's whole fallback chain runs on local models."
+      },
+      "EnsembleEstimateViewEnvelope": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "title": "Ok"
+          },
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EnsembleEstimateView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "error": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ApiError"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "meta": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ok",
+          "data",
+          "error",
+          "meta"
+        ],
+        "title": "EnsembleEstimateViewEnvelope",
+        "description": "The envelope of ``GET /api/offers/{ref}/ensemble/estimate``."
       },
       "EnsembleRunView": {
         "properties": {

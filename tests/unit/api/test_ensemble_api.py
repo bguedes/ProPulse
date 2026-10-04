@@ -849,7 +849,7 @@ def _schema() -> dict[str, Any]:
 @pytest.mark.parametrize(
     ("method", "template", "errors"),
     [
-        ("post", "/api/offers/{ref}/ensemble", {"403", "404", "409", "422", "500"}),
+        ("post", "/api/offers/{ref}/ensemble", {"403", "404", "409", "422", "500", "503"}),
         ("get", "/api/offers/{ref}/ensemble/latest", {"404", "422", "500"}),
     ],
 )

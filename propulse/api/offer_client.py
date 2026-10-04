@@ -292,10 +292,20 @@ class OfferClient:
         return self._parse(lambda: Adapted.model_validate(data))
 
     def ensemble(
-        self, ref: UUID | int, *, read_timeout_s: float = READ_TIMEOUT_SECONDS
+        self,
+        ref: UUID | int,
+        *,
+        force: bool = False,
+        read_timeout_s: float = READ_TIMEOUT_SECONDS,
     ) -> EnsembleRunView:
-        """``POST /api/offers/{ref}/ensemble``: the stored run, scores and verdicts, no CV text."""
-        data = self._call("POST", ENSEMBLE_PATH.format(ref=ref), read_timeout_s=read_timeout_s)
+        """``POST /api/offers/{ref}/ensemble``: the stored run, scores and verdicts, no CV text.
+
+        With ``force``, the body is ``{"force": true}``: the Ensemble alone is re-run after the
+        pre-run cap check, and its winner adopted when generation's Ensemble is on (story 4.6).
+        """
+        body = {"force": True} if force else None
+        path = ENSEMBLE_PATH.format(ref=ref)
+        data = self._call("POST", path, body=body, read_timeout_s=read_timeout_s)
         return self._parse(lambda: EnsembleRunView.model_validate(data))
 
     def ensemble_latest(self, ref: UUID | int) -> EnsembleRunView:

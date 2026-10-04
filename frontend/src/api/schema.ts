@@ -381,6 +381,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/offers/{ref}/ensemble/estimate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Estimate */
+        get: operations["estimate_api_offers__ref__ensemble_estimate_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/offers/{ref}/ensemble/latest": {
         parameters: {
             query?: never;
@@ -1448,6 +1465,52 @@ export interface components {
          * @enum {string}
          */
         EnsembleAdapter: "ats" | "recruiter" | "balanced";
+        /**
+         * EnsembleEstimateView
+         * @description What ``GET /api/offers/{ref}/ensemble/estimate`` answers: one run's projected cost.
+         *
+         *     Attributes:
+         *         display_no: The Offer's number.
+         *         projected_micro_eur: One run's projection (three adapter calls, three extractor calls,
+         *             one Judge call), each at the dearest hosted row of its role's fallback chain,
+         *             every attempt counted; 0 when every chain runs locally.
+         *         spent_micro_eur: What the month has spent so far.
+         *         cap_micro_eur: The monthly cap.
+         *         remaining_micro_eur: What is left of the cap this month; never negative.
+         *         breaches_cap: Whether a hosted projection would take the month over its cap; never
+         *             for a projection of 0.
+         *         local: Whether every call's whole fallback chain runs on local models.
+         */
+        EnsembleEstimateView: {
+            /** Display No */
+            display_no: number;
+            /** Projected Micro Eur */
+            projected_micro_eur: number;
+            /** Spent Micro Eur */
+            spent_micro_eur: number;
+            /** Cap Micro Eur */
+            cap_micro_eur: number;
+            /** Remaining Micro Eur */
+            remaining_micro_eur: number;
+            /** Breaches Cap */
+            breaches_cap: boolean;
+            /** Local */
+            local: boolean;
+        };
+        /**
+         * EnsembleEstimateViewEnvelope
+         * @description The envelope of ``GET /api/offers/{ref}/ensemble/estimate``.
+         */
+        EnsembleEstimateViewEnvelope: {
+            /** Ok */
+            ok: boolean;
+            data: components["schemas"]["EnsembleEstimateView"] | null;
+            error: components["schemas"]["ApiError"] | null;
+            /** Meta */
+            meta: {
+                [key: string]: components["schemas"]["JsonValue"];
+            };
+        };
         /**
          * EnsembleRunView
          * @description What ``POST /api/offers/{ref}/ensemble`` and ``GET …/ensemble/latest`` answer.
@@ -3736,7 +3799,17 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": {
+                    /**
+                     * Force
+                     * @default false
+                     */
+                    force?: boolean;
+                };
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
@@ -3754,6 +3827,73 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    estimate_api_offers__ref__ensemble_estimate_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                ref: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EnsembleEstimateViewEnvelope"];
                 };
             };
             /** @description Not Found */

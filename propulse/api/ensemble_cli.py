@@ -9,6 +9,10 @@ with their rule codes) or ``dropped`` (its reason). It never prints CV text. ``o
 ``degraded`` exit 0; ``no_survivor`` exits 1 with a remedy on stderr naming the gates, or the
 drop reasons; ``judge_unavailable`` exits 1 with a remedy following the Judge's reason.
 
+``offer ensemble N --force`` (story 4.6) re-runs the Ensemble alone, after the app's pre-run
+cap check (a projection over the monthly cap is refused ``cost_cap_exceeded`` and nothing runs),
+and adopts the new winner when generation's Ensemble is on, as the overlay's re-run does.
+
 ``offer ensemble N --latest`` runs nothing: it prints the Offer's latest stored run, read from
 ``GET /api/offers/{ref}/ensemble/latest``, exactly as stored.
 """
@@ -270,7 +274,8 @@ def run_ensemble(
     except (ModelConfigError, ImportBudgetError) as err:  # each names a file, role or key
         observability.write_cv_error([str(err)])
         return EXIT_FAILED
-    run = client.ensemble(args.ref, read_timeout_s=timeout)
+    force = bool(getattr(args, "force", False))
+    run = client.ensemble(args.ref, force=force, read_timeout_s=timeout)
     if not observability.write_offer_lines(render_ensemble(run)):
         return EXIT_FAILED
     if run.status is RunStatus.NO_SURVIVOR:

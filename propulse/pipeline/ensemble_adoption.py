@@ -29,6 +29,10 @@ With ``PROPULSE_ENSEMBLE`` on, the composition root wraps the generation job's `
    with the reason, and the job's result stays the baseline's, its duration the whole step's. A
    transient reason ends with how to try again. The Ensemble never fails the job.
 
+A re-run of the Ensemble alone (story 4.6) hands its stored run to :meth:`EnsembleAdapt.adopt`,
+which settles it over the current adaptation exactly as steps 4 and 5 do, the baseline never
+recomputed.
+
 Progress lines: ``Ensemble: three adapters writing``, then ``Ensemble: winner recruiter (ok)`` or
 ``Ensemble: kept the baseline: <reason>``. Entries, component ``ensemble``: ``ensemble.adopted``
 (the run's id and the winner), ``ensemble.fallback`` (the reason, cut to 200 characters in its
@@ -262,6 +266,50 @@ class EnsembleAdapt:
         except Exception as err:  # the Ensemble never fails the job: the current one stays
             return self._fallback(step, current, None, raised_reason(err))
         return self._settle(step, current, record, digest)
+
+    def adopt(self, offer: Offer, record: EnsembleRecord) -> Adaptation | None:
+        """Adopt the winner of a re-run (story 4.6) over the current adaptation; never raises.
+
+        The re-run ran the Ensemble alone, so nothing of the baseline is recomputed: the winner
+        is adopted over the adaptation current under the baseline's cache key exactly as after
+        a generation (:meth:`_settle`), or that adaptation stays and the fallback is recorded
+        against it. Without a current adaptation under the cache key its inputs give now (the
+        Offer was never adapted, or its inputs changed since), nothing is adopted or recorded,
+        and ``ensemble.fallback`` says so (``no_current_adaptation``).
+
+        Returns:
+            The adopted winner, or ``None`` when the current adaptation stays.
+        """
+        try:
+            digest = self._input_hash(offer)
+            current = self._adaptations.latest_cached(run_key(offer.id, digest, self._adapt_config))
+        except Exception as err:  # the inputs or the store: nothing to adopt over
+            observability.emit(
+                FALLBACK_EVENT,
+                component=Component.ENSEMBLE,
+                level="error",
+                offer_id=offer.id,
+                status="not_recorded",
+                payload={"reason": raised_reason(err), "run_id": str(record.id)},
+            )
+            return None
+        if current is None:  # never adapted, or its inputs changed since: nothing to replace
+            observability.emit(
+                FALLBACK_EVENT,
+                component=Component.ENSEMBLE,
+                level="warning",
+                offer_id=offer.id,
+                status="no_current_adaptation",
+                payload={"run_id": str(record.id)},
+            )
+            return None
+        baseline: StageResult[Adaptation] = StageResult(
+            status="ok", run_key=current.run_key, duration_ms=0, artifact=current
+        )
+        step = _Step(offer, baseline, self._clock(), _no_progress)
+        settled = self._settle(step, current, record, digest)
+        adopted = settled.artifact
+        return None if adopted is None or adopted.run_key == current.run_key else adopted
 
     def _settle(
         self, step: "_Step", current: Adaptation, record: EnsembleRecord, digest: str

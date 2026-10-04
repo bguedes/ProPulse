@@ -13,6 +13,12 @@
  * `override_inputs_changed` (409, re-run the Ensemble), an Application already marked submitted
  * `application_submitted` (409), a candidate the run did not keep `not_selectable` (422).
  *
+ * Story 4.6: `GET /api/offers/{ref}/ensemble/estimate` answers one run's projected cost against
+ * the month (`EnsembleEstimateView`, money in integer micro-euros; 0 on local models), and
+ * `POST /api/offers/{ref}/ensemble` with `{force: true}` re-runs the Ensemble alone and answers
+ * the new run. A run already in progress is refused `ensemble_busy` (409); a projection over the
+ * cap `cost_cap_exceeded` (503), which the shared HTTP layer announces to the cost cap modal.
+ *
  * Every type comes from `schema.ts`; the answer is checked before it is used, and a closed value
  * this client does not know (a status, an adapter, a gate) makes it unreadable. The call is
  * injectable (`EnsembleApi`), so a test stubs it.
@@ -30,12 +36,21 @@ export type GateFailure = Schemas["GateFailure"];
 export type EnsembleAdapter = Schemas["EnsembleAdapter"];
 export type RunStatus = Schemas["RunStatus"];
 export type DiscardGate = Schemas["DiscardGate"];
+export type EnsembleEstimateView = Schemas["EnsembleEstimateView"];
 
 /** The error code of an Offer the Ensemble has not run on yet. */
 export const ENSEMBLE_NOT_RUN = "ensemble_not_run";
 
 const LATEST_PATH = "/api/offers/{ref}/ensemble/latest" satisfies keyof paths;
 const OVERRIDE_PATH = "/api/offers/{ref}/ensemble/override" satisfies keyof paths;
+const ENSEMBLE_PATH = "/api/offers/{ref}/ensemble" satisfies keyof paths;
+const ESTIMATE_PATH = "/api/offers/{ref}/ensemble/estimate" satisfies keyof paths;
+
+/** The error code of a run refused because one is already in progress on the Offer. */
+export const ENSEMBLE_BUSY = "ensemble_busy";
+
+/** How long a re-run may take before the page stops waiting: three adapters, three gates, the Judge. */
+export const RERUN_TIMEOUT_MS = 20 * 60_000;
 
 /** The body of an override: the run Bruno was shown and the kept candidate he chose. */
 export type OverrideBody = NonNullable<
@@ -84,6 +99,14 @@ export function latestEnsemblePath(ref: number): string {
 
 export function overrideEnsemblePath(ref: number): string {
   return OVERRIDE_PATH.replace("{ref}", String(ref));
+}
+
+export function ensemblePath(ref: number): string {
+  return ENSEMBLE_PATH.replace("{ref}", String(ref));
+}
+
+export function estimateEnsemblePath(ref: number): string {
+  return ESTIMATE_PATH.replace("{ref}", String(ref));
 }
 
 function member(set: object, value: unknown): boolean {
@@ -239,17 +262,52 @@ export async function overrideEnsemble(
   return data;
 }
 
+/** An estimate that holds together: counts only, `remaining` within the cap. */
+export function isEnsembleEstimateView(value: unknown): value is EnsembleEstimateView {
+  return (
+    isRecord(value) &&
+    Number.isInteger(value["display_no"]) &&
+    isCount(value["projected_micro_eur"]) &&
+    isCount(value["spent_micro_eur"]) &&
+    isCount(value["cap_micro_eur"]) &&
+    isCount(value["remaining_micro_eur"]) &&
+    (value["remaining_micro_eur"] as number) <= (value["cap_micro_eur"] as number) &&
+    typeof value["breaches_cap"] === "boolean" &&
+    typeof value["local"] === "boolean"
+  );
+}
+
+/** One Ensemble run's projected cost on Offer `ref` (and no other), against the month; no model is called. */
+export async function estimateEnsemble(ref: number, fetcher: Fetcher = fetch): Promise<EnsembleEstimateView> {
+  const data = await requestData(fetcher, estimateEnsemblePath(ref), readInit());
+  if (!isEnsembleEstimateView(data) || data.display_no !== ref) throw unreadable();
+  return data;
+}
+
+/** Re-run the Ensemble alone on Offer `ref`; the new run comes back. It can take minutes. */
+export async function rerunEnsemble(ref: number, fetcher: Fetcher = fetch): Promise<EnsembleRunView> {
+  const data = await requestData(fetcher, ensemblePath(ref), writeInit("POST", { force: true }), RERUN_TIMEOUT_MS);
+  if (!isEnsembleRunView(data)) throw unreadable();
+  return data;
+}
+
 export interface EnsembleApi {
   latest: (ref: number) => Promise<EnsembleRunView>;
   /** Without it, the overlay shows the run read-only: no card can be chosen. */
   override?: (ref: number, runId: string, adapter: EnsembleAdapter) => Promise<EnsembleRunView>;
+  /** Without it, the re-run control's name says the estimate is unavailable. */
+  estimate?: (ref: number) => Promise<EnsembleEstimateView>;
+  /** Without it, the overlay offers no re-run. */
+  rerun?: (ref: number) => Promise<EnsembleRunView>;
 }
 
-/** The API over `fetcher`: the deliberation overlay's read, and its override (story 4.5). */
+/** The API over `fetcher`: the overlay's read, its override (story 4.5), its estimate and re-run (4.6). */
 export function ensembleApi(fetcher: Fetcher): EnsembleApi {
   return {
     latest: (ref) => latestEnsemble(ref, fetcher),
     override: (ref, runId, adapter) => overrideEnsemble(ref, runId, adapter, fetcher),
+    estimate: (ref) => estimateEnsemble(ref, fetcher),
+    rerun: (ref) => rerunEnsemble(ref, fetcher),
   };
 }
 

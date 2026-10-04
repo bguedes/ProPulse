@@ -336,6 +336,14 @@ class EnsembleBusy(AdaptationError):  # noqa: N818 - named like its siblings
         )
 
 
+class EstimateUnavailable(AdaptationError):  # noqa: N818 - named like its siblings
+    """One Ensemble run's cost cannot be projected (story 4.6): no pricing for a hosted row.
+
+    A forced re-run whose plan reaches a hosted model is then refused, nothing run; a plan
+    that stays on local models runs unchecked, as a local call is never blocked.
+    """
+
+
 class AnswersStale(AdaptationError):  # noqa: N818 - named like its siblings
     """An asked answer shows a draft made for another language or other questions.
 

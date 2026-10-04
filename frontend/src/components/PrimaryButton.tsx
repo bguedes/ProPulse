@@ -21,6 +21,8 @@ interface PrimaryButtonProps {
   keyShortcuts?: string;
   /** Disabled, for a surface whose answer is in flight (a found posting's confirmation). */
   disabled?: boolean;
+  /** An accessible name that starts with `label` and adds what the label cannot show (a cost). */
+  accessibleName?: string;
 }
 
 /**
@@ -38,12 +40,14 @@ export function PrimaryButton({
   part,
   keyShortcuts,
   disabled = false,
+  accessibleName,
 }: PrimaryButtonProps) {
   return (
     <button
       type="button"
       data-part={part}
       aria-busy={busy ? true : undefined}
+      aria-label={accessibleName}
       aria-keyshortcuts={keyShortcuts}
       onClick={onClick}
       disabled={disabled}

@@ -3,6 +3,7 @@
  * reports what the Judge decided and why; it never celebrates the pick.
  */
 import type { DiscardGate, EnsembleAdapter, GateFailure, RunStatus } from "../api/ensemble";
+import { formatEur } from "./cost";
 
 // ------------------------------------------------------------------ the opener
 export const INSPECT_JUDGE = "Inspect Judge";
@@ -188,3 +189,54 @@ export function droppedFor(reason: string): string {
 }
 
 export const NOT_RECORDED = "Not recorded in this run.";
+
+// ------------------------------------------------------------------ the re-run (story 4.6)
+/** The re-run control's visible label; its accessible name adds the estimate. */
+export const RERUN_LABEL = "Re-run Ensemble";
+
+/**
+ * What the re-run control's name needs of the estimate: the projection (an upper bound), what is
+ * left of the cap, whether every model chain is local, and whether the projection breaches the cap.
+ */
+export interface RerunCost {
+  projectedMicroEur: number;
+  remainingMicroEur: number;
+  local: boolean;
+  breachesCap: boolean;
+}
+
+/**
+ * The re-run control's accessible name: `Re-run Ensemble, estimated free (local models)` only
+ * when every model chain is local; `Re-run Ensemble, up to €0.04 of €8.20 left this month`;
+ * `Re-run Ensemble, up to €0.90, over the €0.50 left this month` when it would breach the cap;
+ * without an estimate, `Re-run Ensemble, cost estimate unavailable`; `pending` while it is read.
+ */
+export function rerunName(cost: RerunCost | null, pending = false): string {
+  if (pending) return `${RERUN_LABEL}, estimating the cost`;
+  if (cost === null) return `${RERUN_LABEL}, cost estimate unavailable`;
+  if (cost.local) return `${RERUN_LABEL}, estimated free (local models)`;
+  const projected = formatEur(cost.projectedMicroEur);
+  const remaining = formatEur(cost.remainingMicroEur);
+  if (cost.breachesCap) return `${RERUN_LABEL}, up to ${projected}, over the ${remaining} left this month`;
+  return `${RERUN_LABEL}, up to ${projected} of ${remaining} left this month`;
+}
+
+/** The generating state's live line. */
+export const RERUNNING = "Re-running the Ensemble… this can take several minutes.";
+
+/**
+ * A re-run that did not happen or failed; the previous run stays on screen.
+ * @errorBanner
+ */
+export function rerunFailed(reason: string): string {
+  return `Ensemble not re-run: ${reason}`;
+}
+
+/**
+ * A re-run whose answer never came (a timeout, the app unreachable), after the latest stored run
+ * was read again and is still the one shown.
+ * @errorBanner
+ */
+export function rerunUnconfirmed(reason: string): string {
+  return `Ensemble re-run not confirmed: ${reason}. The run shown is the latest stored.`;
+}

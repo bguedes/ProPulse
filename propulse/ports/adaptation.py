@@ -107,6 +107,13 @@ class CandidateSource(Protocol):
         """
         ...
 
+    def extractor_messages(self, inputs: AdaptInputs, candidate: CvDocument) -> list[ChatMessage]:
+        """The messages :meth:`gate` would send for ``candidate``; nothing is called.
+
+        Story 4.6 sizes them to project an Ensemble run's cost before it runs.
+        """
+        ...
+
     def gate(
         self,
         inputs: AdaptInputs,

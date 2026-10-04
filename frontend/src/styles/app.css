@@ -119,6 +119,11 @@
     gap: var(--spacing-gutter);
     align-items: start;
   }
+
+  /* A re-run in flight (story 4.6): the previous candidates stay, dimmed like an aging row. */
+  .ensemble-candidates[aria-busy="true"] {
+    opacity: 0.48;
+  }
 }
 
 @layer components {
