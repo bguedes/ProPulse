@@ -53,15 +53,20 @@ class Claim(StrEnum):
     AGENTS_IN_ENSEMBLE = "Agents live in exactly one place, the Ensemble"
     NEVER_SUBMITS = "ProPulse never submits an application"
     LOCAL_FIRST = (
-        "Inference is local first; a role runs on a hosted model only when the user chooses one"
+        "Inference is local first; a role runs on a hosted model only when the user chooses one,"
+        " and the shipped `models.toml` gives the Judge a hosted fallback that a stored Anthropic"
+        " key switches on"
     )
     ENCRYPTED_AT_REST = (
-        "The store is encrypted at rest, and its key never leaves the host's keychain"
+        "The store is encrypted at rest; its key is never written to disk, and the container"
+        " cannot reach the keychain"
     )
     TRACES_LOCAL = "Traces stay on the user's machine"
     CLOSED_EGRESS = "Outbound traffic goes only to declared destinations"
     REPOSITORY_CLEAN = "No secrets are in the repository"
-    ENSEMBLE_MEASURED = "The Ensemble is measured against a single prompt"
+    ENSEMBLE_MEASURED = (
+        "The Ensemble's measurement against a single prompt has a harness and a CI gate"
+    )
     COVERAGE = "The backend coverage figure is the one CI measures"
 
 
