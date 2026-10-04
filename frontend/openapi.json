@@ -1438,6 +1438,144 @@
         }
       }
     },
+    "/api/offers/{ref}/ensemble": {
+      "post": {
+        "summary": "Ensemble",
+        "operationId": "ensemble_api_offers__ref__ensemble_post",
+        "parameters": [
+          {
+            "name": "ref",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Ref"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnsembleRunViewEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        }
+      }
+    },
+    "/api/offers/{ref}/ensemble/latest": {
+      "get": {
+        "summary": "Latest",
+        "operationId": "latest_api_offers__ref__ensemble_latest_get",
+        "parameters": [
+          {
+            "name": "ref",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Ref"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnsembleRunViewEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        }
+      }
+    },
     "/api/offers/{ref}/application/mark-submitted": {
       "post": {
         "summary": "Mark Submitted",
@@ -2712,6 +2850,111 @@
         "title": "BriefViewEnvelope",
         "description": "The envelope of ``GET /api/offers/{ref}/brief``."
       },
+      "CandidateView": {
+        "properties": {
+          "adapter": {
+            "$ref": "#/components/schemas/EnsembleAdapter"
+          },
+          "role": {
+            "$ref": "#/components/schemas/LlmRole"
+          },
+          "status": {
+            "type": "string",
+            "const": "kept",
+            "title": "Status",
+            "default": "kept"
+          },
+          "duration_ms": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Duration Ms"
+          },
+          "gate_duration_ms": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Gate Duration Ms",
+            "default": 0
+          },
+          "sections": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Sections"
+          },
+          "missing_keywords": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Missing Keywords",
+            "default": []
+          },
+          "keyword_recall": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Keyword Recall"
+          },
+          "narrative_coherence": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Narrative Coherence"
+          },
+          "tone_alignment": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tone Alignment"
+          },
+          "section_header_regularity": {
+            "type": "integer",
+            "title": "Section Header Regularity"
+          },
+          "factual_preservation": {
+            "$ref": "#/components/schemas/FactualPreservation",
+            "default": "enforced"
+          },
+          "verdict": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Verdict"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "adapter",
+          "role",
+          "duration_ms",
+          "sections",
+          "section_header_regularity"
+        ],
+        "title": "CandidateView",
+        "description": "One survivor, as the command prints it: never a word of the CV.\n\nAttributes:\n    adapter: The adapter.\n    role: Its role.\n    status: ``kept``: it passed every blocking gate.\n    duration_ms: How long its adapter node ran.\n    gate_duration_ms: How long its gate node ran.\n    sections: The candidate's non-empty sections, each with its item count.\n    missing_keywords: The Offer's keywords absent from its opening sections: flagged only.\n    keyword_recall: The Judge's score, 0 to 100; ``None`` when the Judge gave no decision.\n    narrative_coherence: Likewise.\n    tone_alignment: Likewise.\n    section_header_regularity: The computed score, 0 to 100.\n    factual_preservation: ``enforced``: the claim gate enforced it; never scored.\n    verdict: The Judge's one-line verdict; ``None`` when the Judge gave no decision."
+      },
       "CareersDegraded": {
         "properties": {
           "employer": {
@@ -3249,6 +3492,63 @@
         "title": "DiscardEnvelope",
         "description": "The envelope of ``DELETE /api/cv/import/{draft_id}``: no data."
       },
+      "DiscardGate": {
+        "type": "string",
+        "enum": [
+          "claims",
+          "language",
+          "tone",
+          "timeout",
+          "error"
+        ],
+        "title": "DiscardGate",
+        "description": "Why a candidate was discarded: a blocking gate it failed, or its gate's own failure."
+      },
+      "DiscardedView": {
+        "properties": {
+          "adapter": {
+            "$ref": "#/components/schemas/EnsembleAdapter"
+          },
+          "role": {
+            "$ref": "#/components/schemas/LlmRole"
+          },
+          "status": {
+            "type": "string",
+            "const": "discarded",
+            "title": "Status",
+            "default": "discarded"
+          },
+          "duration_ms": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Duration Ms"
+          },
+          "gate_duration_ms": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Gate Duration Ms",
+            "default": 0
+          },
+          "failures": {
+            "items": {
+              "$ref": "#/components/schemas/GateFailure"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Failures"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "adapter",
+          "role",
+          "duration_ms",
+          "failures"
+        ],
+        "title": "DiscardedView",
+        "description": "One candidate a gate discarded.\n\nAttributes:\n    adapter: The adapter.\n    role: Its role.\n    status: ``discarded``.\n    duration_ms: How long its adapter node ran.\n    gate_duration_ms: How long its gate node ran.\n    failures: Each gate that discarded it, with its rule codes; never a word of the CV."
+      },
       "DraftStarted": {
         "properties": {
           "draft_id": {
@@ -3312,6 +3612,200 @@
         ],
         "title": "DraftStartedEnvelope",
         "description": "The envelope of ``POST /api/cv/import``: the held draft and its summary."
+      },
+      "DroppedView": {
+        "properties": {
+          "adapter": {
+            "$ref": "#/components/schemas/EnsembleAdapter"
+          },
+          "role": {
+            "$ref": "#/components/schemas/LlmRole"
+          },
+          "status": {
+            "type": "string",
+            "const": "dropped",
+            "title": "Status",
+            "default": "dropped"
+          },
+          "duration_ms": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Duration Ms"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "adapter",
+          "role",
+          "duration_ms",
+          "reason"
+        ],
+        "title": "DroppedView",
+        "description": "One dropped node.\n\nAttributes:\n    adapter: The adapter.\n    role: Its role.\n    status: ``dropped``.\n    duration_ms: How long its node ran before it was dropped.\n    reason: ``timeout``, or the type of the error its node raised."
+      },
+      "EnsembleAdapter": {
+        "type": "string",
+        "enum": [
+          "ats",
+          "recruiter",
+          "balanced"
+        ],
+        "title": "EnsembleAdapter",
+        "description": "The three adapters, in the fixed order they are shown and run."
+      },
+      "EnsembleRunView": {
+        "properties": {
+          "display_no": {
+            "type": "integer",
+            "title": "Display No"
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Run Id"
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
+          },
+          "status": {
+            "$ref": "#/components/schemas/RunStatus"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "winner": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EnsembleAdapter"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "rationale": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rationale"
+          },
+          "judge_failure": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Judge Failure"
+          },
+          "judge_order": {
+            "items": {
+              "$ref": "#/components/schemas/EnsembleAdapter"
+            },
+            "type": "array",
+            "title": "Judge Order",
+            "default": []
+          },
+          "survivors": {
+            "items": {
+              "$ref": "#/components/schemas/CandidateView"
+            },
+            "type": "array",
+            "title": "Survivors"
+          },
+          "discarded": {
+            "items": {
+              "$ref": "#/components/schemas/DiscardedView"
+            },
+            "type": "array",
+            "title": "Discarded",
+            "default": []
+          },
+          "dropped": {
+            "items": {
+              "$ref": "#/components/schemas/DroppedView"
+            },
+            "type": "array",
+            "title": "Dropped"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "display_no",
+          "run_id",
+          "created_at",
+          "status",
+          "survivors",
+          "dropped"
+        ],
+        "title": "EnsembleRunView",
+        "description": "What ``POST /api/offers/{ref}/ensemble`` and ``GET …/ensemble/latest`` answer.\n\nAttributes:\n    display_no: The Offer's number.\n    run_id: The stored run's id.\n    created_at: When it was stored, UTC, ISO 8601.\n    status: ``ok`` with two survivors or more, ``degraded`` with one, ``no_survivor``\n        with none, ``judge_unavailable`` when the Judge gave no decision.\n    reason: Why the run is not ``ok``; ``None`` when it is.\n    winner: The Judge's pick, a survivor; ``None`` without one.\n    rationale: The Judge's one-line rationale; ``None`` without a winner.\n    judge_failure: Why the Judge gave no decision (``timeout``, an error's type or an\n        invalid pick); set exactly when the status is ``judge_unavailable``.\n    judge_order: The order the survivors were shown to the Judge.\n    survivors: The survivors, in adapter order.\n    discarded: The candidates a gate discarded, in adapter order.\n    dropped: The dropped nodes, in adapter order."
+      },
+      "EnsembleRunViewEnvelope": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "title": "Ok"
+          },
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EnsembleRunView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "error": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ApiError"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "meta": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ok",
+          "data",
+          "error",
+          "meta"
+        ],
+        "title": "EnsembleRunViewEnvelope",
+        "description": "The envelope of ``POST /api/offers/{ref}/ensemble`` and ``GET …/ensemble/latest``."
       },
       "ErrorEnvelope": {
         "properties": {
@@ -3469,6 +3963,10 @@
           "name_differs"
         ]
       },
+      "FactualPreservation": {
+        "type": "string",
+        "const": "enforced"
+      },
       "FieldKind": {
         "type": "string",
         "enum": [
@@ -3592,6 +4090,28 @@
         ],
         "title": "GateEnvelope",
         "description": "The envelope of ``GET /api/gate``."
+      },
+      "GateFailure": {
+        "properties": {
+          "gate": {
+            "$ref": "#/components/schemas/DiscardGate"
+          },
+          "codes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Codes",
+            "default": []
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "gate"
+        ],
+        "title": "GateFailure",
+        "description": "One reason a candidate was discarded.\n\nAttributes:\n    gate: The gate it failed, or ``timeout`` or ``error`` when its gate could not run.\n    codes: The rule codes: ``fabricated:<reason>:<item hash>`` and ``dropped:<claim\n        fingerprint>`` for the claim gate, ``detected:<language>`` for the language gate,\n        ``banned_phrase:<denylist term>``, ``sentence_length:<mean>`` and ``em_dash`` for\n        the tone gate, the error's type for ``error``; never a word of the CV."
       },
       "HTTPValidationError": {
         "properties": {
@@ -5009,6 +5529,17 @@
         ],
         "title": "Provider",
         "description": "Where a model runs: Ollama or LM Studio on the host (local), or hosted.\n\nHosted models run on Anthropic, or on an OpenAI-compatible endpoint Bruno declares in\n``config/providers.toml`` (ADR-0009)."
+      },
+      "RunStatus": {
+        "type": "string",
+        "enum": [
+          "ok",
+          "degraded",
+          "no_survivor",
+          "judge_unavailable"
+        ],
+        "title": "RunStatus",
+        "description": "A run's outcome: by its number of survivors, or ``judge_unavailable`` (story 4.3)."
       },
       "ScoreBand": {
         "type": "string",

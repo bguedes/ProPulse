@@ -3,6 +3,7 @@ import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { type AnswersApi, SERVER_ANSWERS } from "../api/answers";
 import { type ApplicationApi, type BriefApplication, isMarkable, SERVER_APPLICATION } from "../api/application";
 import type { BriefCv, BriefRejection, BriefScore, BriefView } from "../api/brief";
+import { type EnsembleApi, SERVER_ENSEMBLE } from "../api/ensemble";
 import { type GenerationApi, offerPackagePath, packagePath, SERVER_GENERATION } from "../api/jobs";
 import type { OfferDetail as Offer } from "../api/offers";
 import { type PackageApi, SERVER_PACKAGE } from "../api/package";
@@ -55,9 +56,11 @@ import { BriefRow, BriefSection } from "./BriefSection";
 import { CopyPackageButton, useCopyPackage } from "./CopyPackageButton";
 import { cvPlainLines, CvPreviewCard } from "./CvPreviewCard";
 import { EnsembleFallbackNotice } from "./EnsembleFallbackNotice";
+import { EnsembleInspector } from "./EnsembleOverlay";
 import { FieldAnticipationPanel, fieldClipboardText } from "./FieldAnticipationPanel";
 import { GenerationPanel, goTo, PackageLink } from "./GenerationPanel";
 import { InlineErrorBanner } from "./InlineErrorBanner";
+import { localDate } from "./localDate";
 import { MarkSubmittedButton, useMarkSubmitted } from "./MarkSubmittedButton";
 import { MarginNote, ModelMarker } from "./ModelMarker";
 import { OpenAnswersGrid } from "./OpenAnswersGrid";
@@ -244,6 +247,8 @@ interface ApplicationBriefProps {
   packageApi?: PackageApi;
   /** Mark as submitted (`POST /api/offers/{ref}/application/mark-submitted`). */
   applicationApi?: ApplicationApi;
+  /** The latest stored Ensemble run (`GET /api/offers/{ref}/ensemble/latest`), read by the overlay. */
+  ensembleApi?: EnsembleApi;
   navigate?: (path: string) => void;
 }
 
@@ -254,8 +259,10 @@ interface ApplicationBriefProps {
  * 140px margin holding each section's annotations, a 1px vermillion rule, the prose), the
  * generation panel, the fit rationale, the adapted CV (its source, `baseline` or `Ensemble`, named
  * in the facts row and on its card, under a notice when the Ensemble fell back to the baseline,
- * story 4.3b), the open-ended answers and the expected fields, in that order; the deliberation
- * overlay (story 4.4) and the cover letter render nothing yet. A sticky
+ * story 4.3b), the open-ended answers and the expected fields, in that order; the cover letter
+ * renders nothing yet. Under the facts row, `Inspect Judge` (key `E`) opens the deliberation
+ * overlay (story 4.4), an inline panel hung under the sticky header across the prose column,
+ * never a modal. A sticky
  * footer holds the actions that exist once a CV exists: `Copy Package` (key `C`), the package
  * link, the latest package version and, once a package is frozen, `Mark as submitted` (key `M`,
  * confirmed by a second press), replaced by `Submitted · v<N> · <date>` once the Application is
@@ -280,6 +287,7 @@ export function ApplicationBrief({
   answers = SERVER_ANSWERS,
   packageApi = SERVER_PACKAGE,
   applicationApi = SERVER_APPLICATION,
+  ensembleApi = SERVER_ENSEMBLE,
   navigate = goTo,
 }: ApplicationBriefProps) {
   const titleId = useId();
@@ -361,6 +369,7 @@ export function ApplicationBrief({
                 </div>
               )}
             </div>
+            <EnsembleInspector key={`ensemble-${offer.display_no}`} displayNo={offer.display_no} api={ensembleApi} />
           </div>
         </BriefRow>
       </header>
@@ -496,14 +505,6 @@ function BriefFooter({
       </BriefRow>
     </footer>
   );
-}
-
-/** The browser's local calendar date of an instant: `2026-09-30T22:30:00Z` in Paris is `2026-10-01`. */
-export function localDate(at: string): string {
-  const moment = new Date(at);
-  const month = String(moment.getMonth() + 1).padStart(2, "0");
-  const day = String(moment.getDate()).padStart(2, "0");
-  return `${moment.getFullYear()}-${month}-${day}`;
 }
 
 /** The sections fed by the Brief read, in their fixed order. */

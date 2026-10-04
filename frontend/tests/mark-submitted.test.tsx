@@ -26,7 +26,8 @@ import { ApiRequestError, CLIENT_HEADER, CLIENT_VALUE, type Fetcher } from "../s
 import type { GenerationApi } from "../src/api/jobs";
 import type { OfferDetail as Offer } from "../src/api/offers";
 import type { PackageApi, PackageFrozen } from "../src/api/package";
-import { ApplicationBrief, localDate } from "../src/components/ApplicationBrief";
+import { ApplicationBrief } from "../src/components/ApplicationBrief";
+import { localDate } from "../src/components/localDate";
 import { GHOST_BUTTON_CLASSES } from "../src/components/GhostButton";
 import { CONFIRM_MS, MarkSubmittedButton } from "../src/components/MarkSubmittedButton";
 import { registerChord } from "../src/keyboard/chords";

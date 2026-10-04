@@ -364,6 +364,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/offers/{ref}/ensemble": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Ensemble */
+        post: operations["ensemble_api_offers__ref__ensemble_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/offers/{ref}/ensemble/latest": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Latest */
+        get: operations["latest_api_offers__ref__ensemble_latest_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/offers/{ref}/application/mark-submitted": {
         parameters: {
             query?: never;
@@ -903,6 +937,61 @@ export interface components {
             };
         };
         /**
+         * CandidateView
+         * @description One survivor, as the command prints it: never a word of the CV.
+         *
+         *     Attributes:
+         *         adapter: The adapter.
+         *         role: Its role.
+         *         status: ``kept``: it passed every blocking gate.
+         *         duration_ms: How long its adapter node ran.
+         *         gate_duration_ms: How long its gate node ran.
+         *         sections: The candidate's non-empty sections, each with its item count.
+         *         missing_keywords: The Offer's keywords absent from its opening sections: flagged only.
+         *         keyword_recall: The Judge's score, 0 to 100; ``None`` when the Judge gave no decision.
+         *         narrative_coherence: Likewise.
+         *         tone_alignment: Likewise.
+         *         section_header_regularity: The computed score, 0 to 100.
+         *         factual_preservation: ``enforced``: the claim gate enforced it; never scored.
+         *         verdict: The Judge's one-line verdict; ``None`` when the Judge gave no decision.
+         */
+        CandidateView: {
+            adapter: components["schemas"]["EnsembleAdapter"];
+            role: components["schemas"]["LlmRole"];
+            /**
+             * Status
+             * @default kept
+             * @constant
+             */
+            status: "kept";
+            /** Duration Ms */
+            duration_ms: number;
+            /**
+             * Gate Duration Ms
+             * @default 0
+             */
+            gate_duration_ms: number;
+            /** Sections */
+            sections: string[];
+            /**
+             * Missing Keywords
+             * @default []
+             */
+            missing_keywords: string[];
+            /** Keyword Recall */
+            keyword_recall?: number | null;
+            /** Narrative Coherence */
+            narrative_coherence?: number | null;
+            /** Tone Alignment */
+            tone_alignment?: number | null;
+            /** Section Header Regularity */
+            section_header_regularity: number;
+            /** @default enforced */
+            factual_preservation: components["schemas"]["FactualPreservation"];
+            /** Verdict */
+            verdict?: string | null;
+        };
+        /**
          * CareersDegraded
          * @description An employer's careers source whose latest read found it changed (story 8.5).
          *
@@ -1231,6 +1320,43 @@ export interface components {
             };
         };
         /**
+         * DiscardGate
+         * @description Why a candidate was discarded: a blocking gate it failed, or its gate's own failure.
+         * @enum {string}
+         */
+        DiscardGate: "claims" | "language" | "tone" | "timeout" | "error";
+        /**
+         * DiscardedView
+         * @description One candidate a gate discarded.
+         *
+         *     Attributes:
+         *         adapter: The adapter.
+         *         role: Its role.
+         *         status: ``discarded``.
+         *         duration_ms: How long its adapter node ran.
+         *         gate_duration_ms: How long its gate node ran.
+         *         failures: Each gate that discarded it, with its rule codes; never a word of the CV.
+         */
+        DiscardedView: {
+            adapter: components["schemas"]["EnsembleAdapter"];
+            role: components["schemas"]["LlmRole"];
+            /**
+             * Status
+             * @default discarded
+             * @constant
+             */
+            status: "discarded";
+            /** Duration Ms */
+            duration_ms: number;
+            /**
+             * Gate Duration Ms
+             * @default 0
+             */
+            gate_duration_ms: number;
+            /** Failures */
+            failures: components["schemas"]["GateFailure"][];
+        };
+        /**
          * DraftStarted
          * @description An import waiting for Bruno's confirmation.
          *
@@ -1254,6 +1380,104 @@ export interface components {
             /** Ok */
             ok: boolean;
             data: components["schemas"]["DraftStarted"] | null;
+            error: components["schemas"]["ApiError"] | null;
+            /** Meta */
+            meta: {
+                [key: string]: components["schemas"]["JsonValue"];
+            };
+        };
+        /**
+         * DroppedView
+         * @description One dropped node.
+         *
+         *     Attributes:
+         *         adapter: The adapter.
+         *         role: Its role.
+         *         status: ``dropped``.
+         *         duration_ms: How long its node ran before it was dropped.
+         *         reason: ``timeout``, or the type of the error its node raised.
+         */
+        DroppedView: {
+            adapter: components["schemas"]["EnsembleAdapter"];
+            role: components["schemas"]["LlmRole"];
+            /**
+             * Status
+             * @default dropped
+             * @constant
+             */
+            status: "dropped";
+            /** Duration Ms */
+            duration_ms: number;
+            /** Reason */
+            reason: string;
+        };
+        /**
+         * EnsembleAdapter
+         * @description The three adapters, in the fixed order they are shown and run.
+         * @enum {string}
+         */
+        EnsembleAdapter: "ats" | "recruiter" | "balanced";
+        /**
+         * EnsembleRunView
+         * @description What ``POST /api/offers/{ref}/ensemble`` and ``GET …/ensemble/latest`` answer.
+         *
+         *     Attributes:
+         *         display_no: The Offer's number.
+         *         run_id: The stored run's id.
+         *         created_at: When it was stored, UTC, ISO 8601.
+         *         status: ``ok`` with two survivors or more, ``degraded`` with one, ``no_survivor``
+         *             with none, ``judge_unavailable`` when the Judge gave no decision.
+         *         reason: Why the run is not ``ok``; ``None`` when it is.
+         *         winner: The Judge's pick, a survivor; ``None`` without one.
+         *         rationale: The Judge's one-line rationale; ``None`` without a winner.
+         *         judge_failure: Why the Judge gave no decision (``timeout``, an error's type or an
+         *             invalid pick); set exactly when the status is ``judge_unavailable``.
+         *         judge_order: The order the survivors were shown to the Judge.
+         *         survivors: The survivors, in adapter order.
+         *         discarded: The candidates a gate discarded, in adapter order.
+         *         dropped: The dropped nodes, in adapter order.
+         */
+        EnsembleRunView: {
+            /** Display No */
+            display_no: number;
+            /**
+             * Run Id
+             * Format: uuid
+             */
+            run_id: string;
+            /** Created At */
+            created_at: string;
+            status: components["schemas"]["RunStatus"];
+            /** Reason */
+            reason?: string | null;
+            winner?: components["schemas"]["EnsembleAdapter"] | null;
+            /** Rationale */
+            rationale?: string | null;
+            /** Judge Failure */
+            judge_failure?: string | null;
+            /**
+             * Judge Order
+             * @default []
+             */
+            judge_order: components["schemas"]["EnsembleAdapter"][];
+            /** Survivors */
+            survivors: components["schemas"]["CandidateView"][];
+            /**
+             * Discarded
+             * @default []
+             */
+            discarded: components["schemas"]["DiscardedView"][];
+            /** Dropped */
+            dropped: components["schemas"]["DroppedView"][];
+        };
+        /**
+         * EnsembleRunViewEnvelope
+         * @description The envelope of ``POST /api/offers/{ref}/ensemble`` and ``GET …/ensemble/latest``.
+         */
+        EnsembleRunViewEnvelope: {
+            /** Ok */
+            ok: boolean;
+            data: components["schemas"]["EnsembleRunView"] | null;
             error: components["schemas"]["ApiError"] | null;
             /** Meta */
             meta: {
@@ -1355,6 +1579,8 @@ export interface components {
         };
         /** @enum {string} */
         FabricationReason: "not_extracted" | "no_source" | "unknown_source" | "numbers_differ" | "name_differs";
+        /** @constant */
+        FactualPreservation: "enforced";
         /**
          * FieldKind
          * @description What a field asks for; closed, the discriminator story 3.8 reads (R-31).
@@ -1403,6 +1629,25 @@ export interface components {
             meta: {
                 [key: string]: components["schemas"]["JsonValue"];
             };
+        };
+        /**
+         * GateFailure
+         * @description One reason a candidate was discarded.
+         *
+         *     Attributes:
+         *         gate: The gate it failed, or ``timeout`` or ``error`` when its gate could not run.
+         *         codes: The rule codes: ``fabricated:<reason>:<item hash>`` and ``dropped:<claim
+         *             fingerprint>`` for the claim gate, ``detected:<language>`` for the language gate,
+         *             ``banned_phrase:<denylist term>``, ``sentence_length:<mean>`` and ``em_dash`` for
+         *             the tone gate, the error's type for ``error``; never a word of the CV.
+         */
+        GateFailure: {
+            gate: components["schemas"]["DiscardGate"];
+            /**
+             * Codes
+             * @default []
+             */
+            codes: string[];
         };
         /** HTTPValidationError */
         HTTPValidationError: {
@@ -2033,6 +2278,12 @@ export interface components {
          * @enum {string}
          */
         Provider: "ollama" | "lmstudio" | "anthropic" | "openai_compatible";
+        /**
+         * RunStatus
+         * @description A run's outcome: by its number of survivors, or ``judge_unavailable`` (story 4.3).
+         * @enum {string}
+         */
+        RunStatus: "ok" | "degraded" | "no_survivor" | "judge_unavailable";
         /** @enum {string} */
         ScoreBand: "high" | "mid" | "low";
         /**
@@ -3437,6 +3688,122 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    ensemble_api_offers__ref__ensemble_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                ref: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EnsembleRunViewEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    latest_api_offers__ref__ensemble_latest_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                ref: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EnsembleRunViewEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
         };

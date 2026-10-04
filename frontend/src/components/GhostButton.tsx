@@ -1,3 +1,5 @@
+import type { Ref } from "react";
+
 /** The ghost button's classes (DESIGN.md `ghost-button`), exported for the anatomy test. */
 export const GHOST_BUTTON_CLASSES =
   "cursor-pointer rounded-none border border-rule bg-transparent px-4 py-3 font-mono " +
@@ -13,6 +15,12 @@ interface GhostButtonProps {
   name?: string | undefined;
   /** The id of the text that describes the button, read on keyboard focus. */
   describedBy?: string | undefined;
+  /** The button element, for a caller that returns focus to it (the deliberation overlay's opener). */
+  buttonRef?: Ref<HTMLButtonElement> | undefined;
+  /** The key that presses it from anywhere, announced through `aria-keyshortcuts`. */
+  keyShortcuts?: string | undefined;
+  /** The `data-part` that names it for the tests. */
+  part?: string | undefined;
 }
 
 /**
@@ -21,10 +29,22 @@ interface GhostButtonProps {
  * Hover inverts it (ink fill, paper text); a disabled button does not invert. Keyboard focus is
  * the global 2px outline, and Enter or Space act as on any button.
  */
-export function GhostButton({ label, onClick, disabled = false, name, describedBy }: GhostButtonProps) {
+export function GhostButton({
+  label,
+  onClick,
+  disabled = false,
+  name,
+  describedBy,
+  buttonRef,
+  keyShortcuts,
+  part,
+}: GhostButtonProps) {
   return (
     <button
+      ref={buttonRef}
       type="button"
+      data-part={part}
+      aria-keyshortcuts={keyShortcuts}
       onClick={onClick}
       disabled={disabled}
       aria-label={name}

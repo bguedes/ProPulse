@@ -222,6 +222,7 @@ MODEL_ROUTES: Final = frozenset(
         ("POST", "/api/offers/{ref}/score"),
         ("POST", "/api/offers/{ref}/adapt"),
         ("POST", "/api/offers/{ref}/generate"),  # starts a job whose worker calls the models
+        ("POST", "/api/offers/{ref}/ensemble"),  # runs the three adapters and the Judge
     }
 )
 """The routes that call a model, refused in normal mode while the gate is red."""
@@ -240,6 +241,7 @@ NO_MODEL_ROUTES: Final = frozenset(
         ("GET", "/api/offers"),
         ("GET", "/api/offers/{ref}"),
         ("GET", "/api/offers/{ref}/brief"),  # reads the stored Brief; no model is called
+        ("GET", "/api/offers/{ref}/ensemble/latest"),  # reads the stored run (story 4.4)
         ("PUT", "/api/offers/{ref}/dream"),
         ("POST", "/api/offers/{ref}/hydrate"),  # stores pasted text; scoring is queued
         ("POST", "/api/offers/{ref}/posting-match/confirm"),  # stores the read; scoring queued

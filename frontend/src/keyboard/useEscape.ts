@@ -8,6 +8,8 @@ import { useEffect, useRef } from "react";
 
 interface Layer {
   run: () => void;
+  /** A modal layer (the cost cap modal): single-letter shortcuts behind it wait. */
+  modal: boolean;
 }
 
 let layers: readonly Layer[] = [];
@@ -34,14 +36,22 @@ export function escapeDepth(): number {
   return layers.length;
 }
 
-/** While `active`, make `handler` the top Escape layer; the latest active layer wins. */
-export function useEscape(handler: () => void, active = true): void {
+/** Whether a modal layer is active: a single-letter shortcut (the overlay's `E`) does nothing then. */
+export function modalEscapeActive(): boolean {
+  return layers.some((layer) => layer.modal);
+}
+
+/**
+ * While `active`, make `handler` the top Escape layer; the latest active layer wins. `modal`
+ * marks the layer of a modal, which holds the single-letter shortcuts behind it.
+ */
+export function useEscape(handler: () => void, active = true, modal = false): void {
   const latest = useRef(handler);
   // Assigned during render, so an Escape before the next effect still reaches this handler.
   latest.current = handler;
 
   useEffect(() => {
     if (!active) return undefined;
-    return push({ run: () => latest.current() });
-  }, [active]);
+    return push({ run: () => latest.current(), modal });
+  }, [active, modal]);
 }

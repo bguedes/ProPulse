@@ -247,6 +247,8 @@ describe("tokens.css", () => {
     "masthead-meta",
     "row-meta",
     "score-caption",
+    "candidate-name",
+    "margin-annotation",
   ];
   const sizes = [...theme.matchAll(/--text-([\w-]+?):\s*([^;]+);/g)]
     .filter((match) => !(match[1] ?? "").includes("--"))
@@ -265,6 +267,8 @@ describe("tokens.css", () => {
     ["masthead-meta", "12px", "400"],
     ["row-meta", "11px", "400"],
     ["score-caption", "9px", "400"],
+    ["candidate-name", "17px", "700"],
+    ["margin-annotation", "12px", "400"],
   ])("carries the %s helper size", (name, size, weight) => {
     expect(theme).toContain(`--text-${name}: ${size};`);
     expect(theme).toContain(`--text-${name}--font-weight: ${weight};`);

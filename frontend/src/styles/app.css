@@ -1,6 +1,7 @@
 /*
  * The shell's global styles. Every value is a token (tokens.css) or a Tailwind theme utility;
- * no literal colour, no shadow, no blur, no gradient, no animation.
+ * no literal colour, no shadow, no blur, no gradient, and one animation only: the deliberation
+ * overlay's slide-in (story 4.4), which the reduced-motion rule below turns off.
  */
 /* Classes are collected from src/ only: the tests name forbidden utilities on purpose. */
 @import "tailwindcss" source("../");
@@ -78,14 +79,44 @@
 }
 
 /*
+ * The deliberation overlay (story 4.4) slides in from the right: the interface's one motion,
+ * short and without bounce. Under prefers-reduced-motion the base rule removes it.
+ */
+@layer components {
+  .ensemble-overlay {
+    animation: ensemble-slide-in 160ms ease-out;
+  }
+
+  @keyframes ensemble-slide-in {
+    from {
+      transform: translateX(var(--spacing-5));
+      opacity: 0;
+    }
+
+    to {
+      transform: none;
+      opacity: 1;
+    }
+  }
+}
+
+/*
  * The answers grid (DESIGN.md open-answer-cell): two columns, one below the narrow breakpoint,
- * the resize notice's own query (no second breakpoint).
+ * the resize notice's own query (no second breakpoint). The Ensemble candidates (story 4.4):
+ * three columns, one below the same breakpoint.
  */
 @layer components {
   .answers-grid {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: var(--spacing-4);
+    align-items: start;
+  }
+
+  .ensemble-candidates {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: var(--spacing-gutter);
     align-items: start;
   }
 }
@@ -104,7 +135,8 @@
       display: block;
     }
 
-    .answers-grid {
+    .answers-grid,
+    .ensemble-candidates {
       grid-template-columns: minmax(0, 1fr);
     }
   }

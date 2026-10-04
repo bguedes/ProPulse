@@ -10,7 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from propulse.api.app import create_app
-from propulse.api.ensemble import EnsembleRunView, record_view
+from propulse.api.ensemble import EnsembleRunView, EnsembleRunViewEnvelope, record_view
 from propulse.api.ensemble_cli import (
     ENSEMBLE_FAILED,
     JUDGE_UNAVAILABLE,
@@ -840,3 +840,52 @@ def test_offer_ensemble_latest_names_a_run_that_never_happened(
 
     assert code == 1
     assert capsys.readouterr().err.startswith("ensemble_not_run: ")
+
+
+def _schema() -> dict[str, Any]:
+    return create_app(lambda: GREEN, ensemble=FakeService(), ttl=0).openapi()
+
+
+@pytest.mark.parametrize(
+    ("method", "template", "errors"),
+    [
+        ("post", "/api/offers/{ref}/ensemble", {"403", "404", "409", "422", "500"}),
+        ("get", "/api/offers/{ref}/ensemble/latest", {"404", "422", "500"}),
+    ],
+)
+def test_the_schema_documents_the_envelope_and_the_errors_each_route_answers(
+    method: str, template: str, errors: set[str]
+) -> None:
+    schema = _schema()
+    responses = schema["paths"][template][method]["responses"]
+
+    assert "EnsembleRunViewEnvelope" in schema["components"]["schemas"]
+    ok = responses["200"]["content"]["application/json"]["schema"]
+    assert ok == {"$ref": "#/components/schemas/EnsembleRunViewEnvelope"}
+    assert set(responses) - {"200"} == errors
+    for status in errors:
+        error = responses[status]["content"]["application/json"]["schema"]
+        assert error == {"$ref": "#/components/schemas/ErrorEnvelope"}
+
+
+@pytest.mark.parametrize(
+    "run",
+    [
+        _run(),
+        _run(EnsembleAdapter.BALANCED, discarded={EnsembleAdapter.ATS: (FABRICATED, TONE)}),
+        _run(judge_failure="timeout"),
+        _run(
+            EnsembleAdapter.BALANCED,
+            discarded={EnsembleAdapter.ATS: (TONE,), EnsembleAdapter.RECRUITER: (FABRICATED,)},
+        ),
+    ],
+)
+def test_both_routes_answer_payloads_the_envelope_model_validates(run: EnsembleRun) -> None:
+    # JSONResponse bypasses response_model: the payload is checked against it here.
+    client = _app(FakeService(run))
+
+    for response in (client.post(PATH, headers=CLI), client.get(LATEST)):
+        assert response.status_code == 200
+        envelope = EnsembleRunViewEnvelope.model_validate(response.json())
+        assert envelope.ok is True and envelope.error is None
+        assert envelope.data == _view(run)

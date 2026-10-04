@@ -130,7 +130,7 @@ describe("the pause copy", () => {
     expect(pauseReason({ reason: "max_failures", retry_on: "2027-01-01" }, december)).toBe(
       "scoring failed 3 times, retried on 1 January 2027",
     );
-    expect(calendarDay("2027-01-01", new Date("2027-01-01T00:00:00Z"))).toBe("1 January");
+    expect(calendarDay("2027-01-01", new Date(2027, 0, 1))).toBe("1 January");
   });
 
   it("keeps the unpaused wording", () => {

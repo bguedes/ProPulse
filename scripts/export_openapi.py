@@ -44,6 +44,7 @@ def build_schema() -> dict[str, Any]:
         scoring=unused,
         criteria=unused,
         package=unused,
+        ensemble=unused,
         jobs=unused,
         answers=unused,
         posting_matches=unused,

@@ -72,7 +72,16 @@ describe("the motion budget", () => {
   it("keeps the reduced-motion rule", () => {
     expect(APP_CSS).toContain("@media (prefers-reduced-motion: reduce)");
     const rules = APP_CSS.replace(/\/\*[\s\S]*?\*\//g, "");
-    expect(rules).not.toMatch(/@keyframes|transition:(?!\s*none)|animation:(?!\s*none)/);
+    expect(rules).toMatch(/animation: none !important;/);
+    expect(rules).not.toMatch(/transition:(?!\s*none)/);
+  });
+
+  it("allows one motion only, the deliberation overlay's slide-in (story 4.4)", () => {
+    const rules = APP_CSS.replace(/\/\*[\s\S]*?\*\//g, "");
+    expect([...rules.matchAll(/@keyframes\s+([\w-]+)/g)].map((m) => m[1])).toEqual(["ensemble-slide-in"]);
+    expect([...rules.matchAll(/animation:\s*([^;]+);/g)].map((m) => m[1]).filter((value) => !value?.startsWith("none"))).toEqual([
+      "ensemble-slide-in 160ms ease-out",
+    ]);
   });
 });
 

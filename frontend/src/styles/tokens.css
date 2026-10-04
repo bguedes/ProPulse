@@ -131,6 +131,13 @@
   --text-score-caption: 9px;
   --text-score-caption--font-weight: 400;
   --text-score-caption--letter-spacing: 0.15em;
+  /* The Ensemble candidate card (DESIGN.md ensemble-candidate-card): its serif 17px name, and the
+     serif italic 12px margin annotation its verdict and subtitle are set in. */
+  --text-candidate-name: 17px;
+  --text-candidate-name--font-weight: 700;
+  --text-margin-annotation: 12px;
+  --text-margin-annotation--font-weight: 400;
+  --text-margin-annotation--line-height: 1.5;
 
   /* Spacing: 0/4/8/12/16/24/32/48, the gutter, the rail, the reading measure */
   --spacing-0: 0px;
@@ -156,6 +163,12 @@
   /* The cost-cap modal's width, and the error banner's left rule (DESIGN.md Components). */
   --spacing-modal: 480px;
   --spacing-banner-rule: 3px;
+  /* The Ensemble scoreline (DESIGN.md ensemble-candidate-card): a 130px label, a 3px bar, a 28px
+     value; and the SELECTED stamp's 0.25em tracking. */
+  --spacing-scoreline-label: 130px;
+  --spacing-scoreline-value: 28px;
+  --spacing-scoreline-bar: 3px;
+  --tracking-stamp: 0.25em;
 
   /* Radius: paper does not round. 4px at most, 2px on toasts. */
   --radius-none: 0px;

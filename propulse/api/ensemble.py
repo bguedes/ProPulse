@@ -34,7 +34,18 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from propulse.api import guard
-from propulse.api.common import CLIENT_VALUE, HTTP_CONFLICT, HTTP_NOT_FOUND, failure, ok
+from propulse.api.common import (
+    CLIENT_VALUE,
+    HTTP_CONFLICT,
+    HTTP_ERROR,
+    HTTP_FORBIDDEN,
+    HTTP_INVALID,
+    HTTP_NOT_FOUND,
+    error_responses,
+    failure,
+    ok,
+)
+from propulse.api.envelope import Envelope
 from propulse.api.offers import BAD_REF, parse_ref
 from propulse.api.package import classify_error
 from propulse.domain.ensemble import (
@@ -55,6 +66,10 @@ ENSEMBLE_ACTION: Final = "ensemble"
 ENSEMBLE_BUSY: Final = "ensemble_busy"
 ENSEMBLE_NOT_RUN: Final = "ensemble_not_run"
 ROW_INVALID: Final = "a stored Ensemble run could not be read back"
+RUN_ERRORS: Final = error_responses(
+    HTTP_FORBIDDEN, HTTP_NOT_FOUND, HTTP_CONFLICT, HTTP_INVALID, HTTP_ERROR
+)
+LATEST_ERRORS: Final = error_responses(HTTP_NOT_FOUND, HTTP_INVALID, HTTP_ERROR)
 
 
 class CandidateView(BaseModel):
@@ -171,6 +186,10 @@ class EnsembleRunView(BaseModel):
     dropped: tuple[DroppedView, ...]
 
 
+class EnsembleRunViewEnvelope(Envelope[EnsembleRunView]):
+    """The envelope of ``POST /api/offers/{ref}/ensemble`` and ``GET …/ensemble/latest``."""
+
+
 class EnsembleRunner(Protocol):
     """What the endpoints need; ``propulse.ensemble.service.EnsembleService`` has it."""
 
@@ -279,7 +298,7 @@ def build_ensemble_router(service: EnsembleRunner) -> APIRouter:
     """
     router = APIRouter()
 
-    @router.post(ENSEMBLE_PATH)
+    @router.post(ENSEMBLE_PATH, response_model=EnsembleRunViewEnvelope, responses=RUN_ERRORS)
     def ensemble(request: Request, ref: str) -> JSONResponse:
         refusal = guard.refused(request, (CLIENT_VALUE,))
         if refusal is not None:
@@ -289,7 +308,7 @@ def build_ensemble_router(service: EnsembleRunner) -> APIRouter:
             return failure(*classify_error(OfferInputInvalid("ref", BAD_REF)))
         return _run(service, parsed)
 
-    @router.get(LATEST_PATH)
+    @router.get(LATEST_PATH, response_model=EnsembleRunViewEnvelope, responses=LATEST_ERRORS)
     def latest(ref: str) -> JSONResponse:
         parsed = parse_ref(ref)
         if parsed is None:

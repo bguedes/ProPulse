@@ -24,7 +24,7 @@ export function CostCapModal({ reading, onDismiss }: CostCapModalProps) {
   const titleId = useId();
   const bodyId = useId();
   const dialog = useRef<HTMLDivElement>(null);
-  useEscape(onDismiss);
+  useEscape(onDismiss, true, true);
 
   useEffect(() => {
     const previous = document.activeElement;

@@ -48,6 +48,8 @@ def test_the_export_covers_every_route_of_a_fully_wired_app() -> None:
     assert "/api/settings/ui" in schema["paths"]
     assert "/api/offers" in schema["paths"]
     assert "/api/watcher" in schema["paths"]
+    assert "/api/offers/{ref}/ensemble" in schema["paths"]  # ensemble=unused
+    assert "/api/offers/{ref}/ensemble/latest" in schema["paths"]
 
 
 def test_the_generated_types_name_every_component_schema() -> None:

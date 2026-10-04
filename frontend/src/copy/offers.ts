@@ -66,13 +66,13 @@ const MONTHS = [
 ] as const;
 
 /**
- * `2026-10-01` → `1 October`, or `1 January 2027` when its year is not `today`'s UTC year; read
+ * `2026-10-01` → `1 October`, or `1 January 2027` when its year is not `today`'s local year; read
  * as a calendar date, no time zone involved.
  */
 export function calendarDay(isoDate: string, today: Date = new Date()): string {
   const [year = "", month = "1", day = "1"] = isoDate.split("-");
   const name = `${Number(day)} ${MONTHS[Number(month) - 1] ?? month}`;
-  return Number(year) === today.getUTCFullYear() ? name : `${name} ${Number(year)}`;
+  return Number(year) === today.getFullYear() ? name : `${name} ${Number(year)}`;
 }
 
 /** Why an Offer is paused and when it is tried again: `scoring failed 3 times, retried on 1 October`. */

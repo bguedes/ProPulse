@@ -93,6 +93,13 @@ describe("contrast", () => {
     expect(contrast(hex(role, mode), hex(surface, mode))).toBeGreaterThanOrEqual(NON_TEXT_MIN);
   });
 
+  it.each(MODES)(
+    "%s: the reversed-out stamps (the SELECTED stamp, story 4.4) read surface-base on accent-signal at 4.5:1",
+    (mode) => {
+      expect(contrast(hex("surface-base", mode), hex("accent-signal", mode))).toBeGreaterThanOrEqual(TEXT_MIN);
+    },
+  );
+
   it("marks text-muted as a non-text role in tokens.css", () => {
     expect(TOKENS).toMatch(/--color-text-muted: var\(--ink-margin\); \/\* non-text/);
   });
