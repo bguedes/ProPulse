@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   checks:
-    name: ruff, mypy, import-linter, alembic heads, frontend, pytest
+    name: ruff, mypy, import-linter, alembic heads, frontend, pytest, coverage badge
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -78,7 +78,7 @@ jobs:
           grep -Eq '^[^ ]+ \(head\)$' <<< "$heads"
 
       - name: pytest (the OpenAPI drift test included)
-        run: uv run --locked pytest
+        run: uv run --locked pytest --cov-report=json
 
       - name: Ensemble evaluation gate (committed results only, no model call)
         run: uv run --locked python scripts/eval_gate.py eval/baseline.json eval/latest.json
@@ -143,3 +143,9 @@ jobs:
             echo "keyring must not be installed in the image" >&2
             exit 1
           fi
+
+      - name: coverage badge shows this run's backend coverage
+        # Last on purpose, so a stale badge never hides another check's result. The committed
+        # docs/badges/coverage.svg is regenerated from a real run and committed by hand
+        # (story 7.5): this step only reads it, so the workflow keeps contents: read.
+        run: uv run --locked python scripts/coverage_badge.py --check

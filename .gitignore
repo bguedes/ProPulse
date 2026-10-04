@@ -42,6 +42,9 @@ dist/
 .mypy_cache/
 .ruff_cache/
 .coverage
+# pytest-cov's JSON report: CI reads it for the badge check; only docs/badges/coverage.svg is
+# committed (story 7.5)
+coverage.json
 frontend/coverage/
 htmlcov/
 
