@@ -1,32 +1,42 @@
-"""Test doubles for the Ensemble (stories 4.1, 4.2): a scripted candidate source and its inputs.
+"""Test doubles for the Ensemble (stories 4.1 to 4.3): a scripted source, a scripted Judge.
 
 The source's ``gate`` is the real AD-11 gate (:func:`gate_candidate`: comparator, tone,
 language and keyword checks) over a scripted extractor, so a candidate is discarded exactly as
-the adaptation stage would reject it.
+the adaptation stage would reject it. :class:`ScriptedJudge` answers the ``JUDGE`` role from
+the candidates its messages carry, as a gateway would, a schema refusal included.
 """
 
+import json
 import threading
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Final
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from propulse.domain.adaptation import AdaptInputs, GatedAttempt
 from propulse.domain.claim_diff import ClaimExtraction
 from propulse.domain.cv import CvDocument
-from propulse.domain.ensemble import ADAPTER_ROLES, EnsembleAdapter, ensemble_gate_run_key
+from propulse.domain.ensemble import (
+    ADAPTER_ROLES,
+    EnsembleAdapter,
+    JudgeDecision,
+    JudgeScoreline,
+    ensemble_gate_run_key,
+)
 from propulse.domain.llm import ChatMessage, LlmRole
 from propulse.domain.offers import Offer
-from propulse.ensemble.prompt_files import config_version, load_prompts
+from propulse.ensemble.prompt_files import config_version, load_judge_prompt, load_prompts
 from propulse.pipeline.stages.adapt_gate import gate_candidate
 from propulse.pipeline.stages.adapt_prompts import EXTRACT_PROMPT_PATH, load_prompt
+from propulse.ports.errors import LlmSchemaViolation
 from tests.fixtures.adaptation import ADAPTED_MARKER, adapted_document, items_of, pairing
 from tests.fixtures.cv.persona import faithful_document
 
 ENSEMBLE_ROLES: Final = tuple(ADAPTER_ROLES.values())
-CHAINS: Final = {role: "c" * 16 for role in ENSEMBLE_ROLES}
+CHAINS: Final = {role: "c" * 16 for role in (*ENSEMBLE_ROLES, LlmRole.JUDGE)}
+RATIONALE: Final = "It carries the keywords inside a credible story."
 KEYWORD: Final = "RAG"
 EXTRACT_PROMPT: Final = load_prompt(EXTRACT_PROMPT_PATH)
 INVENTED: Final = "PROPULSE-INVENTED-CLAIM: led a team of twelve engineers."
@@ -40,6 +50,8 @@ FRENCH_SUMMARY: Final = (
 
 type Behaviour = Callable[[], CvDocument]
 type GateBehaviour = Callable[[], None]
+type JudgeAnswer = JudgeDecision | dict[str, object]
+type JudgeBehaviour = Callable[[list[EnsembleAdapter]], JudgeAnswer]
 
 
 @dataclass(frozen=True)
@@ -81,12 +93,88 @@ def inputs_for(offer: Offer) -> AdaptInputs:
 
 
 def budgets(
-    seconds: float = 5.0, *, extractor: float = 5.0, **overrides: float
+    seconds: float = 5.0, *, extractor: float = 5.0, judge: float = 5.0, **overrides: float
 ) -> dict[LlmRole, float]:
-    """Each adapter role's budget (``seconds``, or an override keyed by the role's name), and
-    the ``CLAIM_EXTRACTOR`` budget, ``extractor``."""
+    """Each adapter role's budget (``seconds``, or an override keyed by the role's name), the
+    ``CLAIM_EXTRACTOR`` budget, ``extractor``, and the ``JUDGE`` budget, ``judge``."""
     found = {role: overrides.get(role.value, seconds) for role in ENSEMBLE_ROLES}
-    return {**found, LlmRole.CLAIM_EXTRACTOR: extractor}
+    return {**found, LlmRole.CLAIM_EXTRACTOR: extractor, LlmRole.JUDGE: judge}
+
+
+def judged_adapters(messages: Sequence[ChatMessage]) -> list[EnsembleAdapter]:
+    """The adapters whose candidates the Judge's user turn carries, in order."""
+    body = messages[-1].content.split("<candidates>\n", 1)[1].split("\n</candidates>", 1)[0]
+    return [EnsembleAdapter(item["adapter"]) for item in json.loads(body)]
+
+
+def scoreline(adapter: EnsembleAdapter, base: int = 70) -> JudgeScoreline:
+    """A valid scoreline of ``adapter``, its scores derived from its position."""
+    offset = list(EnsembleAdapter).index(adapter)
+    return JudgeScoreline(
+        adapter=adapter,
+        keyword_recall=base + offset,
+        narrative_coherence=base + 10 - offset,
+        tone_alignment=base + 5,
+        verdict=f"The {adapter.value} candidate reads clearly for this Offer.",
+    )
+
+
+def decision_for(
+    adapters: Sequence[EnsembleAdapter], winner: EnsembleAdapter | None = None
+) -> JudgeDecision:
+    """A scoreline per adapter, and ``winner``: ``recruiter`` when it is there, else the first."""
+    if winner is None:
+        recruiter = EnsembleAdapter.RECRUITER
+        winner = recruiter if recruiter in adapters else adapters[0]
+    return JudgeDecision(
+        scorelines=tuple(scoreline(adapter) for adapter in adapters),
+        winner=winner,
+        rationale=RATIONALE,
+    )
+
+
+@dataclass(frozen=True)
+class JudgeCall:
+    """One ``JUDGE`` call, as received: the adapters it judged, its key and its budget."""
+
+    adapters: tuple[EnsembleAdapter, ...]
+    run_key: str | None
+    timeout_s: float
+    messages: tuple[ChatMessage, ...]
+
+
+class ScriptedJudge:
+    """A gateway that only judges, by a behaviour of the judged adapters (recording each call).
+
+    By default it scores each candidate and picks ``recruiter`` when it is there. A behaviour
+    may raise, block, or answer a raw object, validated as the gateway would: an answer the
+    schema refuses raises :class:`LlmSchemaViolation`.
+    """
+
+    def __init__(self, behaviour: JudgeBehaviour | None = None) -> None:
+        self.behaviour = behaviour or decision_for
+        self.calls: list[JudgeCall] = []
+        self._lock = threading.Lock()
+
+    def complete[T: BaseModel](
+        self,
+        role: LlmRole,
+        messages: Sequence[ChatMessage],
+        schema: type[T],
+        timeout_s: float,
+        *,
+        run_key: str | None = None,
+    ) -> T:
+        assert role is LlmRole.JUDGE
+        adapters = judged_adapters(messages)
+        with self._lock:
+            self.calls.append(JudgeCall(tuple(adapters), run_key, timeout_s, tuple(messages)))
+        answer = self.behaviour(adapters)
+        raw = answer.model_dump(mode="json") if isinstance(answer, BaseModel) else answer
+        try:
+            return schema.model_validate(raw)
+        except ValidationError:
+            raise LlmSchemaViolation("JUDGE answered outside its schema") from None
 
 
 def unsupported(messages: Sequence[ChatMessage]) -> ClaimExtraction:
@@ -200,7 +288,7 @@ class ScriptedSource:
     def _gate_role(self, inputs: AdaptInputs, this_run: str) -> LlmRole | None:
         """The role whose gate key ``this_run`` is, for an Ensemble on the default prompts and
         :data:`CHAINS`."""
-        config = config_version(load_prompts(), CHAINS)
+        config = config_version(load_prompts(), CHAINS, load_judge_prompt())
         digest = inputs.input_hash()
         for adapter in EnsembleAdapter:
             if ensemble_gate_run_key(adapter, inputs.offer_id, digest, config) == this_run:

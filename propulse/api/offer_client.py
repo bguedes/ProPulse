@@ -25,7 +25,7 @@ from pydantic import BaseModel, ConfigDict, StrictBool, TypeAdapter, ValidationE
 from propulse.api.common import CLIENT_HEADER, CLIENT_VALUE
 from propulse.api.criteria import CRITERIA_PATH, UNCHANGED_META
 from propulse.api.cv_client import BAD_RESPONSE, CONNECT_TIMEOUT_SECONDS, TIMED_OUT, UNREACHABLE
-from propulse.api.ensemble import ENSEMBLE_PATH, EnsembleRunView
+from propulse.api.ensemble import ENSEMBLE_PATH, LATEST_PATH, EnsembleRunView
 from propulse.api.jobs import GENERATE_PATH, JOB_PATH, JobView
 from propulse.api.offers import HYDRATE_PATH, OFFER_PATH, OFFERS_PATH, SCORE_PATH
 from propulse.api.package import ADAPT_PATH
@@ -99,8 +99,8 @@ def ensemble_read_timeout(node_budgets_s: Iterable[float]) -> float:
     if not (math.isfinite(timeout) and timeout > ENSEMBLE_MARGIN_SECONDS):
         raise ImportBudgetError(
             "the Ensemble read timeout is not a positive finite number of seconds: lower "
-            "timeout_s or max_retries for ENSEMBLE_ATS, ENSEMBLE_RECRUITER or ENSEMBLE_BALANCED "
-            "in models.toml"
+            "timeout_s or max_retries for ENSEMBLE_ATS, ENSEMBLE_RECRUITER, ENSEMBLE_BALANCED, "
+            "CLAIM_EXTRACTOR or JUDGE in models.toml"
         )
     return min(timeout, MAX_ADAPT_READ_TIMEOUT_SECONDS)
 
@@ -294,8 +294,13 @@ class OfferClient:
     def ensemble(
         self, ref: UUID | int, *, read_timeout_s: float = READ_TIMEOUT_SECONDS
     ) -> EnsembleRunView:
-        """``POST /api/offers/{ref}/ensemble``: the three adapters' outcomes, no CV text."""
+        """``POST /api/offers/{ref}/ensemble``: the stored run, scores and verdicts, no CV text."""
         data = self._call("POST", ENSEMBLE_PATH.format(ref=ref), read_timeout_s=read_timeout_s)
+        return self._parse(lambda: EnsembleRunView.model_validate(data))
+
+    def ensemble_latest(self, ref: UUID | int) -> EnsembleRunView:
+        """``GET /api/offers/{ref}/ensemble/latest``: the latest stored run, as written."""
+        data = self._call("GET", LATEST_PATH.format(ref=ref))
         return self._parse(lambda: EnsembleRunView.model_validate(data))
 
     def generate(self, ref: UUID | int, *, force: bool = False) -> JobStarted:

@@ -35,6 +35,7 @@ from tests.fixtures.ensemble import (
     CHAINS,
     INVENTED,
     KEYWORD,
+    ScriptedJudge,
     ScriptedSource,
     banned_document,
     budgets,
@@ -68,6 +69,7 @@ def _ensemble(
 ) -> Ensemble:
     return Ensemble(
         source,
+        gateway=ScriptedJudge(),
         budgets=budgets(seconds, extractor=extractor, **overrides),
         chain_versions=CHAINS,
         node_margin_s=margin,
@@ -195,6 +197,8 @@ def test_one_survivor_is_degraded_and_the_reason_names_both_others(sink: Recordi
         "dropped": 1,
         "survivors": 1,
         "discarded": 1,
+        "winner": "balanced",
+        "run_id": None,  # no repository: nothing stored
         "reason": run.reason,
     }
     assert "PROPULSE-SECRET" not in sink.dumps()
@@ -314,12 +318,15 @@ def test_the_audit_trail_orders_nodes_then_discards_then_the_outcome(sink: Recor
     ]
     [discarded] = sink.by_event(CANDIDATE_DISCARDED_EVENT)
     assert discarded.level == "warning"
-    assert all(entry.component == "ensemble" for entry in sink.entries)
+    assert all(entry.component == "ensemble" for entry in sink.entries)  # nothing stored
 
 
 def test_a_gate_node_times_out_after_the_extractor_budget_plus_the_margin() -> None:
     ensemble = Ensemble(
-        ScriptedSource(), budgets=budgets(100.0, extractor=40.0), chain_versions=CHAINS
+        ScriptedSource(),
+        gateway=ScriptedJudge(),
+        budgets=budgets(100.0, extractor=40.0),
+        chain_versions=CHAINS,
     )
 
     assert ensemble.gate_timeout_s() == 40.0 + NODE_TIMEOUT_MARGIN_S
@@ -331,7 +338,9 @@ def test_an_ensemble_without_an_extractor_budget_is_refused() -> None:
     }
 
     with pytest.raises(ValueError, match="CLAIM_EXTRACTOR"):
-        Ensemble(ScriptedSource(), budgets=adapters_only, chain_versions=CHAINS)
+        Ensemble(
+            ScriptedSource(), gateway=ScriptedJudge(), budgets=adapters_only, chain_versions=CHAINS
+        )
 
 
 def _scope_with_ats_written() -> RunScope:

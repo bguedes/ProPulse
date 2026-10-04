@@ -24,6 +24,7 @@ from propulse.adapters.store.append_only import (
     APPLICATION_TRANSITIONS_TRIGGER_MESSAGES,
     CAREERS_HEALTH_TRIGGER_MESSAGES,
     COST_TRIGGER_MESSAGES,
+    ENSEMBLE_RUNS_TRIGGER_MESSAGES,
     INPUTS_TRIGGER_MESSAGES,
     JOB_EVENTS_TRIGGER_MESSAGES,
     MATCH_DECISIONS_TRIGGER_MESSAGES,
@@ -42,6 +43,7 @@ from propulse.ports.errors import (
     AuditAppendOnlyViolation,
     CareersHealthAppendOnlyViolation,
     CostLedgerAppendOnlyViolation,
+    EnsembleRunsAppendOnlyViolation,
     InputsAppendOnlyViolation,
     JobEventsAppendOnlyViolation,
     PackageSnapshotsAppendOnlyViolation,
@@ -257,6 +259,8 @@ def _raise_append_only_violation(context: ExceptionContext) -> None:
         PostingMatchDecisionsAppendOnlyViolation: A ``posting_match_decisions`` trigger
             aborted the statement.
         CareersHealthAppendOnlyViolation: A ``careers_health`` trigger aborted the statement.
+        EnsembleRunsAppendOnlyViolation: An ``ensemble_runs`` or ``ensemble_candidates``
+            trigger aborted the statement.
     """
     original = context.original_exception
     if isinstance(original, sqlcipher3.dbapi2.IntegrityError):
@@ -289,6 +293,8 @@ def _raise_append_only_violation(context: ExceptionContext) -> None:
             raise PostingMatchDecisionsAppendOnlyViolation(message)
         if message in CAREERS_HEALTH_TRIGGER_MESSAGES:
             raise CareersHealthAppendOnlyViolation(message)
+        if message in ENSEMBLE_RUNS_TRIGGER_MESSAGES:
+            raise EnsembleRunsAppendOnlyViolation(message)
 
 
 def build_engine(

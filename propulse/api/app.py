@@ -18,7 +18,8 @@ is green or red, so the shell renders the first-run panels from ``GET /api/gate`
 only the routes that call a model are refused, with 503 ``preconditions_failed``: exactly
 ``POST /api/offers/{ref}/score``, ``POST /api/offers/{ref}/adapt``,
 ``POST /api/offers/{ref}/generate`` (story 3.7, whose job endpoints of :mod:`propulse.api.jobs`
-are otherwise read as usual) and ``POST /api/offers/{ref}/ensemble`` (story 4.1). Every other
+are otherwise read as usual) and ``POST /api/offers/{ref}/ensemble`` (story 4.1, whose latest
+stored run, story 4.3, is otherwise read as usual). Every other
 route answers as usual, so a dashboard already onboarded stays browsable while the local model
 is down; the CV import stays open too (a down model fails the import itself). ``/api/health`` keeps
 answering 503 while red.
@@ -283,8 +284,8 @@ def create_app(
             mode.
         package: The thin slice's service (story 3.1), whose routes and package page then sit
             behind the guard; none in error mode.
-        ensemble: The Ensemble's demo service (story 4.1), whose model route then sits behind
-            the guard; none in error mode.
+        ensemble: The Ensemble's service (stories 4.1 to 4.3), whose model route and latest
+            run's read then sit behind the guard; none in error mode.
         jobs: The generation jobs (story 3.7), whose routes then sit behind the guard; none
             in error mode.
         latest_jobs: Reads an Offer's latest generation job for its detail (story 3.7B);

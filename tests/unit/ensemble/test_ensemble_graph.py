@@ -34,7 +34,7 @@ from propulse.ensemble.events import (
     STARTED_EVENT,
 )
 from propulse.ensemble.graph import NO_CANDIDATE_REASON, RunScope, build_graph, run_graph
-from propulse.ensemble.prompt_files import config_version, load_prompts
+from propulse.ensemble.prompt_files import config_version, load_judge_prompt, load_prompts
 from propulse.ports.errors import (
     LlmUnavailable,
     NoCvImported,
@@ -44,7 +44,13 @@ from propulse.ports.errors import (
 )
 from tests.fixtures.adaptation import ADAPTED_MARKER, adapted_document
 from tests.fixtures.cv.fakes import RecordingSink
-from tests.fixtures.ensemble import CHAINS, ENSEMBLE_ROLES, ScriptedSource, budgets
+from tests.fixtures.ensemble import (
+    CHAINS,
+    ENSEMBLE_ROLES,
+    ScriptedJudge,
+    ScriptedSource,
+    budgets,
+)
 from tests.fixtures.scoring import offer
 
 BARRIER_WAIT_S = 5.0
@@ -65,6 +71,7 @@ def _ensemble(
 ) -> Ensemble:
     return Ensemble(
         source,
+        gateway=ScriptedJudge(),
         budgets=budgets(seconds, **overrides),
         chain_versions=CHAINS,
         node_margin_s=margin,
@@ -124,7 +131,9 @@ def test_a_node_that_times_out_is_dropped_not_rerun_and_the_others_kept(
 
 
 def test_a_node_times_out_after_its_call_budget_plus_the_margin() -> None:
-    ensemble = Ensemble(ScriptedSource(), budgets=budgets(100.0), chain_versions=CHAINS)
+    ensemble = Ensemble(
+        ScriptedSource(), gateway=ScriptedJudge(), budgets=budgets(100.0), chain_versions=CHAINS
+    )
 
     for adapter in EnsembleAdapter:
         assert ensemble.budget_s(adapter) == 100.0
@@ -286,7 +295,14 @@ def test_the_audit_trail_names_each_node_and_holds_no_cv_text(sink: RecordingSin
     }
     [completed] = sink.by_event(COMPLETED_EVENT)
     assert completed.status == "ok"
-    assert completed.payload == {"candidates": 2, "dropped": 1, "survivors": 2, "discarded": 0}
+    assert completed.payload == {
+        "candidates": 2,
+        "dropped": 1,
+        "survivors": 2,
+        "discarded": 0,
+        "winner": "recruiter",
+        "run_id": None,
+    }
     dumped = sink.dumps()
     assert ADAPTED_MARKER not in dumped
     assert target.description is not None and target.description not in dumped
@@ -304,14 +320,17 @@ def test_one_survivor_is_degraded(sink: RecordingSink) -> None:
 
 
 def test_the_config_version_follows_every_prompt_and_chain() -> None:
-    prompts = load_prompts()
-    base = config_version(prompts, CHAINS)
+    prompts, judge = load_prompts(), load_judge_prompt()
+    base = config_version(prompts, CHAINS, judge)
 
     edited = {**prompts, EnsembleAdapter.RECRUITER: prompts[EnsembleAdapter.RECRUITER] + "\n"}
     rechained = {**CHAINS, LlmRole.ENSEMBLE_ATS: "d" * 16}
+    rejudged = {**CHAINS, LlmRole.JUDGE: "d" * 16}
 
-    assert config_version(edited, CHAINS) != base
-    assert config_version(prompts, rechained) != base
+    assert config_version(edited, CHAINS, judge) != base
+    assert config_version(prompts, rechained, judge) != base
+    assert config_version(prompts, rejudged, judge) != base  # the Judge's model is config
+    assert config_version(prompts, CHAINS, judge + "\n") != base  # so is its prompt
     assert _ensemble(ScriptedSource()).config_version == base
 
 
@@ -325,7 +344,7 @@ def test_a_role_without_a_budget_is_refused() -> None:
     partial = {LlmRole.ENSEMBLE_ATS: 1.0}
 
     with pytest.raises(ValueError, match="ENSEMBLE_RECRUITER"):
-        Ensemble(ScriptedSource(), budgets=partial, chain_versions=CHAINS)
+        Ensemble(ScriptedSource(), gateway=ScriptedJudge(), budgets=partial, chain_versions=CHAINS)
 
 
 def test_the_graph_fans_out_from_start_to_one_chain_per_adapter_joining_at_end() -> None:
@@ -429,8 +448,9 @@ def test_importing_and_building_the_ensemble_imports_no_langgraph() -> None:
             "    sys.modules[name] = None",
             "from propulse.ensemble import Ensemble",
             "from propulse.ensemble.service import EnsembleService",
-            "from tests.fixtures.ensemble import CHAINS, ScriptedSource, budgets",
-            "Ensemble(ScriptedSource(), budgets=budgets(), chain_versions=CHAINS)",
+            "from tests.fixtures.ensemble import CHAINS, ScriptedJudge, ScriptedSource, budgets",
+            "judge = ScriptedJudge()",
+            "Ensemble(ScriptedSource(), gateway=judge, budgets=budgets(), chain_versions=CHAINS)",
             "print('ok')",
         )
     )

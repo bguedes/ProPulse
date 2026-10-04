@@ -1,39 +1,43 @@
-"""The Ensemble's demo service: find an Offer by number or id, then run the Ensemble on it.
+"""The Ensemble's service: find an Offer by number or id, then run the Ensemble or read its run.
 
-It backs ``POST /api/offers/{ref}/ensemble`` and ``offer ensemble N`` (story 4.1). It persists
-nothing: the gated candidates are returned, never stored or judged (story 4.3). One
-run per Offer at a time: a second request while one runs is refused, never queued, so a retried
-request cannot start three more calls on the same Offer.
+It backs ``POST /api/offers/{ref}/ensemble`` and ``offer ensemble N`` (stories 4.1 to 4.3), and
+``GET /api/offers/{ref}/ensemble/latest`` (story 4.3). A run is stored once it ends, and what
+is answered is the stored run, read back as written; the latest run is read from the store,
+never recomputed. One run per Offer at a time: a second request while one runs is refused,
+never queued, so a retried request cannot start more calls on the same Offer.
 """
 
 import threading
 from collections.abc import Callable
 from uuid import UUID
 
-from propulse.domain.ensemble import EnsembleRun
+from propulse.domain.ensemble_record import EnsembleRecord
 from propulse.domain.offers import Offer
 from propulse.ports.errors import EnsembleBusy
 
 type Find = Callable[[UUID | int], Offer]
-type RunEnsemble = Callable[[Offer], EnsembleRun]
+type RunEnsemble = Callable[[Offer], EnsembleRecord]
+type LatestRun = Callable[[UUID], EnsembleRecord | None]
 
 
 class EnsembleService:
-    """Runs the Ensemble on one Offer, found by its number or its id, one run per Offer."""
+    """Runs the Ensemble on one Offer, one run per Offer, and reads its latest stored run."""
 
-    def __init__(self, find: Find, run: RunEnsemble) -> None:
+    def __init__(self, find: Find, run: RunEnsemble, latest: LatestRun) -> None:
         """Wire the service.
 
         Args:
             find: One Offer by id or number; raises ``OfferNotFound``.
-            run: The Ensemble's ``run(offer)``.
+            run: The Ensemble's ``record(offer)``: runs it and answers the stored run.
+            latest: The Offer's latest stored run, or ``None``.
         """
         self._find = find
         self._run = run
+        self._latest = latest
         self._guard = threading.Lock()
         self._running: set[UUID] = set()
 
-    def run(self, ref: UUID | int) -> tuple[Offer, EnsembleRun]:
+    def run(self, ref: UUID | int) -> tuple[Offer, EnsembleRecord]:
         """Run the Ensemble on the Offer ``ref``, unless a run of it is in progress.
 
         Raises:
@@ -42,7 +46,7 @@ class EnsembleService:
             OfferNotHydrated: Its full text is missing.
             OfferNotScored: It has no Score.
             NoCvImported: No CV is imported.
-            StoreError: The store could not be read.
+            StoreError: The store could not be read, or the run could not be stored.
         """
         offer = self._find(ref)
         with self._guard:
@@ -54,3 +58,13 @@ class EnsembleService:
         finally:
             with self._guard:
                 self._running.discard(offer.id)
+
+    def latest(self, ref: UUID | int) -> tuple[Offer, EnsembleRecord | None]:
+        """The Offer ``ref`` and its latest stored run, or ``None`` before its first.
+
+        Raises:
+            OfferNotFound: No Offer matches ``ref``.
+            StoreError: The store could not be read.
+        """
+        offer = self._find(ref)
+        return offer, self._latest(offer.id)

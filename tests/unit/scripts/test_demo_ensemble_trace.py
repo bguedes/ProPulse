@@ -1,7 +1,9 @@
 """Story 4.9: the trace check, on a recorded Langfuse answer, and the demo's scripted build.
 
 No network: the check reads ``tests/fixtures/langfuse/ensemble_trace.json``, the observations
-Bruno's Langfuse returned for a demo run with the content flag off, and the demo runs untraced.
+Bruno's Langfuse returned for a demo run with the content flag off (trace
+``a48149740f5a2cbc3dc2aae23ebd0f44``, story 4.3: the ``judge`` run and its ``JUDGE`` span
+included), trimmed to the fields the check reads; and the demo runs untraced.
 """
 
 import copy
@@ -67,7 +69,7 @@ def _failed(trace: dict[str, Any]) -> list[str]:
 def test_the_recorded_trace_passes_every_check() -> None:
     rows = SCRIPT.check_trace(_recorded())
 
-    assert [row.passed for row in rows] == [True] * 9
+    assert [row.passed for row in rows] == [True] * 10
     table = SCRIPT.render(rows)
     assert table.endswith("verdict: PASS")
     assert "NodeDropped('timeout')" in table
@@ -85,12 +87,13 @@ def test_no_root_fails_every_structural_check() -> None:
         "ats dropped, in error",
         "__error_handler__ats under the root",
         "each kept adapter's gate holds its CLAIM_EXTRACTOR span",
+        "the judge run under the root holds its JUDGE span",
     ]
 
 
 def test_nodes_one_after_another_do_not_overlap() -> None:
     trace = _recorded()
-    _named(trace, "balanced")["startTime"] = "2026-10-03T16:26:05.000Z"
+    _named(trace, "balanced")["startTime"] = "2026-10-03T17:34:30.000Z"
 
     assert _failed(trace) == ["they ran at overlapping times"]
 
@@ -160,9 +163,11 @@ def test_the_demo_drops_the_ats_node_and_keeps_the_others_untraced() -> None:
     assert [(item.adapter, item.reason) for item in run.dropped] == [
         (EnsembleAdapter.ATS, TIMEOUT_REASON)
     ]
+    assert run.winner is EnsembleAdapter.RECRUITER  # the scripted Judge's pick
     described = SCRIPT.describe_run(run)
     assert "ats        dropped    timeout" in described
-    assert "recruiter  kept" in described and described.endswith("status: ok")
+    assert "recruiter  kept" in described and "scores 71/79/75" in described
+    assert "  winner: recruiter" in described and described.endswith("status: ok")
 
 
 def test_the_scripted_model_sends_nothing_anywhere_else() -> None:
@@ -399,3 +404,19 @@ def test_a_body_that_is_not_a_json_object_is_refused(monkeypatch: pytest.MonkeyP
         SCRIPT._get(request)
     monkeypatch.setattr(urllib.request, "urlopen", lambda *a, **k: _Body(b'{"data": []}'))
     assert SCRIPT._get(request) == {"data": []}
+
+
+def test_a_judge_missing_or_without_its_judge_span_is_caught() -> None:
+    missing = _recorded()
+    missing["observations"] = [item for item in missing["observations"] if item["name"] != "judge"]
+    moved = _recorded()
+    _named(moved, "JUDGE")["parentObservationId"] = _named(moved, "ensemble")["id"]
+    nested = _recorded()
+    _named(nested, "judge")["parentObservationId"] = _named(nested, "recruiter_chain")["id"]
+
+    for trace in (missing, moved, nested):
+        assert _failed(trace) == ["the judge run under the root holds its JUDGE span"]
+
+
+def test_the_demo_waits_for_the_judge_observations() -> None:
+    assert {"judge", "JUDGE"} <= SCRIPT.REQUIRED_NAMES

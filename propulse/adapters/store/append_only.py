@@ -28,7 +28,9 @@ from migration ``0024``, whose messages map onto
 from migration ``0025``, whose messages map onto
 :class:`propulse.ports.errors.PostingMatchDecisionsAppendOnlyViolation`, and ``careers_health``
 from migration ``0026``, whose messages map onto
-:class:`propulse.ports.errors.CareersHealthAppendOnlyViolation`.
+:class:`propulse.ports.errors.CareersHealthAppendOnlyViolation`, and ``ensemble_runs`` and
+``ensemble_candidates`` from migration ``0027``, whose messages map onto
+:class:`propulse.ports.errors.EnsembleRunsAppendOnlyViolation`.
 """
 
 from typing import Final
@@ -273,3 +275,29 @@ The ``audit_log`` delete trigger lets a row go only when its ``inserted_at`` is 
 cutoff, and retention selects exactly those rows with the same expression, so the two can
 never disagree.
 """
+
+ENSEMBLE_RUNS_UPDATE_REJECTED: Final = "ensemble_runs is append-only: updates are rejected"
+ENSEMBLE_RUNS_DELETE_REJECTED: Final = "ensemble_runs is append-only: deletes are rejected"
+ENSEMBLE_RUNS_REPLACE_REJECTED: Final = "ensemble_runs is append-only: a run is written once"
+ENSEMBLE_CANDIDATES_UPDATE_REJECTED: Final = (
+    "ensemble_candidates is append-only: updates are rejected"
+)
+ENSEMBLE_CANDIDATES_DELETE_REJECTED: Final = (
+    "ensemble_candidates is append-only: deletes are rejected"
+)
+ENSEMBLE_CANDIDATES_REPLACE_REJECTED: Final = (
+    "ensemble_candidates is append-only: a candidate is written once"
+)
+
+ENSEMBLE_RUNS_TRIGGER_MESSAGES: Final = frozenset(
+    {
+        ENSEMBLE_RUNS_UPDATE_REJECTED,
+        ENSEMBLE_RUNS_DELETE_REJECTED,
+        ENSEMBLE_RUNS_REPLACE_REJECTED,
+        ENSEMBLE_CANDIDATES_UPDATE_REJECTED,
+        ENSEMBLE_CANDIDATES_DELETE_REJECTED,
+        ENSEMBLE_CANDIDATES_REPLACE_REJECTED,
+    }
+)
+"""The ``ensemble_runs`` and ``ensemble_candidates`` messages (migration ``0027``), mapped onto
+``EnsembleRunsAppendOnlyViolation``."""

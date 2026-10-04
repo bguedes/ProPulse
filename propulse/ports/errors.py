@@ -465,6 +465,10 @@ class CareersHealthAppendOnlyViolation(StoreError):  # noqa: N818 - named like i
     """The database refused to change or delete a careers health observation (story 8.5)."""
 
 
+class EnsembleRunsAppendOnlyViolation(StoreError):  # noqa: N818 - named like its siblings
+    """The database refused to change or delete a stored Ensemble run (story 4.3)."""
+
+
 class PostingMatchRefused(Exception):  # noqa: N818 - named like the other refusals
     """A confirmation or a rejection of a found posting was refused; nothing was written."""
 

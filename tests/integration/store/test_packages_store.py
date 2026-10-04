@@ -267,7 +267,7 @@ def test_the_0021_downgrade_drops_the_empty_table(migrated: Engine) -> None:
         command.downgrade(migration_config(connection), "0020")
 
     assert "package_snapshots" not in inspect(migrated).get_table_names()
-    assert run_migrations(migrated) == ("0020", "0026")
+    assert run_migrations(migrated) == ("0020", "0027")
 
 
 def test_a_second_copy_of_a_version_is_told_it_was_taken(

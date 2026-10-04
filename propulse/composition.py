@@ -17,7 +17,8 @@ drafts, and Bruno's edits beside them; and the Application Brief's read (3.9A); 
 (8.3b): the careers fetcher over the employer registry, the resolve stage and its worker, fed by
 the Scorer's ``on_scored`` hook, the read of the top candidate's posting (8.4a), and the careers
 health each read appends and the Watcher state lists (8.5); and the Ensemble (4.1), bound to
-the adaptation stage through the ``CandidateSource`` port, behind its demo route. This module
+the adaptation stage through the ``CandidateSource`` port, its Judge on the gateway and its runs
+stored (4.3), behind its routes. This module
 and :mod:`propulse.main` are the only importers of :mod:`propulse.ensemble` (AD-12).
 """
 
@@ -64,6 +65,7 @@ from propulse.adapters.store import (
     StoreCareersHealth,
     StoreCostLedger,
     StoreCriteria,
+    StoreEnsembleRuns,
     StoreInputs,
     StoreJobs,
     StoreOffers,
@@ -131,6 +133,7 @@ from propulse.pipeline.stages.discover import DiscoverStage
 from propulse.pipeline.stages.score import ScoreStage
 from propulse.pipeline.submission import Submission
 from propulse.ports.careers import CareersFetcher
+from propulse.ports.ensemble import EnsembleRunRepository
 from propulse.ports.llm import LLMGateway
 from propulse.ports.packages import PackageSnapshotRepository
 from propulse.ports.settings import SettingsRepository
@@ -819,31 +822,53 @@ def wire_posting_matches(
 
 def wire_ensemble(
     adapter: AdaptStage,
+    gateway: LLMGateway,
     routing: ModelConfig,
     budgets: Mapping[LlmRole, float],
     extractor_budget_s: float,
+    runs: EnsembleRunRepository | None = None,
 ) -> Ensemble:
-    """The Ensemble, its ``CandidateSource`` port bound to the adaptation stage (stories 4.1, 4.2).
+    """The Ensemble, its ``CandidateSource`` port bound to the adaptation stage (stories 4.1-4.3).
 
     The stage's ``inputs_of``, ``generate_candidate`` and ``gate`` are the port: each candidate
     is gated by the same AD-11 gate as the baseline adaptation. One difference is the Ensemble's
     own: a tone violation discards a candidate there (AD-26, amended 2026-10-03), while the
     baseline only flags it. The extractor call runs within ``extractor_budget_s``, which the
-    Ensemble passes to ``gate``.
+    Ensemble passes to ``gate``. The Judge's call goes through ``gateway``, the same one the
+    stage calls, so it is metered, capped, audited and traced alike.
 
     Args:
         adapter: The adaptation stage, whose seams the Ensemble's nodes call.
-        routing: The validated model routing, for the adapter roles' chain versions.
-        budgets: Each adapter role's call budget, in seconds.
+        gateway: The LLM gateway the Judge's call goes through.
+        routing: The validated model routing, for the adapter roles' and ``JUDGE``'s chain
+            versions.
+        budgets: Each adapter role's call budget, and the ``JUDGE`` call budget, in seconds.
         extractor_budget_s: The ``CLAIM_EXTRACTOR`` call budget, in seconds: with the node
             margin, each gate node's timeout.
+        runs: Where each run is stored; without it nothing is.
 
     Returns:
         The Ensemble; nothing from LangGraph is imported until its first run.
     """
-    chains = {role: chain_version(routing, role) for role in ADAPTER_ROLES.values()}
+    roles = (*ADAPTER_ROLES.values(), LlmRole.JUDGE)
+    chains = {role: chain_version(routing, role) for role in roles}
     every = {**budgets, LlmRole.CLAIM_EXTRACTOR: extractor_budget_s}
-    return Ensemble(adapter, budgets=every, chain_versions=chains)
+    return Ensemble(adapter, gateway=gateway, budgets=every, chain_versions=chains, runs=runs)
+
+
+def _ensemble_service(
+    sessions: StoreSessions,
+    find: Callable[[UUID | int], Offer],
+    adapter: AdaptStage,
+    gateway: LLMGateway,
+    routing: ModelConfig,
+    budgets: Mapping[LlmRole, float],
+    extractor_budget_s: float,
+) -> EnsembleService:
+    """The Ensemble's service: each run stored, the latest read back (story 4.3)."""
+    runs = StoreEnsembleRuns(sessions)
+    ensemble = wire_ensemble(adapter, gateway, routing, budgets, extractor_budget_s, runs)
+    return EnsembleService(find, ensemble.record, runs.latest_for_offer)
 
 
 def wire_services(
@@ -886,8 +911,9 @@ def wire_services(
         careers: The careers fetcher's settings; without them the app has no resolution
             worker and the Scorer hands nothing over.
         careers_fetcher: The careers fetcher; the HTTP one over ``employers`` by default.
-        ensemble_budgets: Each Ensemble adapter role's call budget, in seconds: its node's
-            timeout; without them the app has no Ensemble route.
+        ensemble_budgets: Each Ensemble adapter role's call budget and the ``JUDGE`` call
+            budget, in seconds: with the margin, each node's timeout; without them the app has
+            no Ensemble routes.
 
     Returns:
         The services; no worker nor the Watcher's schedule is started.
@@ -1043,9 +1069,8 @@ def wire_services(
         ensemble=(
             None
             if ensemble_budgets is None
-            else EnsembleService(
-                manual.get,
-                wire_ensemble(adapter, routing, ensemble_budgets, extract_budget_s).run,
+            else _ensemble_service(
+                sessions, manual.get, adapter, gateway, routing, ensemble_budgets, extract_budget_s
             )
         ),
     )

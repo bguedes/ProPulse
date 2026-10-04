@@ -173,7 +173,8 @@ class CallBudgets:
         adapt: One ``CV_ADAPTER`` call.
         extract: One ``CLAIM_EXTRACTOR`` call.
         answer: One ``ANSWER_DRAFTER`` call.
-        ensemble: Each Ensemble adapter role's call (story 4.1).
+        ensemble: Each Ensemble adapter role's call (story 4.1), and the ``JUDGE`` call
+            (story 4.3).
     """
 
     cv_import: float
@@ -197,7 +198,10 @@ class CallBudgets:
             extract=call_budget(config, LlmRole.CLAIM_EXTRACTOR),
             answer=call_budget(config, LlmRole.ANSWER_DRAFTER),
             ensemble=MappingProxyType(
-                {role: call_budget(config, role) for role in ADAPTER_ROLES.values()}
+                {
+                    role: call_budget(config, role)
+                    for role in (*ADAPTER_ROLES.values(), LlmRole.JUDGE)
+                }
             ),
         )
 

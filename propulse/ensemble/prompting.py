@@ -7,23 +7,31 @@ the baseline adaptation fills its own: the Offer, the target language, the keywo
 prepared by :func:`~propulse.domain.keywords.prepare`, each block body JSON whose ``<`` are
 escaped, so a text can never close its block or open another.
 
-The template is formatted, never invoked as a runnable, so composing a prompt records no trace
+The Judge's template (story 4.3) is its prompt, literally, then
+:data:`~propulse.ensemble.prompt_files.JUDGE_TEMPLATE`: the same Offer, language and keyword
+blocks, then the survivors, each its adapter and its gated CV, in adapter order.
+
+A template is formatted, never invoked as a runnable, so composing a prompt records no trace
 run carrying CV text (AD-32). The messages are then converted to the gateway's
 :class:`~propulse.domain.llm.ChatMessage`: no LangChain chat model exists anywhere.
 """
 
 import json
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Final
 
 from langchain_core.messages import BaseMessage, SystemMessage
 from langchain_core.prompts import ChatPromptTemplate
 
 from propulse.domain.adaptation import AdaptInputs
+from propulse.domain.cv import CvDocument
+from propulse.domain.ensemble import EnsembleAdapter
 from propulse.domain.keywords import prepare
 from propulse.domain.llm import ChatMessage, MessageRole
 from propulse.ensemble.prompt_files import (
+    CANDIDATES_VARIABLE,
     CV_VARIABLE,
+    JUDGE_TEMPLATE,
     KEYWORDS_VARIABLE,
     LANGUAGE_VARIABLE,
     OFFER_VARIABLE,
@@ -79,6 +87,44 @@ def adapter_messages(template: ChatPromptTemplate, inputs: AdaptInputs) -> list[
             LANGUAGE_VARIABLE: inputs.target_language,
             KEYWORDS_VARIABLE: json_block(list(inputs.keywords)),
             CV_VARIABLE: json_block(prepared.model_dump(mode="json")),
+        }
+    )
+    return to_chat_messages(formatted)
+
+
+def build_judge_template(system_prompt: str) -> ChatPromptTemplate:
+    """The Judge's template: its prompt, literally, then the four-block user turn."""
+    return ChatPromptTemplate.from_messages(
+        [SystemMessage(content=system_prompt), ("human", JUDGE_TEMPLATE)]
+    )
+
+
+def judge_messages(
+    template: ChatPromptTemplate,
+    inputs: AdaptInputs,
+    survivors: Mapping[EnsembleAdapter, CvDocument],
+) -> list[ChatMessage]:
+    """The Judge's system prompt and user turn for these survivors, as gateway messages.
+
+    Args:
+        template: The Judge's template, from :func:`build_judge_template`.
+        inputs: The run's inputs.
+        survivors: Each survivor's gated CV, by adapter, in adapter order.
+
+    Returns:
+        The two messages of the Judge's only call.
+    """
+    offer = {"title": inputs.title, "company": inputs.company, "description": inputs.description}
+    candidates = [
+        {"adapter": adapter.value, "cv": cv.model_dump(mode="json")}
+        for adapter, cv in survivors.items()
+    ]
+    formatted = template.format_messages(
+        **{
+            OFFER_VARIABLE: json_block(offer),
+            LANGUAGE_VARIABLE: inputs.target_language,
+            KEYWORDS_VARIABLE: json_block(list(inputs.keywords)),
+            CANDIDATES_VARIABLE: json_block(candidates),
         }
     )
     return to_chat_messages(formatted)

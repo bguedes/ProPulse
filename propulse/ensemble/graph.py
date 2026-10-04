@@ -1,11 +1,20 @@
-"""The Ensemble's LangGraph graph: three adapter→gate chains, run at once (AD-12, AD-11).
+"""The Ensemble's LangGraph graph: three adapter→gate chains, run at once, then the Judge.
 
-``START`` fans out to one chain per adapter, and every chain joins at ``END``. A chain is a
+``START`` fans out to one chain per adapter, and every chain joins at the ``judge`` node, which
+then ends the run (story 4.3). A chain is a
 compiled subgraph of two nodes, ``<adapter> → <adapter>_gate``: the adapter node writes the
 candidate (story 4.1), and the gate node runs the AD-11 gates on it through the
 :class:`~propulse.ports.adaptation.CandidateSource` port (story 4.2): one ``CLAIM_EXTRACTOR``
 call, then the pure comparator, tone, language and keyword checks. A candidate that fails the
 claim, language or tone gate is discarded; a missing keyword only flags it.
+
+The ``judge`` node runs once every chain has ended, on the survivors only: one ``JUDGE`` call
+through the gateway scores each survivor and picks the winner (:class:`JudgeDecision`). With no
+survivor it calls nothing. A Judge that times out or raises reaches its error handler, and a
+pick that is not a survivor, or scorelines that are not one per survivor, are refused
+(:func:`~propulse.domain.ensemble.decision_problem`): either way the run is
+``judge_unavailable``, its survivors kept and no winner. Its timeout is the ``JUDGE`` call
+budget plus the same margin.
 
 Each chain is its own subgraph so the chains run independently: a chain's gate starts as soon
 as its own adapter is done, never waiting for a slower adapter. It also keeps a drop out of the
@@ -30,12 +39,14 @@ In a trace viewer the graph run is named ``ensemble``. It holds one run per chai
 ``<adapter>_chain``, which holds the chain's own graph run, ``<adapter>_graph`` (LangGraph traces
 a subgraph node and the subgraph's run apart), which holds the two node runs, named after the
 adapter (``ats``, ``ats_gate``), each holding its gateway call, named after its role
-(``ENSEMBLE_ATS``, ``CLAIM_EXTRACTOR``). A node
+(``ENSEMBLE_ATS``, ``CLAIM_EXTRACTOR``). Beside the chains, the ``judge`` node's run holds its
+``JUDGE`` call. A node
 LangGraph cancelled at its timeout ends with :class:`NodeDropped`, whose message is the reason
 ``timeout``; its error handler's run, beside it, records the outcome.
 
-The state carries metadata only (adapter, durations, output hashes, gate names and rule codes):
-the inputs, the messages, the candidate CVs and the gate verdicts live in the run's
+The state carries metadata only (adapter, durations, output hashes, gate names and rule codes,
+the winner): the inputs, the messages, the candidate CVs, the gate verdicts and the Judge's
+verdicts live in the run's
 :class:`RunScope`, the graph's runtime context, which is never traced, so a graph span never
 holds CV or Offer text.
 """
@@ -60,6 +71,7 @@ from propulse.domain.adaptation import AdaptInputs, GatedAttempt
 from propulse.domain.cv import CvDocument
 from propulse.domain.ensemble import (
     GATE_SUFFIX,
+    MAX_REASON_LENGTH,
     TIMEOUT_REASON,
     CvCandidate,
     DiscardedCandidate,
@@ -69,6 +81,8 @@ from propulse.domain.ensemble import (
     EnsembleRun,
     GatedCandidate,
     GateFailure,
+    JudgeDecision,
+    decision_problem,
     gate_failures,
 )
 from propulse.domain.hashing import short_hash
@@ -84,6 +98,10 @@ NO_CANDIDATE_REASON: Final = "no_candidate"
 """The reason of an adapter the run ended without accounting for, and without an error."""
 NO_VERDICT_REASON: Final = "no_verdict"
 """The code of a candidate the run ended without gating, and without an error."""
+JUDGE_NODE: Final = "judge"
+"""The Judge's node, hence its run's name in a trace viewer."""
+NO_DECISION_REASON: Final = "no_decision"
+"""Why the Judge gave no decision when the run ended without its record, and without an error."""
 _MS_PER_S: Final = 1000
 TIMEOUT_TOLERANCE_S: Final = 0.05
 """How early a node's timeout may fire and still count as that timeout, in seconds."""
@@ -93,6 +111,8 @@ type Generate = Callable[[AdaptInputs, list[ChatMessage], str, LlmRole, float], 
 type Gate = Callable[[AdaptInputs, CvDocument, str, float], GatedAttempt]
 """One candidate gated: the inputs, the candidate, the run key its extractor call is recorded
 under and that call's budget."""
+type Judge = Callable[[Mapping[EnsembleAdapter, CvDocument]], JudgeDecision]
+"""The Judge's call on the survivors' gated CVs, by adapter, in adapter order."""
 
 
 class NodeDone(BaseModel):
@@ -111,22 +131,40 @@ class NodeDone(BaseModel):
     output_hash: str
 
 
+class JudgeDone(BaseModel):
+    """What the Judge node writes to the state: metadata, never a verdict.
+
+    Attributes:
+        winner: The survivor it picked; ``None`` when it failed.
+        failure: Why it gave no decision; ``None`` when it picked.
+        duration_ms: How long the node ran, in milliseconds.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    winner: EnsembleAdapter | None = None
+    failure: str | None = None
+    duration_ms: int = Field(default=0, ge=0)
+
+
 class EnsembleState(TypedDict):
     """The graph's state, each list merged by addition.
 
     ``completed`` and ``dropped`` are the adapter nodes done and dropped; ``gated`` the
-    candidates that passed their gate, ``discarded`` those it discarded.
+    candidates that passed their gate, ``discarded`` those it discarded; ``judged`` the Judge's
+    outcome.
     """
 
     completed: Annotated[list[NodeDone], operator.add]
     dropped: Annotated[list[DroppedNode], operator.add]
     gated: Annotated[list[NodeDone], operator.add]
     discarded: Annotated[list[DiscardedCandidate], operator.add]
+    judged: Annotated[list[JudgeDone], operator.add]
 
 
 def empty_state() -> EnsembleState:
     """A run's initial state: nothing done yet."""
-    return {"completed": [], "dropped": [], "gated": [], "discarded": []}
+    return {"completed": [], "dropped": [], "gated": [], "discarded": [], "judged": []}
 
 
 @dataclass(frozen=True, slots=True)
@@ -161,6 +199,10 @@ class RunScope:
         gate_started: When each gate node started, by the clock.
         outputs: Each candidate CV, by adapter.
         verdicts: Each gated candidate's verdicts, by adapter.
+        judge: Makes the Judge's call through the gateway; ``None`` when the graph has no
+            ``judge`` node.
+        judge_started: When the Judge node started, by the clock; at most one entry.
+        decisions: The Judge's decision, once it stands; at most one entry.
     """
 
     inputs: AdaptInputs
@@ -177,6 +219,21 @@ class RunScope:
     gate_started: dict[EnsembleAdapter, float] = field(default_factory=dict)
     outputs: dict[EnsembleAdapter, CvDocument] = field(default_factory=dict)
     verdicts: dict[EnsembleAdapter, GatedAttempt] = field(default_factory=dict)
+    judge: Judge | None = None
+    judge_started: list[float] = field(default_factory=list)
+    decisions: list[JudgeDecision] = field(default_factory=list)
+
+    def survivor_cvs(self) -> dict[EnsembleAdapter, CvDocument]:
+        """Each survivor's gated CV, in adapter order: what the Judge sees."""
+        return {
+            adapter: self.verdicts[adapter].output
+            for adapter in EnsembleAdapter
+            if adapter in self.verdicts
+        }
+
+    def judge_elapsed_ms(self) -> int:
+        """Milliseconds since the Judge node started; 0 when it never started."""
+        return self._since(self.judge_started[0] if self.judge_started else None)
 
     def elapsed_ms(self, adapter: EnsembleAdapter) -> int:
         """Milliseconds since the adapter's node started; 0 when it never started."""
@@ -207,6 +264,7 @@ type ChainGraph = CompiledStateGraph[EnsembleState, RunScope, EnsembleState, Ens
 type NodeUpdate = dict[str, list[NodeDone]]
 type DropUpdate = dict[str, list[DroppedNode]]
 type GateUpdate = dict[str, list[NodeDone]] | dict[str, list[DiscardedCandidate]]
+type JudgeUpdate = dict[str, list[JudgeDone]]
 
 
 def gate_name(adapter: EnsembleAdapter) -> str:
@@ -361,6 +419,43 @@ def _discard_handler(
     return handler
 
 
+def _judge_node(timeout_s: float) -> Callable[..., Awaitable[JudgeUpdate]]:
+    """The Judge's node: one ``JUDGE`` call on the survivors, in a worker thread.
+
+    Without a survivor it calls nothing. A decision that does not stand for the survivors is
+    recorded as the Judge's failure, with the reason; one that stands is kept in the scope.
+    """
+
+    async def node(state: EnsembleState, *, runtime: Runtime[RunScope]) -> JudgeUpdate:
+        scope = runtime.context
+        survivors = scope.survivor_cvs()
+        if not survivors or scope.judge is None:  # nothing to judge, or no Judge: no call
+            nothing: list[JudgeDone] = []
+            return {"judged": nothing}
+        scope.judge_started.append(scope.clock())
+        decision = await _in_worker(scope, functools.partial(scope.judge, survivors), timeout_s)
+        problem = decision_problem(decision, list(survivors))
+        if problem is not None:
+            failed = JudgeDone(failure=problem, duration_ms=scope.judge_elapsed_ms())
+            return {"judged": [failed]}
+        scope.decisions.append(decision)
+        done = JudgeDone(winner=decision.winner, duration_ms=scope.judge_elapsed_ms())
+        return {"judged": [done]}
+
+    node.__name__ = JUDGE_NODE
+    return node
+
+
+def _judge_handler(
+    state: EnsembleState, error: NodeError, runtime: Runtime[RunScope]
+) -> JudgeUpdate:
+    """The Judge's error handler: no decision, with ``timeout`` or the error's type."""
+    failed = JudgeDone(
+        failure=drop_reason(error.error), duration_ms=runtime.context.judge_elapsed_ms()
+    )
+    return {"judged": [failed]}
+
+
 def build_chain(spec: NodeSpec) -> ChainGraph:
     """Compile one adapter's chain: ``START → <adapter> → <adapter>_gate → END``.
 
@@ -389,11 +484,13 @@ def build_chain(spec: NodeSpec) -> ChainGraph:
     return builder.compile(name=f"{adapter.value}{CHAIN_GRAPH_SUFFIX}")
 
 
-def build_graph(specs: Sequence[NodeSpec]) -> EnsembleGraph:
-    """Compile the graph: ``START`` fans out to one chain per spec, each joining at ``END``.
+def build_graph(specs: Sequence[NodeSpec], judge_timeout_s: float | None = None) -> EnsembleGraph:
+    """Compile the graph: ``START`` fans out to one chain per spec, which join at ``judge``.
 
     Args:
         specs: The adapter chains, each with its nodes' timeouts.
+        judge_timeout_s: The ``judge`` node's timeout, in seconds; without it each chain joins
+            at ``END`` and nothing is judged.
 
     Returns:
         The compiled graph, named :data:`GRAPH_NAME`; it holds no run's data.
@@ -407,7 +504,18 @@ def build_graph(specs: Sequence[NodeSpec]) -> EnsembleGraph:
             metadata={"adapter": spec.adapter.value, "role": spec.adapter.role.value},
         )
         builder.add_edge(START, name)
-        builder.add_edge(name, END)
+        if judge_timeout_s is None:
+            builder.add_edge(name, END)
+    if judge_timeout_s is not None:
+        builder.add_node(
+            JUDGE_NODE,
+            _judge_node(judge_timeout_s),
+            timeout=judge_timeout_s,
+            error_handler=_judge_handler,
+            metadata={"role": LlmRole.JUDGE.value},
+        )
+        builder.add_edge([chain_name(spec.adapter) for spec in specs], JUDGE_NODE)
+        builder.add_edge(JUDGE_NODE, END)
     return builder.compile(name=GRAPH_NAME)
 
 
@@ -428,6 +536,7 @@ class _Folded:
     dropped: dict[EnsembleAdapter, DroppedNode]
     gated: dict[EnsembleAdapter, NodeDone]
     discarded: dict[EnsembleAdapter, DiscardedCandidate]
+    judged: JudgeDone | None
 
 
 def _written(updates: Iterable[Any], key: str) -> list[Any]:
@@ -446,11 +555,13 @@ def _fold(updates: Sequence[Any]) -> _Folded:
     dropped: list[DroppedNode] = _written(updates, "dropped")
     gated: list[NodeDone] = _written(updates, "gated")
     discarded: list[DiscardedCandidate] = _written(updates, "discarded")
+    judged: list[JudgeDone] = _written(updates, "judged")
     return _Folded(
         completed={item.adapter: item for item in reversed(completed)},
         dropped={item.adapter: item for item in reversed(dropped)},
         gated={item.adapter: item for item in reversed(gated)},
         discarded={item.adapter: item for item in reversed(discarded)},
+        judged=judged[0] if judged else None,
     )
 
 
@@ -464,7 +575,8 @@ def run_graph(graph: EnsembleGraph, scope: RunScope) -> EnsembleRun:
     Returns:
         The candidates, the dropped nodes, the survivors and the discarded candidates, each in
         adapter order: every adapter of ``scope.messages`` a candidate or dropped, once, and
-        every candidate a survivor or discarded, once.
+        every candidate a survivor or discarded, once; and the Judge's decision or failure,
+        when ``scope`` has a Judge and there is a survivor.
     """
     updates, error = asyncio.run(_stream(graph, scope))
     folded = _fold(updates)
@@ -511,12 +623,42 @@ def run_graph(graph: EnsembleGraph, scope: RunScope) -> EnsembleRun:
             gate_duration_ms=scope.gate_elapsed_ms(adapter),
         )
         discarded.append(record.model_copy(update={"duration_ms": candidate.duration_ms}))
+    decision, judge_failure, judge_ms = _judgement(folded.judged, scope, survivors, cause)
     return EnsembleRun(
         candidates=tuple(candidates),
         dropped=tuple(dropped),
         survivors=tuple(survivors),
         discarded=tuple(discarded),
+        decision=decision,
+        judge_failure=judge_failure,
+        judge_duration_ms=judge_ms,
     )
+
+
+def _judgement(
+    judged: JudgeDone | None,
+    scope: RunScope,
+    survivors: Sequence[GatedCandidate],
+    cause: str | None,
+) -> tuple[JudgeDecision | None, str | None, int]:
+    """The Judge's decision or failure, and its node's duration, for these survivors.
+
+    Nothing without a Judge or a survivor. A decision stands only for exactly these survivors;
+    a run that ended without the Judge's record fails it with the run's error, or
+    :data:`NO_DECISION_REASON`.
+    """
+    if scope.judge is None or not survivors:
+        return None, None, 0
+    duration = scope.judge_elapsed_ms() if judged is None else judged.duration_ms
+    if judged is not None and judged.failure is not None:
+        return None, judged.failure[:MAX_REASON_LENGTH], duration
+    if judged is None or not scope.decisions:
+        return None, cause or NO_DECISION_REASON, duration
+    decision = scope.decisions[0]
+    problem = decision_problem(decision, [item.adapter for item in survivors])
+    if problem is not None:
+        return None, problem, duration
+    return decision, None, duration
 
 
 def _survivor(

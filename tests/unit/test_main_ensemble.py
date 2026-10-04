@@ -1,9 +1,10 @@
-"""Stories 4.1 and 4.2 acceptance: ``offer ensemble N`` through the composed app.
+"""Stories 4.1 to 4.3 acceptance: ``offer ensemble N`` through the composed app.
 
 The app is booted by ``main`` on a real keyed store in ``tmp_path``; the gateway answers by
 role, and records every call's role, schema and budget. Its extractor pairs every item of a
 candidate with the claims it restates, except the invented bullet, so a candidate carrying it
-is discarded by the real claim gate.
+is discarded by the real claim gate. Its Judge scores the candidates its messages carry and
+picks ``recruiter`` when it is there; the run is stored, and read back by the latest route.
 """
 
 import io
@@ -32,11 +33,21 @@ from tests.fixtures.adaptation import ADAPTED_MARKER, adapted_document
 from tests.fixtures.boot import CLI_HEADERS, BodyServe, Probe, green_gate_env
 from tests.fixtures.cv.fakes import DOCX_FIXTURE, NoRefusals
 from tests.fixtures.cv.persona import faithful_document
-from tests.fixtures.ensemble import INVENTED, invented_document, unsupported
+from tests.fixtures.ensemble import (
+    INVENTED,
+    RATIONALE,
+    decision_for,
+    invented_document,
+    judged_adapters,
+    unsupported,
+)
 
 EXAMPLE = Path(__file__).resolve().parents[2] / "criteria.example.toml"
 OFFER_TEXT = "PROPULSE-OFFER-4-1: We build RAG platforms for the Paris office."
 WAIT_S = 10.0
+ENSEMBLE = "/api/offers/1/ensemble"
+LATEST = "/api/offers/1/ensemble/latest"
+SCORES = ("keyword_recall", "narrative_coherence", "tone_alignment", "section_header_regularity")
 
 
 class Gateway:
@@ -70,6 +81,9 @@ class Gateway:
         if role is LlmRole.CLAIM_EXTRACTOR:
             extraction: ClaimExtraction = unsupported(messages)
             return schema.model_validate(extraction.model_dump())
+        if role is LlmRole.JUDGE:
+            decision = decision_for(judged_adapters(messages))
+            return schema.model_validate(decision.model_dump(mode="json"))
         answer = ScorerOutput(
             score=90,
             rationale="Strong RAG fit.",
@@ -108,9 +122,17 @@ def _wait_scored(app: FastAPI) -> dict[str, Any]:
 
 
 def _ensemble_through_the_app(
-    gateway: Gateway, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    gateway: Gateway,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    *,
+    post_again: bool = False,
 ) -> dict[str, Any]:
-    """Boot the app on ``gateway``, import the CV, add and score Offer #1, then run the CLI."""
+    """Boot the app on ``gateway``, import the CV, add and score Offer #1, then run the CLI.
+
+    The latest stored run is read back after it; with ``post_again``, the route is called once
+    more and the latest run read back again.
+    """
     monkeypatch.setattr(entry, "build_gateway", lambda settings, config, **wiring: gateway)
     seen: dict[str, Any] = {}
 
@@ -125,6 +147,14 @@ def _ensemble_through_the_app(
         capsys.readouterr()
         seen["code"] = _cli(app, ["offer", "ensemble", "1"], monkeypatch)
         seen["out"] = capsys.readouterr().out
+        seen["latest"] = client.get(LATEST).json()["data"]
+        if post_again:
+            seen["posted"] = client.post(ENSEMBLE).json()["data"]
+            seen["latest_after"] = client.get(LATEST).json()["data"]
+            capsys.readouterr()
+            seen["latest_code"] = _cli(app, ["offer", "ensemble", "1", "--latest"], monkeypatch)
+            seen["latest_out"] = capsys.readouterr().out
+        capsys.readouterr()
 
     assert entry.main(BodyServe(body), probe=Probe()) == entry.EXIT_OK
     return seen
@@ -196,3 +226,38 @@ def test_offer_ensemble_on_an_unknown_offer_is_refused_before_any_call(
     assert seen["missing"] == 1
     assert seen["err"].startswith("offer_not_found: ")
     assert gateway.calls == []
+
+
+def test_the_judge_picks_recruiter_and_the_stored_run_reads_back_unchanged(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    gateway = Gateway()
+
+    seen = _ensemble_through_the_app(gateway, monkeypatch, capsys, post_again=True)
+
+    assert seen["code"] == 0
+    assert f"Winner: recruiter: {RATIONALE}" in seen["out"]
+    assert "Status: ok" in seen["out"]
+    latest = seen["latest"]
+    assert latest["winner"] == "recruiter" and latest["status"] == "ok"
+    assert [item["adapter"] for item in latest["survivors"]] == ["ats", "recruiter", "balanced"]
+    for item in latest["survivors"]:
+        assert all(isinstance(item[score], int) for score in SCORES)  # four scores each
+        assert item["verdict"] and item["factual_preservation"] == "enforced"
+        assert f"verdict: {item['verdict']}" in seen["out"]
+    assert seen["latest_after"] == seen["posted"]  # read back as written, never recomputed
+    assert seen["posted"]["run_id"] != latest["run_id"]  # each run is stored as its own
+    assert seen["latest_code"] == 0  # --latest runs nothing: still two Judge calls below
+    assert f"Winner: recruiter: {RATIONALE}" in seen["latest_out"]
+    judged = [call for call in gateway.calls if call[0] is LlmRole.JUDGE]
+    assert len(judged) == 2  # once per run, on the survivors only
+    assert {budget for _, _, budget in judged} == {call_budget(load_model_config(), LlmRole.JUDGE)}
+    assert ADAPTED_MARKER not in seen["out"] and RATIONALE not in _audit_text(seen["out"])
+    audit = [json.loads(line) for line in seen["out"].splitlines() if line.startswith("{")]
+    [scored] = [line for line in audit if line["event"] == "judge.scored"]
+    assert scored["payload"]["run_id"] == latest["run_id"]  # audited once stored
+
+
+def _audit_text(out: str) -> str:
+    """The audit lines printed on stdout, joined."""
+    return "\n".join(line for line in out.splitlines() if line.startswith("{"))

@@ -4,8 +4,9 @@ The demo runs the real Ensemble (its LangGraph graph, prompts, gates and the rea
 on an anonymised Offer and the synthetic persona's CV. Only the model is scripted: each adapter
 role answers the persona's adapted CV after a short pause, the ``ats`` role hangs past its node
 timeout, so one node is dropped, and the ``CLAIM_EXTRACTOR`` role answers a faithful extraction,
-so the two other candidates pass their gates (story 4.2). No model is called and nothing of
-Bruno's (CV, Offers) is read.
+so the two other candidates pass their gates (story 4.2), and the ``JUDGE`` role scores the
+two survivors and picks ``recruiter`` (story 4.3). No model is called and nothing of Bruno's
+(CV, Offers) is read.
 
 Tracing is real: the spans go to ``PROPULSE_TRACES_URL`` (a collector on this machine only, as
 story 4.8 enforces; ``host.docker.internal`` is read as ``localhost``, since this runs on the
@@ -23,6 +24,7 @@ the real-time read path of Langfuse v4: a v4 deployment in events-only mode answ
 - the dropped node in error, naming its reason, its error handler under the root, and no gate
   run after it;
 - each kept adapter's gate run under the root, holding its ``CLAIM_EXTRACTOR`` span;
+- the ``judge`` run directly under the root, holding its ``JUDGE`` span (story 4.3);
 - no CV or Offer text in the trace (skipped with ``--content``, for a demo run with
   ``PROPULSE_TRACES_CONTENT=1``, which puts the anonymised prompts and outputs in the spans).
 
@@ -77,7 +79,12 @@ from tests.fixtures.adaptation import (  # noqa: E402
     faithful_extractor,
 )
 from tests.fixtures.cv.persona import EXPERIENCE, HEADER  # noqa: E402
-from tests.fixtures.ensemble import CHAINS, inputs_for  # noqa: E402
+from tests.fixtures.ensemble import (  # noqa: E402
+    CHAINS,
+    decision_for,
+    inputs_for,
+    judged_adapters,
+)
 from tests.fixtures.scoring import offer  # noqa: E402
 
 DEFAULT_TRACES_URL: Final = "http://localhost:3000/api/public/otel"
@@ -110,6 +117,9 @@ ERROR_HANDLER: Final = f"__error_handler__{DROPPED.value}"
 DROPPED_GATE: Final = f"{DROPPED.value}_gate"
 """The dropped adapter's gate node: it never runs (story 4.2)."""
 EXTRACTOR: Final = LlmRole.CLAIM_EXTRACTOR.value
+JUDGE_NODE: Final = "judge"
+"""The Judge's node run (story 4.3): it holds the ``JUDGE`` span."""
+JUDGE: Final = LlmRole.JUDGE.value
 REQUIRED_NAMES: Final = frozenset(
     {
         GRAPH_NAME,
@@ -118,10 +128,12 @@ REQUIRED_NAMES: Final = frozenset(
         *(adapter.role.value for adapter in EnsembleAdapter),
         *(f"{adapter.value}_gate" for adapter in EnsembleAdapter if adapter is not DROPPED),
         EXTRACTOR,
+        JUDGE_NODE,
+        JUDGE,
     }
 )
 """The observations the check waits for: the root, each node, gate and gateway call, the
-handler."""
+handler, the Judge."""
 FETCH_ATTEMPTS: Final = 15
 FETCH_WAIT_S: Final = 2.0
 HTTP_TIMEOUT_S: Final = 10.0
@@ -182,7 +194,8 @@ class ScriptedModel:
         """Wait as scripted for ``row``'s role, then answer its reply.
 
         An adapter role answers the persona's adapted CV; the extractor, a faithful extraction
-        of the candidate it is asked about.
+        of the candidate it is asked about; the Judge, a scoreline per survivor, ``recruiter``
+        picked.
         """
         self.requests_sent += 1
         hangs = row.name == DROPPED.role.value
@@ -190,6 +203,8 @@ class ScriptedModel:
         on_usage(TOKENS)
         if row.name == EXTRACTOR:
             return faithful_extractor(messages).model_dump_json()
+        if row.name == JUDGE:
+            return decision_for(judged_adapters(messages)).model_dump_json()
         return adapted_document().model_dump_json()
 
 
@@ -283,11 +298,15 @@ def build_gateway(timings: Timings, *, on_call: OnCall | None = None) -> Gateway
 
 
 def build_ensemble(gateway: LLMGateway, timings: Timings) -> Ensemble:
-    """The Ensemble on ``gateway``, each adapter role and the extractor within the demo's budget."""
-    roles = (*ADAPTER_ROLES.values(), LlmRole.CLAIM_EXTRACTOR)
+    """The Ensemble on ``gateway``, every call within the demo's budget.
+
+    Each adapter role, the extractor and the Judge share that budget.
+    """
+    roles = (*ADAPTER_ROLES.values(), LlmRole.CLAIM_EXTRACTOR, LlmRole.JUDGE)
     budgets = {role: timings.budget_s for role in roles}
     return Ensemble(
         GatewaySource(gateway, timings.budget_s),
+        gateway=gateway,
         budgets=budgets,
         chain_versions=CHAINS,
         node_margin_s=timings.margin_s,
@@ -408,15 +427,24 @@ def start_tracing(url: str, keys: tuple[str, str], *, content: bool) -> tuple[Tr
     return tracing, recorder
 
 
+def _kept_line(run: EnsembleRun, adapter: EnsembleAdapter, duration_ms: int) -> str:
+    line = None if run.decision is None else run.decision.scoreline(adapter)
+    scores = (
+        ""
+        if line is None
+        else f"  scores {line.keyword_recall}/{line.narrative_coherence}/{line.tone_alignment}"
+    )
+    return f"  {adapter.value:<10} kept       {duration_ms} ms{scores}"
+
+
 def describe_run(run: EnsembleRun) -> str:
-    """One line per adapter (kept, discarded by its gates, or dropped), then the status."""
-    lines = [
-        f"  {item.adapter.value:<10} kept       {item.duration_ms} ms" for item in run.survivors
-    ]
+    """One line per adapter (kept, discarded by its gates, or dropped), the winner, the status."""
+    lines = [_kept_line(run, item.adapter, item.duration_ms) for item in run.survivors]
     lines += [
         f"  {item.adapter.value:<10} discarded  {', '.join(item.gates)}" for item in run.discarded
     ]
     lines += [f"  {item.adapter.value:<10} dropped    {item.reason}" for item in run.dropped]
+    lines.append(f"  winner: {'none' if run.winner is None else run.winner.value}")
     lines.append(f"  status: {run.status.value}" + (f": {run.reason}" if run.reason else ""))
     return "\n".join(lines)
 
@@ -563,6 +591,19 @@ def _gate_rows(
     )
 
 
+def _judge_row(
+    observations: Sequence[Mapping[str, Any]], root: Mapping[str, Any] | None
+) -> CheckRow:
+    """The ``judge`` run directly under the root, holding its ``JUDGE`` span (story 4.3)."""
+    judges = [] if root is None else _named(_children(observations, root.get("id")), JUDGE_NODE)
+    spans = [] if len(judges) != 1 else _named(_children(observations, judges[0].get("id")), JUDGE)
+    return CheckRow(
+        f"the {JUDGE_NODE} run under the root holds its {JUDGE} span",
+        len(judges) == 1 and len(spans) == 1,
+        f"{len(judges)} {JUDGE_NODE} run(s) under the root, {len(spans)} {JUDGE} span(s) in it",
+    )
+
+
 def _no_gate_row(observations: Sequence[Mapping[str, Any]]) -> CheckRow:
     found = _named(observations, DROPPED_GATE)
     return CheckRow(
@@ -624,6 +665,7 @@ def check_trace(trace: Mapping[str, Any], *, content: bool = False) -> list[Chec
         _dropped_row(nodes),
         _handler_row(observations, root),
         _gate_rows(observations, root),
+        _judge_row(observations, root),
         _no_gate_row(observations),
         _text_row(trace, content=content),
     ]

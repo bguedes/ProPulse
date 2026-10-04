@@ -15,19 +15,29 @@ raised discards its candidate too. A missing keyword only flags a survivor: the 
 keyword recall (story 4.3). The run is ``ok`` with two survivors or more, ``degraded`` with one
 and ``no_survivor`` with none, its :attr:`EnsembleRun.reason` naming why.
 
-These models are the only definition of a candidate (AD-19): the Ensemble produces them, and
-the store and the Judge of stories 4.3 and 4.4 will consume them.
+A Judge then scores the survivors (story 4.3): keyword recall, narrative coherence and tone
+alignment are its judgment (:class:`JudgeScoreline`, integers 0 to 100, with a one-line
+verdict), and it picks the winner among the survivors (:class:`JudgeDecision`). Section-header
+regularity is computed here, deterministically (:func:`section_header_regularity`), and factual
+preservation is never scored: the claim gate enforced it on every survivor. A Judge that times
+out, raises, or names a winner that is not a survivor leaves the run ``judge_unavailable``,
+its survivors kept and no winner.
+
+These models are the only definition of a candidate and of a Judge decision (AD-19): the
+Ensemble produces them, and the store and the deliberation surface of story 4.4 consume them.
 """
 
+import re
+from collections.abc import Collection, Sequence
 from enum import StrEnum, unique
-from typing import Final, Self
+from typing import Final, Literal, Self
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from propulse.domain.adaptation import GatedAttempt
 from propulse.domain.claim_diff import ClaimDiff
-from propulse.domain.cv import CvDocument
+from propulse.domain.cv import CvDocument, ExperienceEntry
 from propulse.domain.hashing import short_hash
 from propulse.domain.llm import LlmRole
 from propulse.domain.run_keys import stage_run_key
@@ -46,6 +56,19 @@ GATE_SUFFIX: Final = "_gate"
 """A gate node is named after its adapter, plus this suffix: ``ats_gate``."""
 NORMAL_SURVIVORS: Final = 2
 """How many survivors make a run ``ok``; one makes it ``degraded``."""
+RUN_STAGE: Final = "ensemble"
+"""The stage a whole run's key is derived from."""
+JUDGE_STAGE: Final = f"{STAGE_PREFIX}judge"
+"""The stage the Judge's call is recorded under: ``ensemble:judge``."""
+SCORE_MIN: Final = 0
+SCORE_MAX: Final = 100
+MAX_VERDICT_LENGTH: Final = 160
+"""The longest verdict the Judge may write for one candidate, in characters."""
+MAX_RATIONALE_LENGTH: Final = 300
+"""The longest one-line rationale the Judge may give for its pick, in characters."""
+FACTUAL_ENFORCED: Final = "enforced"
+"""Factual preservation, as shown for every survivor: the claim gate enforced it."""
+type FactualPreservation = Literal["enforced"]
 
 
 @unique
@@ -97,6 +120,16 @@ def ensemble_gate_run_key(
     return stage_run_key(adapter.gate_stage, offer_id, input_hash, config_version)
 
 
+def ensemble_run_key_of(offer_id: UUID, input_hash: str, config_version: str) -> str:
+    """A whole run's key: ``short_hash(ensemble | offer_id | input_hash | config_version)``."""
+    return stage_run_key(RUN_STAGE, offer_id, input_hash, config_version)
+
+
+def judge_run_key(offer_id: UUID, input_hash: str, config_version: str) -> str:
+    """``short_hash(ensemble:judge | offer_id | input_hash | config_version)`` (AD-8)."""
+    return stage_run_key(JUDGE_STAGE, offer_id, input_hash, config_version)
+
+
 def section_headings(cv: CvDocument) -> tuple[str, ...]:
     """The CV's non-empty sections, each with its item count: never a word of its text.
 
@@ -113,6 +146,58 @@ def section_headings(cv: CvDocument) -> tuple[str, ...]:
         else:
             headings.append(name)
     return tuple(headings)
+
+
+EXPECTED_SECTIONS: Final = ("summary", "experience", "education", "languages")
+"""The sections every adapted CV is expected to fill, in canonical order, after its header."""
+MIN_DATED_ENTRIES: Final = 2
+"""How many dated experience entries it takes to show an order."""
+_YEAR: Final = re.compile(r"\b(?:19|20)\d{2}\b")
+
+
+def _start_year(entry: ExperienceEntry) -> int | None:
+    """The first year its period names, or ``None`` when it names none."""
+    found = _YEAR.search(entry.period_text)
+    return None if found is None else int(found.group())
+
+
+def _most_recent_first(entries: tuple[ExperienceEntry, ...]) -> bool:
+    """Whether at least two entries are dated and start in non-increasing years.
+
+    Fewer than two dated entries leave nothing to check, so the order is not shown: it fails.
+    """
+    years = [year for year in map(_start_year, entries) if year is not None]
+    if len(years) < MIN_DATED_ENTRIES:
+        return False
+    return all(earlier >= later for earlier, later in zip(years, years[1:], strict=False))
+
+
+def _complete(entries: tuple[ExperienceEntry, ...]) -> bool:
+    """Whether there is an entry, and every entry names its employer, role and period."""
+    return bool(entries) and all(
+        entry.employer.strip() and entry.role.strip() and entry.period_text.strip()
+        for entry in entries
+    )
+
+
+def section_header_regularity(cv: CvDocument) -> int:
+    """How regular the CV's structure is, 0 to 100: a pure function, the same every time.
+
+    Seven checks, each worth the same: the header names someone; each of
+    :data:`EXPECTED_SECTIONS` is non-empty; the experience entries are in canonical order, most
+    recent first by the first year each period names (an undated entry is not counted, and
+    fewer than two dated entries fail it: nothing shows the order); and every entry names its
+    employer, its role and its period (no entry fails it). Certifications are optional, so
+    never checked.
+
+    Returns:
+        ``round(100 × passed / 7)``.
+    """
+    checks = [bool(cv.header.name.strip())]
+    checks += [bool(getattr(cv, name)) for name in EXPECTED_SECTIONS]
+    checks.append(_most_recent_first(cv.experience))
+    checks.append(_complete(cv.experience))
+    return round(SCORE_MAX * sum(checks) / len(checks))
 
 
 class CvCandidate(BaseModel):
@@ -180,11 +265,12 @@ class DiscardGate(StrEnum):
 
 @unique
 class RunStatus(StrEnum):
-    """A run's outcome, by its number of survivors."""
+    """A run's outcome: by its number of survivors, or ``judge_unavailable`` (story 4.3)."""
 
     OK = "ok"
     DEGRADED = "degraded"
     NO_SURVIVOR = "no_survivor"
+    JUDGE_UNAVAILABLE = "judge_unavailable"
 
 
 class GateFailure(BaseModel):
@@ -295,17 +381,116 @@ class DiscardedCandidate(BaseModel):
         return tuple(dict.fromkeys(failure.gate.value for failure in self.failures))
 
 
+def _one_line(value: str) -> str:
+    """``value`` stripped; refused when it is empty or spans several lines (any separator)."""
+    if len(value.splitlines()) > 1:
+        raise ValueError("must be one line")
+    stripped = value.strip()
+    if not stripped:
+        raise ValueError("must say something")
+    return stripped
+
+
+class JudgeScoreline(BaseModel):
+    """The Judge's scores of one survivor, and its one-line verdict: its judgment only.
+
+    Factual preservation is never here: the claim gate enforced it before the Judge saw the
+    candidate. Section-header regularity is never here either: it is computed
+    (:func:`section_header_regularity`).
+
+    Attributes:
+        adapter: The survivor's adapter.
+        keyword_recall: How well it carries the Offer's keywords, 0 to 100.
+        narrative_coherence: How well it reads as one story, 0 to 100.
+        tone_alignment: How well its tone fits the Offer, 0 to 100.
+        verdict: Why, in one line of at most :data:`MAX_VERDICT_LENGTH` characters.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    adapter: EnsembleAdapter
+    keyword_recall: int = Field(ge=SCORE_MIN, le=SCORE_MAX)
+    narrative_coherence: int = Field(ge=SCORE_MIN, le=SCORE_MAX)
+    tone_alignment: int = Field(ge=SCORE_MIN, le=SCORE_MAX)
+    verdict: str = Field(min_length=1, max_length=MAX_VERDICT_LENGTH)
+
+    @field_validator("verdict")
+    @classmethod
+    def _verdict_one_line(cls, value: str) -> str:
+        return _one_line(value)
+
+
+class JudgeDecision(BaseModel):
+    """The Judge's schema-constrained answer: a scoreline per survivor and its pick.
+
+    The Judge picks, it never synthesises: its winner is one of the survivors, as written.
+
+    Attributes:
+        scorelines: One scoreline per survivor.
+        winner: The survivor it picks.
+        rationale: Why, in one line of at most :data:`MAX_RATIONALE_LENGTH` characters.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    scorelines: tuple[JudgeScoreline, ...] = Field(min_length=1, max_length=len(EnsembleAdapter))
+    winner: EnsembleAdapter
+    rationale: str = Field(min_length=1, max_length=MAX_RATIONALE_LENGTH)
+
+    @field_validator("rationale")
+    @classmethod
+    def _rationale_one_line(cls, value: str) -> str:
+        return _one_line(value)
+
+    def scoreline(self, adapter: EnsembleAdapter) -> JudgeScoreline | None:
+        """The adapter's scoreline, or ``None`` when the Judge gave none."""
+        return next((line for line in self.scorelines if line.adapter is adapter), None)
+
+
+def decision_problem(decision: JudgeDecision, survivors: Collection[EnsembleAdapter]) -> str | None:
+    """Why ``decision`` cannot stand for these survivors, or ``None`` when it can.
+
+    It stands when it scores each survivor exactly once and nothing else, and its winner is a
+    survivor. The reason names adapters only.
+    """
+    if decision.winner not in survivors:
+        return f"the Judge named {decision.winner.value}, not a survivor"
+    scored = [line.adapter for line in decision.scorelines]
+    if len(scored) != len(set(scored)) or set(scored) != set(survivors):
+        named = ", ".join(adapter.value for adapter in scored)
+        return f"the Judge scored {named}, not each survivor once"
+    return None
+
+
+def judge_order(adapters: Sequence[EnsembleAdapter], run_key: str) -> tuple[EnsembleAdapter, ...]:
+    """``adapters`` rotated by an offset derived from ``run_key``: the order the Judge sees.
+
+    The rotation spreads position bias across runs while staying the same for the same key.
+    """
+    if not adapters:
+        return ()
+    offset = int(short_hash(run_key), 16) % len(adapters)
+    return (*adapters[offset:], *adapters[:offset])
+
+
 class EnsembleRun(BaseModel):
-    """One Ensemble run: the candidates written, then gated, and the nodes dropped.
+    """One Ensemble run: the candidates written, then gated, the nodes dropped, and the Judge.
 
     Every adapter is a candidate or a dropped node, once; every candidate is a survivor or
-    discarded, once.
+    discarded, once. The Judge ran only with a survivor: its decision stands for exactly the
+    survivors, or it failed with a reason; never both.
 
     Attributes:
         candidates: Every candidate written, before its gate, in adapter order.
         dropped: The dropped adapter nodes, in adapter order; no gate ran for them.
         survivors: The candidates that passed every blocking gate, in adapter order.
         discarded: The candidates a gate discarded, in adapter order.
+        decision: The Judge's scores and pick; ``None`` without a survivor, or when it failed.
+        judge_failure: Why the Judge gave no decision (``timeout``, an error's type, or an
+            invalid pick); ``None`` otherwise.
+        judge_duration_ms: How long the Judge node ran, in milliseconds.
+        judge_order: The order the survivors were shown to the Judge; empty when it was not
+            called.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -314,6 +499,15 @@ class EnsembleRun(BaseModel):
     dropped: tuple[DroppedNode, ...] = ()
     survivors: tuple[GatedCandidate, ...] = ()
     discarded: tuple[DiscardedCandidate, ...] = ()
+    decision: JudgeDecision | None = None
+    judge_failure: str | None = Field(default=None, min_length=1, max_length=MAX_REASON_LENGTH)
+    judge_duration_ms: int = Field(default=0, ge=0)
+    judge_order: tuple[EnsembleAdapter, ...] = ()
+
+    @field_validator("judge_failure", mode="before")
+    @classmethod
+    def _cut_failure(cls, value: object) -> object:
+        return value[:MAX_REASON_LENGTH] if isinstance(value, str) else value
 
     @model_validator(mode="after")
     def _each_adapter_once(self) -> Self:
@@ -328,22 +522,51 @@ class EnsembleRun(BaseModel):
             raise ValueError("every candidate is gated once: a survivor or discarded")
         return self
 
+    @model_validator(mode="after")
+    def _judged_survivors_only(self) -> Self:
+        if self.decision is not None and self.judge_failure is not None:
+            raise ValueError("the Judge decided or failed, never both")
+        if not self.survivors and (self.decision is not None or self.judge_failure is not None):
+            raise ValueError("the Judge runs only with a survivor")
+        if self.decision is not None:
+            problem = decision_problem(self.decision, [item.adapter for item in self.survivors])
+            if problem is not None:
+                raise ValueError(problem)
+        shown = self.judge_order
+        if shown and sorted(shown) != sorted(item.adapter for item in self.survivors):
+            raise ValueError("the Judge was shown exactly the survivors")
+        return self
+
+    @property
+    def winner(self) -> EnsembleAdapter | None:
+        """The Judge's pick, a survivor; ``None`` without a decision."""
+        return None if self.decision is None else self.decision.winner
+
     @property
     def status(self) -> RunStatus:
-        """``ok`` with two survivors or more, ``degraded`` with one, ``no_survivor`` with none."""
-        if len(self.survivors) >= NORMAL_SURVIVORS:
-            return RunStatus.OK
-        return RunStatus.DEGRADED if self.survivors else RunStatus.NO_SURVIVOR
+        """The run's status, by its survivors and its Judge.
+
+        ``no_survivor`` with none; ``judge_unavailable`` when the Judge failed; otherwise
+        ``ok`` with two survivors or more and ``degraded`` with one.
+        """
+        if not self.survivors:
+            return RunStatus.NO_SURVIVOR
+        if self.judge_failure is not None:
+            return RunStatus.JUDGE_UNAVAILABLE
+        return RunStatus.OK if len(self.survivors) >= NORMAL_SURVIVORS else RunStatus.DEGRADED
 
     @property
     def reason(self) -> str | None:
-        """Why the run is degraded or has no survivor, in adapter order; ``None`` when ``ok``.
+        """Why the run is not ``ok``, in adapter order; ``None`` when ``ok``.
 
-        For example ``recruiter discarded by tone; ats dropped: timeout``: adapters, gates and
-        reasons only.
+        For example ``recruiter discarded by tone; ats dropped: timeout``; when the Judge
+        failed, ``judge unavailable: timeout`` comes first. Adapters, gates and reasons only.
         """
         if self.status is RunStatus.OK:
             return None
+        judge = None if self.judge_failure is None else f"judge unavailable: {self.judge_failure}"
+        if judge is not None and len(self.survivors) >= NORMAL_SURVIVORS:
+            return judge
         discarded = {item.adapter: item for item in self.discarded}
         dropped = {item.adapter: item for item in self.dropped}
         parts: list[str] = []
@@ -353,4 +576,6 @@ class EnsembleRun(BaseModel):
                 parts.append(f"{adapter.value} discarded by {' and '.join(labels)}")
             elif adapter in dropped:
                 parts.append(f"{adapter.value} dropped: {dropped[adapter].reason}")
+        if judge is not None:
+            parts.insert(0, judge)
         return "; ".join(parts) or "no adapter ran"

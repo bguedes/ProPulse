@@ -1,7 +1,8 @@
-"""Stories 4.1, 4.9 and 4.2 with tracing on: the graph run holds one chain run per adapter.
+"""Stories 4.1, 4.9, 4.2 and 4.3 with tracing on: the graph run holds a chain per adapter.
 
 Each chain (its node run, then its subgraph's run) holds its adapter node run, with the
-adapter's ``llm`` span, and its gate node run, with the ``CLAIM_EXTRACTOR`` ``llm`` span. A
+adapter's ``llm`` span, and its gate node run, with the ``CLAIM_EXTRACTOR`` ``llm`` span. The
+``judge`` node run sits under the ``ensemble`` root, its ``JUDGE`` ``llm`` span inside. A
 dropped node's run ends in error, naming its reason (story 4.9), and no gate runs after it.
 """
 
@@ -28,13 +29,22 @@ from propulse.pipeline.stages.adapt_gate import gate_candidate, generate_candida
 from propulse.ports.llm import LLMGateway
 from tests.fixtures.adaptation import ADAPTED_MARKER, adapted_document, faithful_extractor
 from tests.fixtures.cv.fakes import Clock, RecordingSink
-from tests.fixtures.ensemble import CHAINS, EXTRACT_PROMPT, budgets, inputs_for
+from tests.fixtures.ensemble import (
+    CHAINS,
+    EXTRACT_PROMPT,
+    RATIONALE,
+    budgets,
+    decision_for,
+    inputs_for,
+    judged_adapters,
+)
 from tests.fixtures.scoring import offer
 from tests.unit.adapters.llm.support import InMemoryLedger, ScriptedProvider
 from tests.unit.adapters.tracing.conftest import StartTracing
 
 DESCRIPTION = "PROPULSE-OFFER-4-1: we build RAG platforms for the Paris office."
 EXTRACTOR = LlmRole.CLAIM_EXTRACTOR.value
+JUDGE = LlmRole.JUDGE.value
 
 
 class GatewaySource:
@@ -95,6 +105,8 @@ class RoleProvider(ScriptedProvider):
         on_usage(TokenUsage(input_tokens=10, output_tokens=5))
         if row.name == EXTRACTOR:
             return faithful_extractor(messages).model_dump_json()
+        if row.name == JUDGE:
+            return decision_for(judged_adapters(messages)).model_dump_json()
         return adapted_document().model_dump_json()
 
 
@@ -127,8 +139,9 @@ def test_the_graph_run_holds_each_chain_its_node_and_gate_each_their_llm_span(
 ) -> None:
     tracing = start_tracing()
     gateway = _gateway(RoleProvider(), tracing.record)
+    traced = tracing.wrap(gateway)
     ensemble = Ensemble(
-        GatewaySource(tracing.wrap(gateway)), budgets=budgets(), chain_versions=CHAINS
+        GatewaySource(traced), gateway=traced, budgets=budgets(), chain_versions=CHAINS
     )
 
     run = ensemble.run(offer(1, description=DESCRIPTION))
@@ -154,10 +167,17 @@ def test_the_graph_run_holds_each_chain_its_node_and_gate_each_their_llm_span(
         assert dict(llm.attributes or {})["langsmith.span.kind"] == "llm"
         [extractor] = [s for s in extractions if _parent(s) == _span_id(gate)]
         assert dict(extractor.attributes or {})["langsmith.span.kind"] == "llm"
+    [judge] = [s for s in spans if s.name == "judge"]
+    assert _parent(judge) == _span_id(root)  # the Judge node sits under the root
+    [judge_llm] = [s for s in spans if s.name == JUDGE]
+    assert _parent(judge_llm) == _span_id(judge)  # its model call inside it
+    assert dict(judge_llm.attributes or {})["langsmith.span.kind"] == "llm"
+    assert run.winner is EnsembleAdapter.RECRUITER
     assert _parent(root) is None or _parent(root) not in by_id
     dumped = json.dumps([dict(span.attributes or {}) for span in spans], default=str)
     assert ADAPTED_MARKER not in dumped  # no CV text in any span, the graph's included
     assert "PROPULSE-OFFER-4-1" not in dumped
+    assert RATIONALE not in dumped  # nor the Judge's text
 
 
 def test_a_dropped_node_ends_in_error_naming_its_reason_and_has_no_gate(
@@ -165,8 +185,10 @@ def test_a_dropped_node_ends_in_error_naming_its_reason_and_has_no_gate(
 ) -> None:
     tracing = start_tracing()
     gateway = _gateway(RoleProvider(hang=LlmRole.ENSEMBLE_ATS, hang_s=0.6), tracing.record)
+    traced = tracing.wrap(gateway)
     ensemble = Ensemble(
-        GatewaySource(tracing.wrap(gateway)),
+        GatewaySource(traced),
+        gateway=traced,
         budgets=budgets(0.2),
         chain_versions=CHAINS,
         node_margin_s=0.1,

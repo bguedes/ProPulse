@@ -12,6 +12,7 @@ from propulse.ensemble.prompt_files import (
     compose,
     config_version,
     load_fidelity,
+    load_judge_prompt,
     load_prompts,
     prompt_path,
 )
@@ -41,7 +42,7 @@ def test_there_is_one_prompt_per_adapter_each_its_own() -> None:
     assert set(prompts) == set(EnsembleAdapter)
     assert len(set(prompts.values())) == 3
     assert sorted(path.stem for path in PROMPTS_DIR.glob("*.md")) == sorted(
-        [*(adapter.value for adapter in EnsembleAdapter), "fidelity"]
+        [*(adapter.value for adapter in EnsembleAdapter), "fidelity", "judge"]
     )
 
 
@@ -128,4 +129,5 @@ def test_the_fidelity_rules_feed_the_config_version() -> None:
     own = {a: prompt_path(a).read_text(encoding="utf-8") for a in EnsembleAdapter}
     edited = {a: compose(text, fidelity + "\n11. One more rule.") for a, text in own.items()}
 
-    assert config_version(edited, CHAINS) != config_version(load_prompts(), CHAINS)
+    judge = load_judge_prompt()
+    assert config_version(edited, CHAINS, judge) != config_version(load_prompts(), CHAINS, judge)

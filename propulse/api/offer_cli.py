@@ -224,18 +224,25 @@ def add_offer_parser(commands: "argparse._SubParsersAction[argparse.ArgumentPars
         help="run the Ensemble's three adapters at once on one Offer, and show what each did",
         description=(
             "Run the Ensemble on one hydrated, scored Offer: three adapters (ATS, recruiter, "
-            "balanced) each write a candidate CV at the same time, and each candidate passes "
-            "the claim, language and tone gates or is discarded. Print each one as kept (with "
-            "any missing keywords), discarded by which gates, or dropped, then the run's "
-            "status: ok, degraded or no_survivor (exit 1). Nothing is stored or submitted. It "
-            "waits at most the slowest ENSEMBLE_* row's call budget in models.toml (timeout_s "
-            "x (1 + max_retries)) plus the CLAIM_EXTRACTOR row's, plus 120 seconds: about 29 "
-            "minutes with the shipped file."
+            "balanced) each write a candidate CV at the same time, each candidate passes the "
+            "claim, language and tone gates or is discarded, and the Judge scores the "
+            "survivors and picks the winner. Print each one as kept (with any missing "
+            "keywords, its four scores and the Judge's verdict), discarded by which gates, or "
+            "dropped, then the winner and the run's status: ok, degraded, no_survivor (exit 1) "
+            "or judge_unavailable (exit 1). The run is stored; nothing is submitted. It waits "
+            "at most the slowest ENSEMBLE_* row's call budget in models.toml (timeout_s x (1 + "
+            "max_retries)) plus the CLAIM_EXTRACTOR row's and the JUDGE row's, plus 150 "
+            "seconds. With --latest, nothing runs: the latest stored run is printed."
         ),
-        epilog=examples("offer ensemble 3"),
+        epilog=examples("offer ensemble 3", "offer ensemble 3 --latest"),
         formatter_class=FORMATTER,
     )
     ensembler.add_argument("ref", type=offer_ref, help="its number, from `offer list`, or its UUID")
+    ensembler.add_argument(
+        "--latest",
+        action="store_true",
+        help="print the latest stored run instead of running the Ensemble",
+    )
 
 
 def _refused(line: str, code: int) -> int:
