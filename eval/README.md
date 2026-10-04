@@ -48,6 +48,41 @@ Use one JSON file per Offer. Any name ending in `.json` works, and files are rea
 Never copy the corpus into the repository. `.gitignore` excludes `eval/corpus/` and any other
 JSON under `eval/` as a safety net, but the corpus belongs in the data directory.
 
+### Export from your store
+
+Your scored Offers are already in the store, so you can export them instead of pasting them.
+First stop ProPulse (Ctrl+C on the companion), so the store is read in a consistent state. The
+script opens the store read-only, with the same key as the harness, and calls no model:
+
+```bash
+uv run python scripts/export_eval_corpus.py            # or --list: every Offer, and why some are left out
+uv run python scripts/export_eval_corpus.py --top 12   # or: --pick <id> [<id> ...]
+```
+
+- **Ids.** The list shows each Offer's short id (8 characters). `--pick` also takes the full
+  Offer id, the long id (12 characters, the file name used when two short ids collide), a unique
+  prefix of the long id, or a prefix of the full id of at least 9 characters. An exact id wins
+  over a prefix. `--pick` refuses an Offer that is not eligible, and writes nothing then.
+- **Eligible.** The Offer is scored and not rejected. Every language its Score requires,
+  including the language it is written in, is one of your working languages and is English or
+  French. Its description has at least 400 characters.
+- **Left out of `--top` only.** A `stale` Offer was scored against older criteria or an older CV.
+  An `unscored-text` Offer has text the Score did not read. `--pick` still takes both, and writes
+  them without `keywords`.
+- **`--top N`** skips the Offers the corpus already holds (same id or same content) and goes on
+  down the ranking. When fewer than N can be added, it says "only K eligible".
+- **Description.** The description is the posting you confirmed on the employer's site, or else
+  the Offer's own text. A posting found but not yet confirmed is used only with
+  `--include-proposals`. It is labelled `proposal` and is never taken by `--top`.
+- **Where.** Each file is `<short id>.json` in the corpus directory above, or in `--out`. The
+  script refuses any directory inside a git working tree. It never overwrites an existing file.
+- **Privacy.** The files are plaintext copies of your personal data, outside the encrypted
+  store. Keep them in the data directory. Never put them in a synced folder (OneDrive, Dropbox,
+  iCloud). The console shows ids, scores, titles and companies only, never a description.
+
+Next step: check that the last line says the corpus holds at least 10 offers, then run the
+harness (section 2).
+
 ## 2. Run the harness
 
 Run it on the machine whose latency you want to record, with LM Studio (or the providers in

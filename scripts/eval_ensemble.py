@@ -640,6 +640,26 @@ def host_side(url: str) -> str:
     return urlunsplit(parts._replace(netloc=netloc))
 
 
+def host_db_key(settings: "Settings") -> str:
+    """The database key as the companion reads it: ``PROPULSE_DB_KEY``, else the keychain.
+
+    Only the database key: the keychain is not read when the environment holds it.
+
+    Raises:
+        SystemExit: The keychain is unsafe or unreadable, or holds no database key.
+    """
+    if settings.db_key is not None:
+        return settings.db_key.get_secret_value()
+    import keyring
+
+    from companion.keys import CustodyError, get_or_create_db_key
+
+    try:
+        return get_or_create_db_key(keyring.get_keyring(), may_create=False)
+    except CustodyError as error:
+        raise SystemExit(f"{error.problem}. Remedy: {error.remedy}") from None
+
+
 def host_settings(data_dir: Path) -> "Settings":  # pragma: no cover - reads the keychain
     """The app's settings as the host sees them: the keys from the environment or the keychain.
 
@@ -648,25 +668,18 @@ def host_settings(data_dir: Path) -> "Settings":  # pragma: no cover - reads the
     """
     import keyring
 
-    from companion.keys import (
-        CustodyError,
-        ensure_safe_backend,
-        get_or_create_db_key,
-        read_anthropic_api_key,
-    )
+    from companion.keys import CustodyError, ensure_safe_backend, read_anthropic_api_key
     from propulse.config.settings import Settings
 
     settings = Settings()
-    db_key = None if settings.db_key is None else settings.db_key.get_secret_value()
+    db_key = host_db_key(settings)
     anthropic = settings.anthropic_api_key
-    if db_key is None or anthropic is None:
+    if anthropic is None:
         try:
             backend = keyring.get_keyring()
             ensure_safe_backend(backend)
-            db_key = db_key or get_or_create_db_key(backend, may_create=False)
-            if anthropic is None:
-                found = read_anthropic_api_key(backend)
-                anthropic = None if found is None else SecretStr(found)
+            found = read_anthropic_api_key(backend)
+            anthropic = None if found is None else SecretStr(found)
         except CustodyError as error:
             raise SystemExit(f"{error.problem}. Remedy: {error.remedy}") from None
     return settings.model_copy(
