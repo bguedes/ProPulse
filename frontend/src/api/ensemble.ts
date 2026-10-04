@@ -6,11 +6,18 @@
  * and each dropped node's reason; never a word of the CV. Before the first run the server answers
  * `ensemble_not_run` (404).
  *
+ * Story 4.5: every run also carries `judge_winner` (the Judge's pick, never changed) and `chosen`
+ * (Bruno's live choice, or null). `POST /api/offers/{ref}/ensemble/override` with `{run_id,
+ * adapter}` records his choice of a kept candidate and answers the run with `chosen` set; a run
+ * that is no longer the latest is refused `override_stale` (409), one whose inputs changed
+ * `override_inputs_changed` (409, re-run the Ensemble), an Application already marked submitted
+ * `application_submitted` (409), a candidate the run did not keep `not_selectable` (422).
+ *
  * Every type comes from `schema.ts`; the answer is checked before it is used, and a closed value
  * this client does not know (a status, an adapter, a gate) makes it unreadable. The call is
  * injectable (`EnsembleApi`), so a test stubs it.
  */
-import { type Fetcher, isRecord, readInit, requestData, unreadable } from "./http";
+import { type Fetcher, isRecord, readInit, requestData, unreadable, writeInit } from "./http";
 import type { components, paths } from "./schema";
 
 type Schemas = components["schemas"];
@@ -28,6 +35,18 @@ export type DiscardGate = Schemas["DiscardGate"];
 export const ENSEMBLE_NOT_RUN = "ensemble_not_run";
 
 const LATEST_PATH = "/api/offers/{ref}/ensemble/latest" satisfies keyof paths;
+const OVERRIDE_PATH = "/api/offers/{ref}/ensemble/override" satisfies keyof paths;
+
+/** The body of an override: the run Bruno was shown and the kept candidate he chose. */
+export type OverrideBody = NonNullable<
+  paths["/api/offers/{ref}/ensemble/override"]["post"]["requestBody"]
+>["content"]["application/json"];
+
+/** The error codes of a refused override. */
+export const OVERRIDE_STALE = "override_stale";
+export const NOT_SELECTABLE = "not_selectable";
+export const OVERRIDE_INPUTS_CHANGED = "override_inputs_changed";
+export const APPLICATION_SUBMITTED = "application_submitted";
 
 /** The three adapters, in the fixed order every run is shown in. */
 export const ADAPTER_ORDER = ["ats", "recruiter", "balanced"] as const satisfies readonly EnsembleAdapter[];
@@ -61,6 +80,10 @@ const ROLE_SET = {
 
 export function latestEnsemblePath(ref: number): string {
   return LATEST_PATH.replace("{ref}", String(ref));
+}
+
+export function overrideEnsemblePath(ref: number): string {
+  return OVERRIDE_PATH.replace("{ref}", String(ref));
 }
 
 function member(set: object, value: unknown): boolean {
@@ -155,8 +178,8 @@ const DECIDED: ReadonlySet<unknown> = new Set<RunStatus>(["ok", "degraded"]);
 
 /**
  * A run that holds together: each adapter once across the lists, a winner exactly when the Judge
- * decided and always a survivor, a Judge failure only on `judge_unavailable`, and an order that
- * names survivors only.
+ * decided and always a survivor, a Judge failure only on `judge_unavailable`, an order that
+ * names survivors only, a `judge_winner` that is the winner, and a choice that is a survivor.
  */
 function coherent(run: EnsembleRunView): boolean {
   const survivors = run.survivors.map((view) => view.adapter);
@@ -167,7 +190,9 @@ function coherent(run: EnsembleRunView): boolean {
     new Set(adapters).size === adapters.length &&
     (winner === null ? !decided : decided && survivors.includes(winner)) &&
     (absent(run.judge_failure) || run.status === "judge_unavailable") &&
-    (run.judge_order ?? []).every((adapter) => survivors.includes(adapter))
+    (run.judge_order ?? []).every((adapter) => survivors.includes(adapter)) &&
+    (run.judge_winner === undefined || (run.judge_winner ?? null) === winner) &&
+    (absent(run.chosen) || survivors.includes(run.chosen as EnsembleAdapter))
   );
 }
 
@@ -188,6 +213,8 @@ export function isEnsembleRunView(value: unknown): value is EnsembleRunView {
     listOf(value["discarded"], isDiscardedView) &&
     Array.isArray(value["dropped"]) &&
     value["dropped"].every(isDroppedView) &&
+    (absent(value["judge_winner"]) || member(ADAPTER_SET, value["judge_winner"])) &&
+    (absent(value["chosen"]) || member(ADAPTER_SET, value["chosen"])) &&
     coherent(value as EnsembleRunView)
   );
 }
@@ -199,13 +226,31 @@ export async function latestEnsemble(ref: number, fetcher: Fetcher = fetch): Pro
   return data;
 }
 
-export interface EnsembleApi {
-  latest: (ref: number) => Promise<EnsembleRunView>;
+/** Record Bruno's choice of `adapter` in the run `runId` of Offer `ref`; the run comes back with `chosen` set. */
+export async function overrideEnsemble(
+  ref: number,
+  runId: string,
+  adapter: EnsembleAdapter,
+  fetcher: Fetcher = fetch,
+): Promise<EnsembleRunView> {
+  const body: OverrideBody = { run_id: runId, adapter };
+  const data = await requestData(fetcher, overrideEnsemblePath(ref), writeInit("POST", body));
+  if (!isEnsembleRunView(data) || data.run_id !== runId || (data.chosen ?? null) !== adapter) throw unreadable();
+  return data;
 }
 
-/** The API over `fetcher`: the only request the deliberation overlay sends. */
+export interface EnsembleApi {
+  latest: (ref: number) => Promise<EnsembleRunView>;
+  /** Without it, the overlay shows the run read-only: no card can be chosen. */
+  override?: (ref: number, runId: string, adapter: EnsembleAdapter) => Promise<EnsembleRunView>;
+}
+
+/** The API over `fetcher`: the deliberation overlay's read, and its override (story 4.5). */
 export function ensembleApi(fetcher: Fetcher): EnsembleApi {
-  return { latest: (ref) => latestEnsemble(ref, fetcher) };
+  return {
+    latest: (ref) => latestEnsemble(ref, fetcher),
+    override: (ref, runId, adapter) => overrideEnsemble(ref, runId, adapter, fetcher),
+  };
 }
 
 export const SERVER_ENSEMBLE: EnsembleApi = ensembleApi((input, init) => fetch(input, init));

@@ -1,5 +1,5 @@
 import type { AdaptationSource, CvDocument } from "../api/brief";
-import { adaptedFor, cvTab } from "../copy/brief";
+import { adaptedFor, type CvChoice, cvTab } from "../copy/brief";
 import { SEP } from "../copy/offers";
 
 /** A position's employer and period: `Acme · 2021 – 2024`, or the employer alone. */
@@ -16,6 +16,7 @@ export function cvPlainLines(
   title: string,
   company: string,
   source: AdaptationSource = "baseline",
+  choice: CvChoice = null,
 ): string[] {
   const header = [cv.header.name, cv.header.headline ?? ""].filter((line) => line !== "");
   const positions = (cv.experience ?? []).flatMap((entry) => [
@@ -23,7 +24,7 @@ export function cvPlainLines(
     employerLine(entry.employer, entry.period_text ?? ""),
     ...(entry.bullets ?? []).map((bullet) => `§ ${bullet}`),
   ]);
-  return [cvTab(source), ...header, ...positions, adaptedFor(title, company, source)];
+  return [cvTab(source, choice), ...header, ...positions, adaptedFor(title, company, source, choice)];
 }
 
 interface CvPreviewCardProps {
@@ -33,17 +34,20 @@ interface CvPreviewCardProps {
   company: string;
   /** Who wrote it, named by the tab and the caption: the baseline (the default) or the Ensemble. */
   source?: AdaptationSource;
+  /** Bruno's part in this Ensemble candidate (story 4.5): over the Judge's winner, without one, or none. */
+  choice?: CvChoice;
 }
 
 /**
  * The adapted CV's excerpt (DESIGN.md `cv-preview-card`): paper-aged, a 1px ink-faded border, a
  * vermillion tab strip at the top-left naming its source (`baseline · adapted`, or
- * `Ensemble · adapted` for the Judge's winner, story 4.3b), the header name and
+ * `Ensemble · adapted` for the Judge's winner, story 4.3b, `Ensemble · your choice` for the
+ * candidate Bruno chose over it, story 4.5), the header name and
  * headline, each position's role (serif bold) and employer (serif italic) with its period, its
  * bullets led by a vermillion `§` hidden from assistive technology, then a dashed divider and
  * the caption naming the Offer it was adapted for.
  */
-export function CvPreviewCard({ cv, offerTitle, company, source = "baseline" }: CvPreviewCardProps) {
+export function CvPreviewCard({ cv, offerTitle, company, source = "baseline", choice = null }: CvPreviewCardProps) {
   const headline = cv.header.headline ?? "";
   return (
     <div data-part="cv-preview-card" className="border border-text-annotation bg-surface-card">
@@ -51,7 +55,7 @@ export function CvPreviewCard({ cv, offerTitle, company, source = "baseline" }: 
         data-part="cv-tab"
         className="inline-block bg-accent-signal px-3 py-1 font-mono text-data-tag text-surface-base uppercase"
       >
-        {cvTab(source)}
+        {cvTab(source, choice)}
       </p>
       <div className="px-5 pt-3 pb-4">
         <p className="font-serif text-card-title text-text-primary">{cv.header.name}</p>
@@ -78,7 +82,7 @@ export function CvPreviewCard({ cv, offerTitle, company, source = "baseline" }: 
         ))}
         <hr className="mt-4 border-0 border-t border-dashed border-text-annotation" />
         <p data-part="cv-caption" className="mt-2 font-serif text-body-narrative text-text-annotation italic">
-          {adaptedFor(offerTitle, company, source)}
+          {adaptedFor(offerTitle, company, source, choice)}
         </p>
       </div>
     </div>

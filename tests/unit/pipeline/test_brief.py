@@ -941,3 +941,61 @@ def test_an_unreadable_fallback_leaves_the_cv_without_its_banner(sink: Recording
     [entry] = sink.by_event(PART_FAILED_EVENT)
     assert entry.payload == {"part": "ensemble_fallback", "error_type": "StoreUnavailable"}
     assert "PROPULSE-SECRET" not in sink.dumps()
+
+
+def test_a_candidate_chosen_over_the_judges_pick_says_so_story_4_5() -> None:
+    rig = Rig()
+    _, adapt_key, _ = rig.complete()
+    [baseline] = [row for row in rig.adaptations.rows if row.run_key == adapt_key]
+    fields = baseline.model_dump(exclude={"created_at"})
+    rig.adaptations.add(
+        NewAdaptation.model_validate(
+            fields
+            | {
+                "run_key": "8" * 16,
+                "source": "ensemble",
+                "ensemble_run_id": uuid7(),
+                "ensemble_winner": "balanced",
+                "ensemble_overridden": True,
+            }
+        )
+    )
+
+    view = rig.reader.brief(rig.offer.id)
+
+    assert view.cv is not None
+    assert (view.cv.source, view.cv.overridden, view.cv.unjudged) == ("ensemble", True, False)
+    assert view.model_dump(mode="json")["cv"]["overridden"] is True
+
+
+def test_a_baseline_or_a_judges_winner_is_not_overridden() -> None:
+    rig = Rig()
+    rig.complete()
+
+    view = rig.reader.brief(rig.offer.id)
+
+    assert view.cv is not None and view.cv.overridden is False and view.cv.unjudged is False
+
+
+def test_a_candidate_chosen_without_a_judge_winner_says_so_story_4_5() -> None:
+    rig = Rig()
+    _, adapt_key, _ = rig.complete()
+    [baseline] = [row for row in rig.adaptations.rows if row.run_key == adapt_key]
+    fields = baseline.model_dump(exclude={"created_at"})
+    rig.adaptations.add(
+        NewAdaptation.model_validate(
+            fields
+            | {
+                "run_key": "7" * 16,
+                "source": "ensemble",
+                "ensemble_run_id": uuid7(),
+                "ensemble_winner": "ats",
+                "ensemble_unjudged": True,
+            }
+        )
+    )
+
+    view = rig.reader.brief(rig.offer.id)
+
+    assert view.cv is not None
+    assert (view.cv.overridden, view.cv.unjudged) == (False, True)

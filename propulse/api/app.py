@@ -60,7 +60,12 @@ from propulse.api.common import HTTP_OK, HTTP_UNAVAILABLE, NO_STORE, failure, ok
 from propulse.api.cost import CostSource, build_cost_router
 from propulse.api.criteria import CriteriaService, build_criteria_router
 from propulse.api.cv import CvService, build_cv_router
-from propulse.api.ensemble import ENSEMBLE_ACTION, EnsembleRunner, build_ensemble_router
+from propulse.api.ensemble import (
+    ENSEMBLE_ACTION,
+    EnsembleOverrider,
+    EnsembleRunner,
+    build_ensemble_router,
+)
 from propulse.api.gate import FirstRunSource, GateEnvelope, ServeMode, gate_data
 from propulse.api.gate_page import render_gate_page
 from propulse.api.jobs import JobService, build_jobs_router
@@ -253,6 +258,7 @@ def create_app(
     criteria: CriteriaService | None = None,
     package: PackageService | None = None,
     ensemble: EnsembleRunner | None = None,
+    ensemble_overrides: EnsembleOverrider | None = None,
     jobs: JobService | None = None,
     latest_jobs: LatestJobs | None = None,
     answers: AnswerViews | None = None,
@@ -286,6 +292,8 @@ def create_app(
             behind the guard; none in error mode.
         ensemble: The Ensemble's service (stories 4.1 to 4.3), whose model route and latest
             run's read then sit behind the guard; none in error mode.
+        ensemble_overrides: Bruno's choices over the Judge's pick (story 4.5), whose route
+            then sits behind the guard beside the Ensemble's; without it, no override route.
         jobs: The generation jobs (story 3.7), whose routes then sit behind the guard; none
             in error mode.
         latest_jobs: Reads an Offer's latest generation job for its detail (story 3.7B);
@@ -378,7 +386,7 @@ def create_app(
     if package is not None:
         app.include_router(build_package_router(package))
     if ensemble is not None:
-        app.include_router(build_ensemble_router(ensemble))
+        app.include_router(build_ensemble_router(ensemble, ensemble_overrides))
     if submission is not None:
         app.include_router(build_applications_router(submission))
     if jobs is not None:

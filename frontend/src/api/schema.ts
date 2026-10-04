@@ -398,6 +398,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/offers/{ref}/ensemble/override": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Override */
+        post: operations["override_api_offers__ref__ensemble_override_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/offers/{ref}/application/mark-submitted": {
         parameters: {
             query?: never;
@@ -756,6 +773,10 @@ export interface components {
          *             winner (story 4.3b).
          *         ensemble_fallback: Why the Ensemble gave no CV, so the baseline stayed; ``None``
          *             otherwise, and always for an Ensemble winner.
+         *         overridden: Whether it is the candidate Bruno chose over the Judge's winner (story
+         *             4.5); only for an Ensemble source.
+         *         unjudged: Whether it is the candidate Bruno chose on a run whose Judge gave no decision
+         *             (story 4.5); only for an Ensemble source, never with ``overridden``.
          */
         BriefCv: {
             cv_document: components["schemas"]["CvDocument"];
@@ -782,6 +803,16 @@ export interface components {
             source: components["schemas"]["AdaptationSource"];
             /** Ensemble Fallback */
             ensemble_fallback?: string | null;
+            /**
+             * Overridden
+             * @default false
+             */
+            overridden: boolean;
+            /**
+             * Unjudged
+             * @default false
+             */
+            unjudged: boolean;
         };
         /**
          * BriefJob
@@ -1436,6 +1467,8 @@ export interface components {
          *         survivors: The survivors, in adapter order.
          *         discarded: The candidates a gate discarded, in adapter order.
          *         dropped: The dropped nodes, in adapter order.
+         *         judge_winner: The Judge's pick, as stored: never changed by an override (story 4.5).
+         *         chosen: The adapter Bruno chose, by the run's latest override; ``None`` without one.
          */
         EnsembleRunView: {
             /** Display No */
@@ -1469,6 +1502,8 @@ export interface components {
             discarded: components["schemas"]["DiscardedView"][];
             /** Dropped */
             dropped: components["schemas"]["DroppedView"][];
+            judge_winner?: components["schemas"]["EnsembleAdapter"] | null;
+            chosen?: components["schemas"]["EnsembleAdapter"] | null;
         };
         /**
          * EnsembleRunViewEnvelope
@@ -3781,6 +3816,84 @@ export interface operations {
             };
             /** @description Not Found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    override_api_offers__ref__ensemble_override_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                ref: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /**
+                     * Run Id
+                     * Format: uuid
+                     */
+                    run_id: string;
+                    adapter: components["schemas"]["EnsembleAdapter"];
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EnsembleRunViewEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -130,6 +130,8 @@ function complete(row: Offer = hydrated(), changes: Partial<BriefView> = {}): Br
       marker: HOSTED,
       package_url: `http://127.0.0.1:8000${PAGE}`,
       source: "baseline",
+      overridden: false,
+      unjudged: false,
     },
     answers: { views: row.answers ?? [], marker: LOCAL },
     complete: true,
@@ -715,6 +717,42 @@ describe("the CV's source", () => {
     expect(copied.split(NEWLINE)[1]).toBe("Ensemble · adapted");
     expect(copied).toContain("Adapted for: Solution Architect at Acme · Ensemble winner, picked by the Judge");
     expect(copied).not.toContain("gave no usable winner");
+  });
+
+  it("names a candidate Bruno chose over the Judge's pick: Ensemble · your choice (story 4.5)", async () => {
+    const user = userEvent.setup();
+    const write = vi.spyOn(navigator.clipboard, "writeText");
+    renderBrief(hydrated(), withCv({ source: "ensemble", overridden: true }));
+    const cv = section("Adapted CV · excerpt");
+
+    expect(cv.querySelector("[data-part='cv-tab']")).toHaveTextContent("Ensemble · your choice");
+    expect(cv.querySelector("[data-part='cv-caption']")).toHaveTextContent(
+      "Adapted for: Solution Architect at Acme · Ensemble candidate, your choice over the Judge's pick",
+    );
+    expect(theBrief().querySelector("[data-part='adaptation-mode']")).toHaveTextContent("Ensemble adaptation");
+    await user.click(within(cv).getByRole("button", { name: /Copy section/ }));
+    expect(String(write.mock.lastCall?.[0] ?? "").split(NEWLINE)[1]).toBe("Ensemble · your choice");
+  });
+
+  it("names a candidate chosen when the Judge gave no pick with a neutral caption (story 4.5)", () => {
+    renderBrief(hydrated(), withCv({ source: "ensemble", unjudged: true }));
+    const cv = section("Adapted CV · excerpt");
+
+    expect(cv.querySelector("[data-part='cv-tab']")).toHaveTextContent("Ensemble · your choice");
+    const caption = cv.querySelector("[data-part='cv-caption']");
+    expect(caption).toHaveTextContent("Adapted for: Solution Architect at Acme · Ensemble candidate, your choice");
+    expect(caption?.textContent).not.toContain("Judge");
+  });
+
+  it("refuses a Brief whose baseline claims to be Bruno's choice", () => {
+    const view = withCv({ source: "baseline", overridden: true });
+
+    expect(isBriefView(view)).toBe(false);
+    expect(isBriefView(withCv({ source: "ensemble", overridden: true }))).toBe(true);
+    expect(isBriefView(withCv({ source: "ensemble", overridden: "yes" as unknown as boolean }))).toBe(false);
+    expect(isBriefView(withCv({ source: "baseline", unjudged: true }))).toBe(false);
+    expect(isBriefView(withCv({ source: "ensemble", overridden: true, unjudged: true }))).toBe(false);
+    expect(isBriefView(withCv({ source: "ensemble", unjudged: true }))).toBe(true);
   });
 });
 

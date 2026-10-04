@@ -53,7 +53,7 @@ from propulse.domain.ensemble_adoption import (
     fallback_reason,
 )
 from propulse.domain.ensemble_record import EnsembleRecord
-from propulse.domain.offers import Offer
+from propulse.domain.offers import Offer, TargetLanguage
 from propulse.pipeline.results import StageResult
 from propulse.ports.adaptation import AdaptationRepository
 from propulse.ports.cost import CostLedger
@@ -111,6 +111,72 @@ def raised_reason(error: Exception) -> str:
 
 def _no_progress(line: str) -> None:
     return None
+
+
+def adoption_of(
+    record: EnsembleRecord,
+    adapter: EnsembleAdapter,
+    *,
+    run_key: str,
+    cache_key: str,
+    target_language: TargetLanguage,
+    cv_version: int,
+    prompt: str | None,
+    overridden: bool = False,
+    unjudged: bool = False,
+) -> NewAdaptation | None:
+    """The adaptation adopting ``adapter``'s stored candidate of ``record`` under ``cache_key``.
+
+    Shared by the Judge's winner (story 4.3b) and Bruno's choice (story 4.5): the candidate's CV
+    and missing keywords, no tone violation (a tone violation discards a candidate in the
+    Ensemble), its adapter's prompt version, ``source = "ensemble"``, the run's id and the
+    adapter; ``overridden`` when Bruno chose it over the Judge's winner, ``unjudged`` when he
+    chose it on a run without one.
+
+    Returns:
+        ``None`` when the prompt version is unknown or the run kept no CV for ``adapter``.
+    """
+    row = record.candidate(adapter)
+    if prompt is None or row is None or row.cv is None:
+        return None
+    return NewAdaptation(
+        run_key=run_key,
+        cache_key=cache_key,
+        offer_id=record.offer_id,
+        cv_document=row.cv,
+        target_language=target_language,
+        cv_version=cv_version,
+        prompt_version=prompt,
+        tone_violations=(),
+        missing_keywords=row.missing_keywords,
+        source=ENSEMBLE,
+        ensemble_run_id=record.id,
+        ensemble_winner=adapter.value,
+        ensemble_overridden=overridden,
+        ensemble_unjudged=unjudged,
+    )
+
+
+def link_marker(
+    ledger: CostLedger, offer: Offer, adopted: Adaptation, adapter: EnsembleAdapter, own: str
+) -> None:
+    """The zero-cost ledger row naming the adopted candidate's own call, ``own``.
+
+    A failure only unmarks it: the adaptation stays adopted, the Brief shows no marker, and
+    ``ensemble.marker_unlinked`` says so.
+    """
+    try:
+        ledger.record_cache_hit(adapter.role.value, adopted.run_key, own)
+    except Exception as err:  # the adaptation stays adopted; the Brief shows no marker
+        observability.emit(
+            UNLINKED_EVENT,
+            component=Component.ENSEMBLE,
+            level="warning",
+            offer_id=offer.id,
+            run_key=adopted.run_key,
+            status="unlinked",
+            payload=observability.describe_error(err),
+        )
 
 
 class EnsembleAdapt:
@@ -208,32 +274,23 @@ class EnsembleAdapt:
         winner = record.winner
         if reason is not None or winner is None:  # a run without a winner has a reason
             return self._fallback(step, current, record, reason or NO_PROMPT_REASON)
-        prompt = self._prompt_versions().get(winner)
-        row = record.candidate(winner)
-        if prompt is None or row is None or row.cv is None:
+        new = adoption_of(
+            record,
+            winner,
+            run_key=adopted_run_key(record.run_key, record.id),
+            cache_key=current.cache_key,
+            target_language=current.target_language,
+            cv_version=current.cv_version,
+            prompt=self._prompt_versions().get(winner),
+        )
+        if new is None:
             return self._fallback(step, current, record, NO_PROMPT_REASON)
-        key = adopted_run_key(record.run_key, record.id)
         try:
-            adopted = self._adaptations.add(
-                NewAdaptation(
-                    run_key=key,
-                    cache_key=current.cache_key,
-                    offer_id=offer.id,
-                    cv_document=row.cv,
-                    target_language=current.target_language,
-                    cv_version=current.cv_version,
-                    prompt_version=prompt,
-                    tone_violations=(),
-                    missing_keywords=row.missing_keywords,
-                    source=ENSEMBLE,
-                    ensemble_run_id=record.id,
-                    ensemble_winner=winner.value,
-                )
-            )
+            adopted = self._adaptations.add(new)
         except Exception:  # the winner could not be stored: the current one stays
             return self._fallback(step, current, record, NOT_STORED_REASON)
         own = ensemble_run_key(winner, offer.id, digest, record.config_version)
-        self._link(offer, adopted, winner, own)
+        link_marker(self._ledger, offer, adopted, winner, own)
         observability.emit(
             ADOPTED_EVENT,
             component=Component.ENSEMBLE,
@@ -249,21 +306,6 @@ class EnsembleAdapt:
             duration_ms=self._elapsed_ms(step.started),
             artifact=adopted,
         )
-
-    def _link(self, offer: Offer, adopted: Adaptation, winner: EnsembleAdapter, own: str) -> None:
-        """The zero-cost ledger row naming the winner's own call; a failure only unmarks it."""
-        try:
-            self._ledger.record_cache_hit(winner.role.value, adopted.run_key, own)
-        except Exception as err:  # the winner stays adopted; the Brief shows no marker
-            observability.emit(
-                UNLINKED_EVENT,
-                component=Component.ENSEMBLE,
-                level="warning",
-                offer_id=offer.id,
-                run_key=adopted.run_key,
-                status="unlinked",
-                payload=observability.describe_error(err),
-            )
 
     def _fallback(
         self,

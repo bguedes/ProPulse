@@ -9,6 +9,7 @@ import type { OfferDetail as Offer } from "../api/offers";
 import { type PackageApi, SERVER_PACKAGE } from "../api/package";
 import {
   adaptationMode,
+  type CvChoice,
   BRIEF_LOADING,
   briefFileLine,
   checkLabel,
@@ -167,6 +168,12 @@ function CvDetails({ cv }: { cv: BriefCv }) {
   );
 }
 
+/** Bruno's part in the CV (story 4.5), from its two flags. */
+function cvChoice(cv: { overridden?: boolean; unjudged?: boolean }): CvChoice {
+  if (cv.overridden === true) return "overridden";
+  return cv.unjudged === true ? "unjudged" : null;
+}
+
 function AdaptedCv({ brief, navigate }: { brief: BriefView; navigate: (path: string) => void }) {
   const { cv, rejection } = brief;
   if (present(cv)) {
@@ -182,6 +189,7 @@ function AdaptedCv({ brief, navigate }: { brief: BriefView; navigate: (path: str
           offerTitle={brief.title}
           company={brief.company}
           source={cv.source ?? "baseline"}
+          choice={cvChoice(cv)}
         />
         <CvDetails cv={cv} />
         {packagePath(cv.package_url) === null ? (
@@ -208,7 +216,8 @@ function AdaptedCv({ brief, navigate }: { brief: BriefView; navigate: (path: str
 function cvText(brief: BriefView): string {
   if (present(brief.cv)) {
     const source = brief.cv.source ?? "baseline";
-    return [...cvPlainLines(brief.cv.cv_document, brief.title, brief.company, source), ...cvMetaText(brief.cv)].join("\n");
+    const lines = cvPlainLines(brief.cv.cv_document, brief.title, brief.company, source, cvChoice(brief.cv));
+    return [...lines, ...cvMetaText(brief.cv)].join("\n");
   }
   if (present(brief.rejection)) return rejectionMessage(brief.rejection);
   return NO_ADAPTATION;
@@ -262,7 +271,8 @@ interface ApplicationBriefProps {
  * story 4.3b), the open-ended answers and the expected fields, in that order; the cover letter
  * renders nothing yet. Under the facts row, `Inspect Judge` (key `E`) opens the deliberation
  * overlay (story 4.4), an inline panel hung under the sticky header across the prose column,
- * never a modal. A sticky
+ * never a modal, where a kept candidate can be chosen over the Judge's pick (story 4.5; the
+ * Brief is then read again, its CV card saying `Ensemble · your choice`). A sticky
  * footer holds the actions that exist once a CV exists: `Copy Package` (key `C`), the package
  * link, the latest package version and, once a package is frozen, `Mark as submitted` (key `M`,
  * confirmed by a second press), replaced by `Submitted · v<N> · <date>` once the Application is
@@ -369,7 +379,12 @@ export function ApplicationBrief({
                 </div>
               )}
             </div>
-            <EnsembleInspector key={`ensemble-${offer.display_no}`} displayNo={offer.display_no} api={ensembleApi} />
+            <EnsembleInspector
+              key={`ensemble-${offer.display_no}`}
+              displayNo={offer.display_no}
+              api={ensembleApi}
+              {...(onGenerated === undefined ? {} : { onOverridden: onGenerated })}
+            />
           </div>
         </BriefRow>
       </header>

@@ -29,7 +29,8 @@ from migration ``0025``, whose messages map onto
 :class:`propulse.ports.errors.PostingMatchDecisionsAppendOnlyViolation`, and ``careers_health``
 from migration ``0026``, whose messages map onto
 :class:`propulse.ports.errors.CareersHealthAppendOnlyViolation`, and ``ensemble_runs`` and
-``ensemble_candidates`` from migration ``0027``, whose messages map onto
+``ensemble_candidates`` from migration ``0027``, ``ensemble_fallbacks`` from migration ``0028``
+and ``ensemble_overrides`` from migration ``0029``, whose messages map onto
 :class:`propulse.ports.errors.EnsembleRunsAppendOnlyViolation`.
 """
 
@@ -299,6 +300,19 @@ ENSEMBLE_FALLBACKS_REPLACE_REJECTED: Final = (
     "ensemble_fallbacks is append-only: a fallback is written once"
 )
 
+ENSEMBLE_OVERRIDES_UPDATE_REJECTED: Final = (
+    "ensemble_overrides is append-only: updates are rejected"
+)
+ENSEMBLE_OVERRIDES_DELETE_REJECTED: Final = (
+    "ensemble_overrides is append-only: deletes are rejected"
+)
+ENSEMBLE_OVERRIDES_REPLACE_REJECTED: Final = (
+    "ensemble_overrides is append-only: an override is written once"
+)
+ENSEMBLE_OVERRIDES_OFFER_REJECTED: Final = (
+    "ensemble_overrides: the offer is not the one of the run or of the application"
+)
+
 ENSEMBLE_RUNS_TRIGGER_MESSAGES: Final = frozenset(
     {
         ENSEMBLE_RUNS_UPDATE_REJECTED,
@@ -310,11 +324,15 @@ ENSEMBLE_RUNS_TRIGGER_MESSAGES: Final = frozenset(
         ENSEMBLE_FALLBACKS_UPDATE_REJECTED,
         ENSEMBLE_FALLBACKS_DELETE_REJECTED,
         ENSEMBLE_FALLBACKS_REPLACE_REJECTED,
+        ENSEMBLE_OVERRIDES_UPDATE_REJECTED,
+        ENSEMBLE_OVERRIDES_DELETE_REJECTED,
+        ENSEMBLE_OVERRIDES_REPLACE_REJECTED,
+        ENSEMBLE_OVERRIDES_OFFER_REJECTED,
     }
 )
-"""The ``ensemble_runs`` and ``ensemble_candidates`` messages (migration ``0027``) and the
-``ensemble_fallbacks`` ones (migration ``0028``), mapped onto
-``EnsembleRunsAppendOnlyViolation``."""
+"""The ``ensemble_runs`` and ``ensemble_candidates`` messages (migration ``0027``), the
+``ensemble_fallbacks`` ones (migration ``0028``) and the ``ensemble_overrides`` ones (migration
+``0029``), mapped onto ``EnsembleRunsAppendOnlyViolation``."""
 
 ADAPTATION_SOURCE_CHECK: Final = "source IN ('baseline', 'ensemble')"
 """The ``adaptations.source`` check (migration ``0028``), mirrored on the ORM row."""
@@ -327,3 +345,15 @@ ADAPTATION_WINNER_CHECK: Final = (
 source, the run id and the winner held together; mirrored on the ORM row."""
 ENSEMBLE_FALLBACK_REASON_CHECK: Final = "length(reason) BETWEEN 1 AND 700"
 """The ``ensemble_fallbacks.reason`` check (migration ``0028``), mirrored on the ORM row."""
+ADAPTATION_OVERRIDDEN_CHECK: Final = (
+    "ensemble_overridden IN (0, 1) AND (ensemble_overridden = 0 OR source = 'ensemble')"
+)
+"""The ``adaptations.ensemble_overridden`` check (migration ``0029``): a flag, set only on an
+Ensemble source; mirrored on the ORM row."""
+ADAPTATION_UNJUDGED_CHECK: Final = (
+    "ensemble_unjudged IN (0, 1) AND "
+    "(ensemble_unjudged = 0 OR (source = 'ensemble' AND ensemble_overridden = 0))"
+)
+"""The ``adaptations.ensemble_unjudged`` check (migration ``0029``): a flag, set only on an
+Ensemble source chosen on a run without a Judge winner, never with ``ensemble_overridden``;
+mirrored on the ORM row."""

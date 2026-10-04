@@ -159,7 +159,7 @@ def test_the_0009_downgrade_drops_an_empty_table(migrated: Engine) -> None:
         command.downgrade(migration_config(connection), "0008")
 
     assert "adaptations" not in inspect(migrated).get_table_names()
-    assert run_migrations(migrated) == ("0008", "0028")
+    assert run_migrations(migrated) == ("0008", "0029")
 
 
 @pytest.mark.parametrize("call", ["add", "current", "cached"])
@@ -185,7 +185,7 @@ def test_an_unreadable_row_is_a_store_error(
             text(
                 "INSERT INTO adaptations VALUES ('y', :offer, 'dddddddddddddddd', "
                 "'dddddddddddddddd', 'not json', 'en', 1, 'p', 't', '[]', '[]', 'baseline', "
-                "NULL, NULL)"
+                "NULL, NULL, 0, 0)"
             ),
             {"offer": str(stored_offer.id)},
         )
@@ -237,7 +237,7 @@ def test_a_row_stored_before_0017_reads_back_unflagged(
             {"offer": str(stored_offer.id), "cv": adapted_document().model_dump_json()},
         )
 
-    assert run_migrations(migrated) == ("0016", "0028")
+    assert run_migrations(migrated) == ("0016", "0029")
     current = StoreAdaptations(sessions).current(stored_offer.id)
     assert current is not None and current.tone_violations == ()
     with pytest.raises(AdaptationsAppendOnlyViolation), migrated.begin() as connection:
@@ -268,4 +268,4 @@ def test_the_0017_downgrade_drops_the_column_while_no_row_is_flagged(
     assert "tone_violations" not in columns
     with pytest.raises(AdaptationsAppendOnlyViolation), migrated.begin() as connection:
         connection.execute(text("DELETE FROM adaptations"))  # the triggers survived
-    assert run_migrations(migrated) == ("0016", "0028")
+    assert run_migrations(migrated) == ("0016", "0029")

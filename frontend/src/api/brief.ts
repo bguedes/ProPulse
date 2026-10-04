@@ -182,8 +182,18 @@ function isCv(value: unknown): boolean {
     typeof value["package_url"] === "string" &&
     optional(value["package_version"], isPackageVersion) &&
     (value["source"] === undefined || member(SOURCE_SET, value["source"])) &&
-    optional(value["ensemble_fallback"], isString)
+    optional(value["ensemble_fallback"], isString) &&
+    choiceFlags(value)
   );
+}
+
+/** Bruno's two choice flags (story 4.5): booleans, set only on an Ensemble CV, never both. */
+function choiceFlags(value: Record<string, unknown>): boolean {
+  const overridden = value["overridden"] ?? false;
+  const unjudged = value["unjudged"] ?? false;
+  if (typeof overridden !== "boolean" || typeof unjudged !== "boolean") return false;
+  if (overridden && unjudged) return false;
+  return !(overridden || unjudged) || value["source"] === "ensemble";
 }
 
 function isRejection(value: unknown): boolean {

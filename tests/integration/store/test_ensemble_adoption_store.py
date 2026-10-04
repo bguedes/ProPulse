@@ -134,7 +134,7 @@ def test_a_row_stored_before_0028_reads_back_as_the_baselines(
             },
         )
 
-    assert run_migrations(migrated) == ("0027", "0028")
+    assert run_migrations(migrated) == ("0027", "0029")
     current = StoreAdaptations(sessions).current(offer.id)
     assert current is not None and current.source == "baseline"
     assert current.ensemble_run_id is None and current.ensemble_winner is None
@@ -245,11 +245,11 @@ def test_an_unusable_store_is_unavailable(
             fresh.latest_for(BASELINE_KEY)
 
 
-def _still_at_0028(engine: Engine) -> None:
+def _still_at_head(engine: Engine) -> None:
     """The refused downgrade rolled back whole: the head revision, the table, the columns."""
     with engine.connect() as connection:
         version = connection.execute(text("SELECT version_num FROM alembic_version")).scalar()
-    assert version == "0028"
+    assert version == "0029"
     assert "ensemble_fallbacks" in inspect(engine).get_table_names()
     columns = {column["name"] for column in inspect(engine).get_columns("adaptations")}
     assert {"source", "ensemble_run_id", "ensemble_winner"} <= columns
@@ -269,7 +269,7 @@ def test_the_0028_downgrade_refuses_while_a_fallback_is_stored(
     with pytest.raises(RuntimeError, match="refusing to drop"), migrated.begin() as connection:
         command.downgrade(migration_config(connection), "0027")
 
-    _still_at_0028(migrated)
+    _still_at_head(migrated)
 
 
 def test_the_0028_downgrade_refuses_while_an_adaptation_is_a_winner(
@@ -288,7 +288,7 @@ def test_the_0028_downgrade_refuses_while_an_adaptation_is_a_winner(
     with pytest.raises(RuntimeError, match="refusing to drop"), migrated.begin() as connection:
         command.downgrade(migration_config(connection), "0027")
 
-    _still_at_0028(migrated)
+    _still_at_head(migrated)
     current = StoreAdaptations(sessions).current(offer.id)
     assert current is not None and current.adopted
 
@@ -304,6 +304,6 @@ def test_the_0028_downgrade_drops_what_it_added_and_upgrades_again(
     assert "ensemble_fallbacks" not in inspect(migrated).get_table_names()
     columns = {column["name"] for column in inspect(migrated).get_columns("adaptations")}
     assert not columns & {"source", "ensemble_run_id", "ensemble_winner"}
-    assert run_migrations(migrated) == ("0027", "0028")
+    assert run_migrations(migrated) == ("0027", "0029")
     current = StoreAdaptations(sessions).current(offer.id)
     assert current is not None and current.source == "baseline"

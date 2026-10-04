@@ -39,14 +39,16 @@ class KeptClean:
 
 
 def reusable(adaptation: Adaptation, *, reuse_adopted: bool = False) -> bool:
-    """Whether ``adaptation`` stays current: clean, or a winner while the Ensemble is on.
+    """Whether ``adaptation`` stays current: clean, a winner while the Ensemble is on, or chosen.
 
     Story 4.3b. The one predicate behind both the cache hit and :func:`store_gated`'s refusal
     to store a flagged result over it. The Judge scored a winner's keyword recall, so its
     keyword flags do not call for a re-run; with the Ensemble off, a winner is treated as any
-    flagged row.
+    flagged row. A candidate Bruno chose (story 4.5: over the Judge's winner, or without one)
+    is human-authored state (AD-23): it always stays current, whatever ``PROPULSE_ENSEMBLE``
+    says, until a forced run.
     """
-    return not adaptation.flagged or (reuse_adopted and adaptation.adopted)
+    return not adaptation.flagged or adaptation.chosen or (reuse_adopted and adaptation.adopted)
 
 
 def read_inputs(offer: Offer, scores: ScoreRepository, inputs: InputsRepository) -> AdaptInputs:

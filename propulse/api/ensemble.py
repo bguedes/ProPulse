@@ -22,25 +22,40 @@ a run of the same Offer is in progress, which is refused rather than queued. A r
 survivor, or whose Judge gave no decision, is still answered ``ok``: each discard, drop and the
 Judge's failure names its reason, and the client says what to do.
 
-The work is done by an :class:`EnsembleRunner` the composition root injects, so this ring
-never imports the Ensemble (AD-12).
+``POST /api/offers/{ref}/ensemble/override`` (story 4.5) records Bruno's choice of a kept
+candidate over the Judge's pick: the body is exactly ``{"run_id": <uuid>, "adapter": <adapter>}``
+(at most 1 000 bytes), the route requires ``X-ProPulse-Client: app`` or ``cli`` and no
+cross-site request, and it calls no model. It answers the run's view with ``chosen`` set to the
+override recorded. A run that is no longer the Offer's latest is refused with
+``override_stale`` (409, read the run again), one whose inputs changed with
+``override_inputs_changed`` (409, re-run the Ensemble), an Application already marked
+submitted with ``application_submitted`` (409), and an adapter the run did not keep with
+``not_selectable`` (422); nothing is stored then. Every run view carries ``judge_winner`` (the
+Judge's pick, unchanged by an override) and ``chosen`` (the latest override's adapter while the
+adaptation it adopted is the current one, else ``null``).
+
+The work is done by an :class:`EnsembleRunner` and an :class:`EnsembleOverrider` the
+composition root injects, so this ring never imports the Ensemble (AD-12).
 """
 
-from typing import Final, Literal, Protocol
+from typing import Any, Final, Literal, Protocol
 from uuid import UUID
 
 from fastapi import APIRouter, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from propulse.api import guard
 from propulse.api.common import (
+    APP_CLIENT_VALUE,
     CLIENT_VALUE,
     HTTP_CONFLICT,
     HTTP_ERROR,
     HTTP_FORBIDDEN,
     HTTP_INVALID,
     HTTP_NOT_FOUND,
+    INVALID_INPUT,
     error_responses,
     failure,
     ok,
@@ -55,13 +70,32 @@ from propulse.domain.ensemble import (
     RunStatus,
     section_headings,
 )
+from propulse.domain.ensemble_override import EnsembleOverride
 from propulse.domain.ensemble_record import CandidateOutcome, CandidateRecord, EnsembleRecord
 from propulse.domain.llm import LlmRole
 from propulse.domain.offers import Offer
-from propulse.ports.errors import EnsembleBusy, OfferInputInvalid, StoreError
+from propulse.ports.errors import (
+    ApplicationSubmitted,
+    EnsembleBusy,
+    NotSelectable,
+    OfferInputInvalid,
+    OverrideInputsChanged,
+    OverrideStale,
+    StoreError,
+)
 
 ENSEMBLE_PATH: Final = "/api/offers/{ref}/ensemble"
 LATEST_PATH: Final = "/api/offers/{ref}/ensemble/latest"
+OVERRIDE_PATH: Final = "/api/offers/{ref}/ensemble/override"
+OVERRIDE_CLIENTS: Final = frozenset({APP_CLIENT_VALUE, CLIENT_VALUE})
+OVERRIDE_STALE: Final = "override_stale"
+NOT_SELECTABLE: Final = "not_selectable"
+OVERRIDE_INPUTS_CHANGED: Final = "override_inputs_changed"
+APPLICATION_SUBMITTED: Final = "application_submitted"
+MAX_OVERRIDE_BODY_BYTES: Final = 1_000
+OVERRIDE_BODY_MESSAGE: Final = (
+    'the body must be exactly {"run_id": "<uuid>", "adapter": "ats" | "recruiter" | "balanced"}'
+)
 ENSEMBLE_ACTION: Final = "ensemble"
 ENSEMBLE_BUSY: Final = "ensemble_busy"
 ENSEMBLE_NOT_RUN: Final = "ensemble_not_run"
@@ -70,6 +104,9 @@ RUN_ERRORS: Final = error_responses(
     HTTP_FORBIDDEN, HTTP_NOT_FOUND, HTTP_CONFLICT, HTTP_INVALID, HTTP_ERROR
 )
 LATEST_ERRORS: Final = error_responses(HTTP_NOT_FOUND, HTTP_INVALID, HTTP_ERROR)
+OVERRIDE_ERRORS: Final = error_responses(
+    HTTP_FORBIDDEN, HTTP_NOT_FOUND, HTTP_CONFLICT, HTTP_INVALID, HTTP_ERROR
+)
 
 
 class CandidateView(BaseModel):
@@ -168,6 +205,8 @@ class EnsembleRunView(BaseModel):
         survivors: The survivors, in adapter order.
         discarded: The candidates a gate discarded, in adapter order.
         dropped: The dropped nodes, in adapter order.
+        judge_winner: The Judge's pick, as stored: never changed by an override (story 4.5).
+        chosen: The adapter Bruno chose, by the run's latest override; ``None`` without one.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -184,6 +223,37 @@ class EnsembleRunView(BaseModel):
     survivors: tuple[CandidateView, ...]
     discarded: tuple[DiscardedView, ...] = ()
     dropped: tuple[DroppedView, ...]
+    judge_winner: EnsembleAdapter | None = None
+    chosen: EnsembleAdapter | None = None
+
+
+class OverrideBody(BaseModel):
+    """The body of ``POST /api/offers/{ref}/ensemble/override``: the run shown, the choice.
+
+    Attributes:
+        run_id: The run Bruno was shown.
+        adapter: The kept candidate he chose.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    run_id: UUID
+    adapter: EnsembleAdapter
+
+
+def _override_schema() -> dict[str, Any]:
+    """The body's schema, its adapter referring to the ``EnsembleAdapter`` component."""
+    schema = OverrideBody.model_json_schema(ref_template="#/components/schemas/{model}")
+    schema.pop("$defs", None)  # the run view already declares ``EnsembleAdapter``
+    return schema
+
+
+OVERRIDE_BODY: Final[dict[str, Any]] = {
+    "requestBody": {
+        "required": True,
+        "content": {"application/json": {"schema": _override_schema()}},
+    }
+}
 
 
 class EnsembleRunViewEnvelope(Envelope[EnsembleRunView]):
@@ -199,6 +269,20 @@ class EnsembleRunner(Protocol):
 
     def latest(self, ref: UUID | int) -> tuple[Offer, EnsembleRecord | None]:
         """The Offer ``ref`` and its latest stored run, or ``None``."""
+        ...
+
+
+class EnsembleOverrider(Protocol):
+    """What the override route needs (story 4.5); ``EnsembleOverrides`` has it."""
+
+    def live(self, offer: Offer, record: EnsembleRecord) -> EnsembleAdapter | None:
+        """The adapter Bruno chose in the run ``run_id``, or ``None``."""
+        ...
+
+    def choose(
+        self, ref: UUID | int, run_id: UUID, adapter: EnsembleAdapter
+    ) -> tuple[Offer, EnsembleRecord, EnsembleOverride]:
+        """Record his choice of ``adapter`` in the run ``run_id`` of the Offer ``ref``."""
         ...
 
 
@@ -231,8 +315,15 @@ def _dropped(row: CandidateRecord) -> DroppedView:
     )
 
 
-def record_view(offer: Offer, record: EnsembleRecord) -> EnsembleRunView:
+def record_view(
+    offer: Offer, record: EnsembleRecord, chosen: EnsembleAdapter | None = None
+) -> EnsembleRunView:
     """The stored run as answered: as written, adapters, scores, verdicts, gates and reasons.
+
+    Args:
+        offer: The Offer.
+        record: Its stored run.
+        chosen: Bruno's live choice in the run (story 4.5), or ``None``.
 
     Raises:
         StoreError: A row does not hold what a stored run holds.
@@ -261,13 +352,23 @@ def record_view(offer: Offer, record: EnsembleRecord) -> EnsembleRunView:
             if row.outcome is CandidateOutcome.DISCARDED
         ),
         dropped=tuple(_dropped(row) for row in rows if row.outcome is CandidateOutcome.DROPPED),
+        judge_winner=record.winner,
+        chosen=chosen,
     )
 
 
-def _run(service: EnsembleRunner, ref: UUID | int) -> JSONResponse:
+def _chosen(
+    overrider: EnsembleOverrider | None, offer: Offer, record: EnsembleRecord
+) -> EnsembleAdapter | None:
+    return None if overrider is None else overrider.live(offer, record)
+
+
+def _run(
+    service: EnsembleRunner, overrider: EnsembleOverrider | None, ref: UUID | int
+) -> JSONResponse:
     try:
         offer, record = service.run(ref)
-        view = record_view(offer, record)
+        view = record_view(offer, record, _chosen(overrider, offer, record))
     except EnsembleBusy as err:  # its message names the Offer and the remedy only
         return failure(ENSEMBLE_BUSY, str(err), HTTP_CONFLICT)
     except Exception as err:  # every failure becomes an envelope; none leaks a message
@@ -275,10 +376,13 @@ def _run(service: EnsembleRunner, ref: UUID | int) -> JSONResponse:
     return ok(view.model_dump(mode="json"))
 
 
-def _latest(service: EnsembleRunner, ref: UUID | int) -> JSONResponse:
+def _latest(
+    service: EnsembleRunner, overrider: EnsembleOverrider | None, ref: UUID | int
+) -> JSONResponse:
     try:
         offer, record = service.latest(ref)
-        view = None if record is None else record_view(offer, record)
+        chosen = None if record is None else _chosen(overrider, offer, record)
+        view = None if record is None else record_view(offer, record, chosen)
     except Exception as err:  # every failure becomes an envelope; none leaks a message
         return failure(*classify_error(err))
     if view is None:
@@ -290,11 +394,41 @@ def _latest(service: EnsembleRunner, ref: UUID | int) -> JSONResponse:
     return ok(view.model_dump(mode="json"))
 
 
-def build_ensemble_router(service: EnsembleRunner) -> APIRouter:
-    """Build the Ensemble's routes around ``service``.
+def _override(overrider: EnsembleOverrider, ref: UUID | int, body: OverrideBody) -> JSONResponse:
+    try:
+        offer, record, stored = overrider.choose(ref, body.run_id, body.adapter)
+        view = record_view(offer, record, stored.to_adapter)
+    except OverrideStale as err:  # its message names the Offer and the remedy only
+        return failure(OVERRIDE_STALE, str(err), HTTP_CONFLICT)
+    except OverrideInputsChanged as err:  # likewise
+        return failure(OVERRIDE_INPUTS_CHANGED, str(err), HTTP_CONFLICT)
+    except ApplicationSubmitted as err:  # likewise
+        return failure(APPLICATION_SUBMITTED, str(err), HTTP_CONFLICT)
+    except NotSelectable as err:  # its message names the adapter only
+        return failure(NOT_SELECTABLE, str(err), HTTP_INVALID)
+    except Exception as err:  # every failure becomes an envelope; none leaks a message
+        return failure(*classify_error(err))
+    return ok(view.model_dump(mode="json"))
+
+
+def parse_override(raw: bytes) -> OverrideBody | None:
+    """The choice in ``raw``, or ``None`` when it is not exactly ``{run_id, adapter}``."""
+    if len(raw) > MAX_OVERRIDE_BODY_BYTES:
+        return None
+    try:
+        return OverrideBody.model_validate_json(raw)
+    except ValidationError:  # the body is never echoed back
+        return None
+
+
+def build_ensemble_router(
+    service: EnsembleRunner, overrider: EnsembleOverrider | None = None
+) -> APIRouter:
+    """Build the Ensemble's routes around ``service``, the override route around ``overrider``.
 
     Returns:
-        The router. The blocking service calls run in the thread pool.
+        The router; without ``overrider``, no override route and every ``chosen`` is ``null``.
+        The blocking service calls run in the thread pool.
     """
     router = APIRouter()
 
@@ -306,13 +440,34 @@ def build_ensemble_router(service: EnsembleRunner) -> APIRouter:
         parsed = parse_ref(ref)
         if parsed is None:
             return failure(*classify_error(OfferInputInvalid("ref", BAD_REF)))
-        return _run(service, parsed)
+        return _run(service, overrider, parsed)
 
     @router.get(LATEST_PATH, response_model=EnsembleRunViewEnvelope, responses=LATEST_ERRORS)
     def latest(ref: str) -> JSONResponse:
         parsed = parse_ref(ref)
         if parsed is None:
             return failure(*classify_error(OfferInputInvalid("ref", BAD_REF)))
-        return _latest(service, parsed)
+        return _latest(service, overrider, parsed)
+
+    if overrider is not None:
+        chooser = overrider
+
+        @router.post(
+            OVERRIDE_PATH,
+            response_model=EnsembleRunViewEnvelope,
+            responses=OVERRIDE_ERRORS,
+            openapi_extra=OVERRIDE_BODY,
+        )
+        async def override(request: Request, ref: str) -> JSONResponse:
+            refusal = guard.refused(request, OVERRIDE_CLIENTS)
+            if refusal is not None:
+                return refusal
+            parsed = parse_ref(ref)
+            if parsed is None:
+                return failure(*classify_error(OfferInputInvalid("ref", BAD_REF)))
+            body = parse_override(await request.body())
+            if body is None:
+                return failure(INVALID_INPUT, OVERRIDE_BODY_MESSAGE, HTTP_INVALID)
+            return await run_in_threadpool(_override, chooser, parsed, body)
 
     return router

@@ -67,6 +67,7 @@ from propulse.adapters.store import (
     StoreCostLedger,
     StoreCriteria,
     StoreEnsembleFallbacks,
+    StoreEnsembleOverrides,
     StoreEnsembleRuns,
     StoreInputs,
     StoreJobs,
@@ -115,6 +116,7 @@ from propulse.pipeline.brief import BriefReader
 from propulse.pipeline.cv_import import CvImportStage
 from propulse.pipeline.cv_inputs import CvInputsService
 from propulse.pipeline.ensemble_adoption import EnsembleAdapt
+from propulse.pipeline.ensemble_override import EnsembleOverrides
 from propulse.pipeline.field_list import FieldListValues
 from propulse.pipeline.generation import (
     AdaptRun,
@@ -560,6 +562,8 @@ class Services:
         posting_matches: The postings found on employers' sites and Bruno's answer to them
             (story 8.4b); ``None`` without careers settings.
         ensemble: The Ensemble's demo service (story 4.1); ``None`` without its budgets.
+        ensemble_overrides: Bruno's choices over the Judge's pick (story 4.5); ``None``
+            without the Ensemble's budgets.
     """
 
     cv: CvInputsService
@@ -582,6 +586,7 @@ class Services:
     resolver: ResolutionWorker | None = None
     posting_matches: PostingMatches | None = None
     ensemble: EnsembleService | None = None
+    ensemble_overrides: EnsembleOverrides | None = None
 
     def start_resolver(self) -> Callable[[], None]:
         """Start the resolution worker, if any; return what stops it (a no-op without one)."""
@@ -605,6 +610,7 @@ class Services:
             criteria=self.scoring,
             package=self.package,
             ensemble=self.ensemble,
+            ensemble_overrides=self.ensemble_overrides,
             jobs=self.generation,
             latest_jobs=self.generation,
             answers=self.answers,
@@ -882,6 +888,37 @@ def _ensemble_service(
     return EnsembleService(find, ensemble.record, runs.latest_for_offer), ensemble
 
 
+def wire_overrides(
+    sessions: StoreSessions,
+    find: Callable[[UUID | int], Offer],
+    adapter: AdaptStage,
+    ensemble: Ensemble,
+    applications: StoreApplications,
+    adaptations: AdaptationRepository,
+    ledger: CostLedger,
+) -> EnsembleOverrides:
+    """Bruno's choices over the Judge's pick (story 4.5), adopted under AdaptStage's cache key.
+
+    The latest run is read from the same append-only ``ensemble_runs``; the chosen candidate's
+    prompt version is the Ensemble's, as for an adopted winner (story 4.3b).
+    """
+
+    def prompt_versions() -> dict[EnsembleAdapter, str]:
+        return ensemble.prompt_versions
+
+    return EnsembleOverrides(
+        find,
+        StoreEnsembleRuns(sessions).latest_for_offer,
+        StoreEnsembleOverrides(sessions),
+        applications,
+        adaptations,
+        ledger,
+        inputs_of=adapter.inputs_of,
+        adapt_config=adapter.config_version,
+        prompt_versions=prompt_versions,
+    )
+
+
 UNWIRED_EVENT: Final = "ensemble.unwired"
 UNWIRED_REASON: Final = "no Ensemble call budgets were loaded from config/models.toml"
 
@@ -1113,6 +1150,13 @@ def wire_services(
         )
     )
     fallbacks = StoreEnsembleFallbacks(sessions)
+    overrides = (
+        None
+        if ensemble is None
+        else wire_overrides(
+            sessions, manual.get, adapter, ensemble[1], applications, adaptations, ledger
+        )
+    )
     generation_adapt = wire_generation_adapt(
         adapter,
         ensemble if enabled else None,
@@ -1168,4 +1212,5 @@ def wire_services(
         resolver=resolver,
         posting_matches=posting_matches,
         ensemble=None if ensemble is None else ensemble[0],
+        ensemble_overrides=overrides,
     )

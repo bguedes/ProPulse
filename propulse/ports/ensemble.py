@@ -7,12 +7,19 @@ read back from them, never recomputed.
 ``ensemble_fallbacks`` (story 4.3b) is append-only too: one row each time generation kept the
 baseline adaptation because the Ensemble gave no CV, against that adaptation's run key, so the
 Application Brief can say why.
+
+``ensemble_overrides`` (story 4.5) is append-only: one row each time Bruno chose a kept
+candidate of a run, against the Application, appended with the adaptation adopting it in one
+unit of work.
 """
 
+from collections.abc import Callable
 from typing import Protocol
 from uuid import UUID
 
+from propulse.domain.adaptation import Adaptation, NewAdaptation
 from propulse.domain.ensemble_adoption import EnsembleFallback, NewEnsembleFallback
+from propulse.domain.ensemble_override import EnsembleOverride, NewEnsembleOverride
 from propulse.domain.ensemble_record import EnsembleRecord, NewEnsembleRecord
 
 
@@ -52,6 +59,39 @@ class EnsembleFallbackRepository(Protocol):
 
     def latest_for(self, adaptation_run_key: str) -> EnsembleFallback | None:
         """The last fallback recorded against the adaptation ``adaptation_run_key``, or ``None``.
+
+        Raises:
+            StoreUnavailable: The database could not be read.
+            StoreError: Any other failure, a row that cannot be read back included.
+        """
+        ...
+
+
+class EnsembleOverrideRepository(Protocol):
+    """Appends Bruno's choices among a run's kept candidates, and reads a run's live one."""
+
+    def add(
+        self,
+        override: NewEnsembleOverride,
+        adoption: NewAdaptation,
+        *,
+        verify: Callable[[], None],
+    ) -> tuple[EnsembleOverride, Adaptation]:
+        """Append ``override`` and the adaptation adopting it in one unit of work, dated now.
+
+        ``verify`` runs inside that unit of work, after its ``BEGIN IMMEDIATE``, before anything
+        is written: no other writer can change what it checks until the unit commits. Whatever
+        it raises propagates, nothing written.
+
+        Raises:
+            StoreUnavailable: The database could not be written.
+            StoreError: Any other failure, an adoption that does not match the override or a
+                run key already stored included; nothing was written.
+        """
+        ...
+
+    def latest_for_run(self, run_id: UUID) -> EnsembleOverride | None:
+        """The last override recorded against the run ``run_id``, or ``None``.
 
         Raises:
             StoreUnavailable: The database could not be read.

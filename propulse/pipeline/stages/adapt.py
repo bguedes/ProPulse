@@ -7,9 +7,10 @@ each gate rejected, up to :data:`MAX_ATTEMPTS` attempts. Then the usable attempt
 flags (the earliest on a tie) is stored as the adaptation, flagged; else the last attempt is
 stored as a rejection, never exported, and the result is ``failed``. A flagged result is never
 stored over a clean adaptation under the same key. A clean ``ok`` result under the same run key
-(AD-8), or, while the Ensemble is on, an Ensemble winner adopted under it (story 4.3b), is
-returned without a call, as a zero-cost cache hit, unless the run is forced; the
-configuration version folds in both prompts, both chains, the comparator and the three gates.
+(AD-8), or, while the Ensemble is on, an Ensemble winner adopted under it (story 4.3b), or,
+always, a candidate Bruno chose (story 4.5, AD-23), is returned without a call, as a zero-cost
+cache hit, unless the run is forced; the configuration version folds in both prompts, both
+chains, the comparator and the three gates.
 
 Preconditions raise before any call, each after an ``offer.adapt_skipped`` entry:
 :class:`OfferNotHydrated` without the Offer's full text, :class:`OfferNotScored` without a Score

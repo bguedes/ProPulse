@@ -1576,6 +1576,112 @@
         }
       }
     },
+    "/api/offers/{ref}/ensemble/override": {
+      "post": {
+        "summary": "Override",
+        "operationId": "override_api_offers__ref__ensemble_override_post",
+        "parameters": [
+          {
+            "name": "ref",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Ref"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnsembleRunViewEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "description": "The body of ``POST /api/offers/{ref}/ensemble/override``: the run shown, the choice.\n\nAttributes:\n    run_id: The run Bruno was shown.\n    adapter: The kept candidate he chose.",
+                "properties": {
+                  "run_id": {
+                    "format": "uuid",
+                    "title": "Run Id",
+                    "type": "string"
+                  },
+                  "adapter": {
+                    "$ref": "#/components/schemas/EnsembleAdapter"
+                  }
+                },
+                "required": [
+                  "run_id",
+                  "adapter"
+                ],
+                "title": "OverrideBody",
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/offers/{ref}/application/mark-submitted": {
       "post": {
         "summary": "Mark Submitted",
@@ -2516,6 +2622,16 @@
               }
             ],
             "title": "Ensemble Fallback"
+          },
+          "overridden": {
+            "type": "boolean",
+            "title": "Overridden",
+            "default": false
+          },
+          "unjudged": {
+            "type": "boolean",
+            "title": "Unjudged",
+            "default": false
           }
         },
         "additionalProperties": false,
@@ -2528,7 +2644,7 @@
           "package_url"
         ],
         "title": "BriefCv",
-        "description": "The current adaptation, as the package page would show it.\n\nAttributes:\n    cv_document: The adapted CV, structured.\n    target_language: The language it is written in.\n    created_at: When it was stored.\n    tone_violations: The tone rules it breaks; empty when it passed the tone gate.\n    missing_keywords: The matched keywords its opening lacks.\n    section_regularity: The standard structure checks' result.\n    marker: The model that wrote it: the CV adapter's for the baseline, the winning\n        adapter's for an Ensemble winner; ``None`` without a ledger row.\n    package_url: The package page.\n    package_version: The Offer's latest frozen package version (story 3.10B); ``None``\n        before its first copy or when the snapshots cannot be read.\n    source: ``baseline`` for the single-prompt adaptation, ``ensemble`` for the Judge's\n        winner (story 4.3b).\n    ensemble_fallback: Why the Ensemble gave no CV, so the baseline stayed; ``None``\n        otherwise, and always for an Ensemble winner."
+        "description": "The current adaptation, as the package page would show it.\n\nAttributes:\n    cv_document: The adapted CV, structured.\n    target_language: The language it is written in.\n    created_at: When it was stored.\n    tone_violations: The tone rules it breaks; empty when it passed the tone gate.\n    missing_keywords: The matched keywords its opening lacks.\n    section_regularity: The standard structure checks' result.\n    marker: The model that wrote it: the CV adapter's for the baseline, the winning\n        adapter's for an Ensemble winner; ``None`` without a ledger row.\n    package_url: The package page.\n    package_version: The Offer's latest frozen package version (story 3.10B); ``None``\n        before its first copy or when the snapshots cannot be read.\n    source: ``baseline`` for the single-prompt adaptation, ``ensemble`` for the Judge's\n        winner (story 4.3b).\n    ensemble_fallback: Why the Ensemble gave no CV, so the baseline stayed; ``None``\n        otherwise, and always for an Ensemble winner.\n    overridden: Whether it is the candidate Bruno chose over the Judge's winner (story\n        4.5); only for an Ensemble source.\n    unjudged: Whether it is the candidate Bruno chose on a run whose Judge gave no decision\n        (story 4.5); only for an Ensemble source, never with ``overridden``."
       },
       "BriefJob": {
         "properties": {
@@ -3748,6 +3864,26 @@
             },
             "type": "array",
             "title": "Dropped"
+          },
+          "judge_winner": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EnsembleAdapter"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "chosen": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EnsembleAdapter"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false,
@@ -3761,7 +3897,7 @@
           "dropped"
         ],
         "title": "EnsembleRunView",
-        "description": "What ``POST /api/offers/{ref}/ensemble`` and ``GET …/ensemble/latest`` answer.\n\nAttributes:\n    display_no: The Offer's number.\n    run_id: The stored run's id.\n    created_at: When it was stored, UTC, ISO 8601.\n    status: ``ok`` with two survivors or more, ``degraded`` with one, ``no_survivor``\n        with none, ``judge_unavailable`` when the Judge gave no decision.\n    reason: Why the run is not ``ok``; ``None`` when it is.\n    winner: The Judge's pick, a survivor; ``None`` without one.\n    rationale: The Judge's one-line rationale; ``None`` without a winner.\n    judge_failure: Why the Judge gave no decision (``timeout``, an error's type or an\n        invalid pick); set exactly when the status is ``judge_unavailable``.\n    judge_order: The order the survivors were shown to the Judge.\n    survivors: The survivors, in adapter order.\n    discarded: The candidates a gate discarded, in adapter order.\n    dropped: The dropped nodes, in adapter order."
+        "description": "What ``POST /api/offers/{ref}/ensemble`` and ``GET …/ensemble/latest`` answer.\n\nAttributes:\n    display_no: The Offer's number.\n    run_id: The stored run's id.\n    created_at: When it was stored, UTC, ISO 8601.\n    status: ``ok`` with two survivors or more, ``degraded`` with one, ``no_survivor``\n        with none, ``judge_unavailable`` when the Judge gave no decision.\n    reason: Why the run is not ``ok``; ``None`` when it is.\n    winner: The Judge's pick, a survivor; ``None`` without one.\n    rationale: The Judge's one-line rationale; ``None`` without a winner.\n    judge_failure: Why the Judge gave no decision (``timeout``, an error's type or an\n        invalid pick); set exactly when the status is ``judge_unavailable``.\n    judge_order: The order the survivors were shown to the Judge.\n    survivors: The survivors, in adapter order.\n    discarded: The candidates a gate discarded, in adapter order.\n    dropped: The dropped nodes, in adapter order.\n    judge_winner: The Judge's pick, as stored: never changed by an override (story 4.5).\n    chosen: The adapter Bruno chose, by the run's latest override; ``None`` without one."
       },
       "EnsembleRunViewEnvelope": {
         "properties": {

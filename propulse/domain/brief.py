@@ -139,6 +139,10 @@ class BriefCv(_Part):
             winner (story 4.3b).
         ensemble_fallback: Why the Ensemble gave no CV, so the baseline stayed; ``None``
             otherwise, and always for an Ensemble winner.
+        overridden: Whether it is the candidate Bruno chose over the Judge's winner (story
+            4.5); only for an Ensemble source.
+        unjudged: Whether it is the candidate Bruno chose on a run whose Judge gave no decision
+            (story 4.5); only for an Ensemble source, never with ``overridden``.
     """
 
     cv_document: CvDocument
@@ -152,11 +156,17 @@ class BriefCv(_Part):
     package_version: int | None = Field(default=None, ge=1)
     source: AdaptationSource = "baseline"
     ensemble_fallback: str | None = None
+    overridden: bool = False
+    unjudged: bool = False
 
     @model_validator(mode="after")
     def _no_fallback_for_a_winner(self) -> Self:
         if self.source == "ensemble" and self.ensemble_fallback is not None:
             raise ValueError("an Ensemble winner carries no fallback")
+        if (self.overridden or self.unjudged) and self.source != "ensemble":
+            raise ValueError("only an Ensemble candidate can be chosen over the Judge's pick")
+        if self.overridden and self.unjudged:
+            raise ValueError("a candidate chosen without a Judge winner overrules no pick")
         return self
 
 

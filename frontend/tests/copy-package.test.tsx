@@ -78,6 +78,8 @@ function adapted(version: number | null = null): BriefView {
       package_url: `http://127.0.0.1:8000${PAGE}`,
       package_version: version,
       source: "baseline",
+      overridden: false,
+      unjudged: false,
     },
     complete: true,
   };

@@ -62,17 +62,39 @@ export const NOT_SCORED = "Not scored yet: the Scorer has not rated this Offer."
 export const CV_TAB = "baseline · adapted";
 /** The tab strip of an Ensemble winner's card (story 4.3b). */
 export const CV_TAB_ENSEMBLE = "Ensemble · adapted";
+/** The tab strip of the candidate Bruno chose over the Judge's pick (story 4.5). */
+export const CV_TAB_CHOSEN = "Ensemble · your choice";
 
-/** The CV card's tab strip, by its source. */
-export function cvTab(source: AdaptationSource = "baseline"): string {
-  return source === "ensemble" ? CV_TAB_ENSEMBLE : CV_TAB;
+/**
+ * Bruno's part in an Ensemble CV (story 4.5): `overridden` over the Judge's winner, `unjudged`
+ * when the Judge gave no pick, `null` when it is the Judge's own.
+ */
+export type CvChoice = "overridden" | "unjudged" | null;
+
+/** The CV card's tab strip, by its source and Bruno's part in it. */
+export function cvTab(source: AdaptationSource = "baseline", choice: CvChoice = null): string {
+  if (source !== "ensemble") return CV_TAB;
+  return choice === null ? CV_TAB_ENSEMBLE : CV_TAB_CHOSEN;
 }
 
 /**
- * The caption under the card: `Adapted for: <title> at <company> · baseline adaptation, ...`, or
- * `... · Ensemble winner, picked by the Judge` for an Ensemble winner.
+ * The caption under the card: `Adapted for: <title> at <company> · baseline adaptation, ...`,
+ * `... · Ensemble winner, picked by the Judge` for an Ensemble winner, `... · Ensemble
+ * candidate, your choice over the Judge's pick` for the one Bruno chose over it, or `... ·
+ * Ensemble candidate, your choice` for the one he chose when the Judge gave no pick (story 4.5).
  */
-export function adaptedFor(title: string, company: string, source: AdaptationSource = "baseline"): string {
+export function adaptedFor(
+  title: string,
+  company: string,
+  source: AdaptationSource = "baseline",
+  choice: CvChoice = null,
+): string {
+  if (source === "ensemble" && choice === "overridden") {
+    return `Adapted for: ${title} at ${company} · Ensemble candidate, your choice over the Judge's pick`;
+  }
+  if (source === "ensemble" && choice === "unjudged") {
+    return `Adapted for: ${title} at ${company} · Ensemble candidate, your choice`;
+  }
   if (source === "ensemble") return `Adapted for: ${title} at ${company} · Ensemble winner, picked by the Judge`;
   return `Adapted for: ${title} at ${company} · baseline adaptation, no Judge weighting yet`;
 }

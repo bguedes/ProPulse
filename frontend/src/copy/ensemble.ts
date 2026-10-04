@@ -91,6 +91,51 @@ export const CANDIDATE_SUBTITLES: Record<EnsembleAdapter, string> = {
 export const WINNER_LABEL = "Winner, picked by the Judge";
 export const SELECTED_STAMP = "SELECTED";
 
+// ------------------------------------------------------------------ the override (story 4.5)
+/** The Judge's original card, once Bruno chose another. */
+export const JUDGE_PICK_LABEL = "Judge's pick";
+/** The card Bruno chose over the Judge's pick. */
+export const YOUR_CHOICE_LABEL = "Your choice";
+
+/** The accessible name of a kept card that is not the Judge's pick: `Choose recruiter instead of the Judge's pick`. */
+export function chooseInstead(adapter: EnsembleAdapter): string {
+  return `Choose ${ADAPTER_SHORT[adapter]} instead of the Judge's pick`;
+}
+
+/** The accessible name of the Judge's own card, to go back to it: `Choose ATS, the Judge's pick`. */
+export function chooseJudgePick(adapter: EnsembleAdapter): string {
+  return `Choose ${ADAPTER_SHORT[adapter]}, the Judge's pick`;
+}
+
+/** The accessible name of a kept card when the Judge gave no pick: `Choose balanced`. */
+export function chooseCandidate(adapter: EnsembleAdapter): string {
+  return `Choose ${ADAPTER_SHORT[adapter]}`;
+}
+
+/** The card footer's visible button label; its accessible name says which and over what. */
+export const CHOOSE_LABEL = "Choose";
+
+/** The action of the banner over a choice not recorded: the run is read again. */
+export const READ_RUN_AGAIN = "Read the run again";
+
+/** Why a choice was refused when the Offer, its Score or the CV changed since the run shown. */
+export function inputsChanged(displayNo: number): string {
+  return `the Offer, its Score or the CV changed since this run: re-run the Ensemble with ${ensembleCommand(displayNo)}`;
+}
+
+/**
+ * A refused or failed override; nothing was recorded.
+ * @errorBanner
+ */
+export function overrideNotRecorded(reason: string): string {
+  return `Choice not recorded: ${reason}`;
+}
+
+/** An adapter's short name, as the override's toast and names say it: `ATS`, `recruiter`, `balanced`. */
+export function adapterShort(adapter: EnsembleAdapter): string {
+  return ADAPTER_SHORT[adapter];
+}
+
 // ------------------------------------------------------------------ the scorelines
 export const KEYWORD_RECALL = "Keyword recall";
 export const SECTION_REGULARITY = "Section-header regularity";

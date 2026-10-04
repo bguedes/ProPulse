@@ -21,6 +21,8 @@ interface GhostButtonProps {
   keyShortcuts?: string | undefined;
   /** The `data-part` that names it for the tests. */
   part?: string | undefined;
+  /** A toggle's state, announced through `aria-pressed`; absent for a plain action. */
+  pressed?: boolean | undefined;
 }
 
 /**
@@ -38,6 +40,7 @@ export function GhostButton({
   buttonRef,
   keyShortcuts,
   part,
+  pressed,
 }: GhostButtonProps) {
   return (
     <button
@@ -45,6 +48,7 @@ export function GhostButton({
       type="button"
       data-part={part}
       aria-keyshortcuts={keyShortcuts}
+      aria-pressed={pressed}
       onClick={onClick}
       disabled={disabled}
       aria-label={name}

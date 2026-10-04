@@ -1219,7 +1219,7 @@ describe("the package link and the re-read", () => {
     expect(onGenerated).toHaveBeenCalledTimes(1);
   });
 
-  it("skips the quiet re-read while a read is in flight, and records a failed one", async () => {
+  it("queues one quiet re-read while a read is in flight, and records a failed one", async () => {
     vi.useFakeTimers();
     const app = fakeApp([offer(5, { hydration: "pasted", answers: [answer(WHY)] })]);
     const { result } = renderHook(() => useMorningList(morningApi(app.fetcher)));
@@ -1228,9 +1228,13 @@ describe("the package link and the re-read", () => {
     app.detailGates.set(5, gate);
     act(() => result.current.select(5));
     act(() => result.current.refreshDetail());
+    act(() => result.current.refreshDetail()); // asked twice: still one more read
+    app.detailGates.delete(5);
     gate.resolve();
     await tick();
-    expect(app.log.filter((line) => line === "GET /api/offers/5")).toHaveLength(1);
+    await tick();
+    // The read in flight may predate the change the refresh is for: one more read follows it.
+    expect(app.log.filter((line) => line === "GET /api/offers/5")).toHaveLength(2);
 
     app.detailGates.delete(5);
     app.offers = [];

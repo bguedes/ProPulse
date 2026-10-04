@@ -11,8 +11,9 @@ Application's status with what Bruno marked submitted (story 3.11). Each
 model-produced part is marked with the provider and model the cost ledger names for the
 artifact's run key and producing role (``SCORER``, ``CV_ADAPTER``, ``ANSWER_DRAFTER``; for an
 adopted Ensemble winner, the winning adapter's role). The CV says which source wrote it,
-``baseline`` or ``ensemble`` (story 4.3b), and a baseline the Ensemble fell back to carries the
-recorded reason.
+``baseline`` or ``ensemble`` (story 4.3b), whether Bruno chose it over the Judge's winner
+(``overridden``, story 4.5) or on a run without one (``unjudged``), and a baseline the
+Ensemble fell back to carries the recorded reason.
 
 The latest job is read first, then the artifacts: each read is its own transaction, and a
 stage's artifact commits before its job finishes, so a job seen finished always finds its
@@ -234,6 +235,8 @@ class BriefReader:
             package_version=version,
             source=adaptation.source,
             ensemble_fallback=None if adaptation.adopted else self._fallback(offer, adaptation),
+            overridden=adaptation.ensemble_overridden,
+            unjudged=adaptation.ensemble_unjudged,
         )
 
     def _fallback(self, offer: Offer, adaptation: Adaptation) -> str | None:

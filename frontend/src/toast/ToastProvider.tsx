@@ -1,8 +1,9 @@
 /**
  * The one toast of the app: `ToastProvider` (mounted once, in `App`) and `useToast()`.
  *
- * - `show(message)` accepts only the reserved copy or Copy Package's typed variant
- *   (`ToastMessage`, a closed union): there is no free-text toast, and no toast for an error.
+ * - `show(message)` accepts only the reserved copy or a typed variant (`ToastMessage`, a closed
+ *   union): there is no free-text toast, and no toast for an error but a Judge choice not
+ *   recorded after its overlay closed (story 4.5), when no banner is left to say it.
  * - A toast dismisses itself after `TOAST_MS`; a new one replaces the current one, and restarts
  *   the delay, so two never show at once.
  * - The status region is always mounted; only its text changes, so each toast is announced.

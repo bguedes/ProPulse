@@ -27,8 +27,10 @@
  * - Each error has its natural retry: `reload` reads the queue again, `reloadDetail` the
  *   selected Offer, `toggleDream` re-toggles (the flag reverted), and `runNow` runs again.
  *   `refreshDetail` reads the selected Offer again without clearing the pane (a generation
- *   ended), so the answers grid keeps its unsaved edits; it is skipped while a detail read is
- *   in flight, and a failure is `refreshError`, shown in the pane with a retry.
+ *   ended, a Judge override recorded), so the answers grid keeps its unsaved edits; asked while
+ *   a detail or Brief read is in flight, it is queued and runs once (however often it was asked)
+ *   when that read settles, for the Offer still picked; a failure is `refreshError`, shown in the
+ *   pane with a retry.
  * - `hydrate` stores the text pasted for the selected Offer (story 3.2), one store per Offer at
  *   a time: `hydrating` holds for that Offer only, from the post until its detail is read again
  *   (so no second post can leave meanwhile), and another Offer picked meanwhile stays usable.
@@ -269,6 +271,9 @@ export function useMorningList(api: MorningApi = SERVER_MORNING): MorningState {
   const detailInFlight = useRef(0);
   const briefReads = useRef(0);
   const briefInFlight = useRef(0);
+  /** The Offer whose quiet refresh was asked while a read was in flight: read once it settles. */
+  const refreshQueued = useRef<number | null>(null);
+  const runQueued = useRef<(ref: number) => void>(() => undefined);
   const shownBrief = useRef<BriefView | null>(null);
   const shown = useRef<OfferSummary[] | null>(null);
   const pane = useRef<OfferDetail | null>(null);
@@ -353,6 +358,14 @@ export function useMorningList(api: MorningApi = SERVER_MORNING): MorningState {
    * Read Offer `ref`'s Brief. Only the latest Brief read is applied, and only while `ref` is
    * still picked. A `quiet` failure keeps the Brief and shows nothing but `onQuietFailure`.
    */
+  /** Run the refresh queued while a read was in flight, once none is, for the Offer still picked. */
+  const drainRefresh = useCallback((): void => {
+    const queued = refreshQueued.current;
+    if (queued === null || detailInFlight.current > 0 || briefInFlight.current > 0) return;
+    refreshQueued.current = null;
+    if (live.current && picked.current === queued) runQueued.current(queued);
+  }, []);
+
   const readBriefOf = useCallback(
     (ref: number, quiet: boolean, onQuietFailure?: (message: string) => void): Promise<void> => {
       briefReads.current += 1;
@@ -386,9 +399,10 @@ export function useMorningList(api: MorningApi = SERVER_MORNING): MorningState {
             setBrief(null);
             setBriefError(briefNotLoaded(reasonOf(err)));
           },
-        );
+        )
+        .finally(drainRefresh);
     },
-    [api],
+    [api, drainRefresh],
   );
 
   /**
@@ -431,10 +445,15 @@ export function useMorningList(api: MorningApi = SERVER_MORNING): MorningState {
             setBrief(null);
             setDetailError(offerNotLoaded(reasonOf(err)));
           },
-        );
+        )
+        .finally(drainRefresh);
     },
-    [api, readBriefOf, withLocalDream],
+    [api, readBriefOf, withLocalDream, drainRefresh],
   );
+
+  useEffect(() => {
+    runQueued.current = (ref) => void readDetail(ref, true, setRefreshError);
+  }, [readDetail]);
 
   useEffect(() => {
     live.current = true;
@@ -613,8 +632,13 @@ export function useMorningList(api: MorningApi = SERVER_MORNING): MorningState {
   }, [readBriefOf]);
 
   const refreshDetail = useCallback(() => {
-    // A read already in flight answers with the newer state; this one would supersede it.
-    if (picked.current === null || detailInFlight.current > 0 || briefInFlight.current > 0) return;
+    if (picked.current === null) return;
+    // A read in flight may have been sent before the change this refresh is for (an override
+    // recorded meanwhile): one more read is queued for when it settles, never dropped.
+    if (detailInFlight.current > 0 || briefInFlight.current > 0) {
+      refreshQueued.current = picked.current;
+      return;
+    }
     void readDetail(picked.current, true, setRefreshError);
   }, [readDetail]);
 

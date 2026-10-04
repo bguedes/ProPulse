@@ -370,7 +370,7 @@ def test_the_0027_downgrade_drops_the_empty_tables_and_upgrades_again(migrated: 
 
     tables = set(inspect(migrated).get_table_names())
     assert not tables & {"ensemble_runs", "ensemble_candidates"}
-    assert run_migrations(migrated) == ("0026", "0028")
+    assert run_migrations(migrated) == ("0026", "0029")
     assert {"ensemble_runs", "ensemble_candidates"} <= set(inspect(migrated).get_table_names())
 
 

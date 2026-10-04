@@ -466,10 +466,59 @@ class CareersHealthAppendOnlyViolation(StoreError):  # noqa: N818 - named like i
 
 
 class EnsembleRunsAppendOnlyViolation(StoreError):  # noqa: N818 - named like its siblings
-    """The database refused to change or delete a stored Ensemble run (story 4.3) or fallback.
+    """The database refused to change or delete a stored Ensemble run, fallback or override.
 
-    A fallback is a baseline adaptation kept because the Ensemble gave no CV (story 4.3b).
+    A run is story 4.3's; a fallback is a baseline adaptation kept because the Ensemble gave no
+    CV (story 4.3b); an override is Bruno's choice of a candidate over the Judge's pick (4.5).
     """
+
+
+class OverrideRefused(Exception):  # noqa: N818 - named like the other refusals
+    """Bruno's choice of a candidate over the Judge's pick was refused; nothing was written."""
+
+
+class OverrideStale(OverrideRefused):
+    """The run he chose in is not the Offer's latest, or its inputs changed (story 4.5)."""
+
+    def __init__(self, display_no: int) -> None:
+        """Build the error; the message says to read the run again."""
+        super().__init__(
+            f"the Ensemble run shown for Offer #{display_no} is no longer its latest: "
+            "read the run again"
+        )
+
+
+class OverrideInputsChanged(OverrideRefused):
+    """The Offer, its Score or the CV changed since the run he chose in (story 4.5)."""
+
+    def __init__(self, display_no: int) -> None:
+        """Build the error; the message names the remedy: a new run."""
+        super().__init__(
+            f"the Offer, its Score or the CV changed since this Ensemble run of Offer "
+            f"#{display_no}: re-run the Ensemble (`uv run python -m companion offer ensemble "
+            f"{display_no}`)"
+        )
+
+
+class ApplicationSubmitted(OverrideRefused):
+    """The Offer's Application is already marked submitted, or later (story 4.5)."""
+
+    def __init__(self, display_no: int) -> None:
+        """Build the error; the message says why the package can no longer change."""
+        super().__init__(
+            f"the Application of Offer #{display_no} is already marked submitted: the CV sent "
+            "can no longer be changed"
+        )
+
+
+class NotSelectable(OverrideRefused):
+    """The adapter he chose is not a kept candidate of the run (story 4.5)."""
+
+    def __init__(self, adapter: str) -> None:
+        """Build the error; the message names the adapter only."""
+        super().__init__(
+            f"the {adapter} candidate was not kept in this run: only a kept candidate can be chosen"
+        )
 
 
 class PostingMatchRefused(Exception):  # noqa: N818 - named like the other refusals

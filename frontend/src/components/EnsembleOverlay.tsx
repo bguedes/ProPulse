@@ -3,30 +3,44 @@ import { useCallback, useEffect, useId, useRef, useState } from "react";
 import {
   ADAPTER_ORDER,
   ENSEMBLE_NOT_RUN,
+  OVERRIDE_INPUTS_CHANGED,
+  type EnsembleAdapter,
   type EnsembleApi,
   type EnsembleRunView,
   SERVER_ENSEMBLE,
 } from "../api/ensemble";
 import { ApiRequestError, reasonOf } from "../api/http";
 import {
+  adapterShort,
   CANDIDATES_LABEL,
+  chooseCandidate,
+  chooseInstead,
+  chooseJudgePick,
   CLOSE_OVERLAY,
   ENSEMBLE_NOT_RUN_LEAD,
   ensembleCommand,
   ensembleNotRead,
   INSPECT_JUDGE,
   INSPECT_KEY,
+  inputsChanged,
+  JUDGE_PICK_LABEL,
   judgeOrder,
   noWinner,
   OVERLAY_LOADING,
   OVERLAY_TITLE,
+  overrideNotRecorded,
   rationaleLine,
+  READ_RUN_AGAIN,
   runLine,
+  WINNER_LABEL,
+  YOUR_CHOICE_LABEL,
 } from "../copy/ensemble";
 import { calendarDay } from "../copy/offers";
 import { chordPending, chordsHeld, isEditable } from "../keyboard/chords";
+import type { ToastMessage } from "../copy/toast";
 import { modalEscapeActive, useEscape } from "../keyboard/useEscape";
-import { type CandidateSlot, EnsembleCandidateCard } from "./EnsembleCandidateCard";
+import { useToast } from "../toast/ToastProvider";
+import { type CandidateSlot, type CardChoice, EnsembleCandidateCard } from "./EnsembleCandidateCard";
 import { GhostButton } from "./GhostButton";
 import { InlineErrorBanner } from "./InlineErrorBanner";
 import { localDate } from "./localDate";
@@ -47,10 +61,61 @@ export function candidateSlots(run: EnsembleRunView): CandidateSlot[] {
   });
 }
 
+/** `adapter`, only when it is a scored survivor of `run`. */
+function survivor(run: EnsembleRunView, adapter: EnsembleAdapter | null | undefined): EnsembleAdapter | null {
+  const named = adapter ?? null;
+  return named !== null && run.survivors.some((view) => view.adapter === named) ? named : null;
+}
+
 /** The run's winner, only when it is a scored survivor. */
-function winnerOf(run: EnsembleRunView): string | null {
-  const winner = run.winner ?? null;
-  return winner !== null && run.survivors.some((view) => view.adapter === winner) ? winner : null;
+function winnerOf(run: EnsembleRunView): EnsembleAdapter | null {
+  return survivor(run, run.winner);
+}
+
+/**
+ * Who is selected and why (story 4.5): the Judge's winner, unless Bruno's live choice differs
+ * from it, which then carries the selection while the Judge's card keeps its label.
+ */
+export interface Selection {
+  judge: EnsembleAdapter | null;
+  selected: EnsembleAdapter | null;
+  overruled: boolean;
+}
+
+export function selectionOf(run: EnsembleRunView): Selection {
+  const judge = winnerOf(run);
+  const chosen = survivor(run, run.chosen);
+  const selected = chosen ?? judge;
+  return { judge, selected, overruled: chosen !== null && chosen !== judge };
+}
+
+/** A card's text label: the winner's, `Your choice` or `Judge's pick`; none for the others. */
+function labelOf(adapter: EnsembleAdapter, { judge, selected, overruled }: Selection): string | null {
+  if (adapter === selected) return overruled ? YOUR_CHOICE_LABEL : WINNER_LABEL;
+  if (adapter === judge) return JUDGE_PICK_LABEL;
+  return null;
+}
+
+/**
+ * The toast confirming a choice: `You chose recruiter over the Judge's ATS.`, `Back to the
+ * Judge's pick: ATS.`, or the reserved line when the Judge gave no pick.
+ */
+function choiceToast(chosen: EnsembleAdapter, judge: EnsembleAdapter | null): ToastMessage {
+  if (judge === null) return "Override recorded";
+  if (chosen === judge) return { kind: "judge-restored", judge: adapterShort(judge) };
+  return { kind: "judge-overridden", chosen: adapterShort(chosen), judge: adapterShort(judge) };
+}
+
+/** A kept card's accessible name: over the Judge's pick, back to it, or plain without one. */
+function chooseName(adapter: EnsembleAdapter, judge: EnsembleAdapter | null): string {
+  if (judge === null) return chooseCandidate(adapter);
+  return adapter === judge ? chooseJudgePick(adapter) : chooseInstead(adapter);
+}
+
+/** Why a choice was not recorded: changed inputs name the new run to make; else the server's reason. */
+function refusalReason(err: unknown, displayNo: number): string {
+  if (err instanceof ApiRequestError && err.code === OVERRIDE_INPUTS_CHANGED) return inputsChanged(displayNo);
+  return reasonOf(err);
 }
 
 /** The header: the status and date, the missing winner, the rationale and the Judge's order. */
@@ -82,9 +147,29 @@ function RunHeader({ run }: { run: EnsembleRunView }) {
   );
 }
 
-/** The three cards side by side, in the fixed order; the winner's carries the winner treatment. */
-function Candidates({ run, labelId }: { run: EnsembleRunView; labelId: string }) {
-  const winner = winnerOf(run);
+/**
+ * The three cards side by side, in the fixed order; the selected one carries the winner
+ * treatment. With `onChoose`, each kept card is a button choosing it (story 4.5).
+ */
+function Candidates({
+  run,
+  labelId,
+  onChoose,
+}: {
+  run: EnsembleRunView;
+  labelId: string;
+  onChoose: ((adapter: EnsembleAdapter) => void) | null;
+}) {
+  const selection = selectionOf(run);
+  const choiceFor = (slot: CandidateSlot): CardChoice | null => {
+    if (onChoose === null || slot.outcome !== "kept") return null;
+    const { adapter } = slot;
+    return {
+      name: chooseName(adapter, selection.judge),
+      pressed: adapter === selection.selected,
+      onChoose: () => onChoose(adapter),
+    };
+  };
   return (
     <div className="mt-4">
       <p id={labelId} className="sr-only">
@@ -95,7 +180,9 @@ function Candidates({ run, labelId }: { run: EnsembleRunView; labelId: string })
           <EnsembleCandidateCard
             key={slot.adapter}
             slot={slot}
-            winner={slot.outcome === "kept" && slot.adapter === winner}
+            selected={slot.outcome === "kept" && slot.adapter === selection.selected}
+            label={slot.outcome === "kept" ? labelOf(slot.adapter, selection) : null}
+            choice={choiceFor(slot)}
           />
         ))}
       </div>
@@ -107,6 +194,10 @@ interface OverlayProps {
   reading: Reading;
   onClose: () => void;
   onRetry: () => void;
+  /** Chooses a kept candidate (story 4.5); `null` when the overlay is read-only. */
+  onChoose: ((adapter: EnsembleAdapter) => void) | null;
+  /** Why the last choice was not recorded, or `null`. */
+  chooseError: string | null;
 }
 
 /**
@@ -120,7 +211,7 @@ interface OverlayProps {
  * in (`.ensemble-overlay`), without motion under `prefers-reduced-motion`. The heading takes
  * focus on open; `Escape` or `Close` dismisses it.
  */
-function Overlay({ reading, onClose, onRetry }: OverlayProps) {
+function Overlay({ reading, onClose, onRetry, onChoose, chooseError }: OverlayProps) {
   const titleId = useId();
   const candidatesId = useId();
   const heading = useRef<HTMLHeadingElement>(null);
@@ -157,7 +248,12 @@ function Overlay({ reading, onClose, onRetry }: OverlayProps) {
       {reading.kind === "ready" ? (
         <>
           <RunHeader run={reading.run} />
-          <Candidates run={reading.run} labelId={candidatesId} />
+          {chooseError === null ? null : (
+            <div className="mt-3">
+              <InlineErrorBanner message={chooseError} onRetry={onRetry} retryLabel={READ_RUN_AGAIN} />
+            </div>
+          )}
+          <Candidates run={reading.run} labelId={candidatesId} onChoose={onChoose} />
         </>
       ) : null}
     </aside>
@@ -180,9 +276,22 @@ const OPEN_KEY = INSPECT_KEY.toLowerCase();
  * The parent positions the overlay: it is absolutely placed under the nearest positioned
  * ancestor, the Brief header's content.
  */
-export function EnsembleInspector({ displayNo, api = SERVER_ENSEMBLE }: { displayNo: number; api?: EnsembleApi }) {
+export function EnsembleInspector({
+  displayNo,
+  api = SERVER_ENSEMBLE,
+  onOverridden,
+}: {
+  displayNo: number;
+  api?: EnsembleApi;
+  /** Called once a choice is recorded, so the Brief reads its CV again. */
+  onOverridden?: () => void;
+}) {
+  const toast = useToast();
   const [open, setOpen] = useState(false);
   const [reading, setReading] = useState<Reading>({ kind: "loading" });
+  const [chooseError, setChooseError] = useState<string | null>(null);
+  // One choice in flight at a time: a press while one is pending does nothing.
+  const choosing = useRef(false);
   const [notRun, setNotRun] = useState(false);
   // Moves on each "not run" answer, so the reason takes focus again on a repeated one.
   const [notRunTick, setNotRunTick] = useState(0);
@@ -195,6 +304,7 @@ export function EnsembleInspector({ displayNo, api = SERVER_ENSEMBLE }: { displa
   const load = useCallback((): void => {
     ticket.current += 1;
     const mine = ticket.current;
+    setChooseError(null);
     setReading({ kind: "loading" });
     api.latest(displayNo).then(
       (run) => {
@@ -215,6 +325,36 @@ export function EnsembleInspector({ displayNo, api = SERVER_ENSEMBLE }: { displa
       },
     );
   }, [api, displayNo]);
+
+  const shown = reading.kind === "ready" ? reading.run : null;
+  // A choice is offered only when the Brief can be read again after it: its CV changes.
+  const override = onOverridden === undefined ? undefined : api.override;
+  const choose = useCallback(
+    (adapter: EnsembleAdapter): void => {
+      if (override === undefined || onOverridden === undefined || shown === null || choosing.current) return;
+      choosing.current = true;
+      const mine = ticket.current;
+      const judge = winnerOf(shown);
+      setChooseError(null);
+      override(displayNo, shown.run_id, adapter).then(
+        (run) => {
+          choosing.current = false;
+          // Recorded: the Brief is read again and the toast confirms, even if the overlay closed.
+          onOverridden();
+          toast.show(choiceToast(adapter, judge));
+          if (ticket.current === mine) setReading({ kind: "ready", run });
+        },
+        (err: unknown) => {
+          choosing.current = false;
+          const reason = refusalReason(err, displayNo);
+          // Its overlay closed or read again meanwhile: no banner is left to say it.
+          if (ticket.current !== mine) toast.show({ kind: "override-not-recorded", reason });
+          else setChooseError(overrideNotRecorded(reason));
+        },
+      );
+    },
+    [override, shown, displayNo, onOverridden, toast],
+  );
 
   const show = useCallback((): void => {
     setOpen(true);
@@ -271,7 +411,15 @@ export function EnsembleInspector({ displayNo, api = SERVER_ENSEMBLE }: { displa
           </p>
         ) : null}
       </div>
-      {open ? <Overlay reading={reading} onClose={close} onRetry={load} /> : null}
+      {open ? (
+        <Overlay
+          reading={reading}
+          onClose={close}
+          onRetry={load}
+          onChoose={override === undefined ? null : choose}
+          chooseError={chooseError}
+        />
+      ) : null}
     </>
   );
 }

@@ -16,7 +16,8 @@ document, so a name, a contact or a headline is never rewritten.
 
 Every adaptation names its ``source`` (story 4.3b): ``baseline`` for the single-prompt stage's,
 ``ensemble`` for an Ensemble winner adopted under the same cache key, which then also names the
-stored Ensemble run and the winning adapter.
+stored Ensemble run and the winning adapter. A candidate Bruno chose over the Judge's pick (story
+4.5) is adopted the same way, marked ``ensemble_overridden``.
 """
 
 import json
@@ -185,7 +186,13 @@ class NewAdaptation(BaseModel):
             Ensemble winner (story 4.3b).
         ensemble_run_id: The stored Ensemble run the winner came from; set exactly when the
             source is ``ensemble``.
-        ensemble_winner: The winning adapter; set exactly when the source is ``ensemble``.
+        ensemble_winner: The winning adapter; set exactly when the source is ``ensemble``. For an
+            override (story 4.5), the adapter Bruno chose.
+        ensemble_overridden: Whether Bruno chose this candidate over the Judge's winner (story
+            4.5); only for an Ensemble source. An override back to the Judge's pick is not.
+        ensemble_unjudged: Whether Bruno chose this candidate on a run whose Judge gave no
+            decision (story 4.5); only for an Ensemble source, never with
+            ``ensemble_overridden``.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -202,6 +209,8 @@ class NewAdaptation(BaseModel):
     source: AdaptationSource = BASELINE
     ensemble_run_id: UUID | None = None
     ensemble_winner: EnsembleWinner | None = None
+    ensemble_overridden: bool = False
+    ensemble_unjudged: bool = False
 
     @model_validator(mode="after")
     def _ensemble_names_its_run(self) -> Self:
@@ -210,6 +219,10 @@ class NewAdaptation(BaseModel):
             self.ensemble_winner is not None
         ):
             raise ValueError("an Ensemble winner names its run and its adapter, and only it")
+        if (self.ensemble_overridden or self.ensemble_unjudged) and not adopted:
+            raise ValueError("only an Ensemble candidate can be chosen over the Judge's pick")
+        if self.ensemble_overridden and self.ensemble_unjudged:
+            raise ValueError("a candidate chosen without a Judge winner overrules no pick")
         return self
 
     @property
@@ -221,6 +234,11 @@ class NewAdaptation(BaseModel):
     def adopted(self) -> bool:
         """Whether it is an Ensemble winner (story 4.3b)."""
         return self.source == ENSEMBLE
+
+    @property
+    def chosen(self) -> bool:
+        """Whether Bruno chose it over the Judge's winner or without one (story 4.5)."""
+        return self.ensemble_overridden or self.ensemble_unjudged
 
 
 class Adaptation(NewAdaptation):
