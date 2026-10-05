@@ -18,14 +18,15 @@ the edits into the :class:`AnswerView` s the Offer detail answers: an edit wins 
 the budget, tone and language flags are computed on the text shown, the claim flags are the
 draft's and shown only while the draft is (an edit is Bruno's own words), ``draft_changed``
 says a draft was regenerated after the edit, ``stale`` that the draft was made for another
-language or other questions, and an edit of a field no longer asked is kept (``asked: false``). A
-regeneration never overwrites an edit.
+language or other questions, ``question_changed`` that the question an edit answers changed since
+(story 9.2: another label or budget), and an edit of a field no longer asked is kept (``asked:
+false``). A regeneration never overwrites an edit.
 
 This module does not import :mod:`propulse.domain.offers`, which imports it.
 """
 
 import json
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from typing import Final, Literal
 from uuid import UUID
 
@@ -36,10 +37,12 @@ from propulse.domain.claim_diff import InventedClaim
 from propulse.domain.cv import CvDocument
 from propulse.domain.hashing import short_hash
 from propulse.domain.language import detect
-from propulse.domain.run_keys import stage_run_key
+from propulse.domain.run_keys import KEY_SEPARATOR, stage_run_key
 from propulse.domain.tone import ToneViolation, check_text
 
 STAGE: Final = "answers"
+ANSWERS_SCOPE: Final = "answers"
+"""The scope an answers-only run's key names (story 9.2)."""
 MAX_EDIT_LENGTH: Final = 20_000
 """The most characters an edited answer may hold."""
 _KEY_PATTERN: Final = r"^[0-9a-f]{16}$"
@@ -135,6 +138,16 @@ def run_key(offer_id: UUID, input_hash: str, config: str) -> str:
     return stage_run_key(STAGE, offer_id, input_hash, config)
 
 
+def scoped_run_key(cache_key: str, scope: str, subset_hash: str, base: str | None) -> str:
+    """The run key of an answers-only run (story 9.2): its scope and its subset are in it.
+
+    ``short_hash(cache_key | scope | subset_hash | base)``: the full inputs' key, the scope, the
+    hash of the inputs restricted to the questions drafted, and the run key of the draft it
+    builds on (``-`` without one), so two runs that draft other questions never share a key.
+    """
+    return short_hash(KEY_SEPARATOR.join((cache_key, scope, subset_hash, base or "-")))
+
+
 class DraftOutputAnswer(BaseModel):
     """One answer as the model writes it.
 
@@ -216,6 +229,8 @@ class NewAnswerDraft(BaseModel):
         target_language: The language the answers should be written in.
         prompt_version: The short hash of the prompt text.
         answers: One per open question, in the field list's order.
+        drafted: The labels this run drafted (story 9.2: an answers-only run drafts some and
+            keeps the others as they were); ``None`` when it drafted every answer.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -226,6 +241,11 @@ class NewAnswerDraft(BaseModel):
     target_language: AnswerLanguage
     prompt_version: str
     answers: tuple[DraftedAnswer, ...] = ()
+    drafted: tuple[str, ...] | None = None
+
+    def drafted_here(self, answer: DraftedAnswer) -> bool:
+        """Whether this run drafted ``answer`` (else it was kept from an earlier draft)."""
+        return self.drafted is None or answer.field in self.drafted
 
     @property
     def flagged_count(self) -> int:
@@ -251,6 +271,8 @@ class AnswerEdit(BaseModel):
         field: The label of the field.
         text: His text.
         updated_at: When it was last written; UTC ISO-8601 with a trailing ``Z``.
+        char_budget: The question's budget when he wrote it (story 9.2), so a budget changed
+            after the edit flags it; ``None`` for an edit stored before it was recorded.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -259,6 +281,7 @@ class AnswerEdit(BaseModel):
     field: str = Field(min_length=1)
     text: str = Field(max_length=MAX_EDIT_LENGTH)
     updated_at: str
+    char_budget: int | None = Field(default=None, gt=0)
 
 
 class AnswerView(BaseModel):
@@ -284,6 +307,10 @@ class AnswerView(BaseModel):
             field no longer asked is still shown, after the asked ones, so it can be cleared.
         stale: The draft was made for another target language or another list of open
             questions than the Offer's current ones.
+        question_changed: Bruno's edit answers a question that changed after he wrote it
+            (story 9.2): it is stored under an earlier label of the question, or the
+            question's budget is not the one recorded with the edit. His text is kept, flagged
+            ``question modifiée`` until he writes it again. Always false without an edit.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -301,6 +328,7 @@ class AnswerView(BaseModel):
     claim_check: ClaimCheck | None = None
     asked: bool = True
     stale: bool = False
+    question_changed: bool = False
 
 
 def _mismatch(text: str, target: AnswerLanguage | None) -> AnswerLanguage | None:
@@ -317,6 +345,7 @@ def _view(
     target: AnswerLanguage | None,
     asked: bool = True,
     stale: bool = False,
+    moved: bool = False,
 ) -> AnswerView:
     text = edit.text if edit is not None else (drafted.text if drafted is not None else "")
     changed = edit is not None and drafted_at is not None and drafted_at > edit.updated_at
@@ -335,7 +364,53 @@ def _view(
         claim_check=None if shown is None else shown.claim_check,
         asked=asked,
         stale=stale,
+        question_changed=_question_changed(field, drafted, edit, moved=moved),
     )
+
+
+def _question_changed(
+    field: AnswerField, drafted: DraftedAnswer | None, edit: AnswerEdit | None, *, moved: bool
+) -> bool:
+    """Whether ``edit`` answers a question that changed after it was written (story 9.2).
+
+    It did when it is stored under an earlier label of the question (``moved``), or when the
+    question's budget is not the one recorded with the edit. An edit stored before budgets were
+    recorded is compared with the draft shown beside it instead.
+    """
+    if edit is None:
+        return False
+    if moved:
+        return True
+    if edit.char_budget is not None:
+        return edit.char_budget != field.char_budget
+    return drafted is not None and drafted.char_budget != field.char_budget
+
+
+def shows_stale_draft(view: AnswerView) -> bool:
+    """Whether ``view`` is an asked answer showing a stale draft (``answers_stale``).
+
+    An edit is never stale, a blank one included: an edit, even blank, is Bruno's choice.
+    """
+    return view.asked and view.stale and not view.edited
+
+
+def answers_stale(
+    views: Iterable[AnswerView], draft: AnswerDraft | None, current_key: Callable[[], str | None]
+) -> bool:
+    """The one ``answers_stale`` rule, for Copy Package, the pre-fill and the Brief (story 9.2).
+
+    Stale when an asked, unedited answer shows a stale draft (:func:`shows_stale_draft`), or
+    when an asked answer is unedited and the draft's cache key is not the one a fresh answers
+    run would get now (``current_key``, read only then; ``None`` when it cannot be known): the
+    draft was written for another adaptation.
+    """
+    shown = tuple(views)
+    if any(shows_stale_draft(view) for view in shown):
+        return True
+    if draft is None or not any(view.asked and not view.edited for view in shown):
+        return False
+    key = current_key()
+    return key is not None and draft.cache_key != key
 
 
 def is_stale(
@@ -389,7 +464,9 @@ def merge(
     """
     wanted = tuple(fields)
     renamed = aliases or {}
-    by_field = _renamed({edit.field: edit for edit in edits}, renamed)
+    own = {edit.field: edit for edit in edits}
+    by_field = _renamed(own, renamed)
+    moved = {label for label, edit in by_field.items() if edit.field != label}
     if not wanted and not by_field:
         return ()
     if draft is None and not by_field:
@@ -406,6 +483,7 @@ def merge(
             drafted_at=drafted_at if field.label in drafted else None,
             target=target,
             stale=stale,
+            moved=field.label in moved,
         )
         for field in wanted
     )

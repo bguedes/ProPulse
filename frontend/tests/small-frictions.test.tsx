@@ -322,6 +322,7 @@ function finished(result: "ok" | "failed"): JobView {
     result,
     reason: result === "ok" ? null : "the model failed",
     force: false,
+    scope: "full",
     summary: {
       tone_flags: 0,
       keyword_flags: 0,
@@ -435,7 +436,7 @@ describe("Generate package waits for the server's readiness", () => {
 
   it("makes Generate again wait in the finished package too", async () => {
     const api = { ...idleApi(), read: () => Promise.resolve(finished("ok")) };
-    const job = { job_id: "01900000-0000-7000-8000-00000000a001", status: "finished", result: "ok" } as const;
+    const job = { job_id: "01900000-0000-7000-8000-00000000a001", status: "finished", result: "ok", scope: "full" } as const;
     render(<GenerationPanel displayNo={5} job={job} api={api} readiness={{ state: "scoring" }} />);
 
     const again = await screen.findByRole("button", { name: "Generate again" });
@@ -445,7 +446,7 @@ describe("Generate package waits for the server's readiness", () => {
 
   it("keeps the ended job's banner without a retry, and its start waiting, while not ready", async () => {
     const api = { ...idleApi(), read: () => Promise.resolve(finished("failed")) };
-    const job = { job_id: "01900000-0000-7000-8000-00000000a001", status: "finished", result: "failed" } as const;
+    const job = { job_id: "01900000-0000-7000-8000-00000000a001", status: "finished", result: "failed", scope: "full" } as const;
     render(<GenerationPanel displayNo={5} job={job} api={api} readiness={{ state: "scoring" }} />);
 
     const start = await screen.findByRole("button", { name: PANEL });

@@ -32,10 +32,12 @@ import {
   SKIP_REASONS,
   TYPED_FIELDS,
 } from "../copy/prefill";
-import type { CopyPackage } from "./CopyPackageButton";
+import { ANSWERS_STALE_REFUSAL } from "../copy/brief";
+import { type CopyPackage, isAnswersStale } from "./CopyPackageButton";
 import { DriverOutcomeBanner } from "./DriverOutcomeBanner";
 import { GHOST_BUTTON_CLASSES } from "./GhostButton";
 import { InlineErrorBanner } from "./InlineErrorBanner";
+import { type RegenerateAnswers, RegenerateBanner } from "./RegenerateAnswers";
 import { parisDate } from "./parisDate";
 
 /** How far before a press a stored outcome may end and still be that press's (clock slack). */
@@ -99,9 +101,13 @@ export function newerOutcome(first: PrefillOutcome | null, second: PrefillOutcom
   return Date.parse(second.at) > Date.parse(first.at) ? second : first;
 }
 
-/** What a request the server refused or never answered says; a re-read list asks to press again. */
+/**
+ * What a request the server refused or never answered says; a re-read list asks to press again;
+ * stale answers ask for `Régénérer les réponses` (story 9.2).
+ */
 function failureMessage(err: unknown): string {
   if (err instanceof ApiRequestError && err.code === "form_changed") return FORM_CHANGED_AGAIN;
+  if (isAnswersStale(err)) return ANSWERS_STALE_REFUSAL;
   return prefillFailed(reasonOf(err));
 }
 
@@ -218,6 +224,7 @@ export function PrefillAction({
   onDone,
   applyUrl = "",
   copy = null,
+  onRegenerateAnswers,
 }: {
   displayNo: number;
   readiness: PrefillReadiness;
@@ -230,10 +237,13 @@ export function PrefillAction({
   applyUrl?: string;
   /** The Brief's Copy Package, pressed by a banner's `Copier le paquet`. */
   copy?: CopyPackage | null;
+  /** Starts the answers-only job (story 9.2), offered when the pre-fill was refused `answers_stale`. */
+  onRegenerateAnswers?: RegenerateAnswers | undefined;
 }) {
   const [busy, setBusy] = useState(false);
   const [outcome, setOutcome] = useState<PrefillOutcome | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [stale, setStale] = useState(false);
   const [acknowledging, setAcknowledging] = useState(false);
   const [ackError, setAckError] = useState<string | null>(null);
   const inFlight = useRef(false);
@@ -262,6 +272,7 @@ export function PrefillAction({
     pressedAt.current = Date.now();
     setBusy(true);
     setError(null);
+    setStale(false);
     void (async () => {
       await flushAll();
       try {
@@ -269,7 +280,10 @@ export function PrefillAction({
         if (live.current) setOutcome(answered);
         onDone?.();
       } catch (err) {
-        if (live.current) setError(failureMessage(err));
+        if (live.current) {
+          setError(failureMessage(err));
+          setStale(isAnswersStale(err));
+        }
         onDone?.(); // the server may have stored an outcome: reading the Brief again shows it
       } finally {
         inFlight.current = false;
@@ -340,7 +354,16 @@ export function PrefillAction({
       )}
       {error === null ? null : (
         <div className="mt-2 max-w-[var(--spacing-measure)]">
-          {retryable ? (
+          {stale && onRegenerateAnswers !== undefined ? (
+            <RegenerateBanner
+              message={error}
+              regenerate={onRegenerateAnswers}
+              onStarted={() => {
+                setError(null);
+                setStale(false);
+              }}
+            />
+          ) : retryable ? (
             <InlineErrorBanner message={error} onRetry={press} retryLabel={RETRY_ACTION} />
           ) : (
             <InlineErrorBanner message={error} />

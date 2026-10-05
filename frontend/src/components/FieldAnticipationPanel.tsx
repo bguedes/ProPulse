@@ -28,6 +28,7 @@ import { useToast } from "../toast/ToastProvider";
 import type { CopyRoute } from "../copy/fallback";
 import type { CopyPackage } from "./CopyPackageButton";
 import { FormReadAction, type ReadFormApi } from "./FormReadAction";
+import type { RegenerateAnswers } from "./RegenerateAnswers";
 import { GhostButton } from "./GhostButton";
 import { daysSince, parisDate } from "./parisDate";
 import { InlineErrorBanner } from "./InlineErrorBanner";
@@ -82,6 +83,8 @@ export interface FormReading {
   copy?: CopyPackage | null;
   /** Where the package comes from without `copy`: the Brief, or not yet. */
   copyRoute?: Exclude<CopyRoute, "here">;
+  /** Starts the answers-only job, offered when a read changed the questions (story 9.2). */
+  onRegenerateAnswers?: RegenerateAnswers;
 }
 
 interface Failure {
@@ -227,6 +230,9 @@ export function FieldAnticipationPanel({
           {...(reading.applyUrl === undefined ? {} : { applyUrl: reading.applyUrl })}
           {...(reading.copy === undefined ? {} : { copy: reading.copy })}
           {...(reading.copyRoute === undefined ? {} : { copyRoute: reading.copyRoute })}
+          {...(reading.onRegenerateAnswers === undefined
+            ? {}
+            : { onRegenerateAnswers: reading.onRegenerateAnswers })}
         />
       )}
       {banner}

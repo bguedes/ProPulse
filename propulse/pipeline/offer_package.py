@@ -62,7 +62,7 @@ from uuid import UUID
 
 from propulse import observability
 from propulse.domain.adaptation import Adaptation, Rejection
-from propulse.domain.answers import AnswerDraft, AnswerView
+from propulse.domain.answers import AnswerDraft, AnswerView, answers_stale
 from propulse.domain.applications import Application
 from propulse.domain.ats import AtsTarget, FieldKind, with_values
 from propulse.domain.components import Component
@@ -478,12 +478,7 @@ class OfferPackage:
         and when its ``cache_key`` is not the one a fresh answers run would get now: it was
         written for another adaptation, the adaptation having run again alone.
         """
-        if any(_stale(view) for view in views):
-            return True
-        unedited = any(view.asked and not view.edited for view in views)
-        if not unedited or draft is None:
-            return False
-        return draft.cache_key != self._answers_cache_key(offer, target)
+        return answers_stale(views, draft, lambda: self._answers_cache_key(offer, target))
 
     def _freeze(
         self,
@@ -596,14 +591,6 @@ def _export_failed(offer: Offer, adaptation: Adaptation, err: ExportFailed) -> N
         status="failed",
         payload=observability.describe_error(err),
     )
-
-
-def _stale(view: AnswerView) -> bool:
-    """Whether ``view`` is an asked answer showing a stale draft.
-
-    An edit is never stale, a blank one included: an edit, even blank, is Bruno's choice.
-    """
-    return view.asked and view.stale and not view.edited
 
 
 def _next(latest: PackageSnapshot | None) -> int:

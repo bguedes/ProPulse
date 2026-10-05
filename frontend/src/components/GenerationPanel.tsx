@@ -1,10 +1,11 @@
-import { type MouseEvent, useEffect, useId, useRef, useState } from "react";
+import { type MouseEvent, type RefObject, useEffect, useId, useRef, useState } from "react";
 
 import { reasonOf } from "../api/http";
 import {
   END_EVENT,
   type GenerationApi,
   type JobEvent,
+  type JobScope,
   type JobView,
   type OfferJob,
   packagePath,
@@ -14,9 +15,13 @@ import {
 import { flushAll } from "../answers/flush";
 import type { GenerationReadiness } from "../api/offers";
 import {
+  ANSWERS_STALE_NOTICE,
   FOLLOW_AGAIN,
   FORCE_IGNORED,
   GENERATE_AGAIN,
+  GENERATE_AGAIN_SECONDARY,
+  JOINED_ANSWERS,
+  JOINED_FULL,
   GENERATE_PACKAGE,
   GENERATION_QUEUED,
   GENERATION_RUNNING,
@@ -35,12 +40,16 @@ import {
   OPEN_PACKAGE_WAITING,
   PACKAGE_NOT_LINKED,
   PACKAGE_READY,
+  REGENERATE_ANSWERS,
+  REGENERATE_BUSY,
+  regeneratedAnswers,
   SECTION_PACKAGE,
   STREAM_CLOSED_REASON,
   STREAM_RETRIES_REASON,
   toneFlags,
 } from "../copy/offers";
 import { InlineErrorBanner } from "./InlineErrorBanner";
+import type { RegenerateAnswers } from "./RegenerateAnswers";
 import { StartButton, type StartGate, useReadinessGate } from "./ReadinessGate";
 
 /** How many static skeleton blocks stand for the sections being generated. */
@@ -61,6 +70,10 @@ type Phase =
       forceIgnored: boolean;
       /** Moves on `Follow again`, so the stream is opened anew. */
       attempt: number;
+      /** What the job followed redoes (story 9.2). */
+      scope: JobScope;
+      /** The scope of the job in flight a start joined, when it is not the one asked. */
+      joined: JobScope | null;
     }
   | { kind: "ok"; job: JobView }
   | { kind: "ended"; job: JobView }
@@ -71,6 +84,7 @@ type Phase =
       message: string;
       forceIgnored: boolean;
       attempt: number;
+      scope: JobScope;
     };
 
 type Generating = Extract<Phase, { kind: "generating" }>;
@@ -86,6 +100,8 @@ function initialPhase(job: OfferJob | null | undefined): Phase {
     waiting: job.status === "queued" ? GENERATION_QUEUED : GENERATION_RUNNING,
     forceIgnored: false,
     attempt: 0,
+    scope: job.scope ?? "full",
+    joined: null,
   };
 }
 
@@ -95,7 +111,11 @@ function withEvent(events: readonly JobEvent[], event: JobEvent): readonly JobEv
   return event.seq <= last ? events : [...events, event];
 }
 
-/** Where a job read once stands: its end state, or still running (followed again). */
+/**
+ * Where a job read once stands: its end state, or still running (followed again). An
+ * answers-only job that ended `degraded` with answers stored (the claim check held back) is a
+ * ready package, its note saying why; any other end that is not `ok` is the error banner.
+ */
 function settled(view: JobView, attempt: number, forceIgnored: boolean): Phase {
   if (view.status !== "finished") {
     return {
@@ -105,9 +125,12 @@ function settled(view: JobView, attempt: number, forceIgnored: boolean): Phase {
       waiting: GENERATION_RUNNING,
       forceIgnored,
       attempt,
+      scope: view.scope ?? "full",
+      joined: null,
     };
   }
-  return view.result === "ok" ? { kind: "ok", job: view } : { kind: "ended", job: view };
+  const stored = view.scope === "answers" && view.result === "degraded" && view.summary.answers > 0;
+  return view.result === "ok" || stored ? { kind: "ok", job: view } : { kind: "ended", job: view };
 }
 
 function endedMessage(job: JobView): string {
@@ -115,11 +138,20 @@ function endedMessage(job: JobView): string {
   return job.result === "degraded" ? generationDegraded(reason) : generationFailed(reason);
 }
 
+/** The answers' count: drafted, or (an answers-only job) drafted and kept, story 9.2. */
+function answersCount(job: JobView): string | null {
+  const summary = job.summary;
+  if (job.scope === "answers") {
+    return regeneratedAnswers(summary.answers_drafted ?? 0, summary.answers_kept ?? 0);
+  }
+  return summary.answers > 0 ? draftedAnswers(summary.answers) : null;
+}
+
 function flagsLine(job: JobView): string | null {
   const parts = [
     job.summary.tone_flags > 0 ? toneFlags(job.summary.tone_flags) : null,
     job.summary.keyword_flags > 0 ? keywordFlags(job.summary.keyword_flags) : null,
-    job.summary.answers > 0 ? draftedAnswers(job.summary.answers) : null,
+    answersCount(job),
     job.summary.answer_flags > 0 ? flaggedAnswers(job.summary.answer_flags) : null,
   ].filter((part): part is string => part !== null);
   return parts.length === 0 ? null : parts.join(" · ");
@@ -135,6 +167,11 @@ function answersNote(job: JobView): string | null {
   const reason = job.summary.answers_reason ?? NO_REASON_GIVEN;
   if (job.summary.answers_unchecked > 0) return answersUnchecked(reason);
   return result === "degraded" ? answersDegraded(reason) : answersFailed(reason);
+}
+
+/** A new start's label: an answers-only job is started again as one (story 9.2). */
+function startLabel(scope: JobScope): string {
+  return scope === "answers" ? REGENERATE_ANSWERS : GENERATE_PACKAGE;
 }
 
 /** The one live line of the panel: the latest event while it runs, then how it ended. */
@@ -176,6 +213,11 @@ function EarlierAnnotations({ phase }: { phase: Generating }) {
           {FORCE_IGNORED}
         </p>
       ) : null}
+      {phase.joined === null ? null : (
+        <p data-part="joined-other-scope" lang="fr" className="font-serif text-body-prose text-text-secondary">
+          {phase.joined === "full" ? JOINED_FULL : JOINED_ANSWERS}
+        </p>
+      )}
       {earlier.length === 0 ? null : (
         <ol data-part="earlier-annotations" className="mt-1 font-mono text-row-meta text-text-annotation">
           {earlier.map((event) => (
@@ -259,9 +301,48 @@ export function PackageLink({
   );
 }
 
+/**
+ * The starts under a ready package: `Generate again` (forced); while the answers are stale
+ * (story 9.2), `Régénérer les réponses` first, under a line saying only the new or changed
+ * questions are drafted, and `Generate again` second, saying it redoes the CV too.
+ */
+function PackageStarts({
+  onAgain,
+  onAnswers,
+  answersStale,
+  busy,
+  waits,
+}: {
+  onAgain: () => void;
+  onAnswers: () => void;
+  answersStale: boolean;
+  busy: boolean;
+  waits: StartGate;
+}) {
+  if (!answersStale) {
+    return <StartButton label={GENERATE_AGAIN} onClick={onAgain} busy={busy} gate={waits} />;
+  }
+  return (
+    <div data-part="answers-stale" className="flex flex-col items-start gap-3">
+      <p lang="fr" className="font-serif text-body-prose text-text-primary">
+        {ANSWERS_STALE_NOTICE}
+      </p>
+      <StartButton label={REGENERATE_ANSWERS} onClick={onAnswers} busy={busy} gate={waits} />
+      <div data-part="generate-again-secondary" className="flex flex-col items-start gap-1">
+        <StartButton label={GENERATE_AGAIN} onClick={onAgain} busy={busy} gate={waits} />
+        <p lang="fr" className="font-mono text-row-meta text-text-annotation">
+          {GENERATE_AGAIN_SECONDARY}
+        </p>
+      </div>
+    </div>
+  );
+}
+
 function PackageReady({
   job,
   onAgain,
+  onAnswers,
+  answersStale,
   busy,
   navigate,
   showLink,
@@ -269,6 +350,8 @@ function PackageReady({
 }: {
   job: JobView;
   onAgain: () => void;
+  onAnswers: () => void;
+  answersStale: boolean;
   busy: boolean;
   navigate: (path: string) => void;
   showLink: boolean;
@@ -295,7 +378,13 @@ function PackageReady({
           {note}
         </p>
       )}
-      <StartButton label={GENERATE_AGAIN} onClick={onAgain} busy={busy} gate={waits} />
+      <PackageStarts
+        onAgain={onAgain}
+        onAnswers={onAnswers}
+        answersStale={answersStale}
+        busy={busy}
+        waits={waits}
+      />
     </div>
   );
 }
@@ -322,6 +411,16 @@ interface GenerationPanelProps {
   readiness?: GenerationReadiness | null | undefined;
   /** `Noter maintenant`'s call (`POST /api/offers/{ref}/score`); a test hands its own. */
   rescore?: (displayNo: number) => Promise<unknown>;
+  /**
+   * Whether an asked, unedited answer shows a stale draft (story 9.2, the Brief's
+   * `answers_stale`): the ready package then offers `Régénérer les réponses` first.
+   */
+  answersStale?: boolean;
+  /**
+   * Set to this panel's `Régénérer les réponses` while it is mounted, so a refusal elsewhere in
+   * the Brief (Copy Package, a pre-fill) starts the answers-only job here, where it is followed.
+   */
+  regenerateAnswers?: RefObject<RegenerateAnswers | null>;
 }
 
 /**
@@ -346,7 +445,12 @@ interface GenerationPanelProps {
  * under it, tied by `aria-describedby`: `Score en cours…` while scoring, during which the Offer is
  * read again every 5 s (at most 10 minutes) so the button enables itself with no reload; a
  * failed or parked Score names its reason and offers `Noter maintenant`. A refusal shown before
- * the readiness changed is cleared once it has.
+ * the readiness changed is cleared once it has. While `answersStale` (story 9.2), the ready
+ * package offers `Régénérer les réponses` (`?scope=answers`: only the new or changed questions
+ * are drafted, the CV untouched), and `Generate again` second; `regenerateAnswers` lets the
+ * Brief's refusal banners start that same job here, under this panel's gate and busy state.
+ * A start that joined a job of the other scope says so; an ended or lost answers-only job is
+ * started again as one; its result line counts the answers drafted and kept.
  */
 export function GenerationPanel({
   displayNo,
@@ -358,6 +462,8 @@ export function GenerationPanel({
   onRunningChange,
   readiness = null,
   rescore,
+  answersStale = false,
+  regenerateAnswers,
 }: GenerationPanelProps) {
   const [phase, setPhase] = useState<Phase>(() => initialPhase(job));
   const [starting, setStarting] = useState(false);
@@ -427,12 +533,18 @@ export function GenerationPanel({
     });
   }, [job, jobKey, starting]);
 
-  const start = (force: boolean): void => {
+  /** One start at a time: a second request while one is in flight is refused, never sent. */
+  const inFlight = useRef(false);
+  const request = (force: boolean, scope: JobScope): Promise<string | null> => {
+    if (inFlight.current) return Promise.resolve(REGENERATE_BUSY);
+    inFlight.current = true;
     setStarting(true);
-    api.start(displayNo, force).then(
+    return api.start(displayNo, force, scope).then(
       (started) => {
+        inFlight.current = false;
         setStarting(false);
         setRefusal(null);
+        const other = started.scope ?? "full";
         act({
           kind: "generating",
           jobId: started.job_id,
@@ -440,14 +552,43 @@ export function GenerationPanel({
           waiting: GENERATION_QUEUED,
           forceIgnored: started.force_ignored,
           attempt: 0,
+          scope: other,
+          joined: !started.created && other !== scope ? other : null,
         });
+        return null;
       },
       (err: unknown) => {
+        inFlight.current = false;
         setStarting(false);
-        setRefusal(generationNotStarted(reasonOf(err)));
+        const message = generationNotStarted(reasonOf(err));
+        setRefusal(message);
+        return message;
       },
     );
   };
+  const start = (force: boolean, scope: JobScope = "full"): void => {
+    void request(force, scope);
+  };
+
+  // The Brief's banners start the answers-only job through the panel that follows it, under the
+  // panel's own gate and busy state: a request it would refuse is answered with the reason.
+  const regenerateNow = (): Promise<string | null> => {
+    if (gate.reason !== null) return Promise.resolve(gate.reason);
+    if (phase.kind === "generating" || phase.kind === "reading") return Promise.resolve(REGENERATE_BUSY);
+    return request(false, "answers");
+  };
+  const startRef = useRef(regenerateNow);
+  useEffect(() => {
+    startRef.current = regenerateNow;
+  });
+  useEffect(() => {
+    if (regenerateAnswers === undefined) return undefined;
+    const regenerate: RegenerateAnswers = () => startRef.current();
+    regenerateAnswers.current = regenerate;
+    return () => {
+      if (regenerateAnswers.current === regenerate) regenerateAnswers.current = null;
+    };
+  }, [regenerateAnswers]);
 
   const readingId = phase.kind === "reading" ? phase.jobId : null;
   useEffect(() => {
@@ -466,6 +607,7 @@ export function GenerationPanel({
           message: reasonOf(err),
           forceIgnored: false,
           attempt: 0,
+          scope: job?.scope ?? "full",
         });
       },
     );
@@ -494,6 +636,7 @@ export function GenerationPanel({
         message,
         forceIgnored: current.forceIgnored,
         attempt: current.attempt,
+        scope: current.scope,
       }));
     };
     /** Stop following and read the job once: its end state, or `unended` when it runs on. */
@@ -541,6 +684,8 @@ export function GenerationPanel({
       waiting: GENERATION_RUNNING,
       forceIgnored: lost.forceIgnored,
       attempt: lost.attempt + 1,
+      scope: lost.scope,
+      joined: null,
     });
   };
 
@@ -581,6 +726,8 @@ export function GenerationPanel({
           <PackageReady
             job={phase.job}
             onAgain={() => start(true)}
+            onAnswers={() => start(false, "answers")}
+            answersStale={answersStale}
             busy={starting}
             navigate={navigate}
             showLink={showPackageLink}
@@ -590,13 +737,18 @@ export function GenerationPanel({
         {phase.kind === "ended" && gate.reason === null ? (
           <InlineErrorBanner
             message={endedMessage(phase.job)}
-            onRetry={() => start(false)}
+            onRetry={() => start(false, phase.job.scope ?? "full")}
           />
         ) : null}
         {phase.kind === "ended" && gate.reason !== null ? (
           <div className="flex flex-col items-start gap-3">
             <InlineErrorBanner message={endedMessage(phase.job)} />
-            <StartButton label={GENERATE_PACKAGE} onClick={() => start(false)} busy={starting} gate={gate} />
+            <StartButton
+              label={startLabel(phase.job.scope ?? "full")}
+              onClick={() => start(false, phase.job.scope ?? "full")}
+              busy={starting}
+              gate={gate}
+            />
           </div>
         ) : null}
         {phase.kind === "lost" ? (
@@ -606,7 +758,12 @@ export function GenerationPanel({
               onRetry={() => followAgain(phase)}
               retryLabel={FOLLOW_AGAIN}
             />
-            <StartButton label={GENERATE_PACKAGE} onClick={() => start(false)} busy={starting} gate={gate} />
+            <StartButton
+              label={startLabel(phase.scope)}
+              onClick={() => start(false, phase.scope)}
+              busy={starting}
+              gate={gate}
+            />
           </div>
         ) : null}
       </div>

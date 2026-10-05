@@ -155,10 +155,21 @@ class Rig:
         )
         stages = {"adapt": adapt_stage(stage.run), "answers": answers_stage(drafting.run)}
         self.worker = GenerationWorker(
-            JobRunner(self.jobs, manual.get, stages),  # type: ignore[arg-type]
+            JobRunner(  # type: ignore[arg-type]
+                self.jobs,
+                manual.get,
+                stages,
+                answers_only=answers_stage(drafting.run_answers),
+            ),
             self.jobs,
         )
-        self.generation = GenerationService(manual.get, stage.cache_key, self.jobs, self.worker)
+        self.generation = GenerationService(
+            manual.get,
+            stage.cache_key,
+            self.jobs,
+            self.worker,
+            answers_ready=drafting.cache_key,
+        )
         self.producers = MemoryProducers()
         self.prefills = MemoryPrefills()
         self.prefill_states = PrefillStates(
@@ -193,6 +204,7 @@ class Rig:
             submitted=self.transitions.submitted,
             field_lists=lists,
             prefill_state=self.prefill_states.state,
+            answers_key=drafting.cache_key,
         )
         app = create_app(
             lambda: gate,

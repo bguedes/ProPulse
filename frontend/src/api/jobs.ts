@@ -5,6 +5,10 @@
  * browser's `EventSource`: `id:` is the event's `seq`, `data:` the event as JSON, and a final
  * `end` event closes it. A dropped stream is reconnected by the browser with `Last-Event-ID`.
  *
+ * A start names its scope (story 9.2): `full` (the CV, then the answers; the default) or
+ * `answers` (`?scope=answers`: the answers only, never forced, against the stored adaptation).
+ * A job of either scope in flight is answered whatever was asked, its `scope` in the reply.
+ *
  * The start goes through `requestData`, so the cost cap modal and the refusals behave as on
  * every other request. Every type comes from `schema.ts`; an answer is checked before it is
  * used, and an unknown closed value makes it unreadable.
@@ -20,6 +24,7 @@ export type JobEvent = Schemas["JobEvent"];
 export type JobStatus = Schemas["JobStatus"];
 export type JobResult = Schemas["JobResult"];
 export type OfferJob = Schemas["OfferJob"];
+export type JobScope = Schemas["JobScope"];
 
 const GENERATE_PATH = "/api/offers/{ref}/generate" satisfies keyof paths;
 const JOB_PATH = "/api/jobs/{job_id}" satisfies keyof paths;
@@ -49,6 +54,7 @@ const STAGE_SET = { adapt: true, answers: true } as const satisfies Record<
   Schemas["StageName"],
   true
 >;
+const SCOPE_SET = { full: true, answers: true } as const satisfies Record<JobScope, true>;
 
 /** The part of an `EventSource` the panel uses; a test hands a fake one. */
 export interface EventSourceLike {
@@ -61,8 +67,10 @@ export interface EventSourceLike {
 
 export type EventSourceFactory = (url: string) => EventSourceLike;
 
-export function generatePath(ref: number, force: boolean): string {
+/** The start's path: `?force=true` for a forced full job, `?scope=answers` for the answers only. */
+export function generatePath(ref: number, force: boolean, scope: JobScope = "full"): string {
   const path = GENERATE_PATH.replace("{ref}", String(ref));
+  if (scope === "answers") return `${path}?scope=answers`;
   return force ? `${path}?force=true` : path;
 }
 
@@ -76,6 +84,11 @@ export function jobEventsPath(jobId: string): string {
 
 function member(set: object, value: unknown): boolean {
   return typeof value === "string" && Object.hasOwn(set, value);
+}
+
+/** An absent scope reads as `full` (a server before story 9.2); an unknown one fails the answer. */
+function isScope(value: unknown): boolean {
+  return value === undefined || member(SCOPE_SET, value);
 }
 
 function isCount(value: unknown): boolean {
@@ -102,7 +115,8 @@ export function isOfferJob(value: unknown): value is OfferJob {
     member(JOB_STATUS_SET, value["status"]) &&
     (value["result"] === undefined ||
       value["result"] === null ||
-      member(RESULT_SET, value["result"]))
+      member(RESULT_SET, value["result"])) &&
+    isScope(value["scope"])
   );
 }
 
@@ -115,6 +129,9 @@ export function isSummary(value: unknown): boolean {
     isCount(value["answers"]) &&
     isCount(value["answer_flags"]) &&
     isCount(value["answers_unchecked"]) &&
+    ["answers_drafted", "answers_kept", "answer_flags_new"].every(
+      (key) => value[key] === undefined || isCount(value[key]),
+    ) &&
     (value["answers_result"] === undefined ||
       value["answers_result"] === null ||
       member(RESULT_SET, value["answers_result"])) &&
@@ -141,6 +158,7 @@ function isJobView(value: unknown): value is JobView {
     (value["result"] === null || member(RESULT_SET, value["result"])) &&
     isNullableString(value["reason"]) &&
     typeof value["force"] === "boolean" &&
+    isScope(value["scope"]) &&
     isSummary(value["summary"]) &&
     typeof value["created_at"] === "string" &&
     isNullableString(value["finished_at"]) &&
@@ -155,7 +173,8 @@ function isJobStarted(value: unknown): value is JobStarted {
     typeof value["job_id"] === "string" &&
     typeof value["created"] === "boolean" &&
     isDisplayNo(value["display_no"]) &&
-    typeof value["force_ignored"] === "boolean"
+    typeof value["force_ignored"] === "boolean" &&
+    isScope(value["scope"])
   );
 }
 
@@ -193,13 +212,17 @@ export function parseJobEvent(data: unknown): JobEvent | null {
   }
 }
 
-/** Start a generation for Offer `ref`, or join the one in flight; `force` calls the models again. */
+/**
+ * Start a generation for Offer `ref`, or join the one in flight; `force` calls the models again;
+ * `scope: "answers"` redoes only the answers (story 9.2).
+ */
 export async function startGeneration(
   ref: number,
   force: boolean,
   fetcher: Fetcher = fetch,
+  scope: JobScope = "full",
 ): Promise<JobStarted> {
-  const data = await requestData(fetcher, generatePath(ref, force), writeInit("POST"));
+  const data = await requestData(fetcher, generatePath(ref, force, scope), writeInit("POST"));
   if (!isJobStarted(data)) throw unreadable();
   return data;
 }
@@ -212,7 +235,8 @@ export async function readJob(jobId: string, fetcher: Fetcher = fetch): Promise<
 }
 
 export interface GenerationApi {
-  start: (ref: number, force: boolean) => Promise<JobStarted>;
+  /** Start (or join) a job; `scope` is `full` when absent. */
+  start: (ref: number, force: boolean, scope?: JobScope) => Promise<JobStarted>;
   read: (jobId: string) => Promise<JobView>;
   /** Open the job's event stream. */
   follow: (jobId: string) => EventSourceLike;
@@ -221,7 +245,7 @@ export interface GenerationApi {
 /** The API over `fetcher` and `openStream`: the only requests the generation panel sends. */
 export function generationApi(fetcher: Fetcher, openStream: EventSourceFactory): GenerationApi {
   return {
-    start: (ref, force) => startGeneration(ref, force, fetcher),
+    start: (ref, force, scope) => startGeneration(ref, force, fetcher, scope),
     read: (jobId) => readJob(jobId, fetcher),
     follow: (jobId) => openStream(jobEventsPath(jobId)),
   };

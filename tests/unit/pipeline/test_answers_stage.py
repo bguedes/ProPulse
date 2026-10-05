@@ -28,9 +28,9 @@ from propulse.pipeline.stages.answers import (
     STATUS_CACHE_HIT,
     STATUS_NO_QUESTION,
     STORE_FAILED,
-    gate_answer,
     load_prompt,
 )
+from propulse.pipeline.stages.answers_gates import gate_answer
 from propulse.ports.errors import (
     CostCapExceeded,
     LlmUnavailable,

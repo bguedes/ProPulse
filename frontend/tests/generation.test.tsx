@@ -89,7 +89,7 @@ const EVENTS = [
   event(3, "Attempt 2 of 3: tone check failed"),
 ];
 
-const SUMMARY = { cache_hit: false, tone_flags: 0, keyword_flags: 0, answers: 0, answer_flags: 0, answers_unchecked: 0 };
+const SUMMARY = { cache_hit: false, tone_flags: 0, keyword_flags: 0, answers: 0, answer_flags: 0, answers_unchecked: 0, answers_drafted: 0, answers_kept: 0, answer_flags_new: 0 };
 
 function view(changes: Partial<JobView> = {}): JobView {
   return {
@@ -101,6 +101,7 @@ function view(changes: Partial<JobView> = {}): JobView {
     result: "ok",
     reason: null,
     force: false,
+    scope: "full",
     summary: SUMMARY,
     created_at: "2026-09-30T08:00:00.000Z",
     finished_at: "2026-09-30T08:01:00.000Z",
@@ -123,7 +124,7 @@ function fakeGeneration(): FakeGeneration {
     started: [],
     reads: [],
     startAnswer: () =>
-      Promise.resolve({ job_id: JOB_ID, created: true, display_no: 5, force_ignored: false }),
+      Promise.resolve({ job_id: JOB_ID, created: true, display_no: 5, force_ignored: false, scope: "full" }),
     readAnswer: () => Promise.resolve(view()),
     start: (ref, force) => {
       api.started.push([ref, force]);
@@ -314,7 +315,7 @@ describe("the generation panel", () => {
     expect(within(panel()).getByRole("button", { name: "Generate package" })).toBeDisabled();
 
     await act(async () => {
-      gate.resolve({ job_id: JOB_ID, created: true, display_no: 5, force_ignored: false });
+      gate.resolve({ job_id: JOB_ID, created: true, display_no: 5, force_ignored: false, scope: "full" });
       await gate.promise;
     });
     expect(api.streams).toHaveLength(1);
@@ -331,7 +332,7 @@ describe("the generation panel", () => {
 
   it("follows a job running at reload, replaying its past annotations", async () => {
     const api = fakeGeneration();
-    renderDetail(hydrated({ job_id: JOB_ID, status: "running", result: null }), api);
+    renderDetail(hydrated({ job_id: JOB_ID, status: "running", result: null, scope: "full" }), api);
 
     expect(api.started).toEqual([]);
     const stream = lastStream(api);
@@ -345,7 +346,7 @@ describe("the generation panel", () => {
 
   it("follows a queued job too", () => {
     const api = fakeGeneration();
-    renderDetail(hydrated({ job_id: JOB_ID, status: "queued" }), api);
+    renderDetail(hydrated({ job_id: JOB_ID, status: "queued", scope: "full" }), api);
 
     expect(api.streams).toHaveLength(1);
     expect(liveRegions()[0]).toHaveTextContent("Generation queued.");
@@ -355,7 +356,7 @@ describe("the generation panel", () => {
     const api = fakeGeneration();
     api.readAnswer = () =>
       Promise.resolve(view({ summary: { ...SUMMARY, cache_hit: true, tone_flags: 1 } }));
-    renderDetail(hydrated({ job_id: JOB_ID, status: "finished", result: "ok" }), api);
+    renderDetail(hydrated({ job_id: JOB_ID, status: "finished", result: "ok", scope: "full" }), api);
 
     const link = await within(panel()).findByRole("link", { name: "Open the package" });
     expect(link).toHaveAttribute("href", PAGE);
@@ -391,7 +392,7 @@ describe("the generation panel", () => {
   it("ends failed on the banner alone, with its retry", async () => {
     const api = fakeGeneration();
     api.readAnswer = () => Promise.resolve(view({ result: "failed", reason: "RuntimeError" }));
-    renderDetail(hydrated({ job_id: JOB_ID, status: "finished", result: "failed" }), api);
+    renderDetail(hydrated({ job_id: JOB_ID, status: "finished", result: "failed", scope: "full" }), api);
 
     const banner = await within(panel()).findByRole("alert");
     expect(banner).toHaveTextContent("Generation failed: RuntimeError.");
@@ -404,7 +405,7 @@ describe("the generation panel", () => {
   it("names a missing reason", async () => {
     const api = fakeGeneration();
     api.readAnswer = () => Promise.resolve(view({ result: "failed", reason: null }));
-    renderDetail(hydrated({ job_id: JOB_ID, status: "finished", result: "failed" }), api);
+    renderDetail(hydrated({ job_id: JOB_ID, status: "finished", result: "failed", scope: "full" }), api);
 
     expect(await within(panel()).findByRole("alert")).toHaveTextContent(
       "Generation failed: no reason given.",
@@ -464,7 +465,7 @@ describe("the generation panel", () => {
     stream.end();
     await within(panel()).findByRole("link", { name: "Open the package" });
     api.startAnswer = () =>
-      Promise.resolve({ job_id: JOB_ID, created: false, display_no: 5, force_ignored: true });
+      Promise.resolve({ job_id: JOB_ID, created: false, display_no: 5, force_ignored: true, scope: "full" });
 
     await userEvent.click(within(panel()).getByRole("button", { name: "Generate again" }));
 
@@ -520,7 +521,7 @@ describe("the generation panel", () => {
   it("offers to follow again when a finished job cannot be read, then follows it", async () => {
     const api = fakeGeneration();
     api.readAnswer = () => Promise.reject(new ApiRequestError("store_unavailable", "the store failed"));
-    renderDetail(hydrated({ job_id: JOB_ID, status: "finished", result: "ok" }), api);
+    renderDetail(hydrated({ job_id: JOB_ID, status: "finished", result: "ok", scope: "full" }), api);
 
     const banner = await within(panel()).findByRole("alert");
     api.readAnswer = () => Promise.resolve(view());
@@ -535,7 +536,7 @@ describe("the generation panel", () => {
   it("resumes following when a read at the end still finds the job running", async () => {
     const api = fakeGeneration();
     api.readAnswer = () => Promise.resolve(view({ status: "running", result: null }));
-    renderDetail(hydrated({ job_id: JOB_ID, status: "finished", result: "ok" }), api);
+    renderDetail(hydrated({ job_id: JOB_ID, status: "finished", result: "ok", scope: "full" }), api);
 
     await waitFor(() => expect(api.streams).toHaveLength(1));
     expect(within(panel()).getAllByRole("listitem")).toHaveLength(2);
@@ -543,7 +544,7 @@ describe("the generation panel", () => {
 
   it("closes the stream when the pane goes, and reads nothing it sends afterwards", () => {
     const api = fakeGeneration();
-    const { unmount } = renderDetail(hydrated({ job_id: JOB_ID, status: "running" }), api);
+    const { unmount } = renderDetail(hydrated({ job_id: JOB_ID, status: "running", scope: "full" }), api);
     const stream = lastStream(api);
 
     unmount();
@@ -558,7 +559,7 @@ describe("the generation panel", () => {
     const api = fakeGeneration();
     api.readAnswer = () =>
       Promise.resolve(view({ summary: { ...SUMMARY, tone_flags: 2 } }));
-    renderDetail(hydrated({ job_id: JOB_ID, status: "finished", result: "ok" }), api);
+    renderDetail(hydrated({ job_id: JOB_ID, status: "finished", result: "ok", scope: "full" }), api);
     await within(panel()).findByRole("link", { name: "Open the package" });
     api.startAnswer = () => Promise.reject(new ApiRequestError("red_gate", "the local model is down"));
 
@@ -614,7 +615,7 @@ describe("the generation panel", () => {
   it("says in its live region how a job ended degraded", async () => {
     const api = fakeGeneration();
     api.readAnswer = () => Promise.resolve(view({ result: "degraded", reason: "the cap is reached" }));
-    renderDetail(hydrated({ job_id: JOB_ID, status: "finished", result: "degraded" }), api);
+    renderDetail(hydrated({ job_id: JOB_ID, status: "finished", result: "degraded", scope: "full" }), api);
 
     await within(panel()).findByRole("alert");
     expect(liveRegions()).toHaveLength(1);
@@ -646,7 +647,7 @@ describe("the generation panel", () => {
   it("starts a new job from the lost state", async () => {
     const api = fakeGeneration();
     api.readAnswer = () => Promise.reject(new ApiRequestError("store_unavailable", "the store failed"));
-    renderDetail(hydrated({ job_id: JOB_ID, status: "finished", result: "ok" }), api);
+    renderDetail(hydrated({ job_id: JOB_ID, status: "finished", result: "ok", scope: "full" }), api);
     await within(panel()).findByRole("alert");
 
     await userEvent.click(within(panel()).getByRole("button", { name: "Generate package" }));
@@ -658,7 +659,7 @@ describe("the generation panel", () => {
   it("carries the force-ignored note through a lost stream", async () => {
     const api = fakeGeneration();
     api.startAnswer = () =>
-      Promise.resolve({ job_id: JOB_ID, created: false, display_no: 5, force_ignored: true });
+      Promise.resolve({ job_id: JOB_ID, created: false, display_no: 5, force_ignored: true, scope: "full" });
     api.readAnswer = () => Promise.resolve(view({ status: "running", result: null }));
     const note = "A generation was already running: it is followed as it is, not forced.";
     const stream = await startJob(api);
@@ -689,17 +690,17 @@ describe("the generation panel", () => {
         </ToastProvider>,
       );
 
-    again({ job_id: JOB_ID, status: "running", result: null });
+    again({ job_id: JOB_ID, status: "running", result: null, scope: "full" });
     expect(api.streams).toHaveLength(1);
     api.readAnswer = () => Promise.resolve(view({ result: "failed", reason: "RuntimeError" }));
     lastStream(api).end();
     await within(panel()).findByRole("alert");
-    again({ job_id: JOB_ID, status: "finished", result: "failed" });
+    again({ job_id: JOB_ID, status: "finished", result: "failed", scope: "full" });
     expect(api.reads).toEqual([JOB_ID]);
 
     const other = "01900000-0000-7000-8000-00000000a002";
     api.readAnswer = () => Promise.resolve(view({ job_id: other }));
-    again({ job_id: other, status: "finished", result: "ok" });
+    again({ job_id: other, status: "finished", result: "ok", scope: "full" });
 
     expect(await within(panel()).findByRole("link", { name: "Open the package" })).toBeInTheDocument();
     expect(api.reads).toEqual([JOB_ID, other]);
@@ -709,7 +710,7 @@ describe("the generation panel", () => {
   it("links an absolute package URL by its path, and refuses any other link", async () => {
     const api = fakeGeneration();
     api.readAnswer = () => Promise.resolve(view({ url: "http://127.0.0.1:8000/offers/5/package" }));
-    const first = renderDetail(hydrated({ job_id: JOB_ID, status: "finished", result: "ok" }), api);
+    const first = renderDetail(hydrated({ job_id: JOB_ID, status: "finished", result: "ok", scope: "full" }), api);
     expect(await within(panel()).findByRole("link", { name: "Open the package" })).toHaveAttribute(
       "href",
       "/offers/5/package",
@@ -717,7 +718,7 @@ describe("the generation panel", () => {
     first.unmount();
 
     api.readAnswer = () => Promise.resolve(view({ url: "javascript:alert(1)//offers/5/package" }));
-    renderDetail(hydrated({ job_id: JOB_ID, status: "finished", result: "ok" }), api);
+    renderDetail(hydrated({ job_id: JOB_ID, status: "finished", result: "ok", scope: "full" }), api);
     expect(await within(panel()).findByRole("alert")).toHaveTextContent(
       "Package not linked: the app answered a link that is not a package page.",
     );
@@ -795,7 +796,7 @@ const OK = { ok: true, error: null, meta: {} };
 
 describe("the jobs client", () => {
   it("posts the start as the app, forced only when asked", async () => {
-    const started = { job_id: JOB_ID, created: true, display_no: 5, force_ignored: false };
+    const started = { job_id: JOB_ID, created: true, display_no: 5, force_ignored: false, scope: "full" };
     const { fetcher, sent } = answering(202, { ...OK, data: started });
 
     expect(await startGeneration(5, false, fetcher)).toEqual(started);
@@ -862,16 +863,16 @@ describe("the jobs client", () => {
   });
 
   it("checks an Offer detail's job", () => {
-    expect(isOfferJob({ job_id: JOB_ID, status: "running", result: null })).toBe(true);
-    expect(isOfferJob({ job_id: JOB_ID, status: "finished", result: "ok" })).toBe(true);
-    expect(isOfferJob({ job_id: JOB_ID, status: "queued" })).toBe(true);
-    expect(isOfferJob({ job_id: JOB_ID, status: "paused", result: null })).toBe(false);
-    expect(isOfferJob({ job_id: JOB_ID, status: "finished", result: "fine" })).toBe(false);
+    expect(isOfferJob({ job_id: JOB_ID, status: "running", result: null, scope: "full" })).toBe(true);
+    expect(isOfferJob({ job_id: JOB_ID, status: "finished", result: "ok", scope: "full" })).toBe(true);
+    expect(isOfferJob({ job_id: JOB_ID, status: "queued", scope: "full" })).toBe(true);
+    expect(isOfferJob({ job_id: JOB_ID, status: "paused", result: null, scope: "full" })).toBe(false);
+    expect(isOfferJob({ job_id: JOB_ID, status: "finished", result: "fine", scope: "full" })).toBe(false);
     expect(isOfferJob(null)).toBe(false);
   });
 
   it("reads an Offer detail with its job, and refuses a malformed one", async () => {
-    const job = { job_id: JOB_ID, status: "finished", result: "ok" };
+    const job = { job_id: JOB_ID, status: "finished", result: "ok", scope: "full" };
     const good = answering(200, { ...OK, data: hydrated(job as OfferJob) });
     expect((await readOffer(5, good.fetcher)).job).toEqual(job);
     const bad = answering(200, { ...OK, data: { ...hydrated(), job: { job_id: JOB_ID } } });
@@ -879,7 +880,7 @@ describe("the jobs client", () => {
   });
 
   it("refuses a start answer without its Offer's number", async () => {
-    const data = { job_id: JOB_ID, created: true, force_ignored: false };
+    const data = { job_id: JOB_ID, created: true, force_ignored: false, scope: "full" };
     await expect(startGeneration(5, false, answering(202, { ...OK, data }).fetcher)).rejects.toMatchObject({
       code: "unreadable",
     });
@@ -920,7 +921,7 @@ describe("the jobs client", () => {
         }
       },
     );
-    const started = { job_id: JOB_ID, created: true, display_no: 5, force_ignored: false };
+    const started = { job_id: JOB_ID, created: true, display_no: 5, force_ignored: false, scope: "full" };
     vi.stubGlobal("fetch", () => Promise.resolve(json(202, { ...OK, data: started })));
     SERVER_GENERATION.follow(JOB_ID);
     expect(sources).toEqual([`/api/jobs/${JOB_ID}/events`]);

@@ -46,39 +46,33 @@ carry run keys, hashes, counts, field indexes and rule and reason codes; an answ
 CV and the Offer's text never reach an entry or stdout.
 """
 
-import json
 import time
-from collections import Counter
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Final
 
 from propulse import observability
 from propulse.domain.adaptation import Adaptation
+from propulse.domain.answer_plan import plan_answers
 from propulse.domain.answers import (
+    ANSWERS_SCOPE,
     AnswerDraft,
     AnswerField,
     AnswerInputs,
-    AnswerLanguage,
     AnswerProfile,
-    ClaimCheck,
     DraftedAnswer,
     DraftOutput,
     NewAnswerDraft,
-    is_over_budget,
     open_questions,
     run_key,
+    scoped_run_key,
 )
 from propulse.domain.ats import AtsTarget
 from propulse.domain.claim_diff import (
     ANSWER_COMPARATOR_VERSION,
-    FABRICATION_REASONS,
-    InventedClaim,
     SentenceExtraction,
     SentenceItem,
     cv_name_text,
-    diff_answers,
     entry_digit_runs,
     sentence_items,
 )
@@ -86,15 +80,46 @@ from propulse.domain.claims import ClaimSet, position_employers
 from propulse.domain.components import Component
 from propulse.domain.hashing import short_hash
 from propulse.domain.ids import uuid7
-from propulse.domain.language import LANGUAGE_VERSION, detect
+from propulse.domain.language import LANGUAGE_VERSION
 from propulse.domain.llm import ChatMessage, LlmRole
 from propulse.domain.offers import Offer
 from propulse.domain.run_keys import KEY_SEPARATOR, forced_run_key
-from propulse.domain.tone import TONE_VERSION, ToneRule, check_text
+from propulse.domain.tone import TONE_VERSION
 from propulse.pipeline.field_lists import ANTICIPATED, FieldLists
 from propulse.pipeline.results import StageResult
 from propulse.pipeline.stages.adapt import attempt_line
 from propulse.pipeline.stages.adapt_reasons import MAX_ATTEMPTS
+from propulse.pipeline.stages.answers_events import (
+    ATTEMPT_FAILED_EVENT as ATTEMPT_FAILED_EVENT,
+)
+from propulse.pipeline.stages.answers_events import (
+    CHECK_FAILED_EVENT as CHECK_FAILED_EVENT,
+)
+from propulse.pipeline.stages.answers_events import (
+    CLAIM_CHECK_SKIPPED_EVENT as CLAIM_CHECK_SKIPPED_EVENT,
+)
+from propulse.pipeline.stages.answers_events import (
+    emit_attempt_failed,
+    emit_check_failed,
+    emit_claim_check_skipped,
+)
+from propulse.pipeline.stages.answers_gates import (
+    CANONICAL_TAG,
+    CLAIMS_GATE,
+    SENTENCES_TAG,
+    AnswerAttempt,
+    Canonical,
+    Kept,
+    answers_hash,
+    blocks,
+    claim_checked,
+    feedback,
+    flag_payload,
+    gate_attempt,
+    is_checked,
+    json_block,
+    kept_block,
+)
 from propulse.ports.adaptation import AdaptationRepository
 from propulse.ports.answers import AnswerDraftRepository
 from propulse.ports.cost import CostLedger
@@ -117,20 +142,17 @@ ROLE: Final = LlmRole.ANSWER_DRAFTER
 EXTRACTOR_ROLE: Final = LlmRole.CLAIM_EXTRACTOR
 DRAFTED_EVENT: Final = "offer.answers_drafted"
 FAILED_EVENT: Final = "offer.answers_failed"
-CHECK_FAILED_EVENT: Final = "offer.answers_check_failed"
-ATTEMPT_FAILED_EVENT: Final = "offer.answers_attempt_failed"
-CLAIM_CHECK_SKIPPED_EVENT: Final = "offer.answers_claim_check_skipped"
 STATUS_CACHE_HIT: Final = "cache_hit"
 STATUS_NO_QUESTION: Final = "no_open_question"
-FIELDS_GATE: Final = "fields"
-TONE_GATE: Final = "tone"
-LANGUAGE_GATE: Final = "language"
-CLAIMS_GATE: Final = "claims"
 NOT_ADAPTED: Final = "the CV is not adapted to this Offer yet: adapt it first"
 CV_VERSION_MISSING: Final = (
     "the CV version this adaptation was built from is missing: adapt the CV again"
 )
 STORE_FAILED: Final = "the answer drafts could not be read or written: check the app's output"
+LIST_UNREAD: Final = (
+    "the form's stored field list could not be read: read the form again, then regenerate "
+    "the answers"
+)
 FIELDS_MISSING: Final = (
     f"the drafter left open questions unanswered after {MAX_ATTEMPTS} attempts: "
     "run the generation again"
@@ -141,34 +163,10 @@ LANGUAGE_TAG: Final = "target_language"
 FIELDS_TAG: Final = "fields"
 CV_TAG: Final = "cv"
 PROFILE_TAG: Final = "profile"
-REJECTED_TAG: Final = "rejected"
-CANONICAL_TAG: Final = "canonical"
-SENTENCES_TAG: Final = "sentences"
-FEEDBACK_INTRO: Final = (
-    "Your answers failed a check. The `<rejected>` block lists, as JSON, the fields you left "
-    "unanswered (`missing_fields`), per field (`answers`) each tone rule its text broke "
-    "(`tone`), the language it was detected in when that is not the target (`language`) and "
-    "its length when over its budget (`over_budget`), and each sentence that claims experience "
-    "the CV does not hold (`claims`, with its field, its text and the reason). Answer every "
-    "field again, following every rule: answer each missing field, fix each tone violation, "
-    "write every answer in the target language, keep each within its budget, and remove each "
-    "claimed experience or restate only what the CV says, numbers exactly as it writes them."
-)
-_ESCAPED_LT: Final = "\\u003c"
 
 type Drafted = StageResult[AnswerDraft]
 type Progress = Callable[[str], None]
 type CacheKey = Callable[[Offer], str]
-type Indexes = tuple[int, ...]
-
-
-def _json_block(value: object) -> str:
-    """``value`` as JSON whose ``<`` are escaped, so it cannot forge a delimiter."""
-    return json.dumps(value, ensure_ascii=False, sort_keys=True).replace("<", _ESCAPED_LT)
-
-
-def _blocks(*blocks: tuple[str, str]) -> str:
-    return "\n".join(f"<{tag}>\n{body}\n</{tag}>" for tag, body in blocks)
 
 
 def load_prompt(path: Path = PROMPT_PATH) -> str:
@@ -182,200 +180,6 @@ def _new_nonce() -> str:
 
 def _no_progress(line: str) -> None:
     return None
-
-
-def gate_answer(field: AnswerField, text: str, target: AnswerLanguage) -> DraftedAnswer:
-    """``text`` as the answer to ``field``, with its budget, tone and language flags."""
-    detected = detect((text,))
-    return DraftedAnswer(
-        field=field.label,
-        text=text,
-        char_budget=field.char_budget,
-        over_budget=is_over_budget(text, field.char_budget),
-        tone_violations=check_text(text).violations,
-        language_mismatch=detected if detected is not None and detected != target else None,
-    )
-
-
-@dataclass(frozen=True)
-class AnswerAttempt:
-    """One drafter call's gated answers.
-
-    Attributes:
-        output: The model's answer, as it wrote it.
-        answers: The gated answers of the fields it answered, in the fields' order.
-        missing: The labels of the fields it left unanswered, in the fields' order.
-        indexes: Each field's index in the field list, by label.
-    """
-
-    output: DraftOutput
-    answers: tuple[DraftedAnswer, ...]
-    missing: tuple[str, ...]
-    indexes: dict[str, int]
-
-    @property
-    def complete(self) -> bool:
-        """Whether every field got an answer."""
-        return not self.missing
-
-    @property
-    def passed(self) -> bool:
-        """Whether every field got an answer that passed tone, language and claims."""
-        return self.complete and not any(answer.flagged for answer in self.answers)
-
-    @property
-    def flag_count(self) -> int:
-        """How many tone, language and invented-claim flags its answers carry."""
-        return sum(answer.flag_count for answer in self.answers)
-
-    @property
-    def invented_count(self) -> int:
-        """How many invented claims its answers carry."""
-        return sum(len(answer.invented_claims) for answer in self.answers)
-
-    @property
-    def rank(self) -> tuple[int, int, int]:
-        """Its flags, then its invented claims, then its answers over budget: lower is better."""
-        return (
-            self.flag_count,
-            self.invented_count,
-            sum(answer.over_budget for answer in self.answers),
-        )
-
-    def missing_indexes(self) -> Indexes:
-        """The field indexes of the fields left unanswered."""
-        return tuple(self.indexes[label] for label in self.missing)
-
-    def failed_gates(self) -> tuple[str, ...]:
-        """The codes of the gates the attempt failed, in a fixed order."""
-        failed = (
-            (FIELDS_GATE, bool(self.missing)),
-            (TONE_GATE, any(answer.tone_violations for answer in self.answers)),
-            (LANGUAGE_GATE, any(answer.language_mismatch for answer in self.answers)),
-            (CLAIMS_GATE, any(answer.claim_check == "flagged" for answer in self.answers)),
-        )
-        return tuple(gate for gate, hit in failed if hit)
-
-    def rule_counts(self) -> dict[str, int]:
-        """How many tone violations per rule code over every answer; never a phrase."""
-        counts = Counter(
-            violation.rule.value for answer in self.answers for violation in answer.tone_violations
-        )
-        return {rule.value: counts.get(rule.value, 0) for rule in ToneRule}
-
-    def reason_counts(self) -> dict[str, int]:
-        """How many invented claims per reason code over every answer; never a claim."""
-        counts = Counter(
-            claim.reason for answer in self.answers for claim in answer.invented_claims
-        )
-        return {reason: counts.get(reason, 0) for reason in FABRICATION_REASONS}
-
-
-@dataclass(frozen=True)
-class Kept:
-    """What the attempt loop keeps.
-
-    Attributes:
-        attempt: The attempt to store; ``None`` when none answered every field.
-        refused: The cost-cap refusal of an extractor call that cut the loop short, which makes
-            the stage ``degraded``; ``None`` otherwise.
-    """
-
-    attempt: AnswerAttempt | None
-    refused: CostCapExceeded | None = None
-
-
-@dataclass(frozen=True)
-class Canonical:
-    """What the answers are checked against: the CV version the adaptation was built from.
-
-    Attributes:
-        claims: Its claim set.
-        employers: Each position claim's employer, normalised, by fingerprint.
-        entry_digits: The digit runs of each claim's CV entry, by fingerprint.
-        cv_text: The CV's text in name form, for the names an answer states.
-    """
-
-    claims: ClaimSet
-    employers: Mapping[str, str]
-    entry_digits: Mapping[str, frozenset[str]]
-    cv_text: str
-
-
-def claim_checked(
-    gated: AnswerAttempt,
-    canonical: Canonical,
-    items: tuple[SentenceItem, ...],
-    extraction: SentenceExtraction,
-) -> AnswerAttempt:
-    """``gated`` with each answer's invented claims and claim check, from ``extraction``."""
-    verdict = diff_answers(
-        canonical.claims,
-        items,
-        extraction,
-        employers=canonical.employers,
-        entry_digits=canonical.entry_digits,
-        cv_text=canonical.cv_text,
-    )
-    answers = tuple(
-        _with_claims(answer, verdict.for_field(answer.field)) for answer in gated.answers
-    )
-    return replace(gated, answers=answers)
-
-
-def _with_claims(answer: DraftedAnswer, claims: tuple[InventedClaim, ...]) -> DraftedAnswer:
-    check: ClaimCheck = "flagged" if claims else "passed"
-    return answer.model_copy(update={"invented_claims": claims, "claim_check": check})
-
-
-def gate_attempt(
-    output: DraftOutput, fields: tuple[AnswerField, ...], target: AnswerLanguage
-) -> AnswerAttempt:
-    """Match the model's answers to ``fields`` by label, then gate each.
-
-    Labels are compared stripped on both sides; the first non-blank text of a label wins. A
-    field without one is missing.
-    """
-    texts: dict[str, str] = {}
-    for answer in output.answers:
-        text = answer.text.strip()
-        if text:
-            texts.setdefault(answer.field.strip(), text)
-    answers = tuple(
-        gate_answer(field, texts[field.label.strip()], target)
-        for field in fields
-        if field.label.strip() in texts
-    )
-    missing = tuple(field.label for field in fields if field.label.strip() not in texts)
-    indexes = {field.label: index for index, field in enumerate(fields)}
-    return AnswerAttempt(output=output, answers=answers, missing=missing, indexes=indexes)
-
-
-def is_checked(draft: AnswerDraft) -> bool:
-    """Whether the claim check read every answer of ``draft``; an unchecked one is run again."""
-    return all(answer.claim_check is not None for answer in draft.answers)
-
-
-def answers_hash(answers: tuple[DraftedAnswer, ...]) -> str:
-    """The short hash of the answers' JSON: what entries carry instead of the answers."""
-    return short_hash("[" + ",".join(answer.model_dump_json() for answer in answers) + "]")
-
-
-def _flag_payload(
-    answers: tuple[DraftedAnswer, ...], indexes: dict[str, int]
-) -> dict[str, Indexes]:
-    """The field indexes of the answers over budget, tone-flagged and language-flagged."""
-
-    def where(hit: Callable[[DraftedAnswer], bool]) -> Indexes:
-        return tuple(indexes[answer.field] for answer in answers if hit(answer))
-
-    return {
-        "over_budget": where(lambda answer: answer.over_budget),
-        "tone_flagged": where(lambda answer: bool(answer.tone_violations)),
-        "language_flagged": where(lambda answer: answer.language_mismatch is not None),
-        "claim_flagged": where(lambda answer: answer.claim_check == "flagged"),
-        "claim_unchecked": where(lambda answer: answer.claim_check is None),
-    }
 
 
 class AnswersStage:
@@ -484,7 +288,61 @@ class AnswersStage:
         """
         started = self._clock()
         progress = _no_progress if on_progress is None else on_progress
-        fields = open_questions(self._lists.current(offer))
+        prepared = self._prepare(offer, self._lists.current(offer), started)
+        if isinstance(prepared, StageResult):
+            return prepared
+        inputs, canonical = prepared
+        return self._run(offer, inputs, canonical, force=force, progress=progress, started=started)
+
+    def run_answers(
+        self, offer: Offer, *, force: bool = False, on_progress: Progress | None = None
+    ) -> Drafted:
+        """Redo only the answers (story 9.2): draft the new or changed questions, keep the rest.
+
+        Against the stored adaptation, never a CV model call. The plan
+        (:func:`~propulse.domain.answer_plan.plan_answers`) keeps each checked draft of the
+        same cleaned label, budget and language, when the current draft was made in the current
+        context (its cache key, recomputed for its own questions, is its stored one); the rest
+        is drafted in one call per attempt, the kept answers given as read-only context, then
+        gated and claim-checked as :meth:`run` does. The row stored holds every answer, under
+        the full inputs' cache key, a run key naming the scope, the questions drafted and the
+        draft it builds on, and the labels it drafted. With nothing to draft, the current draft
+        is a cache hit under that key, else re-stored under it without a call. On a fallback
+        list (the stored one unreadable) it is ``degraded``, nothing stored. Bruno's edits are
+        never read or written.
+
+        Args:
+            offer: The Offer, its CV already adapted.
+            force: Unused: an answers-only run is never forced.
+            on_progress: As :meth:`run`.
+
+        Returns:
+            As :meth:`run`.
+        """
+        del force  # a kept draft is kept; only the questions without one are drafted
+        started = self._clock()
+        progress = _no_progress if on_progress is None else on_progress
+        resolved = self._lists.resolve(offer)
+        if resolved.target.fallback:  # never draft against a list standing in for the read one
+            return self._failed(offer, None, None, started, "degraded", LIST_UNREAD, None)
+        prepared = self._prepare(offer, resolved.target, started)
+        if isinstance(prepared, StageResult):
+            return prepared
+        inputs, canonical = prepared
+        return self._run_subset(
+            offer, inputs, canonical, resolved.aliases, progress=progress, started=started
+        )
+
+    def _prepare(
+        self, offer: Offer, target: AtsTarget, started: float
+    ) -> tuple[AnswerInputs, Canonical] | Drafted:
+        """The inputs of a run on ``target``'s open questions and its claim set, else its end.
+
+        Returns:
+            The inputs and the canonical claims; else ``ok`` without an open question, or
+            ``failed`` when the CV is not adapted, its version is missing or the store failed.
+        """
+        fields = open_questions(target)
         if not fields:
             return self._no_question(offer, started)
         try:
@@ -499,14 +357,13 @@ class AnswersStage:
             return self._failed(offer, None, None, started, "failed", NOT_ADAPTED, None)
         if version is None:
             return self._failed(offer, None, None, started, "failed", CV_VERSION_MISSING, None)
-        inputs = self._answer_inputs(offer, fields, adaptation, profile)
         canonical = Canonical(
             claims=version.claim_set,
             employers=position_employers(version.cv_document),
             entry_digits=entry_digit_runs(version.cv_document),
             cv_text=cv_name_text(version.cv_document),
         )
-        return self._run(offer, inputs, canonical, force=force, progress=progress, started=started)
+        return self._answer_inputs(offer, fields, adaptation, profile), canonical
 
     def cache_key(self, offer: Offer, target: AtsTarget | None = None) -> str:
         """The cache key a fresh run of the Offer's answers would get now.
@@ -610,6 +467,93 @@ class AnswersStage:
             artifact=stored,
         )
 
+    def _run_subset(
+        self,
+        offer: Offer,
+        inputs: AnswerInputs,
+        canonical: Canonical,
+        aliases: Mapping[str, str],
+        *,
+        progress: Progress,
+        started: float,
+    ) -> Drafted:
+        """The answers-only run of :meth:`run_answers` on prepared inputs."""
+        digest = inputs.input_hash()
+        key = run_key(offer.id, digest, self._config)
+        reported = key
+        try:
+            previous = self._drafts.current(offer.id)
+            plan = plan_answers(
+                inputs.fields,
+                previous,
+                target_language=inputs.target_language,
+                aliases=aliases,
+                reusable=self._made_here(offer, inputs, previous),
+            )
+            if previous is not None and previous.cache_key == key and not plan.to_draft:
+                return self._cache_hit(previous, key, digest, started)
+            subset = inputs.model_copy(update={"fields": plan.to_draft})
+            base = None if previous is None else previous.run_key
+            reported = scoped_run_key(key, ANSWERS_SCOPE, subset.input_hash(), base)
+            context = tuple(plan.kept.values())
+            kept = (
+                self._attempts(offer, subset, canonical, reported, digest, progress, context)
+                if plan.to_draft
+                else Kept(None)
+            )
+            if plan.to_draft and kept.attempt is None:
+                return self._failed(
+                    offer, reported, digest, started, "failed", FIELDS_MISSING, None
+                )
+            stored = self._drafts.add(
+                NewAnswerDraft(
+                    run_key=reported,
+                    cache_key=key,
+                    offer_id=offer.id,
+                    target_language=inputs.target_language,
+                    prompt_version=self.prompt_version,
+                    answers=plan.merged(() if kept.attempt is None else kept.attempt.answers),
+                    drafted=plan.drafted_labels,
+                )
+            )
+        except CostCapExceeded as err:
+            return self._failed(offer, reported, digest, started, "degraded", str(err), err)
+        except LlmError as err:
+            return self._failed(offer, reported, digest, started, "failed", str(err), err)
+        except StoreError as err:
+            return self._failed(offer, reported, digest, started, "failed", STORE_FAILED, err)
+        scope: dict[str, str | int] = {
+            "scope": ANSWERS_SCOPE,
+            "kept": len(plan.kept),
+            "drafted": len(plan.to_draft),
+            "changed": len(plan.changed),
+        }
+        self._emit_drafted(stored, key, digest, started, inputs.fields, cache_hit=False, **scope)
+        return StageResult(
+            status="ok" if kept.refused is None else "degraded",
+            reason=None if kept.refused is None else str(kept.refused),
+            run_key=stored.run_key,
+            duration_ms=self._elapsed_ms(started),
+            artifact=stored,
+        )
+
+    def _made_here(self, offer: Offer, inputs: AnswerInputs, previous: AnswerDraft | None) -> bool:
+        """Whether ``previous`` was drafted in ``inputs``' context, for its own questions.
+
+        Its cache key is recomputed from ``inputs`` with its own questions and language: equal,
+        it was made for the same adaptation, Offer text, criteria and configuration.
+        """
+        if previous is None:
+            return False
+        own = tuple(
+            AnswerField(label=answer.field, char_budget=answer.char_budget)
+            for answer in previous.answers
+        )
+        then = inputs.model_copy(
+            update={"fields": own, "target_language": previous.target_language}
+        )
+        return run_key(offer.id, then.input_hash(), self._config) == previous.cache_key
+
     def _cache_hit(self, cached: AnswerDraft, key: str, digest: str, started: float) -> Drafted:
         self._ledger.record_cache_hit(ROLE.value, key, cached.run_key)
         fields = tuple(
@@ -633,8 +577,11 @@ class AnswersStage:
         this_run: str,
         digest: str,
         progress: Progress,
+        context: tuple[DraftedAnswer, ...] = (),
     ) -> Kept:
         """Draft, gate and check the claims up to :data:`MAX_ATTEMPTS` times.
+
+        ``context`` holds the answers an answers-only run keeps, shown to the drafter read-only.
 
         Returns:
             The first attempt that answered every field cleanly; else, among those that
@@ -647,7 +594,7 @@ class AnswersStage:
             CostCapExceeded: The cost cap refused a call before any attempt answered every field.
             LlmError: A model call failed before any attempt answered every field.
         """
-        messages = self._messages(inputs)
+        messages = self._messages(inputs, context)
         usable: AnswerAttempt | None = None
         for attempt in range(1, MAX_ATTEMPTS + 1):
             progress(attempt_line(attempt))
@@ -658,13 +605,13 @@ class AnswersStage:
             except (CostCapExceeded, LlmError) as err:
                 if usable is None:
                     raise
-                self._emit_attempt_failed(offer, this_run, digest, attempt, err)
+                emit_attempt_failed(offer, this_run, digest, attempt, err)
                 return Kept(usable)
             gated = gate_attempt(output, inputs.fields, inputs.target_language)
             try:
                 gated = self._check_claims(gated, canonical, this_run)
             except (CostCapExceeded, LlmError) as err:
-                self._emit_claim_check_skipped(offer, gated, this_run, digest, attempt, err)
+                emit_claim_check_skipped(offer, gated, this_run, digest, attempt, err)
                 progress(f"{attempt_line(attempt)}: {CLAIMS_GATE} check skipped")
                 kept = usable if usable is not None or not gated.complete else gated
                 if kept is None:
@@ -674,11 +621,11 @@ class AnswersStage:
                 return Kept(gated)
             if gated.complete and (usable is None or gated.rank < usable.rank):
                 usable = gated
-            self._emit_check_failed(offer, gated, this_run, digest, attempt)
+            emit_check_failed(offer, gated, this_run, digest, attempt)
             for gate in gated.failed_gates():
                 progress(f"{attempt_line(attempt)}: {gate} check failed")
             if attempt < MAX_ATTEMPTS:
-                messages = [*messages, *self._feedback(gated, inputs.target_language)]
+                messages = [*messages, *feedback(gated, inputs.target_language)]
         return Kept(usable)
 
     def _check_claims(
@@ -717,16 +664,18 @@ class AnswersStage:
             {"fingerprint": claim.fingerprint, "kind": claim.kind.value, "text": claim.text}
             for claim in canonical.claims
         ]
-        content = _blocks(
-            (CANONICAL_TAG, _json_block(claims)),
-            (SENTENCES_TAG, _json_block([item.model_dump(mode="json") for item in items])),
+        content = blocks(
+            (CANONICAL_TAG, json_block(claims)),
+            (SENTENCES_TAG, json_block([item.model_dump(mode="json") for item in items])),
         )
         return [
             ChatMessage(role="system", content=self._extract_prompt),
             ChatMessage(role="user", content=content),
         ]
 
-    def _messages(self, inputs: AnswerInputs) -> list[ChatMessage]:
+    def _messages(
+        self, inputs: AnswerInputs, context: tuple[DraftedAnswer, ...] = ()
+    ) -> list[ChatMessage]:
         """The system prompt, then one user turn of five delimited blocks.
 
         The Offer, the fields, the CV and the profile are JSON; every ``<`` inside them is
@@ -740,54 +689,16 @@ class AnswersStage:
         fields = [
             {"field": field.label, "char_budget": field.char_budget} for field in inputs.fields
         ]
-        content = _blocks(
-            (OFFER_TAG, _json_block(offer)),
+        content = blocks(
+            (OFFER_TAG, json_block(offer)),
             (LANGUAGE_TAG, inputs.target_language),
-            (FIELDS_TAG, _json_block(fields)),
-            (CV_TAG, _json_block(inputs.cv_document.model_dump(mode="json"))),
-            (PROFILE_TAG, _json_block(inputs.profile.model_dump(mode="json"))),
-        )
+            (FIELDS_TAG, json_block(fields)),
+            (CV_TAG, json_block(inputs.cv_document.model_dump(mode="json"))),
+            (PROFILE_TAG, json_block(inputs.profile.model_dump(mode="json"))),
+        ) + kept_block(context)
         return [
             ChatMessage(role="system", content=self._prompt),
             ChatMessage(role="user", content=content),
-        ]
-
-    @staticmethod
-    def _feedback(gated: AnswerAttempt, target: AnswerLanguage) -> list[ChatMessage]:
-        """The drafter's rejected answer, then a user turn naming each field and its violation."""
-        answers = [
-            {
-                "field": answer.field,
-                "tone": [
-                    {"rule": item.rule.value, "phrase": item.phrase, "detail": item.detail}
-                    for item in answer.tone_violations
-                ],
-                "language": (
-                    None
-                    if answer.language_mismatch is None
-                    else {"detected": answer.language_mismatch, "target": target}
-                ),
-                "over_budget": (
-                    {"length": len(answer.text), "budget": answer.char_budget}
-                    if answer.over_budget
-                    else None
-                ),
-            }
-            for answer in gated.answers
-            if answer.tone_violations or answer.language_mismatch or answer.over_budget
-        ]
-        claims = [
-            {"field": answer.field, "text": claim.text, "reason": claim.reason}
-            for answer in gated.answers
-            for claim in answer.invented_claims
-        ]
-        rejected = {"missing_fields": list(gated.missing), "answers": answers, "claims": claims}
-        return [
-            ChatMessage(role="assistant", content=gated.output.model_dump_json()),
-            ChatMessage(
-                role="user",
-                content=f"{FEEDBACK_INTRO}\n{_blocks((REJECTED_TAG, _json_block(rejected)))}",
-            ),
         ]
 
     def _no_question(self, offer: Offer, started: float) -> Drafted:
@@ -810,6 +721,7 @@ class AnswersStage:
         fields: tuple[AnswerField, ...],
         *,
         cache_hit: bool,
+        **scope: str | int,
     ) -> None:
         indexes = {field.label: index for index, field in enumerate(fields)}
         observability.emit(
@@ -826,72 +738,9 @@ class AnswersStage:
                 "prompt_version": draft.prompt_version,
                 "stored_run_key": draft.run_key,
                 "answers": len(draft.answers),
-                **_flag_payload(draft.answers, indexes),
+                **flag_payload(draft.answers, indexes),
+                **scope,
             },
-        )
-
-    def _emit_check_failed(
-        self, offer: Offer, gated: AnswerAttempt, this_run: str, digest: str, attempt: int
-    ) -> None:
-        """One failed attempt: field indexes, counts and rule codes; never an answer."""
-        observability.emit(
-            CHECK_FAILED_EVENT,
-            component=Component.ANSWER_DRAFTER,
-            level="warning",
-            offer_id=offer.id,
-            run_key=this_run,
-            input_hash=digest,
-            output_hash=answers_hash(gated.answers),
-            status="failed",
-            payload={
-                "attempt": attempt,
-                "missing_fields": gated.missing_indexes(),
-                **_flag_payload(gated.answers, gated.indexes),
-                **gated.rule_counts(),
-                "invented_claims": gated.invented_count,
-                **gated.reason_counts(),
-            },
-        )
-
-    def _emit_claim_check_skipped(
-        self,
-        offer: Offer,
-        gated: AnswerAttempt,
-        this_run: str,
-        digest: str,
-        attempt: int,
-        error: Exception,
-    ) -> None:
-        """The extractor call failed: the attempt's answers stay unchecked; codes only."""
-        observability.emit(
-            CLAIM_CHECK_SKIPPED_EVENT,
-            component=Component.ANSWER_DRAFTER,
-            level="warning",
-            offer_id=offer.id,
-            run_key=this_run,
-            input_hash=digest,
-            output_hash=answers_hash(gated.answers),
-            status="degraded" if isinstance(error, CostCapExceeded) else "failed",
-            payload={
-                "attempt": attempt,
-                "answers": len(gated.answers),
-                **observability.describe_error(error),
-            },
-        )
-
-    def _emit_attempt_failed(
-        self, offer: Offer, this_run: str, digest: str, attempt: int, error: Exception
-    ) -> None:
-        """A call failed on a retry after a complete attempt, which is kept flagged."""
-        observability.emit(
-            ATTEMPT_FAILED_EVENT,
-            component=Component.ANSWER_DRAFTER,
-            level="warning",
-            offer_id=offer.id,
-            run_key=this_run,
-            input_hash=digest,
-            status="degraded" if isinstance(error, CostCapExceeded) else "failed",
-            payload={"attempt": attempt, **observability.describe_error(error)},
         )
 
     def _failed(

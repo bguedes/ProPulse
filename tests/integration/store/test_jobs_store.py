@@ -256,7 +256,7 @@ def test_the_0019_downgrade_drops_both_empty_tables(migrated: Engine) -> None:
 
     names = inspect(migrated).get_table_names()
     assert "generation_jobs" not in names and "job_events" not in names
-    assert run_migrations(migrated) == ("0018", "0035")
+    assert run_migrations(migrated) == ("0018", "0036")
 
 
 def test_the_latest_job_of_an_offer_is_its_newest_whatever_its_status(
@@ -313,3 +313,60 @@ def test_an_unreadable_row_is_a_store_error(
 
     with pytest.raises(StoreError, match="could not be read back"):
         jobs.events_after(job.id, 0)
+
+
+# ------------------------------------------------------------------ story 9.2: the job's scope
+
+
+def test_a_job_keeps_its_scope_and_one_is_in_flight_across_scopes(
+    jobs: StoreJobs, stored_offer: Offer
+) -> None:
+    answers, created = jobs.start(stored_offer.id, 1, force=False, scope="answers")
+    joined, again = jobs.start(stored_offer.id, 1, force=True, scope="full")
+
+    assert created and not again
+    assert joined.id == answers.id and joined.scope == "answers"
+    stored = jobs.get(answers.id)
+    assert stored is not None and stored.scope == "answers"
+    jobs.finish(answers.id, _event("done", "ok"), result="ok", reason=None, summary=JobSummary())
+    full, _ = jobs.start(stored_offer.id, 1, force=False)
+    assert full.scope == "full"
+    assert [job.scope for job in jobs.unfinished()] == ["full"]
+
+
+def test_a_scope_outside_the_two_is_refused_by_the_table(
+    jobs: StoreJobs, stored_offer: Offer, migrated: Engine
+) -> None:
+    job, _ = jobs.start(stored_offer.id, 1, force=False)
+
+    with pytest.raises(IntegrityError), migrated.begin() as connection:
+        connection.execute(
+            text("UPDATE generation_jobs SET scope = 'cv' WHERE id = :id"), {"id": str(job.id)}
+        )
+
+
+def test_the_0036_downgrade_refuses_while_an_answers_job_is_stored(
+    jobs: StoreJobs, stored_offer: Offer, migrated: Engine
+) -> None:
+    jobs.start(stored_offer.id, 1, force=False, scope="answers")
+
+    with pytest.raises(RuntimeError, match="refusing to drop"), migrated.begin() as connection:
+        command.downgrade(migration_config(connection), "0035")
+
+    columns = {column["name"] for column in inspect(migrated).get_columns("generation_jobs")}
+    assert "scope" in columns
+
+
+def test_the_0036_downgrade_drops_the_scope_of_full_jobs_only(
+    jobs: StoreJobs, stored_offer: Offer, migrated: Engine
+) -> None:
+    jobs.start(stored_offer.id, 1, force=False)
+
+    with migrated.begin() as connection:
+        command.downgrade(migration_config(connection), "0035")
+
+    columns = {column["name"] for column in inspect(migrated).get_columns("generation_jobs")}
+    assert "scope" not in columns
+    assert run_migrations(migrated) == ("0035", "0036")
+    [job] = jobs.unfinished()
+    assert job.scope == "full"

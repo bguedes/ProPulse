@@ -49,6 +49,7 @@ import {
   NO_OPEN_QUESTION,
   NONE_LISTED,
   PACKAGE_NOT_LINKED,
+  REGENERATE_BUSY,
   relevance,
   SEP,
   sourceLabel,
@@ -68,6 +69,7 @@ import { MarkSubmittedButton, useMarkSubmitted } from "./MarkSubmittedButton";
 import { MarginNote, ModelMarker } from "./ModelMarker";
 import { OpenAnswersGrid } from "./OpenAnswersGrid";
 import { PrefillAction } from "./PrefillAction";
+import { type RegenerateAnswers, RegenerateBanner } from "./RegenerateAnswers";
 
 type AnswerLine = { field: string; text: string };
 
@@ -287,7 +289,10 @@ interface ApplicationBriefProps {
  * marked (the panel keeps its own link otherwise). Every
  * model-produced section names its model in the margin; every section header carries `Copy
  * section`. The `HUMAN · IN · LOOP` stamp shows only when the package is complete and the panel
- * neither starts, reads nor follows a job. The Brief is a region labelled by the Offer's title,
+ * neither starts, reads nor follows a job. While the Brief reads `answers_stale` (story 9.2),
+ * the panel offers `Régénérer les réponses` before `Generate again`, and a Copy Package or a
+ * pre-fill refused `answers_stale` offers the same action in its banner; the job it starts is
+ * followed by the panel. The Brief is a region labelled by the Offer's title,
  * each section a region labelled by its header. While the first read is in flight a status line
  * says so; a failed read is a banner with a retry; the header and the generation panel stay.
  */
@@ -337,6 +342,12 @@ export function ApplicationBrief({
   // One Copy Package for the Brief: the footer's button and every driver banner's
   // `Copier le paquet` press the same freeze and clipboard write (story 6.6).
   const copy = useCopyPackage(offer.display_no, packageApi);
+  // The panel sets it to its own answers-only start; the refusal banners press it (story 9.2).
+  const regenerate = useRef<RegenerateAnswers | null>(null);
+  const regenerateAnswers: RegenerateAnswers = useCallback(
+    () => regenerate.current?.() ?? Promise.resolve(REGENERATE_BUSY),
+    [],
+  );
 
   return (
     <section aria-labelledby={titleId} data-part="application-brief" className="flex min-h-full flex-col">
@@ -412,6 +423,8 @@ export function ApplicationBrief({
             navigate={navigate}
             showPackageLink={!showFooter}
             onRunningChange={onRunningChange}
+            answersStale={brief?.answers_stale === true}
+            regenerateAnswers={regenerate}
             {...(onGenerated === undefined ? {} : { onGenerated })}
           />
           {refreshError === null ? null : (
@@ -439,6 +452,7 @@ export function ApplicationBrief({
             onRead={onGenerated}
             applyUrl={applyUrl}
             copy={showFooter ? copy : null}
+            onRegenerateAnswers={regenerateAnswers}
           />
         )}
       </div>
@@ -457,6 +471,7 @@ export function ApplicationBrief({
           applyUrl={applyUrl}
           applicationApi={applicationApi}
           navigate={navigate}
+          onRegenerateAnswers={regenerateAnswers}
         />
       )}
     </section>
@@ -486,6 +501,7 @@ function BriefFooter({
   applyUrl,
   applicationApi,
   navigate,
+  onRegenerateAnswers,
 }: {
   displayNo: number;
   packageLink: string;
@@ -506,6 +522,8 @@ function BriefFooter({
   applyUrl: string;
   applicationApi: ApplicationApi;
   navigate: (path: string) => void;
+  /** Starts the answers-only job through the generation panel (story 9.2). */
+  onRegenerateAnswers: RegenerateAnswers;
 }) {
   // A reply is at least as recent as the read it follows; a later read may name a newer one.
   const version =
@@ -536,6 +554,7 @@ function BriefFooter({
                 onDone={onReloadBrief}
                 applyUrl={applyUrl}
                 copy={copy}
+                onRegenerateAnswers={onRegenerateAnswers}
               />
             )}
             <PackageLink path={packageLink} navigate={navigate} />
@@ -559,7 +578,11 @@ function BriefFooter({
           </div>
           {copy.error === null ? null : (
             <div className="mt-3 max-w-[var(--spacing-measure)]">
-              <InlineErrorBanner message={copy.error} onRetry={copy.retry} />
+              {copy.stale ? (
+                <RegenerateBanner message={copy.error} regenerate={onRegenerateAnswers} onStarted={copy.dismiss} />
+              ) : (
+                <InlineErrorBanner message={copy.error} onRetry={copy.retry} />
+              )}
             </div>
           )}
           {mark.error === null ? null : (
@@ -582,6 +605,7 @@ function BriefSections({
   onRead,
   applyUrl,
   copy,
+  onRegenerateAnswers,
 }: {
   brief: BriefView;
   answers: AnswersApi;
@@ -593,6 +617,8 @@ function BriefSections({
   applyUrl: string;
   /** The Brief's Copy Package, which a read banner presses; `null` before a package exists. */
   copy: CopyPackage | null;
+  /** Starts the answers-only job, offered by a read whose questions changed (story 9.2). */
+  onRegenerateAnswers: RegenerateAnswers;
 }) {
   const score = brief.score;
   const views = present(brief.answers) ? (brief.answers.views ?? []) : null;
@@ -656,6 +682,7 @@ function BriefSections({
               ...(onRead === undefined ? {} : { onRead }),
               applyUrl,
               copy,
+              onRegenerateAnswers,
             }}
           />
         )}

@@ -1430,7 +1430,8 @@ def wire_services(
         "adapt": adapt_stage(generation_adapt),
         "answers": answers_stage(drafter.run),
     }
-    generator = GenerationWorker(JobRunner(jobs, manual.get, stages), jobs)
+    runner = JobRunner(jobs, manual.get, stages, answers_only=answers_stage(drafter.run_answers))
+    generator = GenerationWorker(runner, jobs)
     field_values = FieldListValues(inputs.current, exported_cv(exporter, snapshots))
     form_driving = wire_form_driving(settings)
     prefills = StorePrefills(sessions)
@@ -1444,7 +1445,9 @@ def wire_services(
         worker=worker,
         cv_version=inputs.current_version,
         package=package,
-        generation=GenerationService(manual.get, adapter.cache_key, jobs, generator),
+        generation=GenerationService(
+            manual.get, adapter.cache_key, jobs, generator, answers_ready=drafter.cache_key
+        ),
         generator=generator,
         field_values=field_values,
         answers=answers,
@@ -1464,6 +1467,7 @@ def wire_services(
             fallback=fallbacks.latest_for,
             field_lists=field_lists,
             prefill_state=prefill_states.state,
+            answers_key=drafter.cache_key,
         ),
         submission=Submission(manual.get, applications, transitions),
         settings=StoreSettings(sessions),

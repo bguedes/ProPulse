@@ -340,13 +340,21 @@ class OfferClient:
         data = self._call("GET", LATEST_PATH.format(ref=ref))
         return self._parse(lambda: EnsembleRunView.model_validate(data))
 
-    def generate(self, ref: UUID | int, *, force: bool = False) -> JobStarted:
+    def generate(
+        self, ref: UUID | int, *, force: bool = False, answers_only: bool = False
+    ) -> JobStarted:
         """``POST /api/offers/{ref}/generate``, with ``?force=true`` when ``force``.
+
+        With ``answers_only`` (story 9.2), ``?scope=answers``: only the answers are redone,
+        the adapted CV kept; it is never forced, which the server refuses.
 
         Returns:
             The job: a new one, or the one already in flight for the Offer.
         """
-        path = GENERATE_PATH.format(ref=ref) + ("?force=true" if force else "")
+        query = "?scope=answers" if answers_only else ("?force=true" if force else "")
+        if answers_only and force:
+            query = "?scope=answers&force=true"  # the server names the refusal
+        path = GENERATE_PATH.format(ref=ref) + query
         data = self._call("POST", path)
         return self._parse(lambda: JobStarted.model_validate(data))
 

@@ -2905,6 +2905,22 @@
               ],
               "title": "Force"
             }
+          },
+          {
+            "name": "scope",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Scope"
+            }
           }
         ],
         "responses": {
@@ -3552,6 +3568,11 @@
             "type": "boolean",
             "title": "Stale",
             "default": false
+          },
+          "question_changed": {
+            "type": "boolean",
+            "title": "Question Changed",
+            "default": false
           }
         },
         "additionalProperties": false,
@@ -3561,7 +3582,7 @@
           "char_budget"
         ],
         "title": "AnswerView",
-        "description": "One open question as the Offer detail answers it: the draft merged with Bruno's edit.\n\nAttributes:\n    field: The field's label.\n    char_budget: Its budget; for a field no longer asked, the draft's, else\n        :data:`MAX_EDIT_LENGTH`.\n    draft: The drafted answer; ``None`` when no draft answers this field.\n    edited: Whether Bruno's own text stands in for the draft.\n    text: The text to paste: the edit when there is one, else the draft, else ``\"\"``.\n    over_budget: ``text`` holds more code points than ``char_budget``.\n    tone_violations: The tone rules ``text`` breaks.\n    language_mismatch: The language ``text`` was detected in, when it is not the draft's\n        target language (else the current one); ``None`` when it is, or undetermined.\n    draft_changed: An edit exists and the draft was regenerated after it.\n    invented_claims: The draft's invented claims, while the draft is the text shown; empty\n        for an edit.\n    claim_check: The draft's claim check while the draft is the text shown (``None`` when\n        it was not checked); ``None`` for an edit, which is never checked.\n    asked: Whether the field is one of the Offer's current open questions; an edit of a\n        field no longer asked is still shown, after the asked ones, so it can be cleared.\n    stale: The draft was made for another target language or another list of open\n        questions than the Offer's current ones."
+        "description": "One open question as the Offer detail answers it: the draft merged with Bruno's edit.\n\nAttributes:\n    field: The field's label.\n    char_budget: Its budget; for a field no longer asked, the draft's, else\n        :data:`MAX_EDIT_LENGTH`.\n    draft: The drafted answer; ``None`` when no draft answers this field.\n    edited: Whether Bruno's own text stands in for the draft.\n    text: The text to paste: the edit when there is one, else the draft, else ``\"\"``.\n    over_budget: ``text`` holds more code points than ``char_budget``.\n    tone_violations: The tone rules ``text`` breaks.\n    language_mismatch: The language ``text`` was detected in, when it is not the draft's\n        target language (else the current one); ``None`` when it is, or undetermined.\n    draft_changed: An edit exists and the draft was regenerated after it.\n    invented_claims: The draft's invented claims, while the draft is the text shown; empty\n        for an edit.\n    claim_check: The draft's claim check while the draft is the text shown (``None`` when\n        it was not checked); ``None`` for an edit, which is never checked.\n    asked: Whether the field is one of the Offer's current open questions; an edit of a\n        field no longer asked is still shown, after the asked ones, so it can be cleared.\n    stale: The draft was made for another target language or another list of open\n        questions than the Offer's current ones.\n    question_changed: Bruno's edit answers a question that changed after he wrote it\n        (story 9.2): it is stored under an earlier label of the question, or the\n        question's budget is not the one recorded with the edit. His text is kept, flagged\n        ``question modifiée`` until he writes it again. Always false without an edit."
       },
       "ApiError": {
         "properties": {
@@ -3967,7 +3988,10 @@
               "keyword_flags": 0,
               "answers": 0,
               "answer_flags": 0,
-              "answers_unchecked": 0
+              "answers_unchecked": 0,
+              "answers_drafted": 0,
+              "answers_kept": 0,
+              "answer_flags_new": 0
             }
           }
         },
@@ -4224,6 +4248,11 @@
                 "type": "null"
               }
             ]
+          },
+          "answers_stale": {
+            "type": "boolean",
+            "title": "Answers Stale",
+            "default": false
           }
         },
         "additionalProperties": false,
@@ -4237,7 +4266,7 @@
           "form_readability"
         ],
         "title": "BriefView",
-        "description": "Everything the Application Brief shows, read from the store alone.\n\nAttributes:\n    display_no: The Offer's number.\n    title: Its title.\n    company: Its company.\n    location: Its location, when stated.\n    hydration: How much of its text is known.\n    apply_url: Its apply URL, when known; never fetched.\n    score: Its Score; ``None`` when unscored or unreadable.\n    cv: The current adaptation; ``None`` without a passed one under the current key.\n    rejection: The current key's rejection, when no adaptation passed under it.\n    answers: The merged answers; ``None`` before any draft or edit, for an Offer not\n        hydrated, or when they cannot be read.\n    field_list: The fields the form asks for, filled from the confirmed CV: observed when a\n        read of the form is stored, else anticipated (story 6.4); ``source`` says which.\n    form_readability: Whether the form may be read on request, else the closed reason\n        (story 6.4); the server computes it and the frontend re-derives nothing.\n    job: The latest generation job; ``None`` without one or when it cannot be read.\n    complete: Whether the package is complete (:func:`is_complete`).\n    application: The Offer's Application and what was marked submitted (story 3.11);\n        ``None`` for an Offer not hydrated, or when it cannot be read.\n    prefill_readiness: Whether ``Pré-remplir le formulaire`` may run, else the closed\n        reason (story 6.5); the server computes it and the frontend re-derives nothing;\n        ``None`` when the Brief is read without the pre-fill reader.\n    latest_prefill: The Application's latest pre-fill outcome (story 6.5); ``None`` before\n        the first, or when it cannot be read."
+        "description": "Everything the Application Brief shows, read from the store alone.\n\nAttributes:\n    display_no: The Offer's number.\n    title: Its title.\n    company: Its company.\n    location: Its location, when stated.\n    hydration: How much of its text is known.\n    apply_url: Its apply URL, when known; never fetched.\n    score: Its Score; ``None`` when unscored or unreadable.\n    cv: The current adaptation; ``None`` without a passed one under the current key.\n    rejection: The current key's rejection, when no adaptation passed under it.\n    answers: The merged answers; ``None`` before any draft or edit, for an Offer not\n        hydrated, or when they cannot be read.\n    field_list: The fields the form asks for, filled from the confirmed CV: observed when a\n        read of the form is stored, else anticipated (story 6.4); ``source`` says which.\n    form_readability: Whether the form may be read on request, else the closed reason\n        (story 6.4); the server computes it and the frontend re-derives nothing.\n    job: The latest generation job; ``None`` without one or when it cannot be read.\n    complete: Whether the package is complete (:func:`is_complete`).\n    application: The Offer's Application and what was marked submitted (story 3.11);\n        ``None`` for an Offer not hydrated, or when it cannot be read.\n    prefill_readiness: Whether ``Pré-remplir le formulaire`` may run, else the closed\n        reason (story 6.5); the server computes it and the frontend re-derives nothing;\n        ``None`` when the Brief is read without the pre-fill reader.\n    latest_prefill: The Application's latest pre-fill outcome (story 6.5); ``None`` before\n        the first, or when it cannot be read.\n    answers_stale: An asked, unedited answer shows a draft made for another language or\n        other questions (Copy Package's ``answers_stale``): the Brief offers\n        ``Régénérer les réponses`` (story 9.2)."
       },
       "BriefViewEnvelope": {
         "properties": {
@@ -6347,6 +6376,13 @@
           "failed"
         ]
       },
+      "JobScope": {
+        "type": "string",
+        "enum": [
+          "full",
+          "answers"
+        ]
+      },
       "JobStarted": {
         "properties": {
           "job_id": {
@@ -6366,6 +6402,10 @@
             "type": "boolean",
             "title": "Force Ignored",
             "default": false
+          },
+          "scope": {
+            "$ref": "#/components/schemas/JobScope",
+            "default": "full"
           }
         },
         "additionalProperties": false,
@@ -6376,7 +6416,7 @@
           "display_no"
         ],
         "title": "JobStarted",
-        "description": "What starting a job answers.\n\nAttributes:\n    job_id: The job's id: the new one, or the one already in flight for the Offer.\n    created: Whether this request created it.\n    display_no: The Offer's number.\n    force_ignored: ``force`` was asked, but the job already in flight it joined is not\n        forced."
+        "description": "What starting a job answers.\n\nAttributes:\n    job_id: The job's id: the new one, or the one already in flight for the Offer.\n    created: Whether this request created it.\n    display_no: The Offer's number.\n    force_ignored: ``force`` was asked, but the job already in flight it joined is not\n        forced.\n    scope: The scope of the job answered: the one asked when created, else the scope of\n        the job already in flight (story 9.2)."
       },
       "JobStartedEnvelope": {
         "properties": {
@@ -6469,6 +6509,24 @@
             "title": "Answers Unchecked",
             "default": 0
           },
+          "answers_drafted": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Answers Drafted",
+            "default": 0
+          },
+          "answers_kept": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Answers Kept",
+            "default": 0
+          },
+          "answer_flags_new": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Answer Flags New",
+            "default": 0
+          },
           "answers_result": {
             "anyOf": [
               {
@@ -6494,7 +6552,7 @@
         "additionalProperties": false,
         "type": "object",
         "title": "JobSummary",
-        "description": "What the result line needs: counts and flags only, each stage setting its own.\n\nAttributes:\n    cache_hit: The CV adaptation returned a stored result without a model call.\n    tone_flags: How many tone violations the adapted CV carries.\n    keyword_flags: How many matched keywords its opening lacks.\n    answers: How many open questions got a drafted answer (story 3.8).\n    answer_flags: How many of those answers carry a tone, language or claim flag.\n    answers_unchecked: How many of those answers the claim check did not read (its\n        extractor call failed or was refused): drafted and stored, not checked.\n    answers_result: How the answers stage ended; ``None`` when it did not run. The job's\n        own result stays the CV adaptation's, so a drafting failure never hides the package.\n    answers_reason: Why the answers stage did not end ``ok``; ``None`` otherwise."
+        "description": "What the result line needs: counts and flags only, each stage setting its own.\n\nAttributes:\n    cache_hit: The CV adaptation returned a stored result without a model call.\n    tone_flags: How many tone violations the adapted CV carries.\n    keyword_flags: How many matched keywords its opening lacks.\n    answers: How many open questions got a drafted answer (story 3.8).\n    answer_flags: How many of those answers carry a tone, language or claim flag.\n    answers_unchecked: How many of those answers the claim check did not read (its\n        extractor call failed or was refused): drafted and stored, not checked.\n    answers_drafted: How many of those answers this job drafted (story 9.2); the rest were\n        kept from an earlier draft, by an answers-only job, or are a stored result.\n    answers_kept: How many of those answers this job kept as they were.\n    answer_flags_new: How many of the answers this job drafted carry a flag; kept ones\n        keep theirs, counted in ``answer_flags``.\n    answers_result: How the answers stage ended; ``None`` when it did not run. The job's\n        own result stays the CV adaptation's, so a drafting failure never hides the package.\n    answers_reason: Why the answers stage did not end ``ok``; ``None`` otherwise."
       },
       "JobView": {
         "properties": {
@@ -6544,6 +6602,9 @@
             "type": "boolean",
             "title": "Force"
           },
+          "scope": {
+            "$ref": "#/components/schemas/JobScope"
+          },
           "summary": {
             "$ref": "#/components/schemas/JobSummary"
           },
@@ -6580,13 +6641,14 @@
           "result",
           "reason",
           "force",
+          "scope",
           "summary",
           "created_at",
           "finished_at",
           "events"
         ],
         "title": "JobView",
-        "description": "A job as ``GET /api/jobs/{id}`` answers it: its fields, its page and its events.\n\nAttributes:\n    job_id: The job's id.\n    offer_id: The Offer it generates for.\n    display_no: That Offer's number.\n    url: The Offer's package page.\n    status: ``queued``, ``running`` or ``finished``.\n    result: How it ended, once finished: ``ok``, ``degraded`` or ``failed``.\n    reason: Why it is not ``ok``, once finished.\n    force: Whether it was asked to call the models even for inputs already generated.\n    summary: The last stage's counts, once finished.\n    created_at: When it was created.\n    finished_at: When it finished.\n    events: Every event it has, by ``seq``."
+        "description": "A job as ``GET /api/jobs/{id}`` answers it: its fields, its page and its events.\n\nAttributes:\n    job_id: The job's id.\n    offer_id: The Offer it generates for.\n    display_no: That Offer's number.\n    url: The Offer's package page.\n    status: ``queued``, ``running`` or ``finished``.\n    result: How it ended, once finished: ``ok``, ``degraded`` or ``failed``.\n    reason: Why it is not ``ok``, once finished.\n    force: Whether it was asked to call the models even for inputs already generated.\n    scope: ``full`` (the CV, then the answers) or ``answers`` (the answers only).\n    summary: The last stage's counts, once finished.\n    created_at: When it was created.\n    finished_at: When it finished.\n    events: Every event it has, by ``seq``."
       },
       "JsonValue": {},
       "KeptFile": {
@@ -7172,6 +7234,10 @@
                 "type": "null"
               }
             ]
+          },
+          "scope": {
+            "$ref": "#/components/schemas/JobScope",
+            "default": "full"
           }
         },
         "additionalProperties": false,
@@ -7181,7 +7247,7 @@
           "status"
         ],
         "title": "OfferJob",
-        "description": "An Offer's latest job, as its detail carries it (story 3.7B).\n\nAttributes:\n    job_id: The job's id.\n    status: Where it stands.\n    result: How it ended, once finished."
+        "description": "An Offer's latest job, as its detail carries it (story 3.7B).\n\nAttributes:\n    job_id: The job's id.\n    status: Where it stands.\n    result: How it ended, once finished.\n    scope: What it redoes (story 9.2)."
       },
       "OfferListEnvelope": {
         "properties": {

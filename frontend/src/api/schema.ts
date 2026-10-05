@@ -873,6 +873,10 @@ export interface components {
          *             field no longer asked is still shown, after the asked ones, so it can be cleared.
          *         stale: The draft was made for another target language or another list of open
          *             questions than the Offer's current ones.
+         *         question_changed: Bruno's edit answers a question that changed after he wrote it
+         *             (story 9.2): it is stored under an earlier label of the question, or the
+         *             question's budget is not the one recorded with the edit. His text is kept, flagged
+         *             ``question modifiée`` until he writes it again. Always false without an edit.
          */
         AnswerView: {
             /** Field */
@@ -923,6 +927,11 @@ export interface components {
              * @default false
              */
             stale: boolean;
+            /**
+             * Question Changed
+             * @default false
+             */
+            question_changed: boolean;
         };
         /**
          * ApiError
@@ -1146,7 +1155,10 @@ export interface components {
              *       "keyword_flags": 0,
              *       "answers": 0,
              *       "answer_flags": 0,
-             *       "answers_unchecked": 0
+             *       "answers_unchecked": 0,
+             *       "answers_drafted": 0,
+             *       "answers_kept": 0,
+             *       "answer_flags_new": 0
              *     }
              */
             summary: components["schemas"]["JobSummary"];
@@ -1242,6 +1254,9 @@ export interface components {
          *             ``None`` when the Brief is read without the pre-fill reader.
          *         latest_prefill: The Application's latest pre-fill outcome (story 6.5); ``None`` before
          *             the first, or when it cannot be read.
+         *         answers_stale: An asked, unedited answer shows a draft made for another language or
+         *             other questions (Copy Package's ``answers_stale``): the Brief offers
+         *             ``Régénérer les réponses`` (story 9.2).
          */
         BriefView: {
             /** Display No */
@@ -1270,6 +1285,11 @@ export interface components {
             application?: components["schemas"]["BriefApplication"] | null;
             prefill_readiness?: components["schemas"]["PrefillReadiness"] | null;
             latest_prefill?: components["schemas"]["PrefillOutcome"] | null;
+            /**
+             * Answers Stale
+             * @default false
+             */
+            answers_stale: boolean;
         };
         /**
          * BriefViewEnvelope
@@ -2340,6 +2360,8 @@ export interface components {
         };
         /** @enum {string} */
         JobResult: "ok" | "degraded" | "failed";
+        /** @enum {string} */
+        JobScope: "full" | "answers";
         /**
          * JobStarted
          * @description What starting a job answers.
@@ -2350,6 +2372,8 @@ export interface components {
          *         display_no: The Offer's number.
          *         force_ignored: ``force`` was asked, but the job already in flight it joined is not
          *             forced.
+         *         scope: The scope of the job answered: the one asked when created, else the scope of
+         *             the job already in flight (story 9.2).
          */
         JobStarted: {
             /**
@@ -2366,6 +2390,8 @@ export interface components {
              * @default false
              */
             force_ignored: boolean;
+            /** @default full */
+            scope: components["schemas"]["JobScope"];
         };
         /**
          * JobStartedEnvelope
@@ -2399,6 +2425,11 @@ export interface components {
          *         answer_flags: How many of those answers carry a tone, language or claim flag.
          *         answers_unchecked: How many of those answers the claim check did not read (its
          *             extractor call failed or was refused): drafted and stored, not checked.
+         *         answers_drafted: How many of those answers this job drafted (story 9.2); the rest were
+         *             kept from an earlier draft, by an answers-only job, or are a stored result.
+         *         answers_kept: How many of those answers this job kept as they were.
+         *         answer_flags_new: How many of the answers this job drafted carry a flag; kept ones
+         *             keep theirs, counted in ``answer_flags``.
          *         answers_result: How the answers stage ended; ``None`` when it did not run. The job's
          *             own result stays the CV adaptation's, so a drafting failure never hides the package.
          *         answers_reason: Why the answers stage did not end ``ok``; ``None`` otherwise.
@@ -2434,6 +2465,21 @@ export interface components {
              * @default 0
              */
             answers_unchecked: number;
+            /**
+             * Answers Drafted
+             * @default 0
+             */
+            answers_drafted: number;
+            /**
+             * Answers Kept
+             * @default 0
+             */
+            answers_kept: number;
+            /**
+             * Answer Flags New
+             * @default 0
+             */
+            answer_flags_new: number;
             answers_result?: components["schemas"]["JobResult"] | null;
             /** Answers Reason */
             answers_reason?: string | null;
@@ -2451,6 +2497,7 @@ export interface components {
          *         result: How it ended, once finished: ``ok``, ``degraded`` or ``failed``.
          *         reason: Why it is not ``ok``, once finished.
          *         force: Whether it was asked to call the models even for inputs already generated.
+         *         scope: ``full`` (the CV, then the answers) or ``answers`` (the answers only).
          *         summary: The last stage's counts, once finished.
          *         created_at: When it was created.
          *         finished_at: When it finished.
@@ -2477,6 +2524,7 @@ export interface components {
             reason: string | null;
             /** Force */
             force: boolean;
+            scope: components["schemas"]["JobScope"];
             summary: components["schemas"]["JobSummary"];
             /** Created At */
             created_at: string;
@@ -2735,6 +2783,7 @@ export interface components {
          *         job_id: The job's id.
          *         status: Where it stands.
          *         result: How it ended, once finished.
+         *         scope: What it redoes (story 9.2).
          */
         OfferJob: {
             /**
@@ -2744,6 +2793,8 @@ export interface components {
             job_id: string;
             status: components["schemas"]["JobStatus"];
             result?: components["schemas"]["JobResult"] | null;
+            /** @default full */
+            scope: components["schemas"]["JobScope"];
         };
         /**
          * OfferListEnvelope
@@ -5857,6 +5908,7 @@ export interface operations {
         parameters: {
             query?: {
                 force?: string | null;
+                scope?: string | null;
             };
             header?: never;
             path: {

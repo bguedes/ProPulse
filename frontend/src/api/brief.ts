@@ -239,7 +239,8 @@ export function isBriefView(value: unknown): value is BriefView {
     (value["complete"] === undefined || typeof value["complete"] === "boolean") &&
     optional(value["application"], isBriefApplication) &&
     optional(value["prefill_readiness"], isPrefillReadiness) &&
-    optional(value["latest_prefill"], isPrefillOutcome)
+    optional(value["latest_prefill"], isPrefillOutcome) &&
+    (value["answers_stale"] === undefined || typeof value["answers_stale"] === "boolean")
   );
 }
 

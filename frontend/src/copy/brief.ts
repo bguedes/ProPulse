@@ -219,6 +219,13 @@ export function packageNotCopied(reason: string): string {
 }
 
 /**
+ * Copy Package or a pre-fill refused `answers_stale` (story 9.2): the remedy is
+ * `Régénérer les réponses`, which redoes the answers only. @errorBanner
+ */
+export const ANSWERS_STALE_REFUSAL =
+  "Les réponses ne correspondent plus aux questions du formulaire : régénérez-les, le CV adapté reste tel quel.";
+
+/**
  * The package froze, but the clipboard refused the block.
  * @errorBanner
  */

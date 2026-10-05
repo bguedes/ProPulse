@@ -4,7 +4,11 @@
   with ``{"job_id", "created", "display_no", "force_ignored"}``: a new job, or (``created:
   false``) the one already in flight for the Offer, queued again should the worker have lost it.
   ``?force=true`` calls the models even for inputs already generated; ``force_ignored`` is true
-  when it was asked but the job joined is not forced. It calls a model through the worker,
+  when it was asked but the job joined is not forced. ``?scope=answers`` (story 9.2) starts a
+  job that redoes only the answers, against the stored adaptation (``scope=full``, the
+  default, redoes the CV and the answers); it is never forced (``force=true`` with it answers
+  422), it answers ``409 not_adapted`` without a stored adaptation, and a job of either scope
+  already in flight is answered, its ``scope`` in the reply. It calls a model through the worker,
   so it is refused while the gate is red like ``/adapt``; it requires ``X-ProPulse-Client:
   app`` or ``cli`` and refuses a ``Sec-Fetch-Site`` other than ``same-origin``. A missing
   precondition answers today's 409 codes (``offer_not_hydrated``, ``offer_not_scored``,
@@ -60,6 +64,7 @@ from propulse.domain.jobs import (
     Job,
     JobEvent,
     JobResult,
+    JobScope,
     JobSnapshot,
     JobStarted,
     JobStatus,
@@ -85,13 +90,17 @@ RETRY: Final = "retry: 3000\n\n"
 END: Final = "event: end\ndata: {}\n\n"
 STREAM_HEADERS: Final = {**NO_STORE, "X-Accel-Buffering": "no"}
 MAX_SEQ_DIGITS: Final = 18
+SCOPES: Final[dict[str, JobScope]] = {"full": "full", "answers": "answers"}
+BAD_SCOPE: Final = "must be full or answers"
 
 
 class JobService(Protocol):
     """What the endpoints need; ``propulse.pipeline.generation.GenerationService`` has it."""
 
-    def start(self, ref: UUID | int, *, force: bool = False) -> JobStarted:
-        """Start a job for the Offer ``ref``, or answer the one already in flight."""
+    def start(
+        self, ref: UUID | int, *, force: bool = False, scope: JobScope = "full"
+    ) -> JobStarted:
+        """Start a job of ``scope`` for the Offer ``ref``, or answer the one in flight."""
         ...
 
     def snapshot(self, job_id: UUID) -> JobSnapshot:
@@ -119,6 +128,7 @@ class JobView(BaseModel):
         result: How it ended, once finished: ``ok``, ``degraded`` or ``failed``.
         reason: Why it is not ``ok``, once finished.
         force: Whether it was asked to call the models even for inputs already generated.
+        scope: ``full`` (the CV, then the answers) or ``answers`` (the answers only).
         summary: The last stage's counts, once finished.
         created_at: When it was created.
         finished_at: When it finished.
@@ -133,6 +143,7 @@ class JobView(BaseModel):
     result: JobResult | None
     reason: str | None
     force: bool
+    scope: JobScope
     summary: JobSummary
     created_at: str
     finished_at: str | None
@@ -174,6 +185,7 @@ def job_view(snapshot: JobSnapshot) -> JobView:
         result=job.result,
         reason=job.reason,
         force=job.force,
+        scope=job.scope,
         summary=job.summary,
         created_at=job.created_at,
         finished_at=job.finished_at,
@@ -214,9 +226,9 @@ def _error(err: Exception) -> JSONResponse:
     return failure(*classify_error(err))
 
 
-def _start(service: JobService, ref: UUID | int, *, force: bool) -> JSONResponse:
+def _start(service: JobService, ref: UUID | int, *, force: bool, scope: JobScope) -> JSONResponse:
     try:
-        started = service.start(ref, force=force)
+        started = service.start(ref, force=force, scope=scope)
     except Exception as err:  # every failure becomes an envelope; none leaks a message
         return _error(err)
     return ok(started.model_dump(mode="json"), status=HTTP_ACCEPTED)
@@ -303,7 +315,9 @@ def build_jobs_router(
         status_code=HTTP_ACCEPTED,
         responses=GENERATE_ERRORS,
     )
-    def generate(request: Request, ref: str, force: str | None = None) -> JSONResponse:
+    def generate(
+        request: Request, ref: str, force: str | None = None, scope: str | None = None
+    ) -> JSONResponse:
         refusal = guard.refused(request, GENERATE_CLIENTS)
         if refusal is not None:
             return refusal
@@ -313,7 +327,10 @@ def build_jobs_router(
         forced = parse_flag(force)
         if forced is None:
             return _error(OfferInputInvalid("force", BAD_FLAG))
-        return _start(service, parsed, force=forced)
+        chosen = SCOPES.get("full" if scope is None else scope.strip().lower())
+        if chosen is None:
+            return _error(OfferInputInvalid("scope", BAD_SCOPE))
+        return _start(service, parsed, force=forced, scope=chosen)
 
     @router.get(JOB_PATH, response_model=JobEnvelope, responses=READ_ERRORS)
     def get_job(job_id: str) -> JSONResponse:

@@ -16,7 +16,7 @@ from typing import Final
 from uuid import UUID
 
 from pydantic import TypeAdapter, ValidationError
-from sqlalchemy import ForeignKey, Select, Text, select
+from sqlalchemy import ForeignKey, Integer, Select, Text, select
 from sqlalchemy.exc import OperationalError, SQLAlchemyError
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -37,6 +37,7 @@ _EDITS_READ_FAILED: Final = "the store failed to read the answer edits"
 _EDIT_WRITE_FAILED: Final = "the store failed to write the answer edit"
 _EDIT_INVALID: Final = "an answer_edits row could not be read back"
 _ANSWERS: Final = TypeAdapter(tuple[DraftedAnswer, ...])
+_LABELS: Final = TypeAdapter(tuple[str, ...])
 
 
 class AnswerDraftRow(StoreBase):
@@ -51,6 +52,7 @@ class AnswerDraftRow(StoreBase):
     target_language: Mapped[str] = mapped_column(Text)
     prompt_version: Mapped[str] = mapped_column(Text)
     answers: Mapped[str] = mapped_column(Text)
+    drafted_fields: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[str] = mapped_column(Text)
 
 
@@ -64,6 +66,7 @@ class AnswerEditRow(StoreBase):
     field: Mapped[str] = mapped_column(Text)
     text: Mapped[str] = mapped_column(Text)
     updated_at: Mapped[str] = mapped_column(Text)
+    char_budget: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
 
 def _system_clock() -> datetime:
@@ -84,6 +87,9 @@ def to_draft(row: AnswerDraftRow) -> AnswerDraft:
             target_language=row.target_language,  # validated by the model
             prompt_version=row.prompt_version,
             answers=_ANSWERS.validate_json(row.answers),
+            drafted=None
+            if row.drafted_fields is None
+            else _LABELS.validate_json(row.drafted_fields),
             created_at=row.created_at,
         )
     except (ValidationError, ValueError) as err:
@@ -102,6 +108,7 @@ def to_edit(row: AnswerEditRow) -> AnswerEdit:
             field=row.field,
             text=row.text,
             updated_at=row.updated_at,
+            char_budget=row.char_budget,
         )
     except (ValidationError, ValueError) as err:
         raise StoreError(_EDIT_INVALID) from err
@@ -136,6 +143,9 @@ class StoreAnswerDrafts:
             target_language=draft.target_language,
             prompt_version=draft.prompt_version,
             answers=_ANSWERS.dump_json(draft.answers).decode("utf-8"),
+            drafted_fields=(
+                None if draft.drafted is None else _LABELS.dump_json(draft.drafted).decode("utf-8")
+            ),
             created_at=format_timestamp(self._clock()),
         )
         try:
@@ -206,8 +216,12 @@ class StoreAnswerEdits:
         except SQLAlchemyError as err:
             raise StoreError(_EDITS_READ_FAILED) from err
 
-    def put(self, application_id: UUID, field: str, text: str) -> AnswerEdit:
+    def put(
+        self, application_id: UUID, field: str, text: str, *, char_budget: int | None = None
+    ) -> AnswerEdit:
         """Store ``text`` as the field's current edit, dated now, over any earlier one.
+
+        ``char_budget`` is the question's budget as he wrote it (story 9.2).
 
         Raises:
             StoreUnavailable: The database could not be written.
@@ -225,11 +239,13 @@ class StoreAnswerEdits:
                         field=field,
                         text=text,
                         updated_at=now,
+                        char_budget=char_budget,
                     )
                     uow.session.add(row)
                 else:
                     row.text = text
                     row.updated_at = now
+                    row.char_budget = char_budget
                 uow.session.flush()
                 stored = to_edit(row)
                 uow.commit()

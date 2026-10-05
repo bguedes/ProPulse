@@ -1,11 +1,13 @@
 """Generation jobs and their events (story 3.7): a generation started at once, followed live.
 
-A :class:`Job` belongs to one Offer and runs the fixed, ordered :data:`STAGES` one at a time.
-Its :class:`JobStatus` is ``queued`` until the worker takes it, ``running`` while a stage runs,
-and ``finished`` once the last stage ran or one did not end ``ok``: its ``result`` and
-``reason`` are the CV adaptation's (the first stage's); how a later stage ended is in its
-summary (``answers_result``, ``answers_reason``). At most one job per Offer is ``queued`` or
-``running``.
+A :class:`Job` belongs to one Offer and runs the fixed, ordered stages of its scope one at a
+time (story 9.2, :func:`stages_of`): ``full`` runs :data:`STAGES`, the CV adaptation then the
+answers; ``answers`` runs the answers stage only, against the stored adaptation. Its
+:class:`JobStatus` is ``queued`` until the worker takes it, ``running`` while a stage runs, and
+``finished`` once the last stage ran or one did not end ``ok``: its ``result`` and ``reason``
+are its first stage's (the CV adaptation's for a ``full`` job); how a later stage ended is in its
+summary (``answers_result``, ``answers_reason``). At most one job per Offer, of either scope, is
+``queued`` or ``running``.
 
 Each :class:`JobEvent` is one line of the job's progress, append-only, numbered from 1 per job:
 a ``running`` event when a stage starts, ``running`` progress events while it runs, and one
@@ -27,9 +29,24 @@ from pydantic import BaseModel, ConfigDict, Field
 type StageName = Literal["adapt", "answers"]
 type EventStatus = Literal["running", "ok", "degraded", "failed"]
 type JobResult = Literal["ok", "degraded", "failed"]
+type JobScope = Literal["full", "answers"]
+"""What a job redoes (story 9.2): ``full`` the CV and the answers, ``answers`` the answers only."""
 
 STAGES: Final[tuple[StageName, ...]] = ("adapt", "answers")
-"""The stages every job runs, in order: the CV adaptation, then the drafted answers (3.8)."""
+"""The stages a ``full`` job runs, in order: the CV adaptation, then the drafted answers (3.8)."""
+FULL: Final[JobScope] = "full"
+ANSWERS_ONLY: Final[JobScope] = "answers"
+SCOPE_STAGES: Final[dict[JobScope, tuple[StageName, ...]]] = {
+    FULL: STAGES,
+    ANSWERS_ONLY: ("answers",),
+}
+
+
+def stages_of(scope: JobScope) -> tuple[StageName, ...]:
+    """The stages a job of ``scope`` runs, in order."""
+    return SCOPE_STAGES[scope]
+
+
 RUNNING: Final[EventStatus] = "running"
 MAX_ANNOTATION_LENGTH: Final = 2000
 RESUMED_ANNOTATION: Final = "Resumed after a restart"
@@ -67,6 +84,11 @@ class JobSummary(BaseModel):
         answer_flags: How many of those answers carry a tone, language or claim flag.
         answers_unchecked: How many of those answers the claim check did not read (its
             extractor call failed or was refused): drafted and stored, not checked.
+        answers_drafted: How many of those answers this job drafted (story 9.2); the rest were
+            kept from an earlier draft, by an answers-only job, or are a stored result.
+        answers_kept: How many of those answers this job kept as they were.
+        answer_flags_new: How many of the answers this job drafted carry a flag; kept ones
+            keep theirs, counted in ``answer_flags``.
         answers_result: How the answers stage ended; ``None`` when it did not run. The job's
             own result stays the CV adaptation's, so a drafting failure never hides the package.
         answers_reason: Why the answers stage did not end ``ok``; ``None`` otherwise.
@@ -80,6 +102,9 @@ class JobSummary(BaseModel):
     answers: int = Field(default=0, ge=0)
     answer_flags: int = Field(default=0, ge=0)
     answers_unchecked: int = Field(default=0, ge=0)
+    answers_drafted: int = Field(default=0, ge=0)
+    answers_kept: int = Field(default=0, ge=0)
+    answer_flags_new: int = Field(default=0, ge=0)
     answers_result: JobResult | None = None
     answers_reason: str | None = None
 
@@ -124,9 +149,11 @@ class Job(BaseModel):
         offer_id: The Offer it generates for.
         display_no: That Offer's number, for the annotations and the page.
         force: Call the models even for inputs already generated.
+        scope: ``full`` (the CV, then the answers) or ``answers`` (the answers only, story 9.2).
         resumed: It was requeued after a restart; it runs as asked, ``force`` included.
         status: Where it stands.
-        result: How it ended, once ``finished``: the CV adaptation's status.
+        result: How it ended, once ``finished``: its first stage's status (the CV
+            adaptation's for a ``full`` job, the answers stage's for an ``answers`` one).
         reason: Why it is not ``ok``, once finished; ``None`` when ``ok``.
         summary: The stages' counts, once finished.
         created_at: When it was created.
@@ -139,6 +166,7 @@ class Job(BaseModel):
     offer_id: UUID
     display_no: int = Field(ge=1)
     force: bool = False
+    scope: JobScope = FULL
     resumed: bool = False
     status: JobStatus
     result: JobResult | None = None
@@ -174,6 +202,7 @@ class OfferJob(BaseModel):
         job_id: The job's id.
         status: Where it stands.
         result: How it ended, once finished.
+        scope: What it redoes (story 9.2).
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -181,11 +210,12 @@ class OfferJob(BaseModel):
     job_id: UUID
     status: JobStatus
     result: JobResult | None = None
+    scope: JobScope = FULL
 
     @classmethod
     def of(cls, job: Job) -> "OfferJob":
         """The Offer-detail form of ``job``."""
-        return cls(job_id=job.id, status=job.status, result=job.result)
+        return cls(job_id=job.id, status=job.status, result=job.result, scope=job.scope)
 
 
 class JobStarted(BaseModel):
@@ -197,6 +227,8 @@ class JobStarted(BaseModel):
         display_no: The Offer's number.
         force_ignored: ``force`` was asked, but the job already in flight it joined is not
             forced.
+        scope: The scope of the job answered: the one asked when created, else the scope of
+            the job already in flight (story 9.2).
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -205,3 +237,4 @@ class JobStarted(BaseModel):
     created: bool
     display_no: int
     force_ignored: bool = False
+    scope: JobScope = FULL

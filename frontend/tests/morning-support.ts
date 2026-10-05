@@ -116,11 +116,12 @@ export function briefOf(row: OfferDetail, changes: Partial<BriefView> = {}): Bri
         ? null
         : {
             ...row.job,
-            summary: { cache_hit: false, tone_flags: 0, keyword_flags: 0, answers: 0, answer_flags: 0, answers_unchecked: 0 },
+            summary: { cache_hit: false, tone_flags: 0, keyword_flags: 0, answers: 0, answer_flags: 0, answers_unchecked: 0, answers_drafted: 0, answers_kept: 0, answer_flags_new: 0 },
           },
     complete: false,
     prefill_readiness: row.form_readability.readable ? "form_not_read" : "form_not_readable",
     latest_prefill: null,
+    answers_stale: false,
     ...changes,
   };
 }

@@ -51,8 +51,12 @@ class AnswerEditRepository(Protocol):
         """
         ...
 
-    def put(self, application_id: UUID, field: str, text: str) -> AnswerEdit:
+    def put(
+        self, application_id: UUID, field: str, text: str, *, char_budget: int | None = None
+    ) -> AnswerEdit:
         """Store ``text`` as the field's current edit, dated now, over any earlier one.
+
+        ``char_budget`` is the question's budget as he wrote it (story 9.2).
 
         Raises:
             StoreError: The edit could not be written; nothing was.

@@ -9,6 +9,7 @@ from propulse.domain.jobs import (
     Job,
     JobEvent,
     JobResult,
+    JobScope,
     JobSnapshot,
     JobStatus,
     JobSummary,
@@ -37,7 +38,9 @@ class MemoryJobs:
         self._tick += 1
         return format_timestamp(START + timedelta(milliseconds=self._tick))
 
-    def start(self, offer_id: UUID, display_no: int, *, force: bool) -> tuple[Job, bool]:
+    def start(
+        self, offer_id: UUID, display_no: int, *, force: bool, scope: JobScope = "full"
+    ) -> tuple[Job, bool]:
         for job in self.jobs.values():
             if job.offer_id == offer_id and job.in_flight:
                 return job, False
@@ -46,6 +49,7 @@ class MemoryJobs:
             offer_id=offer_id,
             display_no=display_no,
             force=force,
+            scope=scope,
             status=JobStatus.QUEUED,
             created_at=self._now(),
         )

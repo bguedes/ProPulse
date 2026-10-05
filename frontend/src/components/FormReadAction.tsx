@@ -21,6 +21,7 @@ import type { CopyPackage } from "./CopyPackageButton";
 import { DriverOutcomeBanner } from "./DriverOutcomeBanner";
 import { GHOST_BUTTON_CLASSES } from "./GhostButton";
 import { InlineErrorBanner } from "./InlineErrorBanner";
+import { type RegenerateAnswers, RegenerateAction } from "./RegenerateAnswers";
 
 /** Reads an Offer's form; the default sends `POST /api/offers/{ref}/form/read`. */
 export type ReadFormApi = (ref: number) => Promise<FormRead>;
@@ -71,6 +72,7 @@ export function FormReadAction({
   applyUrl = "",
   copy = null,
   copyRoute = "none",
+  onRegenerateAnswers,
 }: {
   displayNo: number;
   readability: FormReadability;
@@ -85,6 +87,8 @@ export function FormReadAction({
   copy?: CopyPackage | null;
   /** Where the package comes from without `copy`: the Brief (outside it), or not yet. */
   copyRoute?: Exclude<CopyRoute, "here">;
+  /** Starts the answers-only job: offered under a read that changed the questions (9.2). */
+  onRegenerateAnswers?: RegenerateAnswers | undefined;
 }) {
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<FormRead | null>(null);
@@ -134,9 +138,14 @@ export function FormReadAction({
         </p>
       )}
       {result === null ? null : result.status === "ok" || result.banner === null || result.banner === undefined ? (
-        <p role="status" data-part="form-read-outcome" className="mt-1 font-mono text-row-meta text-text-primary">
-          {outcomeLine(result)}
-        </p>
+        <>
+          <p role="status" data-part="form-read-outcome" className="mt-1 font-mono text-row-meta text-text-primary">
+            {outcomeLine(result)}
+          </p>
+          {result.note === "questions_changed" && onRegenerateAnswers !== undefined ? (
+            <RegenerateAction regenerate={onRegenerateAnswers} />
+          ) : null}
+        </>
       ) : (
         <div data-part="form-read-outcome" className="mt-2 max-w-[var(--spacing-measure)]">
           <DriverOutcomeBanner

@@ -364,6 +364,28 @@ export function fieldNotCopied(reason: string): string {
 export const SECTION_PACKAGE = "Package";
 export const GENERATE_PACKAGE = "Generate package";
 export const GENERATE_AGAIN = "Generate again";
+/** Story 9.2: redo only the answers, never the CV. */
+export const REGENERATE_ANSWERS = "Régénérer les réponses";
+/** Above `Régénérer les réponses` when the answers are stale; `Generate again` stays below it. */
+export const ANSWERS_STALE_NOTICE =
+  "Les questions ont changé : seules les réponses nouvelles ou modifiées seront rédigées, le CV adapté reste tel quel.";
+/** Under `Generate again` when it is the second action: it redoes the CV too. */
+export const GENERATE_AGAIN_SECONDARY = "Générer à nouveau refait aussi le CV adapté.";
+/** While a `Régénérer les réponses` pressed outside the panel is being started. */
+export const REGENERATE_REQUESTED = "Régénération des réponses demandée…";
+/** A `Régénérer les réponses` pressed while a start or a job is already under way. */
+export const REGENERATE_BUSY = "Une génération est déjà en cours : elle est suivie dans le panneau du dossier.";
+/** A start that joined a full job in flight, when the answers alone were asked. */
+export const JOINED_FULL = "Une génération complète est déjà en cours : le CV sera refait.";
+/** A start that joined an answers-only job in flight, when a full one was asked. */
+export const JOINED_ANSWERS = "Une régénération des réponses est déjà en cours : le CV ne sera pas refait.";
+
+/** What an answers-only job did: `2 réponses rédigées, 5 conservées`. */
+export function regeneratedAnswers(drafted: number, kept: number): string {
+  const written = drafted === 1 ? "1 réponse rédigée" : `${drafted} réponses rédigées`;
+  const held = kept === 1 ? "1 conservée" : `${kept} conservées`;
+  return `${written}, ${held}`;
+}
 /** French month names, for the day a parked Score is tried again (story 9.1). */
 const MOIS = [
   "janvier",
@@ -555,7 +577,9 @@ export const OPEN_PACKAGE_WAITING = "Saving the answers, then opening the packag
 export function answerCut(limit: number): string {
   return `Text cut to ${limit} characters, the most an answer holds.`;
 }
-export const ANSWER_STALE = "Drafted for another language or question list: generate again";
+export const ANSWER_STALE = "Rédigée pour une autre langue ou d'autres questions : régénérez les réponses.";
+/** Story 9.2: Bruno's edit answers a question that changed since he wrote it; his text is kept. */
+export const QUESTION_CHANGED = "question modifiée : relisez votre texte";
 /** Leads an invented claim, quoted after it, by the reason the check gave. */
 export const CLAIM_REASON_LEADS = {
   no_source: "Not in your CV: ",

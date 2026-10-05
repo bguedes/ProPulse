@@ -6,7 +6,7 @@ returns, so an event is durable before anything publishes it. An event's ``seq``
 highest plus one, read under that lock; ``job_events`` is append-only (migration ``0019``
 triggers), and its ``(job_id, seq)`` is unique. At most one job per Offer is in flight: the
 partial unique index of ``0019`` holds it, and :meth:`StoreJobs.start` reads the in-flight job
-under the lock before creating one.
+under the lock before creating one, whatever its scope (``0036``, story 9.2).
 """
 
 from collections.abc import Callable, Iterator
@@ -24,10 +24,12 @@ from propulse.adapters.store.audit_log import StoreBase
 from propulse.adapters.store.sessions import StoreSessions
 from propulse.domain.ids import uuid7
 from propulse.domain.jobs import (
+    FULL,
     IN_FLIGHT,
     Job,
     JobEvent,
     JobResult,
+    JobScope,
     JobSnapshot,
     JobStatus,
     JobSummary,
@@ -55,6 +57,7 @@ class JobRow(StoreBase):
     offer_id: Mapped[str] = mapped_column(Text, ForeignKey("offers.id"))
     display_no: Mapped[int] = mapped_column(Integer)
     force: Mapped[int] = mapped_column(Integer)
+    scope: Mapped[str] = mapped_column(Text, default="full")
     resumed: Mapped[int] = mapped_column(Integer, default=0)
     status: Mapped[str] = mapped_column(Text)
     result: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -94,6 +97,7 @@ def to_job(row: JobRow) -> Job:
             offer_id=UUID(row.offer_id),
             display_no=row.display_no,
             force=bool(row.force),
+            scope=row.scope,  # validated by the model
             resumed=bool(row.resumed),
             status=JobStatus(row.status),
             result=row.result,  # validated by the model
@@ -137,8 +141,12 @@ class StoreJobs:
         self._sessions = sessions
         self._clock = clock
 
-    def start(self, offer_id: UUID, display_no: int, *, force: bool) -> tuple[Job, bool]:
-        """Create a ``queued`` job for the Offer, or return the one already in flight.
+    def start(
+        self, offer_id: UUID, display_no: int, *, force: bool, scope: JobScope = FULL
+    ) -> tuple[Job, bool]:
+        """Create a ``queued`` job of ``scope`` for the Offer, or return the one in flight.
+
+        The job in flight is returned whatever its scope (story 9.2).
 
         Raises:
             StoreUnavailable: The database could not be read or written.
@@ -153,6 +161,7 @@ class StoreJobs:
                 offer_id=str(offer_id),
                 display_no=display_no,
                 force=int(force),
+                scope=scope,
                 resumed=0,
                 status=JobStatus.QUEUED.value,
                 summary=JobSummary().model_dump_json(),

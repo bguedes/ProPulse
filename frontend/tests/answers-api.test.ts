@@ -37,6 +37,7 @@ function view(changes: Partial<AnswerView> = {}): AnswerView {
     claim_check: "passed",
     asked: true,
     stale: false,
+    question_changed: false,
     ...changes,
   };
 }

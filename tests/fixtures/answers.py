@@ -212,10 +212,18 @@ class MemoryAnswerEdits:
         mine = [edit for key, edit in self.rows.items() if key[0] == application_id]
         return tuple(sorted(mine, key=lambda edit: edit.field))
 
-    def put(self, application_id: UUID, field: str, text: str) -> AnswerEdit:
+    def put(
+        self, application_id: UUID, field: str, text: str, *, char_budget: int | None = None
+    ) -> AnswerEdit:
         if self.fail:
             raise StoreError("the store failed to write the answer edit")
-        edit = AnswerEdit(application_id=application_id, field=field, text=text, updated_at=TICKS())
+        edit = AnswerEdit(
+            application_id=application_id,
+            field=field,
+            text=text,
+            updated_at=TICKS(),
+            char_budget=char_budget,
+        )
         self.rows = {**self.rows, (application_id, field): edit}
         return edit
 

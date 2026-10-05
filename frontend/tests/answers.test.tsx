@@ -43,6 +43,7 @@ function answer(field: string, changes: Partial<AnswerView> = {}): AnswerView {
     claim_check: "passed",
     asked: true,
     stale: false,
+    question_changed: false,
     ...changes,
   };
 }
@@ -207,7 +208,7 @@ describe("the grid", () => {
         language_mismatch: "fr",
         stale: true,
       }),
-      answer(WHY, { language_mismatch: "en" }),
+      answer(WHY, { language_mismatch: "en", stale: true }),
     ], "fr");
 
     const cover = cellOf(COVER);
@@ -217,8 +218,12 @@ describe("the grid", () => {
     expect(cover).toHaveTextContent("banned phrase: passionate");
     expect(cover).toHaveTextContent("em dash: —");
     expect(cover).toHaveTextContent("Written in French, not English");
-    expect(cover).toHaveTextContent("Drafted for another language or question list: generate again");
+    // An edit is the user's own text: the regenerate hint is never shown on it (story 9.2).
+    expect(cover).not.toHaveTextContent("Rédigée pour une autre langue");
     expect(cellOf(WHY)).toHaveTextContent("Written in English, not French");
+    expect(cellOf(WHY)).toHaveTextContent(
+      "Rédigée pour une autre langue ou d'autres questions : régénérez les réponses.",
+    );
   });
 
   it("quotes each invented claim of a shown draft in mono, and names an unchecked draft", () => {
@@ -642,7 +647,7 @@ describe("freshness", () => {
 });
 
 // ------------------------------------------------------------------ the generation panel
-const SUMMARY = { cache_hit: false, tone_flags: 0, keyword_flags: 0, answers: 2, answer_flags: 0, answers_unchecked: 0 };
+const SUMMARY = { cache_hit: false, tone_flags: 0, keyword_flags: 0, answers: 2, answer_flags: 0, answers_unchecked: 0, answers_drafted: 0, answers_kept: 0, answer_flags_new: 0 };
 
 function jobView(): JobView {
   return {
@@ -654,6 +659,7 @@ function jobView(): JobView {
     result: "ok",
     reason: null,
     force: false,
+    scope: "full",
     summary: SUMMARY,
     created_at: "2026-09-30T08:00:00.000Z",
     finished_at: "2026-09-30T08:01:00.000Z",
@@ -676,7 +682,7 @@ function generation(
   const streams: Stream[] = [];
   return {
     streams,
-    start: () => Promise.resolve({ job_id: JOB_ID, created: true, display_no: 5, force_ignored: false }),
+    start: () => Promise.resolve({ job_id: JOB_ID, created: true, display_no: 5, force_ignored: false, scope: "full" }),
     read: () => read(),
     follow: () => {
       const listeners: (() => void)[] = [];
@@ -759,7 +765,7 @@ describe("the pane", () => {
     const gate = deferred<void>();
     server.gates.push(gate);
     const navigate = vi.fn();
-    renderDetail(detail({ job_id: JOB_ID, status: "finished", result: "ok" }), generation(), server, navigate);
+    renderDetail(detail({ job_id: JOB_ID, status: "finished", result: "ok", scope: "full" }), generation(), server, navigate);
     await tick();
 
     type(WHY, "Last words.");
@@ -778,7 +784,7 @@ describe("the pane", () => {
     const server = answerServer();
     server.failing = true;
     const navigate = vi.fn();
-    renderDetail(detail({ job_id: JOB_ID, status: "finished", result: "ok" }), generation(), server, navigate);
+    renderDetail(detail({ job_id: JOB_ID, status: "finished", result: "ok", scope: "full" }), generation(), server, navigate);
     await tick();
 
     type(WHY, "Last words.");
@@ -792,7 +798,7 @@ describe("the pane", () => {
     vi.useFakeTimers();
     const server = answerServer();
     const navigate = vi.fn();
-    renderDetail(detail({ job_id: JOB_ID, status: "finished", result: "ok" }), generation(), server, navigate);
+    renderDetail(detail({ job_id: JOB_ID, status: "finished", result: "ok", scope: "full" }), generation(), server, navigate);
     await tick();
 
     type(WHY, "Aside.");
@@ -817,7 +823,7 @@ describe("the pane", () => {
     const api = generation();
     const server = answerServer();
     const { unmount } = renderDetail(
-      detail({ job_id: JOB_ID, status: "finished", result: "ok" }),
+      detail({ job_id: JOB_ID, status: "finished", result: "ok", scope: "full" }),
       api,
       server,
       () => undefined,
@@ -827,7 +833,7 @@ describe("the pane", () => {
     expect(onGenerated).not.toHaveBeenCalled();
     unmount();
 
-    renderDetail(detail({ job_id: JOB_ID, status: "running" }), api, server, () => undefined, onGenerated);
+    renderDetail(detail({ job_id: JOB_ID, status: "running", scope: "full" }), api, server, () => undefined, onGenerated);
     await tick();
     act(() => api.streams.at(-1)?.end());
     await tick();
@@ -840,7 +846,7 @@ describe("the pane", () => {
     render(
       <ToastProvider>
         <OfferDetail
-          offer={detail({ job_id: JOB_ID, status: "finished", result: "ok" })}
+          offer={detail({ job_id: JOB_ID, status: "finished", result: "ok", scope: "full" })}
           error={null}
           dreamError={null}
           onToggleDream={() => undefined}
@@ -889,7 +895,7 @@ describe("the app", () => {
         score: 90,
         score_band: "high",
         answers: [answer(WHY)],
-        job: { job_id: JOB_ID, status: "finished", result: "ok" },
+        job: { job_id: JOB_ID, status: "finished", result: "ok", scope: "full" },
       }),
     ];
     act(() => api.streams[0]?.end());
@@ -1168,7 +1174,7 @@ describe("the package link and the re-read", () => {
     const gate = deferred<void>();
     server.gates.push(gate);
     const navigate = vi.fn();
-    renderDetail(detail({ job_id: JOB_ID, status: "finished", result: "ok" }), generation(), server, navigate);
+    renderDetail(detail({ job_id: JOB_ID, status: "finished", result: "ok", scope: "full" }), generation(), server, navigate);
     await tick();
 
     type(WHY, "Aside.");
@@ -1191,7 +1197,7 @@ describe("the package link and the re-read", () => {
     vi.useFakeTimers();
     const onGenerated = vi.fn();
     const api = generation(() => Promise.resolve({ ...jobView(), result: "failed", reason: "no model" }));
-    renderDetail(detail({ job_id: JOB_ID, status: "running" }), api, answerServer(), () => undefined, onGenerated);
+    renderDetail(detail({ job_id: JOB_ID, status: "running", scope: "full" }), api, answerServer(), () => undefined, onGenerated);
     await tick();
     act(() => api.streams.at(-1)?.end());
     await tick();
@@ -1206,7 +1212,7 @@ describe("the package link and the re-read", () => {
       reads += 1;
       return reads === 1 ? Promise.reject(new Error("the app did not answer")) : Promise.resolve(jobView());
     });
-    renderDetail(detail({ job_id: JOB_ID, status: "running" }), api, answerServer(), () => undefined, onGenerated);
+    renderDetail(detail({ job_id: JOB_ID, status: "running", scope: "full" }), api, answerServer(), () => undefined, onGenerated);
     await tick();
     act(() => api.streams.at(-1)?.end());
     await tick();

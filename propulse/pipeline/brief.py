@@ -36,7 +36,7 @@ from uuid import UUID
 
 from propulse import observability
 from propulse.domain.adaptation import Adaptation, Rejection, is_hydrated
-from propulse.domain.answers import AnswerDraft, AnswerView, open_questions
+from propulse.domain.answers import AnswerDraft, AnswerView, answers_stale, open_questions
 from propulse.domain.applications import Application, ApplicationTransition
 from propulse.domain.ats import AtsTarget
 from propulse.domain.brief import (
@@ -64,7 +64,7 @@ from propulse.domain.scoring import OfferScore
 from propulse.pipeline.field_lists import ANTICIPATED, FieldLists, ResolvedList
 from propulse.pipeline.prefill import PrefillState
 from propulse.ports.cost import ModelProducers
-from propulse.ports.errors import NoCvImported, OfferNotScored
+from propulse.ports.errors import AdaptationError, NoCvImported, OfferNotScored, ScoringError
 from propulse.ports.scoring import ScoreRepository
 
 PART_FAILED_EVENT: Final = "offer.brief_part_failed"
@@ -84,6 +84,7 @@ type ApplicationOf = Callable[[UUID], Application | None]
 type SubmittedOf = Callable[[UUID], ApplicationTransition | None]
 type FallbackOf = Callable[[str], EnsembleFallback | None]
 type PrefillStateOf = Callable[[Offer, AtsTarget], PrefillState]
+type AnswersKey = Callable[[Offer, AtsTarget], str]
 
 
 class _Unread:
@@ -114,6 +115,7 @@ class BriefReader:
         fallback: FallbackOf | None = None,
         field_lists: FieldLists = ANTICIPATED,
         prefill_state: PrefillStateOf | None = None,
+        answers_key: AnswersKey | None = None,
     ) -> None:
         """Wire the reader.
 
@@ -143,6 +145,9 @@ class BriefReader:
             prefill_state: Whether a pre-fill may run and the latest one's outcome
                 (``PrefillStates.state``, story 6.5, the reader the detail shares), which never
                 raises; without it, both are ``None``.
+            answers_key: The answers stage's ``cache_key(offer, target)``, for the shared
+                ``answers_stale`` rule (story 9.2): a draft of another adaptation is stale too;
+                without it, or when it cannot be computed, only the views decide.
         """
         self._find = find
         self._scores = scores
@@ -159,6 +164,7 @@ class BriefReader:
         self._fallback_of = fallback
         self._lists = field_lists
         self._prefill_state = prefill_state
+        self._answers_key = answers_key
 
     def brief(self, ref: UUID | int) -> BriefView:
         """The Brief of the Offer ``ref``.
@@ -203,7 +209,20 @@ class BriefReader:
             application=self._application(offer, version),
             prefill_readiness=None if prefill is None else prefill.readiness,
             latest_prefill=None if prefill is None else prefill.latest,
+            answers_stale=views is not None
+            and answers_stale(views, draft, lambda: self._current_answers_key(offer, resolved)),
         )
+
+    def _current_answers_key(self, offer: Offer, resolved: ResolvedList) -> str | None:
+        """The key a fresh answers run would get now; ``None`` when unknown (no adaptation)."""
+        if self._answers_key is None:
+            return None
+        try:
+            return self._answers_key(offer, resolved.target)
+        except Exception as err:  # unknowable: the views alone decide; only the type
+            if not isinstance(err, AdaptationError | NoCvImported | ScoringError):
+                _record(offer, "answers_key", err)
+            return None
 
     def _field_list(self, offer: Offer, target: AtsTarget) -> AtsTarget:
         try:

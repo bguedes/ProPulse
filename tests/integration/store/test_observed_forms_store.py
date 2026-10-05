@@ -179,4 +179,4 @@ def test_the_downgrade_drops_an_empty_table(migrated: Engine) -> None:
     with migrated.begin() as connection:
         command.downgrade(migration_config(connection), "0033")
     assert "observed_forms" not in inspect(migrated).get_table_names()
-    assert run_migrations(migrated) == ("0033", "0035")
+    assert run_migrations(migrated) == ("0033", "0036")

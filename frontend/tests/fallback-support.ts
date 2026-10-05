@@ -52,6 +52,8 @@ export function fakeCopy(changes: Partial<CopyPackage> = {}): CopyPackage & { pr
     copied: false,
     error: null,
     version: null,
+    stale: false,
+    dismiss: () => undefined,
     ...changes,
   };
   return copy;

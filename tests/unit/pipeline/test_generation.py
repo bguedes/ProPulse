@@ -136,9 +136,9 @@ def test_start_answers_a_queued_job_at_once_then_the_worker_runs_it(sink: Record
     assert [event.status for event in gen.jobs.events[job.id]] == ["running", "running", "ok"] * 2
     assert [event.seq for event in gen.jobs.events[job.id]] == [1, 2, 3, 4, 5, 6]
     assert (job.status, job.result, job.reason) == (JobStatus.FINISHED, "ok", None)
-    assert job.summary == JobSummary(answers=2, answers_result="ok")
+    assert job.summary == JobSummary(answers=2, answers_drafted=2, answers_result="ok")
     [entry] = sink.by_event(STARTED_EVENT)
-    assert entry.payload == {"job_id": str(job.id), "force": False}
+    assert entry.payload == {"job_id": str(job.id), "force": False, "scope": "full"}
     [finished] = sink.by_event(FINISHED_EVENT)
     assert (finished.status, finished.payload["stage"]) == ("ok", "answers")
 

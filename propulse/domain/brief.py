@@ -280,6 +280,9 @@ class BriefView(_Part):
             ``None`` when the Brief is read without the pre-fill reader.
         latest_prefill: The Application's latest pre-fill outcome (story 6.5); ``None`` before
             the first, or when it cannot be read.
+        answers_stale: An asked, unedited answer shows a draft made for another language or
+            other questions (Copy Package's ``answers_stale``): the Brief offers
+            ``Régénérer les réponses`` (story 9.2).
     """
 
     display_no: int
@@ -299,6 +302,7 @@ class BriefView(_Part):
     application: BriefApplication | None = None
     prefill_readiness: PrefillReadiness | None = None
     latest_prefill: PrefillOutcome | None = None
+    answers_stale: bool = False
 
 
 def is_complete(

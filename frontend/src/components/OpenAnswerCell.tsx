@@ -8,6 +8,7 @@ import {
   ANSWER_SAVED,
   ANSWER_SAVING,
   ANSWER_STALE,
+  QUESTION_CHANGED,
   answerCut,
   answerLength,
   answerNotCopied,
@@ -89,7 +90,7 @@ export function claimLines(view: AnswerView, edited: boolean): FlagLine[] {
   }));
 }
 
-/** The flag lines of a view: tone, language, invented claims, staleness. */
+/** The flag lines of a view: tone, language, invented claims, staleness, a changed question. */
 function flagLines(view: AnswerView, target: AnswerLanguage | null | undefined, edited: boolean): FlagLine[] {
   const mismatch = view.language_mismatch;
   return [
@@ -98,7 +99,8 @@ function flagLines(view: AnswerView, target: AnswerLanguage | null | undefined, 
       ? []
       : [plain(languageMismatch(mismatch, targetOf(mismatch, target)))]),
     ...claimLines(view, edited),
-    ...(view.stale ? [plain(ANSWER_STALE)] : []),
+    ...(view.stale && !view.edited && !edited ? [plain(ANSWER_STALE)] : []),
+    ...(view.question_changed === true ? [plain(QUESTION_CHANGED)] : []),
   ];
 }
 

@@ -91,6 +91,7 @@ def test_a_job_drafts_the_answers_the_detail_then_carries(rig: Rig) -> None:
         "claim_check": "passed",
         "asked": True,
         "stale": False,
+        "question_changed": False,
     }
 
 

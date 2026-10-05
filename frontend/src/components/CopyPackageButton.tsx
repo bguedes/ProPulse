@@ -1,16 +1,30 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { flushAll } from "../answers/flush";
-import { reasonOf } from "../api/http";
+import { ApiRequestError, reasonOf } from "../api/http";
 import type { PackageApi, PackageFrozen } from "../api/package";
 import { copyText } from "../clipboard/copyText";
-import { COPY_PACKAGE, COPY_PACKAGE_DONE, packageFrozenNotCopied, packageNotCopied } from "../copy/brief";
+import {
+  ANSWERS_STALE_REFUSAL,
+  COPY_PACKAGE,
+  COPY_PACKAGE_DONE,
+  packageFrozenNotCopied,
+  packageNotCopied,
+} from "../copy/brief";
 import { chordPending, chordsHeld, isEditable } from "../keyboard/chords";
 import { useToast } from "../toast/ToastProvider";
 import { PRIMARY_BUTTON_CLASSES, PRIMARY_DONE_CLASSES, PrimaryButton } from "./PrimaryButton";
 
 /** The key that presses Copy Package, in either case and with no modifier; not a chord. */
 const COPY_KEY = "c";
+
+/** The refusal whose remedy is `Régénérer les réponses` (story 9.2). */
+export const ANSWERS_STALE = "answers_stale";
+
+/** Whether `err` is the server's `answers_stale` refusal. */
+export function isAnswersStale(err: unknown): boolean {
+  return err instanceof ApiRequestError && err.code === ANSWERS_STALE;
+}
 
 /** How long the button reads `Copied` after a successful copy, in milliseconds. */
 export const COPIED_MS = 2000;
@@ -35,6 +49,10 @@ export interface CopyPackage {
   error: string | null;
   /** The version the last reply froze; `null` before any reply. */
   version: number | null;
+  /** The last copy was refused `answers_stale` (story 9.2): its banner offers `Régénérer les réponses`. */
+  stale: boolean;
+  /** Clear the banner, once its remedy started (an answers-only job). */
+  dismiss: () => void;
 }
 
 /**
@@ -57,6 +75,7 @@ export function useCopyPackage(displayNo: number, api: PackageApi): CopyPackage 
   const [busy, setBusy] = useState(false);
   const [copiedSerial, setCopiedSerial] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [stale, setStale] = useState(false);
   const [version, setVersion] = useState<number | null>(null);
 
   useEffect(() => {
@@ -104,7 +123,9 @@ export function useCopyPackage(displayNo: number, api: PackageApi): CopyPackage 
     try {
       frozen = await api.copy(displayNo);
     } catch (err) {
-      failed(packageNotCopied(reasonOf(err)));
+      const answersStale = isAnswersStale(err);
+      failed(answersStale ? ANSWERS_STALE_REFUSAL : packageNotCopied(reasonOf(err)));
+      if (live.current) setStale(answersStale);
       return;
     }
     if (live.current) setVersion(frozen.package_version);
@@ -116,6 +137,7 @@ export function useCopyPackage(displayNo: number, api: PackageApi): CopyPackage 
     inFlight.current = true;
     setBusy(true);
     setError(null);
+    setStale(false);
     void work().finally(() => {
       inFlight.current = false;
       if (live.current) setBusy(false);
@@ -129,7 +151,12 @@ export function useCopyPackage(displayNo: number, api: PackageApi): CopyPackage 
     start(kept === null ? freeze : () => write(kept));
   }, [start, freeze, write]);
 
-  return { press, retry, busy, copied: copiedSerial !== null, error, version };
+  const dismiss = useCallback((): void => {
+    setError(null);
+    setStale(false);
+  }, []);
+
+  return { press, retry, busy, copied: copiedSerial !== null, error, version, stale, dismiss };
 }
 
 /**

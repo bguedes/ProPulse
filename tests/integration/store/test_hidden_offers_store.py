@@ -442,5 +442,5 @@ def test_the_downgrade_drops_an_empty_table_and_the_upgrade_restores_it(migrated
         command.downgrade(migration_config(connection), "0032")
     assert "hidden_offers" not in inspect(migrated).get_table_names()
 
-    assert run_migrations(migrated) == ("0032", "0035")
+    assert run_migrations(migrated) == ("0032", "0036")
     assert "hidden_offers" in inspect(migrated).get_table_names()

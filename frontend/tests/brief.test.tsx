@@ -59,6 +59,7 @@ function answer(field: string, text: string): AnswerView {
     claim_check: "passed",
     asked: true,
     stale: false,
+    question_changed: false,
   };
 }
 
@@ -110,7 +111,7 @@ const CV_DOCUMENT = {
   languages: [],
 };
 
-const SUMMARY = { cache_hit: false, tone_flags: 0, keyword_flags: 0, answers: 0, answer_flags: 0, answers_unchecked: 0 };
+const SUMMARY = { cache_hit: false, tone_flags: 0, keyword_flags: 0, answers: 0, answer_flags: 0, answers_unchecked: 0, answers_drafted: 0, answers_kept: 0, answer_flags_new: 0 };
 
 const LOCAL = { provider: "ollama", model: "qwen3:14b", locality: "local" as const };
 const HOSTED = { provider: "anthropic", model: "claude-sonnet", locality: "hosted" as const };
@@ -410,7 +411,7 @@ describe("the complete Brief", () => {
 
 describe("the states", () => {
   it("while generating: the panel's skeletons and live line, and no stamp", () => {
-    const running: OfferJob = { job_id: JOB_ID, status: "running", result: null };
+    const running: OfferJob = { job_id: JOB_ID, status: "running", result: null, scope: "full" };
     const row = hydrated({ job: running });
     renderBrief(row, complete(row, { complete: false, job: { ...running, summary: SUMMARY } }));
 
@@ -420,7 +421,7 @@ describe("the states", () => {
   });
 
   it("withholds the stamp while a job is followed, even over a Brief read as complete", () => {
-    const running: OfferJob = { job_id: JOB_ID, status: "running", result: null };
+    const running: OfferJob = { job_id: JOB_ID, status: "running", result: null, scope: "full" };
     const row = hydrated({ job: running });
     renderBrief(row, complete(row));
 
@@ -808,7 +809,7 @@ describe("the Brief client", () => {
     ["an unreadable structure result", { ...complete(), cv: { ...complete().cv, section_regularity: { checks: -1 } } }],
     ["a rejection without counts", { ...complete(), rejection: { claims_failed: true, package_url: PAGE } }],
     ["an unreadable answer", { ...complete(), answers: { views: [{ field: "" }] } }],
-    ["an unreadable job", { ...complete(), job: { job_id: JOB_ID, status: "done" } }],
+    ["an unreadable job", { ...complete(), job: { job_id: JOB_ID, status: "done", scope: "full" } }],
     ["an unreadable job summary", { ...complete(), job: { job_id: JOB_ID, status: "finished", summary: { cache_hit: 1 } } }],
     ["no field list", { ...complete(), field_list: null }],
     ["a complete flag that is not a boolean", { ...complete(), complete: "yes" }],
@@ -899,7 +900,7 @@ describe("the pane in the app", () => {
   });
 
   it("reads the Brief again when a job ends, and stamps it once complete", async () => {
-    const running: OfferJob = { job_id: JOB_ID, status: "running", result: null };
+    const running: OfferJob = { job_id: JOB_ID, status: "running", result: null, scope: "full" };
     const app = fakeApp([hydrated({ job: running })]);
     const streams: FakeStream[] = [];
     const finished: JobView = {
@@ -911,6 +912,7 @@ describe("the pane in the app", () => {
       result: "ok",
       reason: null,
       force: false,
+      scope: "full",
       summary: SUMMARY,
       created_at: "2026-09-30T08:00:00.000Z",
       finished_at: "2026-09-30T08:01:00.000Z",
@@ -931,7 +933,7 @@ describe("the pane in the app", () => {
     expect(within(main).queryByText("HUMAN · IN · LOOP")).toBeNull();
     const reads = app.log.filter((line) => line === "GET /api/offers/5/brief").length;
 
-    const done = hydrated({ job: { job_id: JOB_ID, status: "finished", result: "ok" } });
+    const done = hydrated({ job: { job_id: JOB_ID, status: "finished", result: "ok", scope: "full" } });
     app.offers = [done];
     app.briefs.set(5, complete(done));
     await waitFor(() => expect(streams.length).toBeGreaterThan(0));
@@ -943,7 +945,7 @@ describe("the pane in the app", () => {
   });
 
   it("keeps the Brief shown when its quiet re-read after a job fails", async () => {
-    const running: OfferJob = { job_id: JOB_ID, status: "running", result: null };
+    const running: OfferJob = { job_id: JOB_ID, status: "running", result: null, scope: "full" };
     const app = fakeApp([hydrated({ job: running })]);
     const streams: FakeStream[] = [];
     const generation: GenerationApi = {
@@ -958,6 +960,7 @@ describe("the pane in the app", () => {
           result: "failed",
           reason: "the model timed out",
           force: false,
+          scope: "full",
           summary: SUMMARY,
           created_at: "2026-09-30T08:00:00.000Z",
           finished_at: null,
@@ -1033,6 +1036,7 @@ function finishedJob(result: JobView["result"] = "ok"): JobView {
     result,
     reason: null,
     force: false,
+    scope: "full",
     summary: SUMMARY,
     created_at: "2026-09-30T08:00:00.000Z",
     finished_at: "2026-09-30T08:01:00.000Z",
@@ -1106,7 +1110,7 @@ describe("the package link", () => {
   });
 
   it("stays in the panel when a job ended ok but the Brief holds no CV", async () => {
-    const done: OfferJob = { job_id: JOB_ID, status: "finished", result: "ok" };
+    const done: OfferJob = { job_id: JOB_ID, status: "finished", result: "ok", scope: "full" };
     const row = hydrated({ job: done });
     const generation: GenerationApi = { ...idleGeneration(), read: () => Promise.resolve(finishedJob()) };
     renderBrief(row, briefOf(row), { generation });
@@ -1119,7 +1123,7 @@ describe("the package link", () => {
   });
 
   it("moves to the footer when a job ended ok, no CV is current, but a version is frozen", async () => {
-    const done: OfferJob = { job_id: JOB_ID, status: "finished", result: "ok" };
+    const done: OfferJob = { job_id: JOB_ID, status: "finished", result: "ok", scope: "full" };
     const row = hydrated({ job: done });
     const generation: GenerationApi = { ...idleGeneration(), read: () => Promise.resolve(finishedJob()) };
     const brief: BriefView = {

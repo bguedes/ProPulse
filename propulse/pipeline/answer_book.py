@@ -140,9 +140,9 @@ class AnswerBook:
             StoreError: The store could not be read or written.
         """
         offer, index, application, resolved = self._target(ref, field, asked_only=True)
-        written = self._edits.put(application.id, field, text)
-        self._record(EDITED_EVENT, offer, index, len(text))
         budget = _budgets(resolved).get(field, MAX_EDIT_LENGTH)
+        written = self._edits.put(application.id, field, text, char_budget=budget)
+        self._record(EDITED_EVENT, offer, index, len(text))
         fallback = merge((AnswerField(label=field, char_budget=budget),), None, (written,))
         return self._view(offer, field, fallback[0] if fallback else None, resolved)
 

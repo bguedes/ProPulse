@@ -25,6 +25,10 @@ for as long as the ``CV_ADAPTER`` and ``CLAIM_EXTRACTOR`` rows allow an adaptati
 Ctrl+C, past that deadline, or when the app stops answering, it says that the job keeps running
 in the app and that ``offer adapt N`` follows it again. A job that ends ``degraded`` or
 ``failed`` is named on stderr, as ``cost_cap_exceeded`` or ``adapt_failed`` with its reason.
+``adapt --answers-only`` (story 9.2) redoes only the answers, the adapted CV kept: only the new
+or changed questions of the form are drafted, and it ends with how many answers were drafted and
+kept; one that does not end ``ok`` is named as ``answers_degraded`` or ``answers_failed``. When
+the job joined is of the other scope, a line says whether the CV will be redone.
 
 ``ensemble`` runs the Ensemble's three adapters at once on the Offer and gates each candidate
 (stories 4.1 and 4.2), then prints whether each was kept, discarded by which gates or dropped,
@@ -237,12 +241,21 @@ def add_offer_parser(commands: "argparse._SubParsersAction[argparse.ArgumentPars
             "print the address of the page that copies the package. It can take several "
             "minutes with a local model. Nothing is ever submitted."
         ),
-        epilog=examples("offer adapt 3", "offer adapt 3 --force"),
+        epilog=examples("offer adapt 3", "offer adapt 3 --force", "offer adapt 3 --answers-only"),
         formatter_class=FORMATTER,
     )
     adapter.add_argument("ref", type=offer_ref, help="its number, from `offer list`, or its UUID")
-    adapter.add_argument(
+    scope = adapter.add_mutually_exclusive_group()
+    scope.add_argument(
         "--force", action="store_true", help="call the model even if these inputs were adapted"
+    )
+    scope.add_argument(
+        "--answers-only",
+        action="store_true",
+        help=(
+            "redo only the answers to the form's questions, keeping the adapted CV: only the "
+            "new or changed questions are drafted (after the form was read again)"
+        ),
     )
     ensembler = actions.add_parser(
         OFFER_ENSEMBLE,
@@ -368,6 +381,13 @@ def _still_running(job_id: UUID, display_no: int) -> str:
     )
 
 
+JOINED_OTHER: Final = {
+    "full": "a full generation is already running for Offer #{n}: the CV will be redone too",
+    "answers": "an answers-only job is already running for Offer #{n}: the CV will not be redone",
+}
+"""The line for a start that joined a job of the other scope, by that job's scope."""
+
+
 def _adapt(
     client: OfferClient, args: argparse.Namespace, models_path: Path, providers_path: Path
 ) -> int:
@@ -376,8 +396,12 @@ def _adapt(
         deadline = adapt_timeout(models_path, providers_path)
     except (ModelConfigError, ImportBudgetError) as err:  # each names a file, role or key
         return _refused(str(err), EXIT_FAILED)
-    started = client.generate(args.ref, force=args.force)
+    answers_only = bool(getattr(args, "answers_only", False))
+    started = client.generate(args.ref, force=args.force, answers_only=answers_only)
     opening = [f"job {started.job_id} {'started' if started.created else 'joined'}"]
+    asked = "answers" if answers_only else "full"
+    if started.scope != asked:
+        opening.append(JOINED_OTHER[started.scope].format(n=started.display_no))
     if started.force_ignored:
         opening.append(
             f"the job running for Offer #{started.display_no} is not forced: run "
@@ -397,6 +421,8 @@ def _adapt(
     except OfferApiError as err:
         hint = _still_running(started.job_id, started.display_no)
         return _refused(f"{err.code}: {err.message}; {hint}", EXIT_FAILED)
+    if job.scope == "answers":
+        return _answers_only_end(job, printed[0])
     if job.result == "degraded":
         return _refused(f"{COST_CAP_EXCEEDED}: {job.reason or ADAPT_DEGRADED_MESSAGE}", EXIT_FAILED)
     if job.result != "ok":
@@ -410,6 +436,20 @@ def _adapt(
         keyword_flags=job.summary.keyword_flags,
     )
     return _written([*lines, *_answers_lines(job)]) if printed[0] else EXIT_FAILED
+
+
+def _answers_only_end(job: JobView, printed: bool) -> int:
+    """An answers-only job's last lines: drafted and kept, then the page; or its refusal."""
+    if job.result != "ok":
+        reason = job.reason or ADAPT_FAILED_MESSAGE
+        return _refused(f"answers_{job.result}: {reason}", EXIT_FAILED)
+    summary = job.summary
+    line = (
+        f"Offer #{job.display_no} answers regenerated: {summary.answers_drafted} drafted, "
+        f"{summary.answers_kept} kept"
+    )
+    page = observability.render_adapted(job.display_no, "ok", job.url, cache_hit=False)[1]
+    return _written([line, page]) if printed else EXIT_FAILED
 
 
 def _answers_lines(job: JobView) -> list[str]:

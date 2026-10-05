@@ -94,6 +94,7 @@ export function isAnswerView(value: unknown): value is AnswerView {
     typeof value["draft_changed"] === "boolean" &&
     typeof value["asked"] === "boolean" &&
     typeof value["stale"] === "boolean" &&
+    (value["question_changed"] === undefined || typeof value["question_changed"] === "boolean") &&
     hasClaimFields(value)
   );
 }

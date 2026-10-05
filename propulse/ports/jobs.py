@@ -9,9 +9,11 @@ from typing import Protocol
 from uuid import UUID
 
 from propulse.domain.jobs import (
+    FULL,
     Job,
     JobEvent,
     JobResult,
+    JobScope,
     JobSnapshot,
     JobStatus,
     JobSummary,
@@ -22,8 +24,12 @@ from propulse.domain.jobs import (
 class JobRepository(Protocol):
     """The generation jobs and their append-only events."""
 
-    def start(self, offer_id: UUID, display_no: int, *, force: bool) -> tuple[Job, bool]:
-        """Create a ``queued`` job for the Offer, or return the one already in flight.
+    def start(
+        self, offer_id: UUID, display_no: int, *, force: bool, scope: JobScope = FULL
+    ) -> tuple[Job, bool]:
+        """Create a ``queued`` job of ``scope`` for the Offer, or return the one in flight.
+
+        The job in flight is returned whatever its scope (story 9.2: one in flight per Offer).
 
         Returns:
             The job, and whether this call created it.

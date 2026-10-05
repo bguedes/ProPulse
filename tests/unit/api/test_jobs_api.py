@@ -116,6 +116,9 @@ def test_the_snapshot_answers_the_job_its_page_and_its_events(rig: Rig) -> None:
         "answers": 2,
         "answer_flags": 0,
         "answers_unchecked": 0,
+        "answers_drafted": 2,
+        "answers_kept": 0,
+        "answer_flags_new": 0,
         "answers_result": "ok",
         "answers_reason": None,
     }
@@ -420,8 +423,13 @@ def test_the_offer_detail_carries_its_latest_job_and_the_list_does_not(rig: Rig)
     listed = rig.client.get("/api/offers?all=true").json()["data"]
 
     assert before["job"] is None
-    assert queued["job"] == {"job_id": job_id, "status": "queued", "result": None}
-    assert finished["job"] == {"job_id": job_id, "status": "finished", "result": "ok"}
+    assert queued["job"] == {"job_id": job_id, "status": "queued", "result": None, "scope": "full"}
+    assert finished["job"] == {
+        "job_id": job_id,
+        "status": "finished",
+        "result": "ok",
+        "scope": "full",
+    }
     assert listed and all("job" not in item for item in listed)
 
 
@@ -429,7 +437,7 @@ def test_the_schema_types_the_offer_detail_job() -> None:
     schemas = build_schema()["components"]["schemas"]
 
     assert "job" in schemas["OfferDTO"]["properties"]
-    assert set(schemas["OfferJob"]["properties"]) == {"job_id", "status", "result"}
+    assert set(schemas["OfferJob"]["properties"]) == {"job_id", "status", "result", "scope"}
     assert "job" not in schemas["OfferSummary"]["properties"]
 
 
