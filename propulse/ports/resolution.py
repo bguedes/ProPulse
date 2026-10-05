@@ -66,6 +66,16 @@ class ResolutionRepository(Protocol):
         """
         ...
 
+    def by_run_keys(self, run_keys: Collection[str]) -> Mapping[str, ResolutionAttempt]:
+        """Each attempt stored under one of ``run_keys``, with its candidates (story 9.3).
+
+        A run key without an attempt is absent.
+
+        Raises:
+            StoreError: The store could not be read.
+        """
+        ...
+
     def latest_for_offers(self, offer_ids: Collection[UUID]) -> Mapping[UUID, ResolutionAttempt]:
         """Each Offer's latest attempt with its candidates, for the list (story 8.4b).
 

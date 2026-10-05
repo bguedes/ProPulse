@@ -10,14 +10,21 @@ rank, or when its URL was ever ``rejected`` or ``unreadable`` for this Offer, wh
 attempt: such a URL is never proposed again.
 
 A :class:`MatchDecision` is one append-only row. Nothing here reads a store or fetches.
+
+Story 9.3: a clear match is confirmed automatically, actor ``system``, reason
+``clear_match`` (:func:`auto_confirmation`); Bruno's later rejection of it carries the reason
+``overrides_clear_match``, so the thresholds can be measured. Once any rejection is stored for an
+Offer, nothing is ever confirmed automatically for it again (:func:`ever_rejected`).
 """
 
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum, unique
+from types import MappingProxyType
 from typing import Final, Literal
 from uuid import UUID
 
+from propulse.domain.applications import ApplicationStatus
 from propulse.domain.hashing import short_hash
 from propulse.domain.hosts import host_of
 from propulse.domain.offers import Offer, PostingMatch
@@ -46,6 +53,25 @@ class Decision(StrEnum):
     the first undecided candidate again after ``RETRY_AFTER``."""
 
 
+@unique
+class MatchReason(StrEnum):
+    """Why a decision was taken, when it is not Bruno's plain answer (story 9.3)."""
+
+    CLEAR_MATCH = "clear_match"
+    """A clear match was confirmed automatically (:mod:`propulse.domain.clear_match`)."""
+    OVERRIDES_CLEAR_MATCH = "overrides_clear_match"
+    """Bruno rejected a match confirmed automatically."""
+
+
+REASON_OF: Final[Mapping[MatchReason, tuple[Decision, DecisionActor]]] = MappingProxyType(
+    {
+        MatchReason.CLEAR_MATCH: (Decision.CONFIRMED, "system"),
+        MatchReason.OVERRIDES_CLEAR_MATCH: (Decision.REJECTED, "bruno"),
+    }
+)
+"""The one decision and actor each reason may go with."""
+
+
 NEVER_AGAIN: Final = frozenset({Decision.REJECTED, Decision.UNREADABLE})
 """The decisions whose URL is never proposed again for the Offer, across attempts."""
 
@@ -60,7 +86,9 @@ class NewMatchDecision:
         rank: The candidate's rank in its attempt.
         run_key: The attempt's run key.
         decision: What was decided.
-        actor: ``bruno`` for his confirmation or rejection, ``system`` for an unreadable one.
+        actor: ``bruno`` for his confirmation or rejection, ``system`` for an unreadable one
+            or a clear match.
+        reason: Why, for a clear match and its rejection; ``None`` otherwise.
     """
 
     offer_id: UUID
@@ -69,6 +97,33 @@ class NewMatchDecision:
     run_key: str
     decision: Decision
     actor: DecisionActor
+    reason: MatchReason | None = field(default=None, kw_only=True)
+
+    def __post_init__(self) -> None:
+        """A reason goes with its one decision and actor (the ``0037`` CHECK, mirrored).
+
+        Raises:
+            ValueError: ``clear_match`` on anything but a ``system`` confirmation, or
+                ``overrides_clear_match`` on anything but Bruno's rejection.
+        """
+        if self.reason is None:
+            return
+        allowed = REASON_OF[self.reason]
+        if allowed != (self.decision, self.actor):
+            raise ValueError(f"{self.reason.value} goes with {allowed[0].value} by {allowed[1]}")
+
+
+@dataclass(frozen=True)
+class Reverted:
+    """A posting confirmed automatically, taken back (story 9.3).
+
+    Attributes:
+        offer: The Offer as now stored: ``snippet_only``, without text nor apply URL.
+        application_status: Its Application's status after, ``None`` without one.
+    """
+
+    offer: Offer
+    application_status: ApplicationStatus | None
 
 
 @dataclass(frozen=True)
@@ -88,6 +143,7 @@ def decision_for(
     candidate: Candidate,
     decision: Decision,
     actor: DecisionActor,
+    reason: MatchReason | None = None,
 ) -> NewMatchDecision:
     """The decision ``decision`` about ``candidate`` of ``attempt``."""
     return NewMatchDecision(
@@ -97,7 +153,30 @@ def decision_for(
         run_key=attempt.run_key,
         decision=decision,
         actor=actor,
+        reason=reason,
     )
+
+
+def auto_confirmation(decisions: Iterable[NewMatchDecision]) -> NewMatchDecision | None:
+    """The Offer's latest decision when it is a clear match confirmed automatically.
+
+    ``decisions`` come oldest first; a later decision of any kind supersedes the confirmation.
+    """
+    made = tuple(decisions)
+    if not made:
+        return None
+    latest = made[-1]
+    automatic = (
+        latest.decision is Decision.CONFIRMED
+        and latest.actor == "system"
+        and latest.reason is MatchReason.CLEAR_MATCH
+    )
+    return latest if automatic else None
+
+
+def ever_rejected(decisions: Iterable[NewMatchDecision]) -> bool:
+    """Whether Bruno ever rejected a posting for the Offer: then nothing confirms itself."""
+    return any(d.decision is Decision.REJECTED for d in decisions)
 
 
 def is_decided(run_key: str, candidate: Candidate, decisions: Iterable[NewMatchDecision]) -> bool:

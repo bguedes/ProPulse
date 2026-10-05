@@ -28,7 +28,7 @@ ALEMBIC_INI = REPO_ROOT / "propulse" / "adapters" / "store" / "alembic.ini"
 ENV_PY = MIGRATIONS_DIR / "env.py"
 SQLITE_HEADER = b"SQLite format 3\x00"
 PLAINTEXT_MARKER = b"alembic_version"
-HEAD_REVISION = "0036"
+HEAD_REVISION = "0037"
 FRESH_TABLES = {
     "alembic_version",
     "audit_log",
@@ -73,8 +73,8 @@ REVISION_TEMPLATE = '''"""A revision that fails after its DDL ran."""
 
 from alembic import op
 
-revision = "0037"
-down_revision = "0036"
+revision = "0038"
+down_revision = "0037"
 branch_labels = None
 depends_on = None
 

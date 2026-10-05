@@ -152,6 +152,9 @@ function Dashboard({ theme, morning, cost, generation, welcome, gateBanners }: D
                 refreshError={list.refreshError}
                 hydratedTick={list.hydratedTick}
                 generation={generation}
+                matching={list.matching}
+                matchError={list.matchError}
+                onRejectMatch={list.rejectMatch}
               />
             ) : list.selected !== null ? (
               <OfferDetail

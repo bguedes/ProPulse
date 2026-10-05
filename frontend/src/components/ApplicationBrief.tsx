@@ -55,6 +55,7 @@ import {
   sourceLabel,
   toneViolation,
 } from "../copy/offers";
+import { AutoMatchStrip } from "./AutoMatchStrip";
 import { BriefRow, BriefSection } from "./BriefSection";
 import { type CopyPackage, CopyPackageButton, useCopyPackage } from "./CopyPackageButton";
 import { cvPlainLines, CvPreviewCard } from "./CvPreviewCard";
@@ -72,6 +73,10 @@ import { PrefillAction } from "./PrefillAction";
 import { type RegenerateAnswers, RegenerateBanner } from "./RegenerateAnswers";
 
 type AnswerLine = { field: string; text: string };
+
+function noReject(): void {
+  // Without a handler, the posting that confirmed itself is shown and not set aside.
+}
 
 function present<T>(value: T | null | undefined): value is T {
   return value !== null && value !== undefined;
@@ -268,6 +273,12 @@ interface ApplicationBriefProps {
   /** Pre-fills the Offer's form from its frozen package (story 6.5, `POST .../form/prefill`). */
   prefillApi?: PrefillApi;
   navigate?: (path: string) => void;
+  /** A rejection of the posting that confirmed itself is in flight (story 9.3). */
+  matching?: boolean;
+  /** Why the last rejection failed. */
+  matchError?: string | null;
+  /** `Ce n'est pas elle`: the posting that confirmed itself is set aside, the next one proposed. */
+  onRejectMatch?: () => void;
 }
 
 /**
@@ -292,7 +303,9 @@ interface ApplicationBriefProps {
  * neither starts, reads nor follows a job. While the Brief reads `answers_stale` (story 9.2),
  * the panel offers `Régénérer les réponses` before `Generate again`, and a Copy Package or a
  * pre-fill refused `answers_stale` offers the same action in its banner; the job it starts is
- * followed by the panel. The Brief is a region labelled by the Offer's title,
+ * followed by the panel. An Offer whose clear match confirmed itself automatically (story 9.3) names
+ * that posting under the facts row, its URL a link, with `Ce n'est pas elle` unless the
+ * Application is marked submitted; once a package was generated, it asks before setting it aside. The Brief is a region labelled by the Offer's title,
  * each section a region labelled by its header. While the first read is in flight a status line
  * says so; a failed read is a banner with a retry; the header and the generation panel stay.
  */
@@ -314,6 +327,9 @@ export function ApplicationBrief({
   formReadApi,
   prefillApi = SERVER_PREFILL,
   navigate = goTo,
+  matching = false,
+  matchError = null,
+  onRejectMatch = noReject,
 }: ApplicationBriefProps) {
   const titleId = useId();
   const heading = useRef<HTMLHeadingElement>(null);
@@ -402,6 +418,15 @@ export function ApplicationBrief({
                   <InlineErrorBanner message={dreamError} onRetry={onToggleDream} />
                 </div>
               )}
+              {present(offer.auto_match) ? (
+                <AutoMatchStrip
+                  match={offer.auto_match}
+                  busy={matching}
+                  error={matchError}
+                  onReject={onRejectMatch}
+                  hasPackage={present(brief?.cv) || knownVersion !== null}
+                />
+              ) : null}
             </div>
             <EnsembleInspector
               key={`ensemble-${offer.display_no}`}

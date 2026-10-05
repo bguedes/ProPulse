@@ -27,6 +27,20 @@
 #   probe_denylist               aggregators, staffing firms, job boards: never probed (the whole
 #                                name or its first words, compared case- and accent-insensitively)
 #   probe_denylist_exact         names too common to match by their first words: whole name only
+#
+# A clear match confirms itself (story 9.3, ADR-0010 amended 2026-10-05): a resolution confirms
+# a found posting automatically, with no click, when its similarity reaches
+# auto_confirm_similarity, the titles differ in no seniority, contract or level word, both
+# locations are known and compatible, the runner-up is at least auto_confirm_margin below, its
+# read is ok with a description and an apply URL, and the posting's text supports the snippet
+# (or, for a thin snippet, it was published within 30 days of the offer). The Brief names the
+# posting and offers "Ce n'est pas elle". Only registry-declared employers are read; nothing
+# new is fetched.
+#
+#   auto_confirm             true or false; false, or the key absent: every match waits for a
+#                            click
+#   auto_confirm_similarity  the least similarity of the top candidate (0.70 to 1.00)
+#   auto_confirm_margin      the least gap over the runner-up (above 0, to 1.00)
 
 max_requests_per_host = 60
 min_interval_seconds = 1.0
@@ -49,3 +63,6 @@ probe_denylist = [
   "stepstone", "welcome to the jungle",
 ]
 probe_denylist_exact = ["spring", "turing", "talent", "malt"]
+auto_confirm = true
+auto_confirm_similarity = 0.85
+auto_confirm_margin = 0.20

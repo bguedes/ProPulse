@@ -73,6 +73,7 @@ export function offer(displayNo: number, changes: Partial<OfferDetail> = {}): Of
     first_seen_at: "2026-09-25T04:00:00.000Z",
     is_dream: false,
     is_hidden: false,
+    auto_confirmed: false,
     is_aging: false,
     age_label: "2h",
     insufficient_text: false,
@@ -239,14 +240,17 @@ export function fakeApp(offers: OfferDetail[], { lastRun = null as string | null
       const refusal = app.matchRefusal;
       if (refusal !== null) return failure(refusal.status, refusal.code, refusal.message);
       const ref = Number(match[1]);
-      const sent = JSON.parse(String(init?.body)) as { read_id: string };
+      const sent = JSON.parse(String(init?.body)) as { read_id: string; kind?: string };
       const before = app.offers.find((row) => row.display_no === ref);
       if (before === undefined) return failure(404, "offer_not_found", "no Offer has this number");
-      if (before.posting_match?.read_id !== sent.read_id) {
+      // `Ce n'est pas elle` names the posting that confirmed itself (story 9.3).
+      const automatic =
+        match[2] === "reject" && sent.kind === "auto_confirmed" && before.auto_match?.read_id === sent.read_id;
+      if (before.posting_match?.read_id !== sent.read_id && !automatic) {
         return failure(409, "posting_match_changed", "the posting found has changed since it was shown");
       }
       let after: OfferDetail;
-      if (match[2] === "confirm") {
+      if (match[2] === "confirm" && before.posting_match) {
         after = {
           ...before,
           hydration: "driven",
@@ -257,10 +261,13 @@ export function fakeApp(offers: OfferDetail[], { lastRun = null as string | null
       } else {
         const [next, ...rest] = app.nextMatches.get(ref) ?? [];
         app.nextMatches.set(ref, rest);
+        const back = automatic
+          ? { description: null, apply_url: null, auto_match: null, auto_confirmed: false }
+          : {};
         after =
           next === undefined
-            ? { ...before, hydration: "snippet_only", posting_match: null }
-            : { ...before, hydration: "fetched", posting_match: next };
+            ? { ...before, ...back, hydration: "snippet_only", posting_match: null }
+            : { ...before, ...back, hydration: "fetched", posting_match: next };
       }
       app.offers = app.offers.map((row) => (row.display_no === ref ? after : row));
       const data =
@@ -279,7 +286,8 @@ export function fakeApp(offers: OfferDetail[], { lastRun = null as string | null
     if (method === "GET" && input === "/api/offers") {
       if (app.failList) return failure(500, "store_unavailable", "the encrypted store failed");
       const rows = app.offers.map(
-        ({ description: _, apply_url: __, field_list: ___, posting_match: ____, ...row }) => row,
+        ({ description: _, apply_url: __, field_list: ___, posting_match: ____, auto_match: _____, ...row }) =>
+          row,
       );
       return json(200, { ...OK, data: rows, meta: { hidden: 0, chrome_hidden: app.chromeHidden } });
     }

@@ -63,7 +63,7 @@ from propulse.domain.offers import (
 )
 from propulse.observability import format_timestamp
 from propulse.ports.errors import StoreError, StoreUnavailable
-from propulse.ports.offers import OfferRepository
+from propulse.ports.offers import HydrationReverter, OfferRepository
 
 type Clock = Callable[[], datetime]
 
@@ -166,6 +166,11 @@ def to_offer(row: OfferRow, *, hidden: bool = False) -> Offer:
 def _is_hidden(session: Session, offer_id: str) -> bool:
     """Whether the Offer with ``offer_id`` is hidden now."""
     return bool(session.scalar(select(IS_HIDDEN).where(OfferRow.id == offer_id)))
+
+
+def offer_is_hidden(session: Session, offer_id: str) -> bool:
+    """Whether the Offer is hidden now (quick fix QF-1), read in ``session``."""
+    return _is_hidden(session, offer_id)
 
 
 def read_offers(session: Session, *, hidden: bool = False) -> list[Offer]:
@@ -371,15 +376,18 @@ class StoreOffers:
         description: str,
         apply_url: str | None,
         hydration: Hydration,
+        expected: Hydration | None = None,
     ) -> OfferHydration | None:
         """Set the text of the Offer with ``offer_id``; one ``BEGIN IMMEDIATE`` unit of work.
 
         The apply URL is replaced only when one is given. The first hydration creates the
-        Offer's Application in the same unit.
+        Offer's Application in the same unit. With ``expected``, it is a compare-and-set: the
+        stored hydration is checked inside the unit (story 9.3).
 
         Returns:
             The Offer as now stored, its previous hydration and whether its Application was
-            created; ``None`` when no Offer has ``offer_id``, and nothing was written.
+            created; ``None`` when no Offer has ``offer_id``, or its hydration is not
+            ``expected``, and nothing was written.
 
         Raises:
             StoreUnavailable: The database could not be read or written.
@@ -388,7 +396,7 @@ class StoreOffers:
         try:
             with self._sessions.unit_of_work(immediate=True) as uow:
                 row = uow.session.get(OfferRow, str(offer_id))
-                if row is None:
+                if row is None or (expected is not None and row.hydration != expected):
                     return None
                 previous = to_offer(row).hydration
                 _hydrate_row(row, description, apply_url, hydration)
@@ -397,6 +405,35 @@ class StoreOffers:
                 offer = to_offer(row, hidden=_is_hidden(uow.session, row.id))
                 uow.commit()
                 return OfferHydration(offer=offer, previous=previous, application_created=applied)
+        except StoreError:
+            raise
+        except OperationalError as err:
+            raise StoreUnavailable(_WRITE_FAILED) from err
+        except SQLAlchemyError as err:
+            raise StoreError(_WRITE_FAILED) from err
+
+    def revert_hydration(self, offer_id: UUID, *, description: str) -> Offer | None:
+        """Make a ``driven`` Offer holding ``description`` ``snippet_only`` again (story 9.3).
+
+        Its description and apply URL are cleared in one ``BEGIN IMMEDIATE`` unit of work; its
+        Application is kept. See the port.
+
+        Raises:
+            StoreUnavailable: The database could not be read or written.
+            StoreError: Any other failure; nothing was written.
+        """
+        try:
+            with self._sessions.unit_of_work(immediate=True) as uow:
+                row = uow.session.get(OfferRow, str(offer_id))
+                if row is None or row.hydration != "driven" or row.description != description:
+                    return None
+                row.hydration = "snippet_only"
+                row.description = None
+                row.apply_url = None
+                uow.session.flush()
+                offer = to_offer(row, hidden=_is_hidden(uow.session, row.id))
+                uow.commit()
+                return offer
         except StoreError:
             raise
         except OperationalError as err:
@@ -420,3 +457,4 @@ class StoreOffers:
 
 # mypy --strict checks here that the store satisfies the port.
 _OFFERS_PORT: Final[type[OfferRepository]] = StoreOffers
+_REVERTER_PORT: Final[type[HydrationReverter]] = StoreOffers

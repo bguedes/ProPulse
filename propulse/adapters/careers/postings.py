@@ -201,7 +201,7 @@ def read_json_ld(url: str, markup: str) -> PostingRead:
             found = True
             text = html_to_text(_string(posting.get("description")) or "")
             if text:
-                return read_ok(url, text, _string(posting.get("url")))
+                return read_ok(url, text, _string(posting.get("url")), posting.get("datePosted"))
     if found:
         return read_ok(url, "", None)
     return read_unparseable(url, INVALID_JSON if broken else NO_JOB_POSTING)
@@ -284,7 +284,8 @@ def read_workday(run: CareersRun, employer: Employer, candidate: Candidate) -> P
     if description is None:
         return read_unparseable(candidate.url, WRONG_SHAPE)
     apply_url = _string(_field(document, "jobPostingInfo", "externalUrl"))
-    return read_ok(candidate.url, html_to_text(description), apply_url)
+    published = _field(document, "jobPostingInfo", "startDate")
+    return read_ok(candidate.url, html_to_text(description), apply_url, published)
 
 
 def greenhouse_job_id(url: str) -> str | None:
@@ -318,7 +319,8 @@ def read_greenhouse(run: CareersRun, employer: Employer, candidate: Candidate) -
     if content is None:
         return read_unparseable(candidate.url, WRONG_SHAPE)
     apply_url = _string(_field(document, "absolute_url"))
-    return read_ok(candidate.url, escaped_html_to_text(content), apply_url)
+    published = _field(document, "first_published")
+    return read_ok(candidate.url, escaped_html_to_text(content), apply_url, published)
 
 
 def lever_posting_id(employer: Employer, url: str) -> str | None:
@@ -357,7 +359,8 @@ def read_lever(run: CareersRun, employer: Employer, candidate: Candidate) -> Pos
     if not isinstance(document, Mapping) or (plain is None and "lists" not in document):
         return read_unparseable(candidate.url, WRONG_SHAPE)
     text = "\n\n".join(part for part in (tidy(plain or ""), _lever_lists(document)) if part)
-    return read_ok(candidate.url, text, _string(_field(document, "applyUrl")))
+    published = _field(document, "createdAt")
+    return read_ok(candidate.url, text, _string(_field(document, "applyUrl")), published)
 
 
 def ashby_job_key(url: str) -> str | None:
@@ -398,7 +401,8 @@ def read_ashby(run: CareersRun, employer: Employer, candidate: Candidate) -> Pos
         return read_unparseable(candidate.url, POSTING_NOT_LISTED)
     markup = _string(_field(job, "descriptionHtml"))
     text = html_to_text(markup) if markup else tidy(_string(_field(job, "descriptionPlain")) or "")
-    return read_ok(candidate.url, text, _string(_field(job, "applyUrl")))
+    published = _field(job, "publishedAt")
+    return read_ok(candidate.url, text, _string(_field(job, "applyUrl")), published)
 
 
 def _job_key(value: object) -> str | None:

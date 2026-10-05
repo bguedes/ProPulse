@@ -61,6 +61,7 @@ from propulse.adapters.store.ensemble_runs import (
 from propulse.adapters.store.hidden_offers import StoreHiddenOffers, sweep_digest_chrome
 from propulse.adapters.store.inputs import ClaimRequirementRow, InputVersionRow, StoreInputs
 from propulse.adapters.store.jobs import JobEventRow, JobRow, StoreJobs
+from propulse.adapters.store.match_hydrations import StoreMatchHydrations
 from propulse.adapters.store.migrate import SchemaState, run_migrations, schema_state
 from propulse.adapters.store.observed_forms import StoreObservedForms
 from propulse.adapters.store.offers import HiddenOfferRow, OfferRow, StoreOffers
@@ -158,6 +159,7 @@ __all__ = [
     "StoreNotWritable",
     "StoreOffers",
     "StorePackageSnapshots",
+    "StoreMatchHydrations",
     "StorePostingMatches",
     "StorePostingReads",
     "StorePrefills",

@@ -1028,6 +1028,34 @@ export interface components {
          */
         AtsType: "greenhouse" | "lever" | "workday" | "smartrecruiters" | "ashby" | "personio" | "join" | "unknown";
         /**
+         * AutoMatch
+         * @description The posting confirmed automatically as a clear match (story 9.3).
+         *
+         *     Attributes:
+         *         url: The posting's public URL on the employer's site.
+         *         rejectable: Whether ``Ce n'est pas elle`` is offered: not once the Application is
+         *             marked submitted.
+         */
+        AutoMatch: {
+            /**
+             * Read Id
+             * Format: uuid
+             */
+            read_id: string;
+            /** Host */
+            host: string;
+            /** Title */
+            title: string;
+            /** Location */
+            location?: string | null;
+            /** Rank */
+            rank: number;
+            /** Url */
+            url: string;
+            /** Rejectable */
+            rejectable: boolean;
+        };
+        /**
          * BannerKind
          * @description How the Brief renders a status other than ``ok`` (story 6.6): a closed set.
          * @enum {string}
@@ -2681,6 +2709,11 @@ export interface components {
          *             confirmation (story 8.4b).
          *         posting_match: That found posting; filled by the detail read only, ``null`` without
          *             one and everywhere else; the list items leave it out.
+         *         auto_confirmed: The Offer's posting was confirmed automatically as a clear match
+         *             (story 9.3) and still holds; always sent.
+         *         auto_match: That posting, with its URL and whether it may be rejected; filled by the
+         *             detail read only, ``null`` without one and everywhere else; the list items leave it
+         *             out.
          *         insufficient_text: The Offer has no description and too little snippet text to be
          *             scored (quick fix QF-2, :mod:`propulse.domain.scorable`); computed on read, never
          *             stored; always sent. While it holds, no Score is sent, an older one included.
@@ -2755,6 +2788,12 @@ export interface components {
             /** Answers */
             answers?: components["schemas"]["AnswerView"][] | null;
             posting_match?: components["schemas"]["PostingMatch"] | null;
+            /**
+             * Auto Confirmed
+             * @default false
+             */
+            auto_confirmed: boolean;
+            auto_match?: components["schemas"]["AutoMatch"] | null;
             /** Insufficient Text */
             insufficient_text: boolean;
             prefill_readiness?: components["schemas"]["PrefillReadiness"] | null;
@@ -2866,6 +2905,11 @@ export interface components {
             is_aging: boolean;
             /** Age Label */
             age_label: string;
+            /**
+             * Auto Confirmed
+             * @default false
+             */
+            auto_confirmed: boolean;
             /** Insufficient Text */
             insufficient_text: boolean;
         };
@@ -4442,6 +4486,12 @@ export interface operations {
                      * Format: uuid
                      */
                     read_id: string;
+                    /**
+                     * Kind
+                     * @default proposal
+                     * @enum {string}
+                     */
+                    kind?: "proposal" | "auto_confirmed";
                 };
             };
         };
@@ -4519,6 +4569,12 @@ export interface operations {
                      * Format: uuid
                      */
                     read_id: string;
+                    /**
+                     * Kind
+                     * @default proposal
+                     * @enum {string}
+                     */
+                    kind?: "proposal" | "auto_confirmed";
                 };
             };
         };

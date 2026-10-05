@@ -51,10 +51,17 @@
   records the rejection, reads the next candidates when needed, and answers the Offer as now
   shown. Both refuse with 409 ``posting_match_changed`` when that read is no longer the
   proposal and 409 ``offer_already_hydrated`` when the Offer is no longer ``snippet_only``.
+  Reject with ``"kind": "auto_confirmed"`` takes the read of a clear match that confirmed
+  itself (story 9.3), ``Ce n'est pas elle``: the Offer is ``snippet_only`` again; it refuses
+  with 409 ``application_submitted`` once the Application is marked submitted. A plain reject of
+  a proposal that confirmed itself meanwhile refuses with 409 ``posting_match_changed`` (read
+  the Offer again); a confirm of it answers 200, its intent met.
 
 With a :class:`PostingMatchService`, a ``snippet_only`` Offer with a found posting is answered
 ``fetched`` by the list and the detail, and the detail carries it as ``posting_match``
 (``null`` otherwise). ``fetched`` is derived on every read; no ``GET`` ever fetches anything.
+An Offer whose clear match confirmed itself is flagged ``auto_confirmed`` by the list and the
+detail, and the detail carries that posting as ``auto_match`` (story 9.3).
 
 ``POST`` requires the header ``X-ProPulse-Client: cli``. The two ``GET`` routes and the dream
 route declare their response envelopes, so the frontend's generated types name them. The
@@ -70,7 +77,7 @@ Offer does not have yet is omitted, not null.
 
 from collections.abc import Callable
 from datetime import UTC, datetime
-from typing import Any, Final
+from typing import Any, Final, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Request
@@ -135,6 +142,7 @@ from propulse.ports.errors import (
     ApplyUrlNotReadable,
     ApplyUrlUndeclared,
     CriteriaMissing,
+    MatchKeptSubmitted,
     NoCvImported,
     OfferAlreadyHydrated,
     OfferHidden,
@@ -158,6 +166,8 @@ APPLY_URL_NOT_READABLE: Final = "apply_url_not_readable"
 APPLY_URL_UNDECLARED: Final = "apply_url_undeclared"
 POSTING_UNREADABLE: Final = "posting_unreadable"
 OFFER_ALREADY_HYDRATED: Final = "offer_already_hydrated"
+MATCH_KEPT_SUBMITTED: Final = "application_submitted"
+AUTO_CONFIRMED_KIND: Final = "auto_confirmed"
 OFFER_HIDDEN: Final = "offer_hidden"
 OFFER_IS_DIGEST_CHROME: Final = "offer_is_digest_chrome"
 MATCH_CLIENTS: Final = frozenset({APP_CLIENT_VALUE, CLIENT_VALUE})
@@ -203,11 +213,19 @@ class HydrateBody(BaseModel):
 
 
 class MatchBody(BaseModel):
-    """The body of the two ``posting-match`` routes: the read Bruno saw."""
+    """The body of the two ``posting-match`` routes: the read Bruno saw, and what it was.
+
+    Attributes:
+        read_id: The read shown.
+        kind: ``proposal`` for a found posting awaiting an answer, ``auto_confirmed`` for a
+            posting that confirmed itself (story 9.3: ``Ce n'est pas elle``); only the reject
+            route reads it.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
     read_id: UUID
+    kind: Literal["proposal", "auto_confirmed"] = "proposal"
 
 
 class HydratedOffer(BaseModel):
@@ -280,6 +298,7 @@ ERRORS: Final[ErrorTable] = (
     (OfferNotFound, OFFER_NOT_FOUND, HTTP_NOT_FOUND),
     (PostingMatchChanged, POSTING_MATCH_CHANGED, HTTP_CONFLICT),
     (OfferAlreadyHydrated, OFFER_ALREADY_HYDRATED, HTTP_CONFLICT),
+    (MatchKeptSubmitted, MATCH_KEPT_SUBMITTED, HTTP_CONFLICT),
     (CriteriaMissing, CRITERIA_MISSING, HTTP_CONFLICT),
     (NoCvImported, NO_CV_IMPORTED, HTTP_CONFLICT),
     (StoreError, STORE_UNAVAILABLE, HTTP_ERROR),
@@ -334,12 +353,22 @@ def offer_json(
 
 
 def _fetched(dtos: list[OfferDTO], matches: PostingMatchService | None) -> list[OfferDTO]:
-    """``dtos`` with each ``fetched`` one answered so; the list carries no ``posting_match``."""
+    """``dtos`` with each ``fetched`` one answered so, and each auto-confirmed one flagged (9.3).
+
+    The list carries no ``posting_match`` nor ``auto_match``.
+    """
     if matches is None:
         return dtos
     fetched = matches.fetched_ids(dtos)
+    automatic = matches.auto_confirmed_ids(dtos)
     return [
-        dto.model_copy(update={"hydration": FETCHED}) if dto.id in fetched else dto for dto in dtos
+        dto.model_copy(
+            update={
+                **({"hydration": FETCHED} if dto.id in fetched else {}),
+                "auto_confirmed": dto.id in automatic,
+            }
+        )
+        for dto in dtos
     ]
 
 
@@ -464,15 +493,16 @@ def _confirm(
     )
 
 
-def _reject(
+def _reject(  # noqa: PLR0913 - the route's whole context
     matches: PostingMatchService,
     service: OfferService,
     detail: Callable[[Offer], dict[str, Any]],
     ref: UUID | int,
     read_id: UUID,
+    kind: str,
 ) -> JSONResponse:
     try:
-        matches.reject(ref, read_id)
+        matches.reject(ref, read_id, automatic=kind == AUTO_CONFIRMED_KIND)
         offer = detail(service.get(ref))
     except Exception as err:  # every failure becomes an envelope; none leaks a message
         return error_response(err)
@@ -674,7 +704,7 @@ def build_offers_router(
     return router
 
 
-async def _match_request(request: Request, ref: str) -> tuple[UUID | int, UUID] | JSONResponse:
+async def _match_request(request: Request, ref: str) -> tuple[UUID | int, UUID, str] | JSONResponse:
     """The Offer and the read a ``posting-match`` request names, or its refusal."""
     refusal = guard.refused(request, MATCH_CLIENTS)
     if refusal is not None:
@@ -689,7 +719,7 @@ async def _match_request(request: Request, ref: str) -> tuple[UUID | int, UUID] 
         body = MatchBody.model_validate_json(raw)
     except ValidationError as err:  # the input is never echoed back
         return error_response(_invalid_body(err))
-    return parsed, body.read_id
+    return parsed, body.read_id, body.kind
 
 
 def _add_match_routes(
@@ -710,7 +740,7 @@ def _add_match_routes(
         named = await _match_request(request, ref)
         if isinstance(named, JSONResponse):
             return named
-        return await run_in_threadpool(_confirm, matches, detail, *named)
+        return await run_in_threadpool(_confirm, matches, detail, *named[:2])
 
     @router.post(
         REJECT_MATCH_PATH,

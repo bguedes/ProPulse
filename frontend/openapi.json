@@ -1089,11 +1089,20 @@
             "application/json": {
               "schema": {
                 "additionalProperties": false,
-                "description": "The body of the two ``posting-match`` routes: the read Bruno saw.",
+                "description": "The body of the two ``posting-match`` routes: the read Bruno saw, and what it was.\n\nAttributes:\n    read_id: The read shown.\n    kind: ``proposal`` for a found posting awaiting an answer, ``auto_confirmed`` for a\n        posting that confirmed itself (story 9.3: ``Ce n'est pas elle``); only the reject\n        route reads it.",
                 "properties": {
                   "read_id": {
                     "format": "uuid",
                     "title": "Read Id",
+                    "type": "string"
+                  },
+                  "kind": {
+                    "default": "proposal",
+                    "enum": [
+                      "proposal",
+                      "auto_confirmed"
+                    ],
+                    "title": "Kind",
                     "type": "string"
                   }
                 },
@@ -1191,11 +1200,20 @@
             "application/json": {
               "schema": {
                 "additionalProperties": false,
-                "description": "The body of the two ``posting-match`` routes: the read Bruno saw.",
+                "description": "The body of the two ``posting-match`` routes: the read Bruno saw, and what it was.\n\nAttributes:\n    read_id: The read shown.\n    kind: ``proposal`` for a found posting awaiting an answer, ``auto_confirmed`` for a\n        posting that confirmed itself (story 9.3: ``Ce n'est pas elle``); only the reject\n        route reads it.",
                 "properties": {
                   "read_id": {
                     "format": "uuid",
                     "title": "Read Id",
+                    "type": "string"
+                  },
+                  "kind": {
+                    "default": "proposal",
+                    "enum": [
+                      "proposal",
+                      "auto_confirmed"
+                    ],
+                    "title": "Kind",
                     "type": "string"
                   }
                 },
@@ -3779,6 +3797,61 @@
         ],
         "title": "AtsType",
         "description": "The applicant tracking systems the registry knows, and ``unknown`` for any other host."
+      },
+      "AutoMatch": {
+        "properties": {
+          "read_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Read Id"
+          },
+          "host": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Host"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "location": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Location"
+          },
+          "rank": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Rank"
+          },
+          "url": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Url"
+          },
+          "rejectable": {
+            "type": "boolean",
+            "title": "Rejectable"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "read_id",
+          "host",
+          "title",
+          "rank",
+          "url",
+          "rejectable"
+        ],
+        "title": "AutoMatch",
+        "description": "The posting confirmed automatically as a clear match (story 9.3).\n\nAttributes:\n    url: The posting's public URL on the employer's site.\n    rejectable: Whether ``Ce n'est pas elle`` is offered: not once the Application is\n        marked submitted."
       },
       "BannerKind": {
         "type": "string",
@@ -7112,6 +7185,21 @@
               }
             ]
           },
+          "auto_confirmed": {
+            "type": "boolean",
+            "title": "Auto Confirmed",
+            "default": false
+          },
+          "auto_match": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AutoMatch"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "insufficient_text": {
             "type": "boolean",
             "title": "Insufficient Text"
@@ -7169,7 +7257,7 @@
           "insufficient_text"
         ],
         "title": "OfferDTO",
-        "description": "An Offer as the API answers it, with the server-computed fields.\n\nAttributes:\n    score: The Score in ``[0, 100]``, once scored.\n    score_band: ``high``, ``mid`` or ``low``, once scored.\n    rationale: Why, naming matches and misses, once scored.\n    matched: The criteria and skills the Offer matches, once scored.\n    missed: Those it misses, once scored.\n    target_language: ``en`` or ``fr``, once scored.\n    paused: Why the Scorer set it aside and when it will retry; only while unscored.\n    is_aging: More than 7 days since it was first seen; always sent.\n    age_label: How long ago it was first seen: ``Nm``, ``Nh`` or ``Nd``; always sent.\n    is_dream: Whether Bruno filed it as a dream role; always sent.\n    field_list: The fields the form behind its apply URL (else its listing URL) is expected\n        to ask for (story 3.3); computed on read, never stored; always sent, values empty\n        until the detail read fills them from the confirmed CV. The detail read passes the\n        resolver's list (story 6.4: observed when a read of the form is stored); the list\n        items leave it out.\n    form_readability: Whether the form behind the apply URL may be read on request, else\n        the closed reason (story 6.4); computed on read from the URL string; the list items\n        leave it out.\n    job: The Offer's latest generation job (story 3.7B); filled by the detail read only,\n        ``null`` everywhere else and without a job; the list items leave it out.\n    answers: Its open questions, each drafted answer merged with Bruno's edit (story 3.8);\n        filled by the detail read only, ``[]`` without an open question, ``null`` before\n        any draft or edit and everywhere else; the list items leave it out.\n    hydration: The stored hydration, or ``fetched`` while a found posting awaits Bruno's\n        confirmation (story 8.4b).\n    posting_match: That found posting; filled by the detail read only, ``null`` without\n        one and everywhere else; the list items leave it out.\n    insufficient_text: The Offer has no description and too little snippet text to be\n        scored (quick fix QF-2, :mod:`propulse.domain.scorable`); computed on read, never\n        stored; always sent. While it holds, no Score is sent, an older one included.\n    prefill_readiness: Whether ``Pré-remplir le formulaire`` may run, else the closed reason\n        (story 6.5); filled by the detail read only, ``null`` everywhere else; the list items\n        leave it out.\n    latest_prefill: The Application's latest pre-fill outcome (story 6.5); filled by the\n        detail read only, ``null`` without one and everywhere else; the list items leave it\n        out.\n    generation_readiness: Whether ``Generate package`` may be pressed, else why not\n        (story 9.1); filled by the detail read only, ``null`` everywhere else; the list\n        items leave it out."
+        "description": "An Offer as the API answers it, with the server-computed fields.\n\nAttributes:\n    score: The Score in ``[0, 100]``, once scored.\n    score_band: ``high``, ``mid`` or ``low``, once scored.\n    rationale: Why, naming matches and misses, once scored.\n    matched: The criteria and skills the Offer matches, once scored.\n    missed: Those it misses, once scored.\n    target_language: ``en`` or ``fr``, once scored.\n    paused: Why the Scorer set it aside and when it will retry; only while unscored.\n    is_aging: More than 7 days since it was first seen; always sent.\n    age_label: How long ago it was first seen: ``Nm``, ``Nh`` or ``Nd``; always sent.\n    is_dream: Whether Bruno filed it as a dream role; always sent.\n    field_list: The fields the form behind its apply URL (else its listing URL) is expected\n        to ask for (story 3.3); computed on read, never stored; always sent, values empty\n        until the detail read fills them from the confirmed CV. The detail read passes the\n        resolver's list (story 6.4: observed when a read of the form is stored); the list\n        items leave it out.\n    form_readability: Whether the form behind the apply URL may be read on request, else\n        the closed reason (story 6.4); computed on read from the URL string; the list items\n        leave it out.\n    job: The Offer's latest generation job (story 3.7B); filled by the detail read only,\n        ``null`` everywhere else and without a job; the list items leave it out.\n    answers: Its open questions, each drafted answer merged with Bruno's edit (story 3.8);\n        filled by the detail read only, ``[]`` without an open question, ``null`` before\n        any draft or edit and everywhere else; the list items leave it out.\n    hydration: The stored hydration, or ``fetched`` while a found posting awaits Bruno's\n        confirmation (story 8.4b).\n    posting_match: That found posting; filled by the detail read only, ``null`` without\n        one and everywhere else; the list items leave it out.\n    auto_confirmed: The Offer's posting was confirmed automatically as a clear match\n        (story 9.3) and still holds; always sent.\n    auto_match: That posting, with its URL and whether it may be rejected; filled by the\n        detail read only, ``null`` without one and everywhere else; the list items leave it\n        out.\n    insufficient_text: The Offer has no description and too little snippet text to be\n        scored (quick fix QF-2, :mod:`propulse.domain.scorable`); computed on read, never\n        stored; always sent. While it holds, no Score is sent, an older one included.\n    prefill_readiness: Whether ``Pré-remplir le formulaire`` may run, else the closed reason\n        (story 6.5); filled by the detail read only, ``null`` everywhere else; the list items\n        leave it out.\n    latest_prefill: The Application's latest pre-fill outcome (story 6.5); filled by the\n        detail read only, ``null`` without one and everywhere else; the list items leave it\n        out.\n    generation_readiness: Whether ``Generate package`` may be pressed, else why not\n        (story 9.1); filled by the detail read only, ``null`` everywhere else; the list\n        items leave it out."
       },
       "OfferEnvelope": {
         "properties": {
@@ -7471,6 +7559,11 @@
             "type": "string",
             "minLength": 2,
             "title": "Age Label"
+          },
+          "auto_confirmed": {
+            "type": "boolean",
+            "title": "Auto Confirmed",
+            "default": false
           },
           "insufficient_text": {
             "type": "boolean",

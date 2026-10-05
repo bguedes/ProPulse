@@ -674,6 +674,8 @@ class ResolutionWorker:
             done += 1
 
     def _put(self, offer: Offer, registry: EmployerRegistry | None = None) -> bool:
+        if offer.hydration == "driven":  # its posting is chosen (story 9.3): nothing to find
+            return False
         declared = registry_now(self._registry) if registry is None else registry
         if declared.employer_for(offer.company) is None:
             return False

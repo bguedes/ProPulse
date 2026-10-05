@@ -556,3 +556,43 @@ def test_a_nested_job_posting_past_the_depth_limit_is_not_found() -> None:
         document = {"mainEntity": document}
 
     assert find_job_posting(document) is None
+
+
+# ------------------------------------------------------------- the publication day (9.3)
+
+
+def test_json_ld_gives_its_date_posted() -> None:
+    result = read(THALES, THALES_URL, {THALES_URL: page("phenom_job.html")})
+
+    assert result.published == "2026-09-28"
+
+
+def _with(name: str, **fields: object) -> bytes:
+    document = json.loads(page(name))
+    return json.dumps({**document, **fields}).encode()
+
+
+def test_greenhouse_gives_its_first_publication() -> None:
+    pages = {
+        GREENHOUSE_API: _with("greenhouse_job.json", first_published="2026-09-21T10:00:00-04:00")
+    }
+
+    assert read(GREENHOUSE, GREENHOUSE_URL, pages).published == "2026-09-21"
+    assert (
+        read(GREENHOUSE, GREENHOUSE_URL, {GREENHOUSE_API: page("greenhouse_job.json")}).published
+        is None
+    )
+
+
+def test_lever_gives_its_creation_in_milliseconds() -> None:
+    pages = {LEVER_API: _with("lever_posting.json", createdAt=1758326400000)}
+
+    assert read(LEVER, LEVER_URL, pages).published == "2025-09-20"
+
+
+def test_workday_gives_its_start_date() -> None:
+    document = json.loads(page("workday_job.json"))
+    document["jobPostingInfo"]["startDate"] = "2026-09-15"
+    pages = {WORKDAY_API: json.dumps(document).encode()}
+
+    assert read(ACCENTURE, WORKDAY_URL, pages).published == "2026-09-15"

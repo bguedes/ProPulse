@@ -24,7 +24,7 @@ from propulse.adapters.store.append_only import (
 )
 from propulse.adapters.store.migrate import migration_config
 from propulse.domain.offers import Offer, RawOffer
-from propulse.domain.posting_match import Decision, NewMatchDecision
+from propulse.domain.posting_match import REASON_OF, Decision, MatchReason, NewMatchDecision
 from propulse.domain.postings import read_ok, read_unreachable
 from propulse.domain.resolution import Candidate, NewResolutionAttempt, ResolutionStatus
 from propulse.ports.errors import (
@@ -132,11 +132,28 @@ def test_the_store_refuses_to_change_a_decision(
 
 
 @pytest.mark.parametrize(
-    ("rank", "decision", "actor", "constraint"),
+    ("rank", "decision", "actor", "reason", "constraint"),
     [
-        ("4", "'rejected'", "'bruno'", "ck_posting_match_decisions_rank"),
-        ("1", "'fetched'", "'bruno'", "ck_posting_match_decisions_decision"),
-        ("1", "'rejected'", "'someone'", "ck_posting_match_decisions_actor"),
+        ("4", "'rejected'", "'bruno'", "NULL", "ck_posting_match_decisions_rank"),
+        ("1", "'fetched'", "'bruno'", "NULL", "ck_posting_match_decisions_decision"),
+        ("1", "'rejected'", "'someone'", "NULL", "ck_posting_match_decisions_actor"),
+        ("1", "'confirmed'", "'system'", "'obvious'", "ck_posting_match_decisions_reason"),
+        ("1", "'confirmed'", "'bruno'", "'clear_match'", "ck_posting_match_decisions_reason"),
+        ("1", "'rejected'", "'system'", "'clear_match'", "ck_posting_match_decisions_reason"),
+        (
+            "1",
+            "'rejected'",
+            "'system'",
+            "'overrides_clear_match'",
+            "ck_posting_match_decisions_reason",
+        ),
+        (
+            "1",
+            "'confirmed'",
+            "'bruno'",
+            "'overrides_clear_match'",
+            "ck_posting_match_decisions_reason",
+        ),
     ],
 )
 def test_the_schema_holds_its_constraints(  # noqa: PLR0913 - one value per column
@@ -146,12 +163,13 @@ def test_the_schema_holds_its_constraints(  # noqa: PLR0913 - one value per colu
     rank: str,
     decision: str,
     actor: str,
+    reason: str,
     constraint: str,
 ) -> None:
     decisions.add(_decision(offer))
     statement = (
         f"INSERT INTO posting_match_decisions SELECT 'y', offer_id, url, {rank}, run_key, "  # noqa: S608 - test literals
-        f"{decision}, {actor}, decided_at FROM posting_match_decisions"
+        f"{decision}, {actor}, decided_at, {reason} FROM posting_match_decisions"
     )
 
     with pytest.raises(IntegrityError, match=constraint), migrated.begin() as connection:
@@ -184,6 +202,53 @@ def test_an_unreadable_row_is_a_store_error(
         decisions.for_offer(offer.id)
 
 
+@pytest.mark.parametrize("reason", list(MatchReason))
+def test_a_decision_keeps_its_reason(
+    decisions: StorePostingMatches, offer: Offer, reason: MatchReason
+) -> None:
+    decision, actor = REASON_OF[reason]
+    stored = decisions.add(NewMatchDecision(offer.id, URL, 1, KEY, decision, actor, reason=reason))
+
+    assert stored.reason is reason
+    assert decisions.for_offer(offer.id) == (stored,)
+
+
+def test_a_decision_without_a_reason_reads_back_none(
+    decisions: StorePostingMatches, offer: Offer
+) -> None:
+    assert decisions.add(_decision(offer)).reason is None
+
+
+def test_the_0037_downgrade_refuses_while_a_decision_has_a_reason(
+    decisions: StorePostingMatches, offer: Offer, migrated: Engine
+) -> None:
+    decisions.add(
+        NewMatchDecision(
+            offer.id, URL, 1, KEY, Decision.CONFIRMED, "system", reason=MatchReason.CLEAR_MATCH
+        )
+    )
+
+    with pytest.raises(RuntimeError, match="refusing to drop"), migrated.begin() as connection:
+        command.downgrade(migration_config(connection), "0036")
+
+    columns = {c["name"] for c in inspect(migrated).get_columns("posting_match_decisions")}
+    assert "reason" in columns
+
+
+def test_the_0037_downgrade_drops_the_reason_of_plain_decisions_only(
+    decisions: StorePostingMatches, offer: Offer, migrated: Engine
+) -> None:
+    stored = decisions.add(_decision(offer))
+
+    with migrated.begin() as connection:
+        command.downgrade(migration_config(connection), "0036")
+
+    columns = {c["name"] for c in inspect(migrated).get_columns("posting_match_decisions")}
+    assert "reason" not in columns
+    assert run_migrations(migrated) == ("0036", "0037")
+    assert decisions.for_offer(offer.id) == (stored,)
+
+
 def test_the_0025_downgrade_refuses_while_a_decision_is_stored(
     decisions: StorePostingMatches, offer: Offer, migrated: Engine
 ) -> None:
@@ -200,7 +265,7 @@ def test_the_0025_downgrade_drops_the_empty_table_and_upgrades_again(migrated: E
         command.downgrade(migration_config(connection), "0024")
 
     assert "posting_match_decisions" not in inspect(migrated).get_table_names()
-    assert run_migrations(migrated) == ("0024", "0036")
+    assert run_migrations(migrated) == ("0024", "0037")
 
 
 # ------------------------------------------------- the batched reads (posting reads, attempts)

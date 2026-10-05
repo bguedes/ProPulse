@@ -46,12 +46,18 @@ def _in(status: ApplicationStatus) -> Application:
     )
 
 
-def test_the_table_holds_only_mark_submitted() -> None:
-    assert list(ApplicationAction) == [ApplicationAction.MARK_SUBMITTED]
-    assert set(TRANSITIONS) == {ApplicationAction.MARK_SUBMITTED}
+def test_the_table_holds_mark_submitted_and_posting_rejected() -> None:
+    assert list(ApplicationAction) == [
+        ApplicationAction.MARK_SUBMITTED,
+        ApplicationAction.POSTING_REJECTED,
+    ]
+    assert set(TRANSITIONS) == set(ApplicationAction)
     rule = TRANSITIONS[ApplicationAction.MARK_SUBMITTED]
     assert rule.sources == MARKABLE
     assert rule.target is ApplicationStatus.SUBMITTED_MANUALLY
+    back = TRANSITIONS[ApplicationAction.POSTING_REJECTED]  # story 9.3
+    assert back.sources == MARKABLE
+    assert back.target is ApplicationStatus.IDENTIFIED
 
 
 @pytest.mark.parametrize("status", sorted(MARKABLE))
@@ -77,7 +83,10 @@ def test_mark_submitted_is_illegal_from_any_other_status(status: ApplicationStat
 @pytest.mark.parametrize("current", list(ApplicationStatus))
 @pytest.mark.parametrize("target", list(ApplicationStatus))
 def test_may_move_follows_the_table(current: ApplicationStatus, target: ApplicationStatus) -> None:
-    expected = current in MARKABLE and target is ApplicationStatus.SUBMITTED_MANUALLY
+    expected = current in MARKABLE and target in {
+        ApplicationStatus.SUBMITTED_MANUALLY,
+        ApplicationStatus.IDENTIFIED,  # posting_rejected (story 9.3)
+    }
     assert may_move(current, target) is expected
 
 

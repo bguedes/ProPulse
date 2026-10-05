@@ -90,8 +90,12 @@ class OfferRepository(Protocol):
         description: str,
         apply_url: str | None,
         hydration: Hydration,
+        expected: Hydration | None = None,
     ) -> OfferHydration | None:
         """Set the Offer's full text and hydration, and its apply URL when one is given (3.2).
+
+        With ``expected``, only while its stored hydration is ``expected``, checked in the same
+        unit of work (story 9.3): ``None`` otherwise, and nothing is written.
 
         The Offer's first hydration creates its ``identified`` Application in the same unit of
         work.
@@ -103,6 +107,29 @@ class OfferRepository(Protocol):
             StoreError: The store could not be read or written; nothing was.
         """
         ...
+
+
+class HydrationReverter(Protocol):
+    """Takes back a confirmed posting's text (story 9.3), the one write that un-hydrates."""
+
+    def revert_hydration(self, offer_id: UUID, *, description: str) -> Offer | None:
+        """Make a ``driven`` Offer ``snippet_only`` again, its description and apply URL cleared.
+
+        Only while it still holds ``description`` (the confirmed posting's text): a text pasted
+        or read meanwhile is never taken back. Its Application is kept.
+
+        Returns:
+            The Offer as now stored; ``None`` when no Offer has ``offer_id``, it is not
+            ``driven`` or holds another text, and nothing was written.
+
+        Raises:
+            StoreError: The store could not be read or written; nothing was.
+        """
+        ...
+
+
+class MatchOfferRepository(OfferRepository, HydrationReverter, Protocol):
+    """The Offer store the found postings' service writes: it hydrates and reverts (9.3)."""
 
 
 class HiddenOfferRepository(Protocol):

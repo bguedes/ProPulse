@@ -2,7 +2,8 @@
 
 The detail is the Offer's DTO filled with what only the detail carries: its resolved field list
 and its values, its latest generation job, its merged answers, its found posting, its pre-fill
-readiness and latest outcome (story 6.5) and its generation readiness (story 9.1). Each part is
+readiness and latest outcome (story 6.5), its generation readiness (story 9.1) and the clear
+match that confirmed itself (story 9.3). Each part is
 filled only when its source is wired; a source whose store cannot be read leaves its part
 ``null`` and is recorded by type.
 """
@@ -94,6 +95,8 @@ def detail_json(dto: OfferDTO, offer: Offer, sources: DetailSources) -> dict[str
     """
     if sources.matches is not None:
         dto = with_match(dto, sources.matches.proposal(offer))
+        auto = sources.matches.auto_match(offer)
+        dto = dto.model_copy(update={"auto_confirmed": auto is not None, "auto_match": auto})
     resolved = None if sources.lists is None else sources.lists.resolve(offer)  # once
     if resolved is not None:
         dto = dto.model_copy(update={"field_list": resolved.target})

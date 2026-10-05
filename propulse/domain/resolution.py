@@ -153,6 +153,11 @@ def _folded_words(text: str) -> str:
     return _WHITESPACE.sub(" ", spaced).strip()
 
 
+def folded_words(text: str) -> tuple[str, ...]:
+    """``text``'s words, folded like a title's, before any stopword or short word is dropped."""
+    return tuple(_folded_words(text).split())
+
+
 def title_tokens(title: str) -> frozenset[str]:
     """A title's significant tokens: folded, without stopwords or single characters."""
     return frozenset(
@@ -206,12 +211,33 @@ def location_compatible(offer: str | None, posting: str | None) -> bool:
     return bool(left & right)
 
 
-def _similarity(offer: Offer, posting: PostingRef) -> Fraction:
-    """The exact similarity, the location penalty applied."""
-    similarity = _jaccard(offer.title, posting.title)
-    if not location_compatible(offer.location, posting.location):
+def location_known(location: str | None) -> bool:
+    """Whether a location says where: given, and either remote or left with a token.
+
+    ``France``, ``Hybrid`` or ``3 locations`` alone say nothing: such a location is unknown,
+    as :func:`location_compatible` treats it.
+    """
+    if location is None:
+        return False
+    tokens, remote = _place(location)
+    return remote or bool(tokens)
+
+
+def exact_similarity(offer: Offer, title: str, location: str | None) -> Fraction:
+    """The exact similarity of a posting titled ``title`` at ``location`` to ``offer``.
+
+    The Jaccard index of the two titles, lowered by :data:`LOCATION_PENALTY` when the
+    locations disagree; never rounded, so a threshold compares it exactly.
+    """
+    similarity = _jaccard(offer.title, title)
+    if not location_compatible(offer.location, location):
         return similarity * LOCATION_PENALTY
     return similarity
+
+
+def _similarity(offer: Offer, posting: PostingRef) -> Fraction:
+    """The exact similarity, the location penalty applied."""
+    return exact_similarity(offer, posting.title, posting.location)
 
 
 def similarity_per_mille(offer: Offer, posting: PostingRef) -> int:

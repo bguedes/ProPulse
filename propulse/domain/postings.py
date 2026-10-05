@@ -12,7 +12,9 @@ A read never changes the Offer: it stays ``snippet_only`` until Bruno confirms t
 (story 8.4b), and "fetched" is derived, never stored. Nothing here fetches or parses HTML.
 """
 
+import re
 from dataclasses import dataclass, field
+from datetime import UTC, date, datetime
 from enum import StrEnum, unique
 from typing import Final
 from uuid import UUID
@@ -61,6 +63,8 @@ class PostingRead:
         cause: The named reason for a status other than ``ok``; ``None`` otherwise.
         description: The plain-text description when ``ok``; ``None`` otherwise.
         apply_url: The apply URL when ``ok``; ``None`` otherwise.
+        published: The day the posting was published, ``YYYY-MM-DD``, when the source says
+            it (story 9.3); ``None`` otherwise.
     """
 
     url: str
@@ -68,6 +72,7 @@ class PostingRead:
     cause: str | None = None
     description: str | None = None
     apply_url: str | None = None
+    published: str | None = None
 
     @property
     def description_length(self) -> int:
@@ -107,7 +112,35 @@ def _is_https_url(value: str | None) -> bool:
     )
 
 
-def read_ok(url: str, text: str, apply_url: str | None) -> PostingRead:
+_ISO_DAY: Final = re.compile(r"^(\d{4})-(\d{2})-(\d{2})")
+MS_PER_SECOND: Final = 1000
+
+
+def publication_day(value: object) -> str | None:
+    """The day ``value`` names, ``YYYY-MM-DD``, or ``None`` when it names none.
+
+    An ISO-8601 date or date-time string (its day as written), or a Unix time in milliseconds
+    (Lever's ``createdAt``), read in UTC.
+    """
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int) and value > 0:
+        try:
+            return datetime.fromtimestamp(value / MS_PER_SECOND, UTC).date().isoformat()
+        except (OverflowError, OSError, ValueError):
+            return None
+    if not isinstance(value, str):
+        return None
+    found = _ISO_DAY.match(value.strip())
+    if found is None:
+        return None
+    try:
+        return date(int(found[1]), int(found[2]), int(found[3])).isoformat()
+    except ValueError:
+        return None
+
+
+def read_ok(url: str, text: str, apply_url: str | None, published: object = None) -> PostingRead:
     """The read of ``url`` that yielded ``text``.
 
     Args:
@@ -115,6 +148,7 @@ def read_ok(url: str, text: str, apply_url: str | None) -> PostingRead:
         text: The description as plain text; it is stripped and capped at
             :data:`MAX_DESCRIPTION_LENGTH` characters.
         apply_url: The posting's apply URL, if it gave one; kept only when ``https://``.
+        published: The source's publication date, as it gave it (:func:`publication_day`).
 
     Returns:
         ``ok`` with the description and the apply URL (``url`` when the posting's is not
@@ -124,7 +158,13 @@ def read_ok(url: str, text: str, apply_url: str | None) -> PostingRead:
     if not description:
         return PostingRead(url, ReadStatus.EMPTY_DESCRIPTION)
     kept = apply_url if apply_url is not None and _is_https_url(apply_url) else url
-    return PostingRead(url, ReadStatus.OK, description=description, apply_url=kept)
+    return PostingRead(
+        url,
+        ReadStatus.OK,
+        description=description,
+        apply_url=kept,
+        published=publication_day(published),
+    )
 
 
 def read_unreachable(url: str, fetch_status: str) -> PostingRead:

@@ -3,7 +3,8 @@
 :class:`StorePostingReads` implements :class:`propulse.ports.postings.PostingReadRepository` on
 the domain unit of work. Rows are append-only (migration ``0024`` triggers). A candidate's
 latest read is its highest id (UUIDv7, so the last written). The Offer is never written.
-Story 8.4b reads every ``ok`` read of a list of Offers at once.
+Story 8.4b reads every ``ok`` read of a list of Offers at once. Story 9.3 (migration ``0037``)
+keeps the posting's publication day when its source gave one (``published_on``).
 """
 
 from collections.abc import Callable, Collection, Iterator
@@ -48,6 +49,7 @@ class PostingReadRow(StoreBase):
     apply_url: Mapped[str | None] = mapped_column(Text, nullable=True)
     description_length: Mapped[int] = mapped_column(Integer)
     read_at: Mapped[str] = mapped_column(Text)
+    published_on: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 def _system_clock() -> datetime:
@@ -71,6 +73,7 @@ def to_posting_read(row: PostingReadRow) -> StoredPostingRead:
                 cause=row.cause,
                 description=row.description,
                 apply_url=row.apply_url,
+                published=row.published_on,
             ),
             read_at=row.read_at,
             id=UUID(row.id),
@@ -111,6 +114,7 @@ class StorePostingReads:
             apply_url=read.apply_url,
             description_length=read.description_length,
             read_at=format_timestamp(self._clock()),
+            published_on=read.published,
         )
         try:
             with self._sessions.unit_of_work(immediate=True) as uow:

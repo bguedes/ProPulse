@@ -188,7 +188,7 @@ def test_the_schema_holds_its_constraints(
     status, description, apply_url, length = (part.strip() for part in columns.split(","))
     statement = (
         f"INSERT INTO posting_reads SELECT 'y', offer_id, run_key, rank, url, {status}, cause, "  # noqa: S608 - test literals
-        f"{description}, {apply_url}, {length}, read_at FROM posting_reads"
+        f"{description}, {apply_url}, {length}, read_at, published_on FROM posting_reads"
     )
 
     with pytest.raises(IntegrityError, match=constraint), migrated.begin() as connection:
@@ -204,7 +204,7 @@ def test_a_rank_past_three_is_refused(
         c.execute(
             text(
                 "INSERT INTO posting_reads SELECT 'y', offer_id, run_key, 4, url, status, "
-                "cause, description, apply_url, description_length, read_at "
+                "cause, description, apply_url, description_length, read_at, published_on "
                 "FROM posting_reads"
             )
         )
@@ -254,7 +254,7 @@ def test_the_0024_downgrade_drops_the_empty_table_and_upgrades_again(migrated: E
         command.downgrade(migration_config(connection), "0023")
 
     assert "posting_reads" not in inspect(migrated).get_table_names()
-    assert run_migrations(migrated) == ("0023", "0036")
+    assert run_migrations(migrated) == ("0023", "0037")
     assert "posting_reads" in inspect(migrated).get_table_names()
 
 

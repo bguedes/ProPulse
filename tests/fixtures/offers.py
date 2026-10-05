@@ -94,9 +94,10 @@ class MemoryOffers:
         description: str,
         apply_url: str | None,
         hydration: Hydration,
+        expected: Hydration | None = None,
     ) -> OfferHydration | None:
         found = self.get(offer_id)
-        if found is None:
+        if found is None or (expected is not None and found.hydration != expected):
             return None
         update: dict[str, object] = {"description": description, "hydration": hydration}
         if apply_url is not None:
@@ -105,6 +106,16 @@ class MemoryOffers:
         self._replace(updated)
         applied = self._ensure_application(offer_id)
         return OfferHydration(offer=updated, previous=found.hydration, application_created=applied)
+
+    def revert_hydration(self, offer_id: UUID, *, description: str) -> Offer | None:
+        found = self.get(offer_id)
+        if found is None or found.hydration != "driven" or found.description != description:
+            return None
+        reverted = found.model_copy(
+            update={"hydration": "snippet_only", "description": None, "apply_url": None}
+        )
+        self._replace(reverted)
+        return reverted
 
     def get(self, offer_id: UUID) -> Offer | None:
         return next((offer for offer in self.offers if offer.id == offer_id), None)

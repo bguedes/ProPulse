@@ -81,6 +81,7 @@ from propulse.adapters.store import (
     StoreHiddenOffers,
     StoreInputs,
     StoreJobs,
+    StoreMatchHydrations,
     StoreObservedForms,
     StoreOffers,
     StorePackageSnapshots,
@@ -107,6 +108,7 @@ from propulse.config.settings import LMSTUDIO_BASE_URL_VAR, OLLAMA_BASE_URL_VAR,
 from propulse.config.watcher import WatcherConfig
 from propulse.domain.brief import is_local_host
 from propulse.domain.careers import DegradedSource, in_registry
+from propulse.domain.clear_match import ClearMatchRule
 from propulse.domain.components import Component
 from propulse.domain.cv import CvDocument
 from propulse.domain.employers import (
@@ -130,6 +132,7 @@ from propulse.domain.preconditions import (
     evaluate,
 )
 from propulse.domain.registry_proposals import Denylist, ProbeLimits
+from propulse.domain.resolution import ResolutionAttempt
 from propulse.ensemble import Ensemble
 from propulse.ensemble.service import EnsembleService
 from propulse.pipeline.answer_book import AnswerBook
@@ -160,7 +163,7 @@ from propulse.pipeline.prefill import Prefill, PrefillStates
 from propulse.pipeline.registry import LiveRegistry
 from propulse.pipeline.registry_probe import RegistryProber
 from propulse.pipeline.registry_proposals import RegistryProposals
-from propulse.pipeline.resolution import ResolutionWorker, ResolveStage
+from propulse.pipeline.resolution import ResolutionWorker, Resolver, ResolveStage
 from propulse.pipeline.scoring_worker import ScoringWorker
 from propulse.pipeline.stages.adapt import AdaptStage
 from propulse.pipeline.stages.answers import AnswersStage
@@ -830,6 +833,33 @@ def wire_resolver(
     return _wire_careers(settings, sessions, employers, careers, fetcher).worker
 
 
+class _AfterResolve:
+    """What the worker calls on each Offer it resolved: a clear match confirms itself (9.3).
+
+    The found postings' service is built after the worker it needs, so it is bound here once,
+    by :func:`build_services`; until then, and without it, nothing is confirmed.
+    """
+
+    def __init__(self) -> None:
+        self._confirm: Callable[[Offer], object] | None = None
+
+    def bind(self, confirm: Callable[[Offer], object]) -> None:
+        """Bind the service's ``auto_confirm``, once."""
+        self._confirm = confirm
+
+    def resolving(self, resolve: Resolver) -> Resolver:
+        """``resolve``, followed by the bound confirmation of the same Offer."""
+
+        def run(offer: Offer) -> ResolutionAttempt | None:
+            attempt = resolve(offer)
+            confirm = self._confirm
+            if confirm is not None:
+                confirm(offer)  # it never raises: a failure is emitted
+            return attempt
+
+        return run
+
+
 @dataclass(frozen=True)
 class _Careers:
     """The careers wiring: the live registry, the stage, its worker and the fetcher."""
@@ -840,6 +870,8 @@ class _Careers:
     worker: ResolutionWorker
     fetcher: CareersFetcher
     secret: StoreAuditSecret
+    after: _AfterResolve = field(default_factory=_AfterResolve)
+    """Binds the clear-match confirmation the worker runs after each Offer (story 9.3)."""
     decisions: threading.Lock = field(default_factory=threading.Lock)
     """The one lock every registry decision is taken under (stories 8.6a and 8.6b)."""
 
@@ -902,15 +934,16 @@ def _wire_careers(
         secret=secret,
         name=board_name,
     )
+    after = _AfterResolve()
     worker = ResolutionWorker(
-        stage.run,
+        after.resolving(stage.run),
         live.current,
         threshold=settings.score_threshold,
         offers=offers,
         resolutions=resolutions,
         probe=prober.run_if_due,
     )
-    return _Careers(live, store, stage, worker, fetcher, secret)
+    return _Careers(live, store, stage, worker, fetcher, secret, after)
 
 
 def wire_url_reader(employers: RegistryLike, fetcher: CareersFetcher) -> PostingUrlReader:
@@ -930,6 +963,8 @@ def wire_posting_matches(
     stage: ResolveStage,
     get: Callable[[UUID | int], Offer],
     on_hydrated: Callable[[Offer], None],
+    *,
+    rule: ClearMatchRule | None = None,
 ) -> PostingMatches:
     """Build the found postings' service over the store (story 8.4b).
 
@@ -940,6 +975,7 @@ def wire_posting_matches(
         stage: The resolution stage, whose ``read_rank`` reads one candidate.
         get: The Offer with an id or a number.
         on_hydrated: Hands a confirmed Offer over to be scored again.
+        rule: The clear-match thresholds (story 9.3, ``careers.toml``); ``None`` when off.
     """
     return PostingMatches(
         get,
@@ -951,6 +987,9 @@ def wire_posting_matches(
         fetcher=fetcher,
         read_rank=stage.read_rank,
         on_hydrated=on_hydrated,
+        rule=rule,
+        application=StoreApplications(sessions).for_offer,
+        hydrations=StoreMatchHydrations(sessions),
     )
 
 
@@ -1347,11 +1386,19 @@ def wire_services(
     )
     posting_matches = (
         None
-        if wired is None
+        if wired is None or careers is None
         else wire_posting_matches(
-            sessions, wired.live.current, wired.fetcher, wired.stage, manual.get, worker.enqueue
+            sessions,
+            wired.live.current,
+            wired.fetcher,
+            wired.stage,
+            manual.get,
+            worker.enqueue,
+            rule=careers.clear_match_rule,
         )
     )
+    if wired is not None and posting_matches is not None:
+        wired.after.bind(posting_matches.auto_confirm)
     registry_proposals = (
         None
         if wired is None or url_reader is None

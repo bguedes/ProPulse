@@ -4,7 +4,9 @@ It holds the request discipline's tunables only (ADR-0010): the per-host cap per
 minimum spacing between two requests to one host, the timeout, the largest body read and how
 long a sitemap stays fresh in the cache; and the board probe's caps (story 8.6a, ADR-0010 as
 amended 2026-10-04): how many digest companies one night probes, how many slugs each, and how
-many probe requests one public ATS API host receives, never above the per-host cap. The hosts
+many probe requests one public ATS API host receives, never above the per-host cap; and when a
+clear match confirms itself (story 9.3, ADR-0010 as amended 2026-10-05): the switch, the least
+similarity (0.70 to 1.00) and the least margin over the runner-up. The hosts
 are never written here: they derive from the employer registry. Loading fails on the first
 problem with a :class:`CareersConfigError`, a :class:`ModelConfigError` so boot exits 5 on it
 too, whose one-line message names the key and the fix.
@@ -18,6 +20,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    StrictBool,
     StrictInt,
     ValidationError,
     field_validator,
@@ -25,6 +28,7 @@ from pydantic import (
 )
 
 from propulse.config.providers import ModelConfigError
+from propulse.domain.clear_match import DEFAULT_MARGIN, DEFAULT_SIMILARITY, ClearMatchRule
 
 DEFAULT_CAREERS_PATH: Final = Path(__file__).with_name("careers.toml")
 MIN_INTERVAL_FLOOR: Final = 1.0
@@ -48,6 +52,11 @@ MAX_PROBE_INTERVAL_HOURS: Final = 24 * 7
 DEFAULT_PROBE_SECONDS: Final = 300
 MAX_PROBE_SECONDS: Final = 3600
 MAX_DENYLIST_ENTRIES: Final = 500
+MIN_AUTO_CONFIRM_SIMILARITY: Final = 0.70
+"""ADR-0010 as amended 2026-10-05: a clear match is never below 0.70."""
+MAX_AUTO_CONFIRM: Final = 1.0
+DEFAULT_AUTO_CONFIRM_SIMILARITY: Final = float(DEFAULT_SIMILARITY)
+DEFAULT_AUTO_CONFIRM_MARGIN: Final = float(DEFAULT_MARGIN)
 DEFAULT_DENYLIST: Final = (
     "jobgether",
     "jooble",
@@ -123,6 +132,11 @@ class CareersConfig(BaseModel):
         probe_denylist: Company names never probed, matched as the whole name or its first
             words, once normalised.
         probe_denylist_exact: Company names never probed, matched as the whole name only.
+        auto_confirm: Whether a clear match confirms itself automatically (story 9.3); off
+            when the key is absent, on in the shipped file.
+        auto_confirm_similarity: The least similarity of a clear match's top candidate, 0.70 to
+            1.00, compared exactly.
+        auto_confirm_margin: The least gap between it and the runner-up, above 0 to 1.00.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -160,6 +174,13 @@ class CareersConfig(BaseModel):
         tuple[Annotated[str, Field(min_length=1, max_length=200)], ...],
         Field(max_length=MAX_DENYLIST_ENTRIES),
     ] = DEFAULT_DENYLIST_EXACT
+    auto_confirm: StrictBool = False
+    auto_confirm_similarity: Annotated[
+        float, Field(strict=True, ge=MIN_AUTO_CONFIRM_SIMILARITY, le=MAX_AUTO_CONFIRM)
+    ] = DEFAULT_AUTO_CONFIRM_SIMILARITY
+    auto_confirm_margin: Annotated[float, Field(strict=True, gt=0, le=MAX_AUTO_CONFIRM)] = (
+        DEFAULT_AUTO_CONFIRM_MARGIN
+    )
 
     @field_validator("max_probe_requests_per_host")
     @classmethod
@@ -175,6 +196,13 @@ class CareersConfig(BaseModel):
         if written and self.max_probe_requests_per_host > self.max_requests_per_host:
             raise ValueError(PROBE_CAP_ABOVE_HOST_CAP)
         return self
+
+    @property
+    def clear_match_rule(self) -> ClearMatchRule | None:
+        """The clear-match thresholds, held exactly; ``None`` when ``auto_confirm`` is off."""
+        if not self.auto_confirm:
+            return None
+        return ClearMatchRule.of(self.auto_confirm_similarity, self.auto_confirm_margin)
 
     @property
     def probe_requests_per_host(self) -> int:

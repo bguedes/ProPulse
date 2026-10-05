@@ -117,6 +117,9 @@ class MemoryResolutions:
         mine = [attempt for attempt in self.attempts if attempt.offer_id == offer_id]
         return mine[-1] if mine else None
 
+    def by_run_keys(self, run_keys: Collection[str]) -> Mapping[str, ResolutionAttempt]:
+        return {a.run_key: a for a in self.attempts if a.run_key in run_keys}
+
     def latest_for_offers(self, offer_ids: Collection[UUID]) -> Mapping[UUID, ResolutionAttempt]:
         found = {offer_id: self.latest_for_offer(offer_id) for offer_id in offer_ids}
         return {key: value for key, value in found.items() if value is not None}
@@ -168,6 +171,7 @@ class MemoryPostingMatches:
             decision=decision.decision,
             actor=decision.actor,
             decided_at="2026-10-03T07:00:00.000Z",
+            reason=decision.reason,
         )
         self.decisions.append(stored)
         return stored

@@ -250,6 +250,15 @@ def test_an_offer_at_the_threshold_is_queued() -> None:
     assert worker.pending() == 1
 
 
+def test_a_driven_offer_is_never_queued() -> None:
+    # Story 9.3: its posting is chosen, by the user or automatically; nothing is left to find.
+    worker = ResolutionWorker(Resolver(), REGISTRY, threshold=THRESHOLD)
+    offer = _offer().model_copy(update={"hydration": "driven", "description": "The text."})
+
+    assert not worker.enqueue_if_eligible(offer, _score(offer, THRESHOLD))
+    assert worker.pending() == 0
+
+
 def test_below_the_threshold_nothing_is_queued() -> None:
     worker = ResolutionWorker(Resolver(), REGISTRY, threshold=THRESHOLD)
     offer = _offer().model_copy(update={"is_dream": True})  # the dream flag plays no part

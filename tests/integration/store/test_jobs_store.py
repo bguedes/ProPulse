@@ -256,7 +256,7 @@ def test_the_0019_downgrade_drops_both_empty_tables(migrated: Engine) -> None:
 
     names = inspect(migrated).get_table_names()
     assert "generation_jobs" not in names and "job_events" not in names
-    assert run_migrations(migrated) == ("0018", "0036")
+    assert run_migrations(migrated) == ("0018", "0037")
 
 
 def test_the_latest_job_of_an_offer_is_its_newest_whatever_its_status(
@@ -367,6 +367,6 @@ def test_the_0036_downgrade_drops_the_scope_of_full_jobs_only(
 
     columns = {column["name"] for column in inspect(migrated).get_columns("generation_jobs")}
     assert "scope" not in columns
-    assert run_migrations(migrated) == ("0035", "0036")
+    assert run_migrations(migrated) == ("0035", "0037")
     [job] = jobs.unfinished()
     assert job.scope == "full"

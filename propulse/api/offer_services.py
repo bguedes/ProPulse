@@ -13,6 +13,7 @@ from propulse.domain.answers import AnswerView
 from propulse.domain.ats import AtsTarget
 from propulse.domain.jobs import OfferJob
 from propulse.domain.offers import (
+    AutoMatch,
     Offer,
     OfferAddOutcome,
     OfferDTO,
@@ -113,8 +114,21 @@ class PostingMatchService(Protocol):
         """Confirm the found posting ``read_id``: the Offer becomes ``driven``."""
         ...
 
-    def reject(self, ref: UUID | int, read_id: UUID) -> PostingMatch | None:
-        """Reject the found posting ``read_id``; answer the next proposal, or ``None``."""
+    def reject(
+        self, ref: UUID | int, read_id: UUID, *, automatic: bool = False
+    ) -> PostingMatch | None:
+        """Reject the found posting ``read_id``; answer the next proposal, or ``None``.
+
+        With ``automatic``, ``read_id`` names the clear match that confirmed itself (9.3).
+        """
+        ...
+
+    def auto_match(self, offer: Offer) -> AutoMatch | None:
+        """The clear match confirmed automatically for ``offer``, while it stands (9.3)."""
+        ...
+
+    def auto_confirmed_ids(self, offers: Iterable[Offer]) -> frozenset[UUID]:
+        """The ids of those Offers whose clear match still stands (story 9.3)."""
         ...
 
 

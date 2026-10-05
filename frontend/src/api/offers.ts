@@ -16,6 +16,10 @@
  * `fetched`, derived by the server on every read (never stored), and its detail carries the
  * found posting (`posting_match`). `POST /api/offers/{ref}/posting-match/confirm` and `.../reject`
  * name the read Bruno saw; nothing here fetches a posting.
+ *
+ * Story 9.3: an Offer whose clear match confirmed itself automatically is `driven` and flagged
+ * `auto_confirmed`; its detail carries that posting (`auto_match`), and `.../reject` with its read
+ * is `Ce n'est pas elle`.
  */
 import {
   type Fetcher,
@@ -38,6 +42,8 @@ export type ScoreBand = Schemas["ScoreBand"];
 /** The hydration the API answers: the stored one, or `fetched` (story 8.4b). */
 export type Hydration = Schemas["HydrationView"];
 export type PostingMatch = Schemas["PostingMatch"];
+/** The posting confirmed automatically as a clear match (story 9.3). */
+export type AutoMatch = Schemas["AutoMatch"];
 export type Paused = Schemas["Paused"];
 export type PauseReason = Schemas["PauseReason"];
 export type AtsTarget = Schemas["AtsTarget"];
@@ -212,7 +218,8 @@ function isOffer(value: unknown): value is OfferSummary {
     optional(value["rationale"], (present) => typeof present === "string") &&
     optional(value["matched"], isStringList) &&
     optional(value["missed"], isStringList) &&
-    optional(value["paused"], isPaused)
+    optional(value["paused"], isPaused) &&
+    optional(value["auto_confirmed"], (present) => typeof present === "boolean")
   );
 }
 
@@ -301,6 +308,17 @@ function isPostingMatch(value: unknown): boolean {
   );
 }
 
+/** The posting that confirmed itself (story 9.3): a found posting, its URL and whether it may be set aside. */
+function isAutoMatch(value: unknown): boolean {
+  return (
+    isPostingMatch(value) &&
+    isRecord(value) &&
+    typeof value["url"] === "string" &&
+    value["url"] !== "" &&
+    typeof value["rejectable"] === "boolean"
+  );
+}
+
 /** The generation readiness (story 9.1): a closed state; a reason and a day only when parked. */
 function isGenerationReadiness(value: unknown): boolean {
   if (!isRecord(value) || !member(READINESS_SET, value["state"])) return false;
@@ -322,6 +340,11 @@ function asDetail(data: unknown): OfferDetail {
   if (!isAnswerList(record["answers"])) throw unreadable();
   if (!optional(record["posting_match"], isPostingMatch)) throw unreadable();
   if (!optional(record["generation_readiness"], isGenerationReadiness)) throw unreadable();
+  if (!optional(record["auto_match"], isAutoMatch)) throw unreadable();
+  // A posting that confirmed itself goes with `driven`, and with the flag.
+  if (!absent(record["auto_match"]) && (record["hydration"] !== "driven" || record["auto_confirmed"] !== true)) {
+    throw unreadable();
+  }
   // A found posting goes with `fetched`, and `fetched` with a found posting.
   if ((record["hydration"] === "fetched") !== !absent(record["posting_match"])) throw unreadable();
   return data as OfferDetail;
@@ -412,13 +435,15 @@ export async function confirmMatch(
 
 /**
  * Reject the posting found for Offer `ref`; resolves with the Offer as now shown: the next
- * found posting, read by the server if needed, or none (the paste path).
+ * found posting, read by the server if needed, or none (the paste path). With `automatic`, the
+ * read is the posting that confirmed itself (story 9.3: `Ce n'est pas elle`).
  */
 export async function rejectMatch(
   ref: number,
   readId: string,
   fetcher: Fetcher = fetch,
+  automatic = false,
 ): Promise<OfferDetail> {
-  const body: MatchBody = { read_id: readId };
+  const body: MatchBody = automatic ? { read_id: readId, kind: "auto_confirmed" } : { read_id: readId };
   return asDetail(await requestData(fetcher, rejectMatchPath(ref), writeInit("POST", body)));
 }

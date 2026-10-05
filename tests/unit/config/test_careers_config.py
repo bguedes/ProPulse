@@ -1,5 +1,6 @@
 """``careers.toml``: the shipped file holds the decided tunables; an invalid one names the key."""
 
+from fractions import Fraction
 from pathlib import Path
 
 import pytest
@@ -11,6 +12,7 @@ from propulse.config.careers import (
     load_careers_config,
 )
 from propulse.config.providers import ModelConfigError
+from propulse.domain.clear_match import ClearMatchRule
 
 VALID = """\
 max_requests_per_host = 60
@@ -126,6 +128,62 @@ def test_zero_companies_turns_the_probe_off(tmp_path: Path) -> None:
     assert config.max_probe_companies_per_run == 0
 
 
+def test_the_shipped_file_confirms_clear_matches_with_the_decided_thresholds() -> None:
+    config = load_careers_config(DEFAULT_CAREERS_PATH)
+
+    assert (config.auto_confirm, config.auto_confirm_similarity, config.auto_confirm_margin) == (
+        True,
+        0.85,
+        0.20,
+    )
+    assert config.clear_match_rule == ClearMatchRule(Fraction(17, 20), Fraction(1, 5))
+
+
+def test_a_missing_auto_confirm_key_means_off(tmp_path: Path) -> None:
+    config = load_careers_config(_write(tmp_path, VALID))
+
+    assert config.auto_confirm is False
+    assert config.clear_match_rule is None
+
+
+def test_the_thresholds_default_when_absent(tmp_path: Path) -> None:
+    config = load_careers_config(_write(tmp_path, VALID + "auto_confirm = true\n"))
+
+    assert config.clear_match_rule == ClearMatchRule(Fraction(85, 100), Fraction(20, 100))
+
+
+def test_auto_confirm_false_turns_it_off(tmp_path: Path) -> None:
+    config = load_careers_config(_write(tmp_path, VALID + "auto_confirm = false\n"))
+
+    assert config.clear_match_rule is None
+
+
+def test_the_thresholds_are_read_as_written(tmp_path: Path) -> None:
+    text = VALID + "auto_confirm = true\nauto_confirm_similarity = 0.7\nauto_confirm_margin = 1\n"
+
+    config = load_careers_config(_write(tmp_path, text))
+
+    assert config.clear_match_rule == ClearMatchRule(Fraction(7, 10), Fraction(1))
+
+
+@pytest.mark.parametrize(
+    ("line", "key"),
+    [
+        ("auto_confirm_similarity = 0.69", "auto_confirm_similarity"),
+        ("auto_confirm_similarity = 1.01", "auto_confirm_similarity"),
+        ('auto_confirm_similarity = "0.85"', "auto_confirm_similarity"),
+        ("auto_confirm_margin = 0", "auto_confirm_margin"),
+        ("auto_confirm_margin = -0.2", "auto_confirm_margin"),
+        ("auto_confirm_margin = 1.5", "auto_confirm_margin"),
+        ('auto_confirm = "yes"', "auto_confirm"),
+        ("auto_confirm = 1", "auto_confirm"),
+    ],
+)
+def test_an_invalid_auto_confirm_setting_names_its_key(line: str, key: str, tmp_path: Path) -> None:
+    with pytest.raises(CareersConfigError, match=f"'{key}' is not valid"):
+        load_careers_config(_write(tmp_path, VALID + line + "\n"))
+
+
 def test_the_shipped_file_names_no_host() -> None:
     text = DEFAULT_CAREERS_PATH.read_text(encoding="utf-8")
     keys = {line.split("=")[0].strip() for line in text.splitlines() if "=" in line[:40]}
@@ -145,6 +203,9 @@ def test_the_shipped_file_names_no_host() -> None:
         "max_probe_seconds",
         "probe_denylist",
         "probe_denylist_exact",
+        "auto_confirm",
+        "auto_confirm_similarity",
+        "auto_confirm_margin",
     }
 
 

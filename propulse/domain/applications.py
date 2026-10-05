@@ -7,9 +7,11 @@ status outside it is refused by the model and by the store's check constraint.
 An Application moves only through a named :class:`ApplicationAction`. :data:`TRANSITIONS` maps
 each action to the statuses it may start from and the status it leads to, and
 :func:`transition` applies it, purely: it returns the new status or raises
-:class:`IllegalTransition`. Story 3.11 adds the only action so far, ``mark_submitted``
-(``identified`` or ``package_ready`` to ``submitted_manually``), taken by Bruno alone. No route
-sets a status, and each transition applied is recorded as an append-only
+:class:`IllegalTransition`. Story 3.11 adds ``mark_submitted`` (``identified`` or
+``package_ready`` to ``submitted_manually``), taken by Bruno alone. Story 9.3 adds
+``posting_rejected`` (``identified`` or ``package_ready`` back to ``identified``), applied when
+Bruno sets aside a posting confirmed automatically, so the Application's history shows it. No
+route sets a status, and each transition applied is recorded as an append-only
 :class:`ApplicationTransition`.
 """
 
@@ -38,6 +40,8 @@ class ApplicationAction(StrEnum):
     """A named action that moves an Application; closed (story 3.11)."""
 
     MARK_SUBMITTED = "mark_submitted"
+    POSTING_REJECTED = "posting_rejected"
+    """Bruno set aside a posting confirmed automatically (story 9.3): back to ``identified``."""
 
 
 class Transition(NamedTuple):
@@ -60,6 +64,10 @@ TRANSITIONS: Final[Mapping[ApplicationAction, Transition]] = MappingProxyType(
         ApplicationAction.MARK_SUBMITTED: Transition(
             sources=frozenset({ApplicationStatus.IDENTIFIED, ApplicationStatus.PACKAGE_READY}),
             target=ApplicationStatus.SUBMITTED_MANUALLY,
+        ),
+        ApplicationAction.POSTING_REJECTED: Transition(
+            sources=frozenset({ApplicationStatus.IDENTIFIED, ApplicationStatus.PACKAGE_READY}),
+            target=ApplicationStatus.IDENTIFIED,
         ),
     }
 )

@@ -139,6 +139,41 @@ def test_a_driven_offer_becomes_pasted(
     assert applications.for_offer(offer.id) == first
 
 
+def test_a_clear_match_taken_back_leaves_the_snippet_and_the_application(
+    offers: StoreOffers, applications: StoreApplications
+) -> None:
+    # Story 9.3: Ce n'est pas elle on an auto-confirmed Offer.
+    offer = _snippet_offer(offers)
+    offers.hydrate(offer.id, description=TEXT, apply_url=APPLY_URL, hydration="driven")
+
+    reverted = offers.revert_hydration(offer.id, description=TEXT)
+
+    assert reverted is not None
+    assert (reverted.hydration, reverted.description, reverted.apply_url) == (
+        "snippet_only",
+        None,
+        None,
+    )
+    assert offers.get(offer.id) == reverted
+    assert applications.for_offer(offer.id) is not None
+
+
+@pytest.mark.parametrize(
+    ("hydration", "held"), [("driven", OTHER_TEXT), ("pasted", TEXT)], ids=["other-text", "pasted"]
+)
+def test_a_text_changed_meanwhile_is_never_taken_back(
+    offers: StoreOffers, hydration: str, held: str
+) -> None:
+    offer = _snippet_offer(offers)
+    offers.hydrate(offer.id, description=held, apply_url=None, hydration=hydration)  # type: ignore[arg-type]
+
+    assert offers.revert_hydration(offer.id, description=TEXT) is None
+    stored = offers.get(offer.id)
+    assert stored is not None
+    assert (stored.hydration, stored.description) == (hydration, held)
+    assert offers.revert_hydration(uuid7(), description=TEXT) is None
+
+
 def test_hydrating_an_unknown_offer_writes_nothing(offers: StoreOffers) -> None:
     assert offers.hydrate(uuid7(), description=TEXT, apply_url=None, hydration="pasted") is None
 
@@ -282,7 +317,7 @@ def test_the_upgrade_backfills_one_application_per_hydrated_offer(
         driven = _insert_offer(connection, 2, "driven")
         snippet = _insert_offer(connection, 3, "snippet_only")
 
-    assert run_migrations(migrated) == ("0014", "0036")
+    assert run_migrations(migrated) == ("0014", "0037")
 
     for offer_id in (pasted, driven):
         found = applications.for_offer(offer_id)
@@ -313,4 +348,4 @@ def test_the_0015_downgrade_drops_the_table_and_the_column_when_empty(
     assert "applications" not in inspect(migrated).get_table_names()
     columns = {column["name"] for column in inspect(migrated).get_columns("offers")}
     assert "apply_url" not in columns
-    assert run_migrations(migrated) == ("0014", "0036")
+    assert run_migrations(migrated) == ("0014", "0037")

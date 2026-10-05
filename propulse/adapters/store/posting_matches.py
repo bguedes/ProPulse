@@ -3,7 +3,8 @@
 :class:`StorePostingMatches` implements
 :class:`propulse.ports.posting_matches.PostingMatchRepository` on the domain unit of work. Rows
 are append-only (migration ``0025`` triggers); an Offer's decisions come back oldest first, by
-id (UUIDv7, so in the order written). The Offer is never written here.
+id (UUIDv7, so in the order written). The Offer is never written here. Story 9.3 (migration
+``0037``): a decision may carry a ``reason``, ``clear_match`` or ``overrides_clear_match``.
 """
 
 from collections.abc import Callable, Collection, Mapping
@@ -20,7 +21,13 @@ from propulse.adapters.store.audit_log import StoreBase
 from propulse.adapters.store.postings import CHUNK
 from propulse.adapters.store.sessions import StoreSessions
 from propulse.domain.ids import uuid7
-from propulse.domain.posting_match import Decision, DecisionActor, MatchDecision, NewMatchDecision
+from propulse.domain.posting_match import (
+    Decision,
+    DecisionActor,
+    MatchDecision,
+    MatchReason,
+    NewMatchDecision,
+)
 from propulse.observability import format_timestamp
 from propulse.ports.errors import StoreError, StoreUnavailable
 from propulse.ports.posting_matches import PostingMatchRepository
@@ -48,6 +55,7 @@ class PostingMatchDecisionRow(StoreBase):
     decision: Mapped[str] = mapped_column(Text)
     actor: Mapped[str] = mapped_column(Text)
     decided_at: Mapped[str] = mapped_column(Text)
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 def _system_clock() -> datetime:
@@ -72,6 +80,7 @@ def to_decision(row: PostingMatchDecisionRow) -> MatchDecision:
             decision=Decision(row.decision),
             actor=actor,
             decided_at=row.decided_at,
+            reason=None if row.reason is None else MatchReason(row.reason),
         )
     except ValueError as err:
         raise StoreError(_ROW_INVALID) from err
@@ -106,6 +115,7 @@ class StorePostingMatches:
             decision=decision.decision.value,
             actor=decision.actor,
             decided_at=format_timestamp(self._clock()),
+            reason=None if decision.reason is None else decision.reason.value,
         )
         try:
             with self._sessions.unit_of_work(immediate=True) as uow:

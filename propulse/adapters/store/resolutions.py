@@ -346,6 +346,44 @@ class StoreResolutions:
         except SQLAlchemyError as err:
             raise StoreError(_READ_FAILED) from err
 
+    def by_run_keys(self, run_keys: Collection[str]) -> Mapping[str, ResolutionAttempt]:
+        """Each attempt stored under one of ``run_keys``, with its candidates (see the port)."""
+        keys = sorted(set(run_keys))
+        found: dict[str, ResolutionAttemptRow] = {}
+        candidates: dict[str, list[ResolutionCandidateRow]] = {}
+        try:
+            with self._sessions.unit_of_work() as uow:
+                for start in range(0, len(keys), CHUNK):
+                    rows = uow.session.scalars(
+                        select(ResolutionAttemptRow).where(
+                            ResolutionAttemptRow.run_key.in_(keys[start : start + CHUNK])
+                        )
+                    )
+                    found.update({row.run_key: row for row in rows})
+                attempt_ids = sorted(row.id for row in found.values())
+                for start in range(0, len(attempt_ids), CHUNK):
+                    for candidate in uow.session.scalars(
+                        select(ResolutionCandidateRow).where(
+                            ResolutionCandidateRow.attempt_id.in_(
+                                attempt_ids[start : start + CHUNK]
+                            )
+                        )
+                    ):
+                        candidates.setdefault(candidate.attempt_id, []).append(candidate)
+                attempts = {
+                    key: to_attempt(row, tuple(candidates.get(row.id, ())))
+                    for key, row in found.items()
+                }
+        except StoreError:
+            raise
+        except ValueError as err:
+            raise StoreError(_ROW_INVALID) from err
+        except OperationalError as err:
+            raise StoreUnavailable(_READ_FAILED) from err
+        except SQLAlchemyError as err:
+            raise StoreError(_READ_FAILED) from err
+        return MappingProxyType(attempts)
+
     def latest_for_offers(self, offer_ids: Collection[UUID]) -> Mapping[UUID, ResolutionAttempt]:
         """Each Offer's last written attempt with its candidates; one without none is absent."""
         ids = sorted(str(offer_id) for offer_id in offer_ids)

@@ -660,6 +660,16 @@ class OfferAlreadyHydrated(PostingMatchRefused):
         super().__init__(f"Offer #{display_no} already holds its full text: read it again")
 
 
+class MatchKeptSubmitted(PostingMatchRefused):
+    """The Offer's Application is marked submitted: its confirmed posting stays (story 9.3)."""
+
+    def __init__(self, display_no: int) -> None:
+        """Build the error; the message says why the posting is kept."""
+        super().__init__(
+            f"Offer #{display_no}'s application is already marked submitted: its posting is kept"
+        )
+
+
 class PostingUrlRefused(Exception):  # noqa: N818 - named like the other refusals
     """A pasted apply URL alone could not hydrate its Offer (story 8.4c); nothing was written."""
 

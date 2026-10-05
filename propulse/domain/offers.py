@@ -61,6 +61,7 @@ LIST_OMITTED: Final = frozenset(
         "job",
         "answers",
         "posting_match",
+        "auto_match",
         "prefill_readiness",
         "latest_prefill",
         "generation_readiness",
@@ -278,6 +279,19 @@ class PostingMatch(BaseModel):
     rank: int = Field(ge=1)
 
 
+class AutoMatch(PostingMatch):
+    """The posting confirmed automatically as a clear match (story 9.3).
+
+    Attributes:
+        url: The posting's public URL on the employer's site.
+        rejectable: Whether ``Ce n'est pas elle`` is offered: not once the Application is
+            marked submitted.
+    """
+
+    url: str = Field(min_length=1)
+    rejectable: bool
+
+
 class OfferDTO(Offer):
     """An Offer as the API answers it, with the server-computed fields.
 
@@ -309,6 +323,11 @@ class OfferDTO(Offer):
             confirmation (story 8.4b).
         posting_match: That found posting; filled by the detail read only, ``null`` without
             one and everywhere else; the list items leave it out.
+        auto_confirmed: The Offer's posting was confirmed automatically as a clear match
+            (story 9.3) and still holds; always sent.
+        auto_match: That posting, with its URL and whether it may be rejected; filled by the
+            detail read only, ``null`` without one and everywhere else; the list items leave it
+            out.
         insufficient_text: The Offer has no description and too little snippet text to be
             scored (quick fix QF-2, :mod:`propulse.domain.scorable`); computed on read, never
             stored; always sent. While it holds, no Score is sent, an older one included.
@@ -341,6 +360,8 @@ class OfferDTO(Offer):
     job: OfferJob | None = None
     answers: tuple[AnswerView, ...] | None = None
     posting_match: PostingMatch | None = None
+    auto_confirmed: bool = False
+    auto_match: AutoMatch | None = None
     insufficient_text: bool
     prefill_readiness: PrefillReadiness | None = None
     latest_prefill: PrefillOutcome | None = None

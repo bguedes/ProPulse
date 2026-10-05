@@ -53,6 +53,8 @@ export const DREAM_TAG = "dream file";
 export const AGING_TAG = "aging";
 /** The rail's pill on an Offer whose posting was found and awaits confirmation (story 8.4b). */
 export const TO_CONFIRM_TAG = "to confirm";
+/** The rail's tag on an Offer whose clear match confirmed itself automatically (story 9.3). */
+export const AUTO_CONFIRMED_TAG = "confirmée automatiquement";
 /**
  * The score cell of an Offer with too little text to score (quick fix QF-2): a text tag in place
  * of the numeral, never colour alone, whatever Score an older run stored.
@@ -143,11 +145,13 @@ export function rowName(parts: {
   isAging: boolean;
   toConfirm?: boolean;
   insufficientText?: boolean;
+  autoConfirmed?: boolean;
 }): string {
   const tags = [
     parts.isDream ? DREAM_TAG : null,
     parts.isAging ? AGING_TAG : null,
     parts.toConfirm === true ? TO_CONFIRM_TAG : null,
+    parts.autoConfirmed === true ? AUTO_CONFIRMED_TAG : null,
   ].filter((tag): tag is string => tag !== null);
   return [
     fileLine(parts.displayNo),
@@ -222,6 +226,32 @@ export function matchFound(host: string, title: string, location: string | null 
 
 export const CONFIRM_MATCH = "That's the one";
 export const REJECT_MATCH = "Not this one";
+
+// ------------------------------------------- the posting that confirmed itself (story 9.3)
+/**
+ * The Brief's line: `Annonce lue sur boards.greenhouse.io : Architecte IA · Paris — confirmée
+ * automatiquement`; no location, no segment.
+ */
+export function autoMatchLine(host: string, title: string, location: string | null | undefined): string {
+  const place = location === null || location === undefined || location.trim() === "" ? "" : ` ${SEP} ${location}`;
+  return `Annonce lue sur ${host} : ${title}${place} — confirmée automatiquement`;
+}
+
+/** Sets the posting confirmed automatically aside: the existing rejection, then the next one. */
+export const REJECT_AUTO_MATCH = "Ce n'est pas elle";
+
+/** Asked before `Ce n'est pas elle` sets aside a posting whose package was already generated. */
+export const AUTO_MATCH_DISCARD_PACKAGE = "Le dossier préparé pour cette annonce sera écarté. Continuer ?";
+export const AUTO_MATCH_DISCARD_CONTINUE = "Continuer";
+export const AUTO_MATCH_DISCARD_CANCEL = "Annuler";
+
+/** @errorBanner */
+export function autoMatchNotRejected(reason: string): string {
+  return `Annonce non écartée : ${reason}.`;
+}
+
+/** Why the button is gone once the Application is marked submitted. */
+export const AUTO_MATCH_KEPT = "Candidature marquée envoyée : l'annonce est conservée.";
 
 /** Why generation waits on a found posting, read with the disabled button. */
 export function confirmToGenerate(host: string): string {

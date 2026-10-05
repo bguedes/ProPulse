@@ -94,6 +94,7 @@ import {
   HYDRATE_STORED,
   hydrateNotSaved,
   MATCH_CONFIRMED,
+  autoMatchNotRejected,
   matchNotConfirmed,
   matchNotRejected,
   offerNotLoaded,
@@ -122,7 +123,7 @@ export interface MorningApi {
   /** Confirm the found posting `readId` of Offer `ref` (story 8.4b); the Offer as stored. */
   confirmMatch: (ref: number, readId: string) => Promise<OfferDetail>;
   /** Set it aside; the Offer as now shown, with the next found posting or none. */
-  rejectMatch: (ref: number, readId: string) => Promise<OfferDetail>;
+  rejectMatch: (ref: number, readId: string, automatic?: boolean) => Promise<OfferDetail>;
   /** The Application Brief of a hydrated Offer (story 3.9B). */
   brief: (ref: number) => Promise<BriefView>;
   run: () => Promise<WatcherRun>;
@@ -145,7 +146,7 @@ export function morningApi(fetcher: Fetcher): MorningApi {
     setDream: (ref, isDream) => setDream(ref, isDream, fetcher),
     hydrate: (ref, text, applyUrl) => hydrateOffer(ref, text, applyUrl, fetcher),
     confirmMatch: (ref, readId) => confirmMatch(ref, readId, fetcher),
-    rejectMatch: (ref, readId) => rejectMatch(ref, readId, fetcher),
+    rejectMatch: (ref, readId, automatic) => rejectMatch(ref, readId, fetcher, automatic),
     brief: (ref) => readBrief(ref, fetcher),
     run: () => runWatcher(fetcher),
     watcher: () => readWatcher(fetcher),
@@ -729,16 +730,20 @@ export function useMorningList(api: MorningApi = SERVER_MORNING): MorningState {
   const decideMatch = useCallback(
     (decision: MatchDecision) => {
       const ref = picked.current;
-      const shownMatch = pane.current?.display_no === ref ? pane.current.posting_match : null;
+      const shown = pane.current?.display_no === ref ? pane.current : null;
+      // `Ce n'est pas elle` on a posting that confirmed itself rejects it the same way (9.3).
+      const automatic = decision === "reject" && shown?.posting_match == null && shown?.auto_match != null;
+      const shownMatch = automatic ? shown?.auto_match : shown?.posting_match;
       if (ref === null || shownMatch === null || shownMatch === undefined) return;
       if (matchInFlight.current.has(ref)) return;
       const { read_id: readId, host } = shownMatch;
       matchInFlight.current.add(ref);
       setMatchingRefs(new Set(matchInFlight.current));
       setMatchErrors((current) => withEntry(current, ref, null));
-      const send = decision === "confirm" ? api.confirmMatch : api.rejectMatch;
       Promise.resolve()
-        .then(() => send(ref, readId))
+        .then(() =>
+          decision === "confirm" ? api.confirmMatch(ref, readId) : api.rejectMatch(ref, readId, automatic),
+        )
         .then(
           async (answered) => {
             if (!live.current) return;
@@ -757,7 +762,8 @@ export function useMorningList(api: MorningApi = SERVER_MORNING): MorningState {
           (err: unknown) => {
             if (!live.current) return;
             const reason = reasonOf(err);
-            const message = decision === "confirm" ? matchNotConfirmed(reason) : matchNotRejected(reason);
+            const rejected = automatic ? autoMatchNotRejected(reason) : matchNotRejected(reason);
+            const message = decision === "confirm" ? matchNotConfirmed(reason) : rejected;
             setMatchErrors((current) => withEntry(current, ref, message));
             void loadList({ background: true });
             if (picked.current === ref) void readDetail(ref, true);

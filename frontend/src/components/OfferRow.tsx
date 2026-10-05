@@ -3,6 +3,7 @@ import { forwardRef } from "react";
 import type { OfferSummary, ScoreBand } from "../api/offers";
 import {
   AGING_TAG,
+  AUTO_CONFIRMED_TAG,
   DREAM_TAG,
   fileNumber,
   INSUFFICIENT_TEXT_TAG,
@@ -49,13 +50,17 @@ function metaParts(offer: OfferSummary): string[] {
  * with too little text to score (quick fix QF-2) shows the tag `texte insuffisant` in its score
  * cell instead of a numeral, the paused mark or `—`: bordered mono text on one line, right-aligned
  * like the numerals, marked `lang="fr"`, never colour alone, and its accessible name says it; a
- * stale Score is ignored here too. A `fetched` one shows `to confirm` instead of the tag.
+ * stale Score is ignored here too. A `fetched` one shows `to confirm` instead of the tag. An
+ * Offer whose clear match confirmed itself automatically (story 9.3) reads like a confirmed one, with
+ * a small `confirmée automatiquement` tag at the end of its meta line, marked `lang="fr"` and
+ * named in its accessible name.
  */
 export const OfferRow = forwardRef<HTMLDivElement, OfferRowProps>(function OfferRow(
   { offer, selected, active, onPick },
   ref,
 ) {
   const toConfirm = offer.hydration === "fetched";
+  const autoConfirmed = offer.auto_confirmed === true;
   // A posting to confirm is shown as such: the thin-text tag gives way to `to confirm`.
   const thin = offer.insufficient_text && !toConfirm;
   const score = thin ? null : (offer.score ?? null);
@@ -80,6 +85,7 @@ export const OfferRow = forwardRef<HTMLDivElement, OfferRowProps>(function Offer
         isAging: offer.is_aging,
         toConfirm,
         insufficientText: thin,
+        autoConfirmed,
       })}
       tabIndex={active ? 0 : -1}
       data-aging={offer.is_aging ? "" : undefined}
@@ -114,6 +120,15 @@ export const OfferRow = forwardRef<HTMLDivElement, OfferRowProps>(function Offer
               className="ml-2 inline-block border border-rule px-1 font-mono text-row-meta text-text-primary"
             >
               {TO_CONFIRM_TAG}
+            </span>
+          ) : null}
+          {autoConfirmed ? (
+            <span
+              data-part="auto-confirmed"
+              lang="fr"
+              className="ml-2 inline-block border border-rule px-1 font-mono text-row-meta text-text-annotation"
+            >
+              {AUTO_CONFIRMED_TAG}
             </span>
           ) : null}
         </div>
