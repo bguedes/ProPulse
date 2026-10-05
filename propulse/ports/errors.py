@@ -568,6 +568,17 @@ class AlreadySubmitted(Exception):  # noqa: N818 - named like the other refusals
         )
 
 
+class CheckEmployerSite(Exception):  # noqa: N818 - named like the other refusals
+    """The latest pre-fill ended ``page_acted`` and Bruno has not said he checked (story 6.6)."""
+
+    def __init__(self, display_no: int) -> None:
+        """Build the error; the message names the check to make first."""
+        super().__init__(
+            f"the last pre-fill of Offer #{display_no} saw the page act on its own: check the "
+            "employer's site, then say so, before filling again"
+        )
+
+
 class PrefillInProgress(Exception):  # noqa: N818 - named like the other refusals
     """A pre-fill of the same Application is running: the second press waits (story 6.5)."""
 

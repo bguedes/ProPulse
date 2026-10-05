@@ -2151,6 +2151,85 @@
         }
       }
     },
+    "/api/offers/{ref}/form/prefill/acknowledge": {
+      "post": {
+        "summary": "Acknowledge Site Check",
+        "operationId": "acknowledge_site_check_api_offers__ref__form_prefill_acknowledge_post",
+        "parameters": [
+          {
+            "name": "ref",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Ref"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SiteCheckedEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        }
+      }
+    },
     "/api/criteria": {
       "get": {
         "summary": "Read",
@@ -3679,6 +3758,17 @@
         ],
         "title": "AtsType",
         "description": "The applicant tracking systems the registry knows, and ``unknown`` for any other host."
+      },
+      "BannerKind": {
+        "type": "string",
+        "enum": [
+          "danger",
+          "transient",
+          "wall",
+          "refusal"
+        ],
+        "title": "BannerKind",
+        "description": "How the Brief renders a status other than ``ok`` (story 6.6): a closed set."
       },
       "BoardKind": {
         "type": "string",
@@ -5592,6 +5682,30 @@
         "type": "string",
         "const": "enforced"
       },
+      "FallbackBanner": {
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/BannerKind"
+          },
+          "retry": {
+            "type": "boolean",
+            "title": "Retry"
+          },
+          "open_page": {
+            "type": "boolean",
+            "title": "Open Page"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "retry",
+          "open_page"
+        ],
+        "title": "FallbackBanner",
+        "description": "The banner of one status: its kind, and which affordances it offers besides the copy.\n\nAttributes:\n    kind: How it reads.\n    retry: Whether pressing the same action again may change the outcome.\n    open_page: Whether opening the employer's page in Bruno's own browser is offered."
+      },
       "FieldKind": {
         "type": "string",
         "enum": [
@@ -5703,6 +5817,50 @@
                 "type": "null"
               }
             ]
+          },
+          "banner": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FallbackBanner"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "remedy_code": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RemedyCode"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "wall_markers": {
+            "items": {
+              "$ref": "#/components/schemas/WallMarker"
+            },
+            "type": "array",
+            "title": "Wall Markers",
+            "default": []
+          },
+          "refused_as": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Refused As"
+          },
+          "empty_count": {
+            "type": "integer",
+            "title": "Empty Count",
+            "default": 0
           }
         },
         "type": "object",
@@ -5712,7 +5870,7 @@
           "stored"
         ],
         "title": "FormRead",
-        "description": "What a read answers.\n\nAttributes:\n    status: The driver's status.\n    field_list: The Offer's field list after the read, its values filled when the CV can\n        be read (else unfilled: a fill failure never makes a read look failed).\n    stored: Whether the read was stored as the form's observed list.\n    note: What an ``ok`` read adds: why nothing was stored, or that the questions changed."
+        "description": "What a read answers.\n\nAttributes:\n    status: The driver's status.\n    field_list: The Offer's field list after the read, its values filled when the CV can\n        be read (else unfilled: a fill failure never makes a read look failed).\n    stored: Whether the read was stored as the form's observed list.\n    note: What an ``ok`` read adds: why nothing was stored, or that the questions changed.\n    banner: How the Brief renders a status other than ``ok`` (story 6.6); ``None`` for ``ok``.\n    remedy_code: What resolves a ``driver_unavailable``, as a closed code.\n    wall_markers: What the wall check saw.\n    refused_as: The job board a refused read was refused as.\n    empty_count: The fields left empty: always 0 for a read."
       },
       "FormReadEnvelope": {
         "properties": {
@@ -7629,6 +7787,16 @@
             ],
             "title": "Refused As"
           },
+          "remedy_code": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RemedyCode"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "handed_over": {
             "type": "boolean",
             "title": "Handed Over",
@@ -7638,6 +7806,24 @@
             "type": "string",
             "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,6})?Z$",
             "title": "At"
+          },
+          "banner": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FallbackBanner"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How the Brief renders a status other than ``ok``; ``None`` for ``ok`` or no driver.",
+            "readOnly": true
+          },
+          "empty_count": {
+            "type": "integer",
+            "title": "Empty Count",
+            "description": "The fields left empty: declined, skipped and not attempted together.",
+            "readOnly": true
           }
         },
         "additionalProperties": false,
@@ -7645,16 +7831,19 @@
         "required": [
           "application_id",
           "package_version",
-          "at"
+          "at",
+          "banner",
+          "empty_count"
         ],
         "title": "PrefillOutcome",
-        "description": "What a pre-fill did: where, what was declined, skipped or not reached; never a value.\n\nEvery field of the snapshot is in exactly one of ``filled``, ``declined``, ``skipped`` and\n``not_attempted`` (a model invariant, by reference). The driver's free-text ``remedy`` is not\nkept: no closed code names it, and an outcome carries no free text but the page-acted notice.\n\nAttributes:\n    application_id: The Application it filled the form for.\n    package_version: The frozen version it typed from.\n    status: The driver's status; ``None`` when the operation stopped before the driver\n        (nothing to type).\n    filled: Each control set, by label and reference (an upload names its file).\n    declined: Each entry the driver left alone, with its reason.\n    skipped: Each field the plan left out, with its reason.\n    not_attempted: Each planned entry the driver never reached, because it stopped first.\n    submit_controls: The submit-like controls found, all untouched.\n    submit_controls_truncated: Whether that list was cut at its cap.\n    page_actions: What the page itself did during the fill.\n    notice: What a fill the page acted on says, plainly.\n    wall_markers: What the wall check saw.\n    refused_as: The job board a refused fill was refused as.\n    handed_over: The window was left open with Bruno (the driver ended ``ok``).\n    at: When it ended; UTC ISO-8601 with a trailing ``Z``."
+        "description": "What a pre-fill did: where, what was declined, skipped or not reached; never a value.\n\nEvery field of the snapshot is in exactly one of ``filled``, ``declined``, ``skipped`` and\n``not_attempted`` (a model invariant, by reference; by label for a skip without one). The\ndriver's free-text ``remedy`` is not kept, only its closed ``remedy_code``: an outcome\ncarries no free text but the page-acted notice. ``banner`` and ``empty_count`` are derived\non every read and never stored (:data:`DERIVED_FIELDS`); outcomes stored before story 6.6\nload with no ``not_attempted`` and no ``remedy_code``.\n\nAttributes:\n    application_id: The Application it filled the form for.\n    package_version: The frozen version it typed from.\n    status: The driver's status; ``None`` when the operation stopped before the driver\n        (nothing to type).\n    filled: Each control set, by label and reference (an upload names its file).\n    declined: Each entry the driver left alone, with its reason.\n    skipped: Each field the plan left out, with its reason.\n    not_attempted: Each planned entry the driver never reached, because it stopped first.\n    submit_controls: The submit-like controls found, all untouched.\n    submit_controls_truncated: Whether that list was cut at its cap.\n    page_actions: What the page itself did during the fill.\n    notice: What a fill the page acted on says, plainly.\n    wall_markers: What the wall check saw.\n    refused_as: The job board a refused fill was refused as.\n    remedy_code: What resolves a ``driver_unavailable``, as a closed code.\n    handed_over: The window was left open with Bruno (the driver ended ``ok``).\n    at: When it ended; UTC ISO-8601 with a trailing ``Z``."
       },
       "PrefillReadiness": {
         "type": "string",
         "enum": [
           "ready",
           "already_submitted",
+          "check_employer_site",
           "form_not_readable",
           "form_not_read",
           "not_adapted",
@@ -7829,6 +8018,16 @@
         "title": "RegistryProposalsEnvelope",
         "description": "The envelope of the proposals' read."
       },
+      "RemedyCode": {
+        "type": "string",
+        "enum": [
+          "browser_missing",
+          "channel_invalid",
+          "companion_down"
+        ],
+        "title": "RemedyCode",
+        "description": "What resolves a ``driver_unavailable``, as a closed code the Brief words in French."
+      },
       "RunStatus": {
         "type": "string",
         "enum": [
@@ -7880,6 +8079,64 @@
         ],
         "title": "SectionRegularity",
         "description": "The result of the standard structure checks on one CV.\n\nAttributes:\n    checks: How many checks ran.\n    passed: How many passed.\n    score: ``passed / checks``, between 0 and 1.\n    failed: The codes of the checks that failed, in the order they ran (labels in\n        :data:`CHECK_LABELS`)."
+      },
+      "SiteChecked": {
+        "properties": {
+          "acknowledged": {
+            "type": "boolean",
+            "title": "Acknowledged"
+          }
+        },
+        "type": "object",
+        "required": [
+          "acknowledged"
+        ],
+        "title": "SiteChecked",
+        "description": "What the acknowledgement answers.\n\nAttributes:\n    acknowledged: Whether a pending check was recorded (``false``: none was pending)."
+      },
+      "SiteCheckedEnvelope": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "title": "Ok"
+          },
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SiteChecked"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "error": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ApiError"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "meta": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ok",
+          "data",
+          "error",
+          "meta"
+        ],
+        "title": "SiteCheckedEnvelope",
+        "description": "The envelope of ``POST /api/offers/{ref}/form/prefill/acknowledge``."
       },
       "SkippedField": {
         "properties": {

@@ -12,13 +12,30 @@ class MemoryPrefills:
     """An in-memory :class:`PrefillRepository`; ``fail_add`` and ``fail_read`` make it raise."""
 
     rows: list[tuple[UUID, PrefillOutcome]] = field(default_factory=list)
+    acknowledgements: list[tuple[UUID, int, str]] = field(default_factory=list)
     fail_add: bool = False
     fail_read: bool = False
+    _order: list[tuple[UUID, bool]] = field(default_factory=list)
 
     def add(self, outcome: PrefillOutcome, *, offer_id: UUID) -> None:
         if self.fail_add:
             raise StoreError("the store failed to write a pre-fill outcome")
         self.rows = [*self.rows, (offer_id, outcome)]
+        self._order = [*self._order, (outcome.application_id, False)]
+
+    def acknowledge(
+        self, application_id: UUID, *, offer_id: UUID, package_version: int, at: str
+    ) -> None:
+        if self.fail_add:
+            raise StoreError("the store failed to write an acknowledgement")
+        self.acknowledgements = [*self.acknowledgements, (application_id, package_version, at)]
+        self._order = [*self._order, (application_id, True)]
+
+    def acknowledged(self, application_id: UUID) -> bool:
+        if self.fail_read:
+            raise StoreError("the store failed to read the pre-fill outcomes")
+        mine = [marker for owner, marker in self._order if owner == application_id]
+        return bool(mine) and mine[-1]
 
     def latest(self, application_id: UUID) -> PrefillOutcome | None:
         if self.fail_read:

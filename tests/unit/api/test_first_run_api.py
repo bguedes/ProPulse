@@ -256,6 +256,7 @@ NO_MODEL_ROUTES: Final = frozenset(
         ("POST", "/api/offers/{ref}/unhide"),
         ("POST", "/api/offers/{ref}/form/read"),  # a visible browser reads the form; no model
         ("POST", "/api/offers/{ref}/form/prefill"),  # freezes; a visible browser fills; no model
+        ("POST", "/api/offers/{ref}/form/prefill/acknowledge"),  # a marker row; no model
         ("POST", "/api/offers/{ref}/hydrate"),  # stores pasted text; scoring is queued
         ("POST", "/api/offers/{ref}/posting-match/confirm"),  # stores the read; scoring queued
         ("POST", "/api/offers/{ref}/posting-match/reject"),  # reads a posting; no model

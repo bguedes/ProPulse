@@ -10,7 +10,7 @@
  * `schema.ts`; nothing here derives whether the action may run: the server's
  * `prefill_readiness` says so.
  */
-import { DRIVER_STATUS_SET } from "./formRead";
+import { bannerMatches, DRIVER_STATUS_SET, isBannerOrNone, isCountOrNone, isRemedyOrNone, retrySafe } from "./formRead";
 import { type Fetcher, isRecord, requestData, unreadable, writeInit } from "./http";
 import type { components, paths } from "./schema";
 
@@ -22,6 +22,7 @@ export type PlanSkip = Schemas["PlanSkip"];
 export type DeclineReason = Schemas["DeclineReason"];
 
 const PREFILL_PATH = "/api/offers/{ref}/form/prefill" satisfies keyof paths;
+const ACKNOWLEDGE_PATH = "/api/offers/{ref}/form/prefill/acknowledge" satisfies keyof paths;
 
 /**
  * The server's bound on one pre-fill, in seconds: the freeze's bound, the driver client's timeout
@@ -35,6 +36,7 @@ export const PREFILL_TIMEOUT_MS = (PREFILL_SERVER_BOUND_S + 20) * 1000;
 export const READINESS_SET = {
   ready: true,
   already_submitted: true,
+  check_employer_site: true,
   form_not_readable: true,
   form_not_read: true,
   not_adapted: true,
@@ -71,6 +73,21 @@ export const DECLINE_REASON_SET = {
 
 export function prefillPath(ref: number): string {
   return PREFILL_PATH.replace("{ref}", String(ref));
+}
+
+export function acknowledgePath(ref: number): string {
+  return ACKNOWLEDGE_PATH.replace("{ref}", String(ref));
+}
+
+function listLength(value: unknown): number {
+  return Array.isArray(value) ? value.length : 0;
+}
+
+/** The server's empty count is the three empty lists together, when it is given. */
+function countMatches(value: Record<string, unknown>): boolean {
+  const count = value["empty_count"];
+  if (count === undefined) return true;
+  return count === listLength(value["declined"]) + listLength(value["skipped"]) + listLength(value["not_attempted"]);
 }
 
 function member(set: object, value: unknown): boolean {
@@ -120,8 +137,21 @@ export function isPrefillOutcome(value: unknown): value is PrefillOutcome {
     (value["handed_over"] === undefined || typeof value["handed_over"] === "boolean") &&
     // A window is handed over only after an `ok` fill.
     (value["handed_over"] !== true || value["status"] === "ok") &&
-    typeof value["at"] === "string"
+    typeof value["at"] === "string" &&
+    isBannerOrNone(value["banner"]) &&
+    bannerMatches(value["status"] ?? "ok", value["banner"]) &&
+    isRemedyOrNone(value["remedy_code"]) &&
+    isCountOrNone(value["empty_count"]) &&
+    countMatches(value) &&
+    retrySafe(value["status"], value["banner"])
   );
+}
+
+/** Say Bruno checked the employer's site after a `page_acted` pre-fill; whether it was recorded. */
+export async function acknowledgeSiteCheck(ref: number, fetcher: Fetcher = fetch): Promise<boolean> {
+  const data = await requestData(fetcher, acknowledgePath(ref), writeInit("POST"));
+  if (!isRecord(data) || typeof data["acknowledged"] !== "boolean") throw unreadable();
+  return data["acknowledged"];
 }
 
 /** Pre-fill Offer `ref`'s form: freeze, type the frozen values, hand the window over. */
@@ -133,11 +163,16 @@ export async function prefillForm(ref: number, fetcher: Fetcher = fetch): Promis
 
 export interface PrefillApi {
   prefill: (ref: number) => Promise<PrefillOutcome>;
+  /** Record the site check after a `page_acted` pre-fill (story 6.6). */
+  acknowledge?: (ref: number) => Promise<boolean>;
 }
 
 /** The API over `fetcher`: the only request the pre-fill action sends. */
 export function prefillApi(fetcher: Fetcher): PrefillApi {
-  return { prefill: (ref) => prefillForm(ref, fetcher) };
+  return {
+    prefill: (ref) => prefillForm(ref, fetcher),
+    acknowledge: (ref) => acknowledgeSiteCheck(ref, fetcher),
+  };
 }
 
 export const SERVER_PREFILL: PrefillApi = prefillApi((input, init) => fetch(input, init));

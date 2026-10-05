@@ -2,9 +2,8 @@
  * The copy of the Brief's pre-fill (story 6.5), verbatim. Direct, senior register: no
  * celebration, no "we", no exclamation. The outcome is one line and the list of the fields left
  * empty, each with its reason in words; it never says the form was sent, because only Bruno sends
- * it. Story 6.6 replaces the stop lines with its banners and a retry.
+ * it. A status other than `ok` is story 6.6's banner (`fallback.ts`), not a line here.
  */
-import type { DriverStatus } from "../api/formRead";
 import type { DeclineReason, PlanSkip, PrefillReadiness } from "../api/prefill";
 
 export const PREFILL = "Pré-remplir le formulaire";
@@ -17,6 +16,7 @@ export const PREFILL_NAME =
 /** Why the action is disabled, by the server's closed reason. */
 export const NOT_READY = {
   already_submitted: "Candidature déjà marquée : rien à pré-remplir",
+  check_employer_site: "Vérifie d'abord sur le site de l'employeur ce que la page a envoyé",
   form_not_read: "Lis d'abord le formulaire",
   form_not_readable: "URL hors des formulaires employeurs",
   not_adapted: "Adapte d'abord le CV",
@@ -53,25 +53,6 @@ export const DECLINE_REASONS = {
   fill_failed: "saisie échouée",
 } as const satisfies Record<DeclineReason, string>;
 
-/** What a pre-fill that did not end `ok` met, by the driver's status. */
-export const PREFILL_STOPS = {
-  ok: "Formulaire pré-rempli",
-  host_refused: "Hôte refusé",
-  driver_busy: "Une fenêtre est déjà ouverte, réessayer une fois fermée",
-  driver_unavailable: "Navigateur indisponible (companion arrêté ou navigateur absent)",
-  navigation_failed: "Page injoignable",
-  window_closed: "Fenêtre fermée avant la fin",
-  failed: "Pré-remplissage échoué",
-  deadline: "Délai dépassé",
-  page_acted: "La page a agi d'elle-même : vérifie le site de l'employeur",
-  form_in_frame: "Formulaire dans un cadre, non rempli",
-  no_form: "Aucun formulaire sur la page",
-  job_board_refused: "Jobboard refusé",
-  captcha: "CAPTCHA affiché",
-  login_required: "Connexion requise",
-  account_required: "Création de compte requise",
-} as const satisfies Record<DriverStatus, string>;
-
 function fields(count: number): string {
   return count === 1 ? "champ" : "champs";
 }
@@ -82,10 +63,6 @@ function typedCount(count: number): string {
 
 function emptyCount(count: number): string {
   return `${count} ${count === 1 ? "laissé vide" : "laissés vides"}`;
-}
-
-function unreachedCount(count: number): string {
-  return `${count} ${count === 1 ? "non atteint" : "non atteints"}`;
 }
 
 /** The line after an `ok` pre-fill: what was typed, what stayed empty, and who sends it. */
@@ -101,35 +78,13 @@ export function nothingToTypeLine(version: number, empty: number): string {
   return `Rien à pré-remplir (version ${version}) : ${empty} ${fields(empty)} ${empty === 1 ? "laissé vide" : "laissés vides"}. Copy Package reste disponible.`;
 }
 
-/** The line after a pre-fill that stopped, by its status: what it still typed, and the rest. */
-export function stoppedLine(
-  version: number,
-  status: Exclude<DriverStatus, "ok">,
-  typed: number,
-  empty: number,
-  unreached: number,
-): string {
-  if (status === "failed" && typed === 0) {
-    // A failure (a timeout among them) says nothing of what the window holds: never "0 saisi".
-    return `${PREFILL_STOPS.failed} (version ${version}) : ${UNKNOWN_FIELDS}. Copy Package reste disponible.`;
-  }
-  const counts = [typedCount(typed), emptyCount(empty), ...(unreached > 0 ? [unreachedCount(unreached)] : [])];
-  return `${PREFILL_STOPS[status]} (version ${version}) : ${counts.join(", ")}. Copy Package reste disponible.`;
-}
-
-/** What a failed pre-fill says of the fields: the browser did not report them. */
-export const UNKNOWN_FIELDS =
-  "le navigateur n'a pas dit quels champs il a saisis, vérifie la fenêtre si elle est ouverte";
-
 /** One field left empty: `label : reason`. */
 export function emptyField(label: string, reason: string): string {
   return `${label === "" ? "Champ sans libellé" : label} : ${reason}`;
 }
 
-/** The headings of the lists under the line. */
-export const EMPTY_FIELDS = "Laissés vides :";
+/** The heading of the fields a pre-fill typed before it stopped. */
 export const TYPED_FIELDS = "Saisis :";
-export const UNREACHED_FIELDS = "Non atteints :";
 
 /** A pre-fill the app refused or could not send. @errorBanner */
 export function prefillFailed(reason: string): string {

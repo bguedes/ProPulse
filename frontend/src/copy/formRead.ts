@@ -1,10 +1,9 @@
 /**
  * The copy of the field panel's source line and of the form read (story 6.4), verbatim. Direct,
- * senior register: no celebration, no "we", no exclamation, no progress theatre. Each outcome is
- * one plain line keyed by the driver's status and the read's note; story 6.6 replaces it with
- * its banners.
+ * senior register: no celebration, no "we", no exclamation, no progress theatre. An `ok` read is
+ * one plain line keyed by its note; any other status is story 6.6's banner (`fallback.ts`).
  */
-import type { DriverStatus, ReadNote } from "../api/formRead";
+import type { ReadNote } from "../api/formRead";
 import type { AtsType, Confidence, UnreadableReason } from "../api/offers";
 import { ATS_NAMES } from "./offers";
 
@@ -50,7 +49,7 @@ export function unreadableReason(reason: UnreadableReason, board: string | null)
     case "no_apply_url":
       return "Pas d'URL de candidature";
     case "job_board":
-      return `${board ?? "Jobboard"} : jamais automatisé`;
+      return `${board ?? "Ce site d'emploi"} : jamais automatisé`;
     case "not_allowlisted":
       return "Hôte hors liste des formulaires employeurs";
   }
@@ -78,25 +77,6 @@ export const NOT_STORED = {
   store_failed: "Formulaire lu, non enregistré",
 } as const satisfies Record<Exclude<ReadNote, "questions_changed">, string>;
 export const NOT_STORED_PLAIN = "Formulaire lu, rien d'enregistré";
-
-/** What a read that did not end `ok` met, by the driver's status. */
-export const READ_OUTCOMES = {
-  ok: "Formulaire lu",
-  host_refused: "Hôte refusé",
-  driver_busy: "Une fenêtre est déjà ouverte, réessayer une fois fermée",
-  driver_unavailable: "Navigateur indisponible (companion arrêté ou navigateur absent)",
-  navigation_failed: "Page injoignable",
-  window_closed: "Fenêtre fermée avant la fin",
-  failed: "Lecture échouée",
-  deadline: "Délai dépassé",
-  page_acted: "La page a agi d'elle-même",
-  form_in_frame: "Formulaire dans un cadre, non lu",
-  no_form: "Aucun formulaire sur la page",
-  job_board_refused: "Jobboard refusé",
-  captcha: "CAPTCHA affiché",
-  login_required: "Connexion requise",
-  account_required: "Création de compte requise",
-} as const satisfies Record<DriverStatus, string>;
 
 /** A read the app refused or could not send. @errorBanner */
 export function formReadFailed(reason: string): string {

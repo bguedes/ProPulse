@@ -482,6 +482,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/offers/{ref}/form/prefill/acknowledge": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Acknowledge Site Check */
+        post: operations["acknowledge_site_check_api_offers__ref__form_prefill_acknowledge_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/criteria": {
         parameters: {
             query?: never;
@@ -1001,6 +1018,12 @@ export interface components {
          * @enum {string}
          */
         AtsType: "greenhouse" | "lever" | "workday" | "smartrecruiters" | "ashby" | "personio" | "join" | "unknown";
+        /**
+         * BannerKind
+         * @description How the Brief renders a status other than ``ok`` (story 6.6): a closed set.
+         * @enum {string}
+         */
+        BannerKind: "danger" | "transient" | "wall" | "refusal";
         /** @enum {string} */
         BoardKind: "greenhouse" | "lever" | "ashby" | "phenom" | "workday" | "successfactors" | "generic";
         /**
@@ -2021,6 +2044,22 @@ export interface components {
         /** @constant */
         FactualPreservation: "enforced";
         /**
+         * FallbackBanner
+         * @description The banner of one status: its kind, and which affordances it offers besides the copy.
+         *
+         *     Attributes:
+         *         kind: How it reads.
+         *         retry: Whether pressing the same action again may change the outcome.
+         *         open_page: Whether opening the employer's page in Bruno's own browser is offered.
+         */
+        FallbackBanner: {
+            kind: components["schemas"]["BannerKind"];
+            /** Retry */
+            retry: boolean;
+            /** Open Page */
+            open_page: boolean;
+        };
+        /**
          * FieldKind
          * @description What a field asks for; closed, the discriminator story 3.8 reads (R-31).
          *
@@ -2071,6 +2110,11 @@ export interface components {
          *             be read (else unfilled: a fill failure never makes a read look failed).
          *         stored: Whether the read was stored as the form's observed list.
          *         note: What an ``ok`` read adds: why nothing was stored, or that the questions changed.
+         *         banner: How the Brief renders a status other than ``ok`` (story 6.6); ``None`` for ``ok``.
+         *         remedy_code: What resolves a ``driver_unavailable``, as a closed code.
+         *         wall_markers: What the wall check saw.
+         *         refused_as: The job board a refused read was refused as.
+         *         empty_count: The fields left empty: always 0 for a read.
          */
         FormRead: {
             status: components["schemas"]["DriverStatus"];
@@ -2078,6 +2122,20 @@ export interface components {
             /** Stored */
             stored: boolean;
             note?: components["schemas"]["ReadNote"] | null;
+            banner?: components["schemas"]["FallbackBanner"] | null;
+            remedy_code?: components["schemas"]["RemedyCode"] | null;
+            /**
+             * Wall Markers
+             * @default []
+             */
+            wall_markers: components["schemas"]["WallMarker"][];
+            /** Refused As */
+            refused_as?: string | null;
+            /**
+             * Empty Count
+             * @default 0
+             */
+            empty_count: number;
         };
         /**
          * FormReadEnvelope
@@ -2880,8 +2938,11 @@ export interface components {
          * @description What a pre-fill did: where, what was declined, skipped or not reached; never a value.
          *
          *     Every field of the snapshot is in exactly one of ``filled``, ``declined``, ``skipped`` and
-         *     ``not_attempted`` (a model invariant, by reference). The driver's free-text ``remedy`` is not
-         *     kept: no closed code names it, and an outcome carries no free text but the page-acted notice.
+         *     ``not_attempted`` (a model invariant, by reference; by label for a skip without one). The
+         *     driver's free-text ``remedy`` is not kept, only its closed ``remedy_code``: an outcome
+         *     carries no free text but the page-acted notice. ``banner`` and ``empty_count`` are derived
+         *     on every read and never stored (:data:`DERIVED_FIELDS`); outcomes stored before story 6.6
+         *     load with no ``not_attempted`` and no ``remedy_code``.
          *
          *     Attributes:
          *         application_id: The Application it filled the form for.
@@ -2898,6 +2959,7 @@ export interface components {
          *         notice: What a fill the page acted on says, plainly.
          *         wall_markers: What the wall check saw.
          *         refused_as: The job board a refused fill was refused as.
+         *         remedy_code: What resolves a ``driver_unavailable``, as a closed code.
          *         handed_over: The window was left open with Bruno (the driver ended ``ok``).
          *         at: When it ended; UTC ISO-8601 with a trailing ``Z``.
          */
@@ -2954,6 +3016,7 @@ export interface components {
             wall_markers: components["schemas"]["WallMarker"][];
             /** Refused As */
             refused_as?: string | null;
+            remedy_code?: components["schemas"]["RemedyCode"] | null;
             /**
              * Handed Over
              * @default false
@@ -2961,13 +3024,20 @@ export interface components {
             handed_over: boolean;
             /** At */
             at: string;
+            /** @description How the Brief renders a status other than ``ok``; ``None`` for ``ok`` or no driver. */
+            readonly banner: components["schemas"]["FallbackBanner"] | null;
+            /**
+             * Empty Count
+             * @description The fields left empty: declined, skipped and not attempted together.
+             */
+            readonly empty_count: number;
         };
         /**
          * PrefillReadiness
          * @description Whether the Brief's ``Pré-remplir le formulaire`` may run, or the closed reason not.
          * @enum {string}
          */
-        PrefillReadiness: "ready" | "already_submitted" | "form_not_readable" | "form_not_read" | "not_adapted" | "generation_running";
+        PrefillReadiness: "ready" | "already_submitted" | "check_employer_site" | "form_not_readable" | "form_not_read" | "not_adapted" | "generation_running";
         /**
          * ProposalDTO
          * @description One pending proposal: the company, its board, a link to it, and what the board listed.
@@ -3038,6 +3108,12 @@ export interface components {
             };
         };
         /**
+         * RemedyCode
+         * @description What resolves a ``driver_unavailable``, as a closed code the Brief words in French.
+         * @enum {string}
+         */
+        RemedyCode: "browser_missing" | "channel_invalid" | "companion_down";
+        /**
          * RunStatus
          * @description A run's outcome: by its number of survivors, or ``judge_unavailable`` (story 4.3).
          * @enum {string}
@@ -3068,6 +3144,31 @@ export interface components {
              * @default []
              */
             failed: string[];
+        };
+        /**
+         * SiteChecked
+         * @description What the acknowledgement answers.
+         *
+         *     Attributes:
+         *         acknowledged: Whether a pending check was recorded (``false``: none was pending).
+         */
+        SiteChecked: {
+            /** Acknowledged */
+            acknowledged: boolean;
+        };
+        /**
+         * SiteCheckedEnvelope
+         * @description The envelope of ``POST /api/offers/{ref}/form/prefill/acknowledge``.
+         */
+        SiteCheckedEnvelope: {
+            /** Ok */
+            ok: boolean;
+            data: components["schemas"]["SiteChecked"] | null;
+            error: components["schemas"]["ApiError"] | null;
+            /** Meta */
+            meta: {
+                [key: string]: components["schemas"]["JsonValue"];
+            };
         };
         /**
          * SkippedField
@@ -5090,6 +5191,73 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PrefillEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    acknowledge_site_check_api_offers__ref__form_prefill_acknowledge_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                ref: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SiteCheckedEnvelope"];
                 };
             };
             /** @description Forbidden */

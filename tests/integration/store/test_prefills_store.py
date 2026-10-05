@@ -1,6 +1,7 @@
 """Story 6.5: the pre-fill outcomes, append-only, latest per Application (0035), and the stored
 controls of one read (``form_of``)."""
 
+import json
 from collections.abc import Callable
 from datetime import UTC, datetime
 
@@ -42,6 +43,7 @@ APPLY = "https://jobs.lever.co/acme/5a1b/apply"
 FIRST_AT = "2026-10-05T03:00:00.000Z"
 SECOND_AT = "2026-10-05T04:00:00.000Z"
 AT = datetime(2026, 10, 5, 3, 0, tzinfo=UTC)
+AT_Z = "2026-10-05T05:00:00.000Z"
 
 
 @pytest.fixture
@@ -223,3 +225,53 @@ def _raw() -> RawOffer:
         listing_url=APPLY,
         snippet="Architect · Acme",
     )
+
+
+def test_the_derived_fields_are_never_stored_and_an_older_outcome_loads(
+    migrated: Engine, sessions: StoreSessions, stored: tuple[Offer, Application]
+) -> None:
+    """Story 6.6: ``banner`` and ``empty_count`` are recomputed on every read; an outcome stored
+    before ``not_attempted`` and ``remedy_code`` existed loads with neither."""
+    offer, application = stored
+    store = StorePrefills(sessions)
+    store.add(_outcome(application, 1, DriverStatus.DEADLINE), offer_id=offer.id)
+    with migrated.connect() as connection:
+        raw = connection.execute(text("SELECT outcome FROM prefills")).scalar_one()
+    assert "banner" not in raw and "empty_count" not in raw
+
+    legacy = json.loads(raw)
+    del legacy["not_attempted"], legacy["remedy_code"]
+    legacy["package_version"] = 2
+    with migrated.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO prefills (id, application_id, offer_id, package_version, status, "
+                "outcome, created_at) VALUES ('ffffffff-ffff-7fff-bfff-ffffffffffff', :a, :o, 2, "
+                "'deadline', :j, :at)"
+            ),
+            {"a": str(application.id), "o": str(offer.id), "j": json.dumps(legacy), "at": AT_Z},
+        )
+
+    latest = store.latest(application.id)
+    assert latest is not None and latest.package_version == 2
+    assert latest.not_attempted == () and latest.remedy_code is None
+    assert latest.banner is not None and latest.banner.retry is True
+    assert latest.empty_count == 1
+
+
+def test_an_acknowledgement_is_a_marker_row_that_latest_skips(
+    sessions: StoreSessions, stored: tuple[Offer, Application]
+) -> None:
+    """Story 6.6: the user's site check after ``page_acted`` is appended, never an outcome."""
+    offer, application = stored
+    store = StorePrefills(sessions)
+    acted = _outcome(application, 1, DriverStatus.PAGE_ACTED)
+    store.add(acted, offer_id=offer.id)
+    assert store.acknowledged(application.id) is False
+
+    store.acknowledge(application.id, offer_id=offer.id, package_version=1, at=SECOND_AT)
+
+    assert store.acknowledged(application.id) is True
+    assert store.latest(application.id) == acted
+    store.add(_outcome(application, 1, DriverStatus.OK), offer_id=offer.id)
+    assert store.acknowledged(application.id) is False

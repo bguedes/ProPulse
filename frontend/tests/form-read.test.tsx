@@ -14,13 +14,17 @@ import { type AtsTarget, type FormReadability, isAtsTarget } from "../src/api/of
 import { FieldAnticipationPanel, sourceLine } from "../src/components/FieldAnticipationPanel";
 import { outcomeLine } from "../src/components/FormReadAction";
 import { parisDate } from "../src/components/parisDate";
-import { READ_OUTCOMES } from "../src/copy/formRead";
 import { morningApi } from "../src/offers/useMorningList";
 import { ToastProvider } from "../src/toast/ToastProvider";
 import { deferred, fakeSettings, greenOnboarding, osColourScheme } from "./support";
 import { expectedField, fakeApp, offer } from "./morning-support";
 
 const READABLE: FormReadability = { readable: true, reason: null, board: null };
+
+/** A read's answer, with the server's defaults for what it leaves out. */
+function formRead(changes: Partial<FormRead> & Pick<FormRead, "status" | "field_list" | "stored">): FormRead {
+  return { wall_markers: [], empty_count: 0, banner: null, remedy_code: null, ...changes };
+}
 
 function anticipated(): AtsTarget {
   return {
@@ -119,7 +123,7 @@ describe("the read action", () => {
     await user.keyboard("{Enter}");
     expect(api).toHaveBeenCalledTimes(1);
 
-    answer.resolve({ status: "ok", field_list: observed(), stored: true, note: "questions_changed" });
+    answer.resolve(formRead({ status: "ok", field_list: observed(), stored: true, note: "questions_changed" }));
     const status = await outcomeElement();
     expect(status).toHaveTextContent(
       "Formulaire lu : 3 champs, 1 question · les questions ont changé : réponses à régénérer",
@@ -130,31 +134,59 @@ describe("the read action", () => {
     ).toBeInTheDocument();
   });
 
-  it("names a wall in one line and keeps the anticipated list", async () => {
-    panel(anticipated(), READABLE, () => Promise.resolve({ status: "login_required", field_list: anticipated(), stored: false }));
-    await userEvent.setup().click(screen.getByRole("button", { name: /Lire le formulaire/ }));
-    expect(await outcomeElement()).toHaveTextContent(
-      "Connexion requise : liste anticipée conservée",
+  it("names a wall in its banner, inside the read's block, and keeps the anticipated list", async () => {
+    panel(anticipated(), READABLE, () =>
+      Promise.resolve(
+        formRead({
+          status: "login_required",
+          field_list: anticipated(),
+          stored: false,
+          banner: { kind: "wall", retry: false, open_page: true },
+          wall_markers: ["password_field"],
+        }),
+      ),
     );
+    await userEvent.setup().click(screen.getByRole("button", { name: /Lire le formulaire/ }));
+    const banner = await screen.findByRole("status", { name: "Lecture du formulaire : connexion requise" });
+    expect(banner.closest('[data-part="form-read"]')).not.toBeNull();
+    expect(banner).toHaveTextContent("ProPulse ne se connecte jamais à ta place");
+    expect(banner).toHaveTextContent("Vu sur la page : mot de passe demandé.");
+    expect(banner).toHaveTextContent("Liste anticipée conservée.");
+    expect(within(banner).queryByRole("button", { name: "Réessayer" })).toBeNull();
     expect(screen.getByText("Anticipé d'après le modèle Lever")).toBeInTheDocument();
   });
 
-  it("reports a refused read in its line", async () => {
-    panel(anticipated(), READABLE, () => Promise.reject(new Error("the companion did not answer")));
-    await userEvent.setup().click(screen.getByRole("button", { name: /Lire le formulaire/ }));
-    expect(await outcomeElement()).toHaveTextContent(/^Formulaire non lu : /);
+  it("retries a transient stop with the same read", async () => {
+    const api = vi.fn((_ref: number) =>
+      Promise.resolve(
+        formRead({
+          status: "driver_unavailable",
+          field_list: observed(),
+          stored: false,
+          banner: { kind: "transient", retry: true, open_page: false },
+          remedy_code: "companion_down",
+        }),
+      ),
+    );
+    panel(anticipated(), READABLE, api);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: /Lire le formulaire/ }));
+    const banner = await screen.findByRole("status", { name: "Lecture du formulaire : navigateur indisponible" });
+    expect(banner).toHaveTextContent("Démarre ProPulse avec uv run python -m companion start.");
+    expect(banner).toHaveTextContent("Liste lue conservée.");
+    await user.click(within(banner).getByRole("button", { name: "Réessayer" }));
+    await waitFor(() => expect(api).toHaveBeenCalledTimes(2));
   });
 
-  it("has one outcome line per driver status, keeping the list by its source", () => {
-    for (const status of Object.keys(READ_OUTCOMES) as (keyof typeof READ_OUTCOMES)[]) {
-      if (status === "ok") continue;
-      expect(outcomeLine({ status, field_list: anticipated(), stored: false })).toBe(
-        `${READ_OUTCOMES[status]} : liste anticipée conservée`,
-      );
-      expect(outcomeLine({ status, field_list: observed(), stored: false })).toBe(
-        `${READ_OUTCOMES[status]} : liste lue conservée`,
-      );
-    }
+  it("reports a refused read in the inline error banner, with a retry", async () => {
+    const api = vi.fn(() => Promise.reject(new Error("the companion did not answer")));
+    panel(anticipated(), READABLE, api);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: /Lire le formulaire/ }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(/^Formulaire non lu : /);
+    await user.click(within(alert).getByRole("button", { name: "Réessayer" }));
+    await waitFor(() => expect(api).toHaveBeenCalledTimes(2));
   });
 
   it.each([
@@ -163,7 +195,7 @@ describe("the read action", () => {
     ["store_failed", "Formulaire lu, non enregistré : liste anticipée conservée"],
     [null, "Formulaire lu, rien d'enregistré : liste anticipée conservée"],
   ] as const)("says an ok read that stored nothing (%s), without counts", (note, line) => {
-    expect(outcomeLine({ status: "ok", field_list: anticipated(), stored: false, note })).toBe(line);
+    expect(outcomeLine(formRead({ status: "ok", field_list: anticipated(), stored: false, note }))).toBe(line);
   });
 
   it("re-reads its surface after a read", async () => {
@@ -175,7 +207,7 @@ describe("the read action", () => {
           reading={{
             displayNo: 7,
             readability: READABLE,
-            api: () => Promise.resolve({ status: "ok", field_list: observed(), stored: true }),
+            api: () => Promise.resolve(formRead({ status: "ok", field_list: observed(), stored: true })),
             onRead,
           }}
         />
@@ -269,5 +301,21 @@ describe("the list's own facts", () => {
     expect(isAtsTarget({ ...observed(), observed_at: "yesterday" })).toBe(false);
     expect(isAtsTarget({ ...observed(), fallback: true })).toBe(false);
     expect(isAtsTarget({ ...anticipated(), observed_host: "jobs.lever.co" })).toBe(false);
+  });
+});
+
+describe("the read's answer", () => {
+  it("refuses a page_acted stop offered a retry, or an unknown banner or remedy", async () => {
+    const answer = (data: object) => (): Promise<Response> =>
+      Promise.resolve(new Response(JSON.stringify({ ok: true, data, error: null, meta: {} })));
+    const base = { field_list: observed(), stored: false };
+    const retried = { ...base, status: "page_acted", banner: { kind: "danger", retry: true, open_page: true } };
+    await expect(readForm(7, answer(retried))).rejects.toThrow();
+    const kind = { ...base, status: "deadline", banner: { kind: "loud", retry: true, open_page: false } };
+    await expect(readForm(7, answer(kind))).rejects.toThrow();
+    const remedy = { ...base, status: "driver_unavailable", remedy_code: "install chrome" };
+    await expect(readForm(7, answer(remedy))).rejects.toThrow();
+    const good = { ...base, status: "deadline", banner: { kind: "transient", retry: true, open_page: false } };
+    await expect(readForm(7, answer(good))).resolves.toMatchObject({ status: "deadline" });
   });
 });

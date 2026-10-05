@@ -7,7 +7,10 @@ time: a second press while one runs is refused (:class:`~propulse.ports.errors.P
 before anything is frozen. Then, in this order:
 
 1. an Application marked submitted, or moved past it, is refused
-   (:class:`~propulse.ports.errors.AlreadySubmitted`);
+   (:class:`~propulse.ports.errors.AlreadySubmitted`); so is one whose latest pre-fill ended
+   ``page_acted`` until Bruno says he checked the employer's site
+   (:class:`~propulse.ports.errors.CheckEmployerSite`, story 6.6): a second fill could send the
+   form twice. :meth:`Prefill.acknowledge` records that check;
 2. the apply URL must lead to an allowlisted form (6.4's ``form_readability``), else
    :class:`~propulse.ports.errors.FormNotReadable` with its closed reason;
 3. the Offer's field list must have been read from the form, else
@@ -68,6 +71,7 @@ from propulse.domain.prefill import (
     PrefillOutcome,
     PrefillReadiness,
     is_submitted,
+    needs_site_check,
     outcome_of,
     plan_from_snapshot,
     prefill_readiness,
@@ -77,6 +81,7 @@ from propulse.pipeline.form_driving import FormDriving
 from propulse.pipeline.offer_package import Package
 from propulse.ports.errors import (
     AlreadySubmitted,
+    CheckEmployerSite,
     FormChanged,
     FormNotRead,
     FormNotReadable,
@@ -90,6 +95,7 @@ from propulse.ports.observed_forms import ObservedFormRepository
 from propulse.ports.prefills import PrefillRepository
 
 PREFILLED_EVENT: Final = "application.prefilled"
+ACKNOWLEDGED_EVENT: Final = "application.prefill_site_checked"
 NOT_RECORDED_EVENT: Final = "application.prefill_not_recorded"
 STATE_FAILED_EVENT: Final = "offer.prefill_state_failed"
 NOT_FROZEN: Final = "Copy Package returned no snapshot"
@@ -203,10 +209,49 @@ class Prefill:
         with self._locks.held(offer):
             return self._run(offer)
 
+    def acknowledge(self, ref: UUID | int) -> bool:
+        """Record that Bruno checked the employer's site after a ``page_acted`` pre-fill.
+
+        Only a pending check is recorded; anything else records nothing.
+
+        Returns:
+            Whether an acknowledgement was appended.
+
+        Raises:
+            OfferNotFound: No Offer matches ``ref``.
+            StoreError: The outcomes could not be read, or the row written.
+        """
+        offer = self._find(ref)
+        application = self._application(offer.id)
+        if application is None or is_submitted(application.status):
+            return False
+        latest = self._prefills.latest(application.id)
+        acknowledged = self._prefills.acknowledged(application.id)
+        if latest is None or not needs_site_check(latest, acknowledged=acknowledged):
+            return False
+        at = observability.format_timestamp(self._clock())
+        self._prefills.acknowledge(
+            application.id, offer_id=offer.id, package_version=latest.package_version, at=at
+        )
+        observability.emit(
+            ACKNOWLEDGED_EVENT,
+            component=Component.PACKAGE_ASSEMBLER,
+            actor="bruno",
+            offer_id=offer.id,
+            status="site_checked",
+            payload={"version": latest.package_version},
+        )
+        return True
+
     def _run(self, offer: Offer) -> PrefillOutcome:
         application = self._application(offer.id)
         if application is not None and is_submitted(application.status):
             raise AlreadySubmitted(offer.display_no)
+        if application is not None:
+            latest = self._prefills.latest(application.id)
+            acknowledged = self._prefills.acknowledged(application.id)
+            if needs_site_check(latest, acknowledged=acknowledged):
+                raise CheckEmployerSite(offer.display_no)
         key = self._readable(offer)
         resolved = self._lists.resolve(offer).target
         if resolved.fallback:
@@ -366,14 +411,29 @@ class PrefillStates:
     def state(self, offer: Offer, target: AtsTarget) -> PrefillState:
         """The Offer's readiness, against its resolved list ``target``, and its latest outcome."""
         application = self._read_application(offer)
+        latest = self._latest(offer, application)
         readiness = prefill_readiness(
             submitted=application is not None and is_submitted(application.status),
+            site_check=self._site_check(offer, application, latest),
             readable=form_readability(offer.apply_url).readable,
             observed=target.source is Confidence.OBSERVED,
             generating=self._generating(offer),
             adapted=self._adapted(offer),
         )
-        return PrefillState(readiness, self._latest(offer, application))
+        return PrefillState(readiness, latest)
+
+    def _site_check(
+        self, offer: Offer, application: Application | None, latest: PrefillOutcome | None
+    ) -> bool:
+        """Whether a ``page_acted`` pre-fill awaits Bruno's check; unread fails closed."""
+        if application is None or latest is None:
+            return False
+        try:
+            acknowledged = self._prefills.acknowledged(application.id)
+        except Exception as err:  # unread: the check stays pending; only the type is recorded
+            _record(offer, "acknowledged", err)
+            acknowledged = False
+        return needs_site_check(latest, acknowledged=acknowledged)
 
     def _read_application(self, offer: Offer) -> Application | None:
         try:

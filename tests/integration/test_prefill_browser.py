@@ -25,8 +25,10 @@ from companion import launcher
 from companion.driver import DriverStop, FormDriver, visible_launcher
 from propulse.domain.cv import CvDocument
 from propulse.domain.driver import (
+    FALLBACK_BANNERS,
     DriverStatus,
     FilledKind,
+    FillEntry,
     FillPlan,
     FillResult,
     FormRequest,
@@ -34,14 +36,21 @@ from propulse.domain.driver import (
 )
 from propulse.domain.export import ExportResult
 from propulse.domain.offers import TargetLanguage
-from propulse.domain.prefill import PlanSkip
+from propulse.domain.prefill import PlanSkip, PrefillPlan, outcome_of
 from propulse.pipeline.field_reading import FieldReading
 from propulse.pipeline.form_driving import FormDriving
 from propulse.pipeline.manual_offer import ManualOfferService
 from propulse.pipeline.prefill import Prefill
 from propulse.ports.export import Record
 from tests.fixtures.adaptation import FakeExporter, adapted_document
-from tests.fixtures.forms.server import FixtureServer, admit_loopback, fixture_server, no_floor
+from tests.fixtures.forms.server import (
+    SUBMIT_EVENT,
+    SUBMITTED,
+    FixtureServer,
+    admit_loopback,
+    fixture_server,
+    no_floor,
+)
 from tests.fixtures.package_rig import Rig
 
 pytestmark = pytest.mark.browser
@@ -230,3 +239,49 @@ def _assert_no_value(dumped: Any, values: list[str]) -> None:  # noqa: ANN401 - 
     text = str(dumped)
     for value in values:
         assert value not in text
+
+
+def test_a_page_that_acts_mid_fill_leaves_every_unreached_field_listed(
+    driven: tuple[FormDriver, DriverStop], server: FixtureServer
+) -> None:
+    """Story 6.6: the 6.1 listener page submits itself once the fill moves on; the fill stops
+    with ``page_acted`` and the outcome lists every planned field it never reached."""
+    driver, stop = driven
+    page = server.url("listener.html")
+    form = driver.read_form(FormRequest(url=page))
+    _wait(driver)
+    if form.status is DriverStatus.DRIVER_UNAVAILABLE:
+        pytest.fail("no browser could be launched: install Edge or Chrome, or set the channel")
+    by_label = {control.label: control for control in form.controls}
+    labels = ["Listened", "After", "Later", "Last"]
+    entries = tuple(
+        FillEntry(
+            reference=by_label[label].reference,
+            label=label,
+            kind=by_label[label].kind,
+            value=label.lower(),
+        )
+        for label in labels
+    )
+    planned = PrefillPlan(FillPlan(url=page, entries=entries), ())
+
+    result = driver.fill_form(planned.plan)
+    stop.close(timeout=30)
+    _wait(driver)
+    outcome = outcome_of(UUID(int=1), 1, planned, result, "2026-10-05T10:00:00.000Z")
+
+    assert outcome.status is DriverStatus.PAGE_ACTED, result
+    assert outcome.banner == FALLBACK_BANNERS[DriverStatus.PAGE_ACTED]
+    assert outcome.banner is not None and outcome.banner.retry is False
+    unreached = [item.label for item in outcome.not_attempted]
+    assert {"Later", "Last"} <= set(unreached)
+    reported = [
+        *(item.label for item in outcome.filled),
+        *(item.label for item in outcome.declined),
+        *unreached,
+    ]
+    assert sorted(reported) == sorted(labels)  # each planned field exactly once
+    assert outcome.empty_count == len(outcome.declined) + len(unreached)
+    # Only the fixture's own script sent the form, at most once; the driver sent nothing.
+    assert server.hits[SUBMITTED] <= 1
+    assert server.hits[SUBMIT_EVENT] <= 1

@@ -25,6 +25,7 @@ describe("the copy denylist, app-wide", () => {
     expect(COPY_FILES).toEqual(
       expect.arrayContaining([
         "copy/cost.ts",
+        "copy/fallback.ts",
         "copy/offers.ts",
         "copy/onboarding.ts",
         "copy/shell.ts",
@@ -40,6 +41,15 @@ describe("the copy denylist, app-wide", () => {
     expect(docCommentAt(source, banner?.offset ?? 0)).toContain(ERROR_BANNER_TAG);
     const plain = literals(source).find((literal) => literal.text === "Watched offers");
     expect(docCommentAt(source, plain?.offset ?? 0)).not.toContain(ERROR_BANNER_TAG);
+  });
+
+  it("lets only the page-acted sentence of the driver banners end with !", () => {
+    const source = readSource("copy/fallback.ts");
+    const loud = literals(source).filter((literal) => literal.text.includes("!"));
+    expect(loud.map((literal) => literal.text)).toEqual([
+      "La page a peut-être envoyé le formulaire toute seule ; vérifie sur le site de l'employeur avant de marquer quoi que ce soit !",
+    ]);
+    expect(docCommentAt(source, loud[0]?.offset ?? 0)).toContain(ERROR_BANNER_TAG);
   });
 
   it.each(COPY_FILES)("finds no breach in %s", (file) => {

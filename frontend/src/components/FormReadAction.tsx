@@ -12,23 +12,32 @@ import {
   QUESTIONS_CHANGED,
   READ_FORM,
   READ_FORM_AGAIN,
-  READ_OUTCOMES,
   READING_FORM,
   readFormName,
   unreadableReason,
 } from "../copy/formRead";
+import { type CopyRoute, RETRY_ACTION } from "../copy/fallback";
+import type { CopyPackage } from "./CopyPackageButton";
+import { DriverOutcomeBanner } from "./DriverOutcomeBanner";
 import { GHOST_BUTTON_CLASSES } from "./GhostButton";
+import { InlineErrorBanner } from "./InlineErrorBanner";
 
 /** Reads an Offer's form; the default sends `POST /api/offers/{ref}/form/read`. */
 export type ReadFormApi = (ref: number) => Promise<FormRead>;
 
+/** Which list stays after a read that stored nothing, as a sentence. */
+export function keptSentence(read: FormRead): string {
+  const kept = keptList(read.field_list.source ?? "anticipated");
+  return `${kept.charAt(0).toUpperCase()}${kept.slice(1)}.`;
+}
+
 /**
- * The one line after a read: the counts of a stored list (and whether its questions changed);
- * else what stopped it or why nothing was stored, then which list stays, by its source.
+ * The one line after an `ok` read: the counts of a stored list (and whether its questions
+ * changed), else why nothing was stored, then which list stays, by its source. A read that did
+ * not end `ok` is a banner, never a line.
  */
 export function outcomeLine(read: FormRead): string {
   const kept = keptList(read.field_list.source ?? "anticipated");
-  if (read.status !== "ok") return `${READ_OUTCOMES[read.status]} : ${kept}`;
   if (!read.stored) {
     const note = read.note;
     const why = note === null || note === undefined || note === "questions_changed"
@@ -46,8 +55,12 @@ export function outcomeLine(read: FormRead): string {
  * list was read. Disabled, with its reason inline, when the server says the form cannot be read;
  * it stays focusable (`aria-disabled`), so the reason is heard on keyboard focus. Pressing it
  * opens a visible browser window on the apply URL: its accessible name says so. While the read
- * runs it is busy; then one plain line names the outcome, and a stored list replaces the shown
- * one through `onRead`. Nothing here decides whether a form may be read: the server does.
+ * runs it is busy; then an `ok` read is one plain line, and a stored list replaces the shown one
+ * through `onRead`. Any other status is story 6.6's banner, inside this block under the button:
+ * its sentence, remedy and wall, `Réessayer` where the server allows it, the page as a plain
+ * link, and the Brief's Copy Package (`copy`). A request that failed is the inline error banner,
+ * with a retry while the form may be read. Nothing here decides whether a form may be read: the
+ * server does.
  */
 export function FormReadAction({
   displayNo,
@@ -55,6 +68,9 @@ export function FormReadAction({
   observed,
   onRead,
   api = readForm,
+  applyUrl = "",
+  copy = null,
+  copyRoute = "none",
 }: {
   displayNo: number;
   readability: FormReadability;
@@ -63,25 +79,33 @@ export function FormReadAction({
   /** Receives the field list after a read. */
   onRead: (list: AtsTarget) => void;
   api?: ReadFormApi;
+  /** The employer page, offered as a plain link by a banner that allows it. */
+  applyUrl?: string;
+  /** The Brief's Copy Package, pressed by a banner's `Copier le paquet`; none elsewhere. */
+  copy?: CopyPackage | null;
+  /** Where the package comes from without `copy`: the Brief (outside it), or not yet. */
+  copyRoute?: Exclude<CopyRoute, "here">;
 }) {
   const [busy, setBusy] = useState(false);
-  const [line, setLine] = useState<string | null>(null);
+  const [result, setResult] = useState<FormRead | null>(null);
+  const [failure, setFailure] = useState<string | null>(null);
   const reasonId = useId();
   const blocked = !readability.readable;
 
   const read = (): void => {
     if (blocked || busy) return;
     setBusy(true);
-    setLine(null);
+    setResult(null);
+    setFailure(null);
     api(displayNo).then(
-      (result) => {
+      (answered) => {
         setBusy(false);
-        setLine(outcomeLine(result));
-        onRead(result.field_list);
+        setResult(answered);
+        onRead(answered.field_list);
       },
       (err: unknown) => {
         setBusy(false);
-        setLine(formReadFailed(reasonOf(err)));
+        setFailure(formReadFailed(reasonOf(err)));
       },
     );
   };
@@ -109,10 +133,36 @@ export function FormReadAction({
           {reason}
         </p>
       )}
-      {line === null ? null : (
+      {result === null ? null : result.status === "ok" || result.banner === null || result.banner === undefined ? (
         <p role="status" data-part="form-read-outcome" className="mt-1 font-mono text-row-meta text-text-primary">
-          {line}
+          {outcomeLine(result)}
         </p>
+      ) : (
+        <div data-part="form-read-outcome" className="mt-2 max-w-[var(--spacing-measure)]">
+          <DriverOutcomeBanner
+            action="read"
+            status={result.status}
+            banner={result.banner}
+            fresh
+            remedyCode={result.remedy_code}
+            wallMarkers={result.wall_markers}
+            refusedAs={result.refused_as}
+            note={keptSentence(result)}
+            applyUrl={applyUrl}
+            onRetry={blocked ? undefined : read}
+            copy={copy}
+            copyRoute={copyRoute}
+          />
+        </div>
+      )}
+      {failure === null ? null : (
+        <div data-part="form-read-failure" className="mt-2 max-w-[var(--spacing-measure)]">
+          {blocked ? (
+            <InlineErrorBanner message={failure} />
+          ) : (
+            <InlineErrorBanner message={failure} onRetry={read} retryLabel={RETRY_ACTION} />
+          )}
+        </div>
       )}
     </div>
   );

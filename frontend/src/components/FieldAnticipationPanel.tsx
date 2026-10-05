@@ -25,6 +25,8 @@ import {
 } from "../copy/formRead";
 import { chordPending, chordsHeld, isEditable } from "../keyboard/chords";
 import { useToast } from "../toast/ToastProvider";
+import type { CopyRoute } from "../copy/fallback";
+import type { CopyPackage } from "./CopyPackageButton";
 import { FormReadAction, type ReadFormApi } from "./FormReadAction";
 import { GhostButton } from "./GhostButton";
 import { daysSince, parisDate } from "./parisDate";
@@ -74,6 +76,12 @@ export interface FormReading {
   api?: ReadFormApi;
   /** Called after a read, for the surface to read its Offer again. */
   onRead?: () => void;
+  /** The employer page, which a stop's banner may offer to open (story 6.6). */
+  applyUrl?: string;
+  /** The Brief's Copy Package, which a stop's banner presses; none outside the Brief. */
+  copy?: CopyPackage | null;
+  /** Where the package comes from without `copy`: the Brief, or not yet. */
+  copyRoute?: Exclude<CopyRoute, "here">;
 }
 
 interface Failure {
@@ -216,6 +224,9 @@ export function FieldAnticipationPanel({
             reading.onRead?.();
           }}
           {...(reading.api === undefined ? {} : { api: reading.api })}
+          {...(reading.applyUrl === undefined ? {} : { applyUrl: reading.applyUrl })}
+          {...(reading.copy === undefined ? {} : { copy: reading.copy })}
+          {...(reading.copyRoute === undefined ? {} : { copyRoute: reading.copyRoute })}
         />
       )}
       {banner}

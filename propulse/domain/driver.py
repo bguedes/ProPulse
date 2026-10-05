@@ -24,9 +24,17 @@ a login step or an account-creation step stops the driver (``captcha``, ``login_
 ``account_required``). What was seen is named by closed :class:`WallMarker` values, never by page
 text. :data:`CLIPBOARD_FALLBACK` is the one place that says an outcome leaves the offer on the
 Copy Package path: every status but ``ok`` (AD-17).
+
+Story 6.6 classifies those statuses for the Brief, on the server (AD-17):
+:data:`FALLBACK_BANNERS` gives each one its :class:`BannerKind` and whether a retry or opening
+the page in Bruno's own browser is offered (``page_acted`` is never retryable: a second fill
+after a page acted could send twice), and :func:`remedy_code_of` turns the companion's English
+remedy strings into a closed :class:`RemedyCode`, so that text never reaches the Brief.
 """
 
+from collections.abc import Mapping
 from enum import StrEnum, unique
+from types import MappingProxyType
 from typing import Annotated, Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -236,6 +244,94 @@ class SubmitKind(StrEnum):
 
 class _Frozen(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
+
+
+@unique
+class BannerKind(StrEnum):
+    """How the Brief renders a status other than ``ok`` (story 6.6): a closed set."""
+
+    DANGER = "danger"
+    """The page may have acted on its own: check the employer's site before marking."""
+    TRANSIENT = "transient"
+    """Pressing again may work."""
+    WALL = "wall"
+    """A human step on the employer's site: a CAPTCHA, a sign-in, an account."""
+    REFUSAL = "refusal"
+    """ProPulse will not drive this page."""
+
+
+class FallbackBanner(_Frozen):
+    """The banner of one status: its kind, and which affordances it offers besides the copy.
+
+    Attributes:
+        kind: How it reads.
+        retry: Whether pressing the same action again may change the outcome.
+        open_page: Whether opening the employer's page in Bruno's own browser is offered.
+    """
+
+    kind: BannerKind
+    retry: bool
+    open_page: bool
+
+
+_DANGER: Final = FallbackBanner(kind=BannerKind.DANGER, retry=False, open_page=True)
+_TRANSIENT: Final = FallbackBanner(kind=BannerKind.TRANSIENT, retry=True, open_page=True)
+_WALL: Final = FallbackBanner(kind=BannerKind.WALL, retry=False, open_page=True)
+_REFUSED: Final = FallbackBanner(kind=BannerKind.REFUSAL, retry=False, open_page=True)
+
+FALLBACK_BANNERS: Final[Mapping[DriverStatus, FallbackBanner]] = MappingProxyType(
+    {
+        DriverStatus.PAGE_ACTED: _DANGER,
+        DriverStatus.DRIVER_UNAVAILABLE: _TRANSIENT,
+        DriverStatus.DRIVER_BUSY: _TRANSIENT,
+        DriverStatus.WINDOW_CLOSED: _TRANSIENT,
+        DriverStatus.NAVIGATION_FAILED: _TRANSIENT,
+        DriverStatus.DEADLINE: _TRANSIENT,
+        DriverStatus.FAILED: _TRANSIENT,
+        DriverStatus.CAPTCHA: _WALL,
+        DriverStatus.LOGIN_REQUIRED: _WALL,
+        DriverStatus.ACCOUNT_REQUIRED: _WALL,
+        DriverStatus.FORM_IN_FRAME: _REFUSED,
+        DriverStatus.NO_FORM: _REFUSED,
+        DriverStatus.HOST_REFUSED: _REFUSED,
+        DriverStatus.JOB_BOARD_REFUSED: _REFUSED,
+    }
+)
+"""The banner of every status in :data:`CLIPBOARD_FALLBACK` (a test keeps the keys equal).
+
+A retry only where pressing again can change the outcome; a wall, a frame or a page without a
+form meets the same stop in a fresh context. ``page_acted`` is never retried. Every banner
+offers the employer's page as a plain link (the Brief shows it only for an http or https apply
+URL): the app never drives, fills nor watches that page. A pre-fill that ``failed`` without
+reporting what it typed loses its retry (:func:`propulse.domain.prefill.outcome_banner`)."""
+
+
+def banner_of(status: DriverStatus | None) -> FallbackBanner | None:
+    """The banner of ``status``; ``None`` for ``ok`` or an operation that never reached it."""
+    return None if status is None else FALLBACK_BANNERS.get(status)
+
+
+@unique
+class RemedyCode(StrEnum):
+    """What resolves a ``driver_unavailable``, as a closed code the Brief words in French."""
+
+    BROWSER_MISSING = "browser_missing"
+    CHANNEL_INVALID = "channel_invalid"
+    COMPANION_DOWN = "companion_down"
+
+
+_REMEDY_CODES: Final[Mapping[str, RemedyCode]] = MappingProxyType(
+    {
+        BROWSER_REMEDY: RemedyCode.BROWSER_MISSING,
+        CHANNEL_REMEDY: RemedyCode.CHANNEL_INVALID,
+        COMPANION_REMEDY: RemedyCode.COMPANION_DOWN,
+    }
+)
+
+
+def remedy_code_of(remedy: str | None) -> RemedyCode | None:
+    """The closed code of one of the three remedy constants; ``None`` for anything else."""
+    return None if remedy is None else _REMEDY_CODES.get(remedy)
 
 
 def _refused_as_matches(status: DriverStatus, refused_as: str | None) -> None:

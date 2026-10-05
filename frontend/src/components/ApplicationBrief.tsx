@@ -55,7 +55,7 @@ import {
   toneViolation,
 } from "../copy/offers";
 import { BriefRow, BriefSection } from "./BriefSection";
-import { CopyPackageButton, useCopyPackage } from "./CopyPackageButton";
+import { type CopyPackage, CopyPackageButton, useCopyPackage } from "./CopyPackageButton";
 import { cvPlainLines, CvPreviewCard } from "./CvPreviewCard";
 import { EnsembleFallbackNotice } from "./EnsembleFallbackNotice";
 import { EnsembleInspector } from "./EnsembleOverlay";
@@ -334,6 +334,9 @@ export function ApplicationBrief({
   const showFooter =
     brief !== null && ((present(brief.cv) && packageLink !== null) || (present(brief.application) && knownVersion !== null));
   const applyUrl = (brief === null ? offer.apply_url : brief.apply_url) ?? "";
+  // One Copy Package for the Brief: the footer's button and every driver banner's
+  // `Copier le paquet` press the same freeze and clipboard write (story 6.6).
+  const copy = useCopyPackage(offer.display_no, packageApi);
 
   return (
     <section aria-labelledby={titleId} data-part="application-brief" className="flex min-h-full flex-col">
@@ -433,6 +436,8 @@ export function ApplicationBrief({
             navigate={navigate}
             formReadApi={formReadApi}
             onRead={onGenerated}
+            applyUrl={applyUrl}
+            copy={showFooter ? copy : null}
           />
         )}
       </div>
@@ -447,7 +452,8 @@ export function ApplicationBrief({
           latestPrefill={brief.latest_prefill ?? null}
           prefillApi={prefillApi}
           onReloadBrief={onReloadBrief}
-          api={packageApi}
+          copy={copy}
+          applyUrl={applyUrl}
           applicationApi={applicationApi}
           navigate={navigate}
         />
@@ -463,7 +469,8 @@ export function ApplicationBrief({
  * until a copy answers a newer one; then `Mark as submitted` while the Application's status
  * allows it and a package is frozen, or the submitted line once it is marked (from this footer's
  * own mark, else the Brief read). The mark sends the version shown here, the one last copied. A
- * failed copy's or mark's banner sits under them. Copy Package stays after a mark.
+ * failed copy's or mark's banner sits under them. Copy Package stays after a mark, and it never
+ * depends on a read's or a pre-fill's outcome (story 6.6): `copy` is the Brief's one Copy Package.
  */
 function BriefFooter({
   displayNo,
@@ -474,7 +481,8 @@ function BriefFooter({
   latestPrefill,
   prefillApi,
   onReloadBrief,
-  api,
+  copy,
+  applyUrl,
   applicationApi,
   navigate,
 }: {
@@ -491,11 +499,13 @@ function BriefFooter({
   prefillApi: PrefillApi;
   /** Read the Brief again: after an `illegal_transition` (marked elsewhere) or a `package_changed`. */
   onReloadBrief: () => void;
-  api: PackageApi;
+  /** The Brief's Copy Package, shared with the driver banners. */
+  copy: CopyPackage;
+  /** The employer page, which a pre-fill banner may offer to open. */
+  applyUrl: string;
   applicationApi: ApplicationApi;
   navigate: (path: string) => void;
 }) {
-  const copy = useCopyPackage(displayNo, api);
   // A reply is at least as recent as the read it follows; a later read may name a newer one.
   const version =
     copy.version !== null && knownVersion !== null
@@ -523,6 +533,8 @@ function BriefFooter({
                 latest={latestPrefill}
                 api={prefillApi}
                 onDone={onReloadBrief}
+                applyUrl={applyUrl}
+                copy={copy}
               />
             )}
             <PackageLink path={packageLink} navigate={navigate} />
@@ -567,6 +579,8 @@ function BriefSections({
   navigate,
   formReadApi,
   onRead,
+  applyUrl,
+  copy,
 }: {
   brief: BriefView;
   answers: AnswersApi;
@@ -574,6 +588,10 @@ function BriefSections({
   formReadApi?: ReadFormApi | undefined;
   /** Reads the Offer and its Brief again once its form was read. */
   onRead?: (() => void) | undefined;
+  /** The employer page, which a read banner may offer to open. */
+  applyUrl: string;
+  /** The Brief's Copy Package, which a read banner presses; `null` before a package exists. */
+  copy: CopyPackage | null;
 }) {
   const score = brief.score;
   const views = present(brief.answers) ? (brief.answers.views ?? []) : null;
@@ -635,10 +653,13 @@ function BriefSections({
               readability: brief.form_readability,
               ...(formReadApi === undefined ? {} : { api: formReadApi }),
               ...(onRead === undefined ? {} : { onRead }),
+              applyUrl,
+              copy,
             }}
           />
         )}
       </BriefSection>
+
     </>
   );
 }

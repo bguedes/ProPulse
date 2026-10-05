@@ -6,7 +6,8 @@
  * is the driver's status and the Offer's field list as the server now resolves it (observed
  * when the read was stored); a status other than `ok` is still an answer, which the panel shows
  * as one line. A refusal (`form_not_readable`) is an `ApiRequestError`. Every type comes from
- * `schema.ts`; nothing here derives a field.
+ * `schema.ts`; nothing here derives a field. A stop carries the server's classification
+ * (story 6.6): its `banner` (kind, retry, open the page) and a closed `remedy_code`.
  */
 import { type Fetcher, isRecord, requestData, unreadable, writeInit } from "./http";
 import { isAtsTarget } from "./offers";
@@ -17,6 +18,10 @@ type Schemas = components["schemas"];
 export type FormRead = Schemas["FormRead"];
 export type DriverStatus = Schemas["DriverStatus"];
 export type ReadNote = Schemas["ReadNote"];
+export type FallbackBanner = Schemas["FallbackBanner"];
+export type BannerKind = Schemas["BannerKind"];
+export type RemedyCode = Schemas["RemedyCode"];
+export type WallMarker = Schemas["WallMarker"];
 
 const FORM_READ_PATH = "/api/offers/{ref}/form/read" satisfies keyof paths;
 
@@ -52,6 +57,56 @@ const NOTE_SET = {
   questions_changed: true,
 } as const satisfies Record<ReadNote, true>;
 
+export const BANNER_KIND_SET = {
+  danger: true,
+  transient: true,
+  wall: true,
+  refusal: true,
+} as const satisfies Record<BannerKind, true>;
+
+export const REMEDY_CODE_SET = {
+  browser_missing: true,
+  channel_invalid: true,
+  companion_down: true,
+} as const satisfies Record<RemedyCode, true>;
+
+function absent(value: unknown): boolean {
+  return value === undefined || value === null;
+}
+
+/** A banner as the server classifies it, or none. */
+export function isBannerOrNone(value: unknown): boolean {
+  return (
+    absent(value) ||
+    (isRecord(value) &&
+      typeof value["kind"] === "string" &&
+      Object.hasOwn(BANNER_KIND_SET, value["kind"]) &&
+      typeof value["retry"] === "boolean" &&
+      typeof value["open_page"] === "boolean")
+  );
+}
+
+/** A closed remedy code, or none. */
+export function isRemedyOrNone(value: unknown): boolean {
+  return absent(value) || (typeof value === "string" && Object.hasOwn(REMEDY_CODE_SET, value));
+}
+
+/** A count of fields left empty, when given. */
+export function isCountOrNone(value: unknown): boolean {
+  return value === undefined || (Number.isInteger(value) && (value as number) >= 0);
+}
+
+/** `page_acted` is never offered a retry: a second fill could send the form twice. */
+export function retrySafe(status: unknown, banner: unknown): boolean {
+  return status !== "page_acted" || !isRecord(banner) || banner["retry"] !== true;
+}
+
+/** A banner exactly when the status is not `ok` (or absent): never a silent default. */
+export function bannerMatches(status: unknown, banner: unknown): boolean {
+  const stopped = typeof status === "string" && status !== "ok";
+  return stopped ? isRecord(banner) : absent(banner);
+}
+
 export function formReadPath(ref: number): string {
   return FORM_READ_PATH.replace("{ref}", String(ref));
 }
@@ -68,7 +123,13 @@ function isFormRead(value: unknown): value is FormRead {
       (typeof value["note"] === "string" && Object.hasOwn(NOTE_SET, value["note"]))) &&
     // A stored read shows the list it stored.
     (value["stored"] !== true ||
-      (isRecord(value["field_list"]) && value["field_list"]["source"] === "observed"))
+      (isRecord(value["field_list"]) && value["field_list"]["source"] === "observed")) &&
+    isBannerOrNone(value["banner"]) &&
+    bannerMatches(value["status"], value["banner"]) &&
+    isRemedyOrNone(value["remedy_code"]) &&
+    // A read types nothing: it leaves no field empty.
+    (value["empty_count"] === undefined || value["empty_count"] === 0) &&
+    retrySafe(value["status"], value["banner"])
   );
 }
 

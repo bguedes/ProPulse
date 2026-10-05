@@ -20,8 +20,9 @@ import {
   prefillPath,
 } from "../src/api/prefill";
 import { ApplicationBrief } from "../src/components/ApplicationBrief";
-import { emptyFields, newerOutcome, PrefillAction, prefillLine } from "../src/components/PrefillAction";
-import { NOT_READY, PREFILL_NAME, PREFILL_STOPS } from "../src/copy/prefill";
+import { emptyGroups, newerOutcome, PrefillAction, prefillLine } from "../src/components/PrefillAction";
+import { FALLBACK_SENTENCES } from "../src/copy/fallback";
+import { NOT_READY, PREFILL_NAME } from "../src/copy/prefill";
 import { ToastProvider } from "../src/toast/ToastProvider";
 import { briefOf, offer } from "./morning-support";
 import { type Deferred, deferred } from "./support";
@@ -52,6 +53,8 @@ function outcome(changes: Partial<PrefillOutcome> = {}): PrefillOutcome {
     wall_markers: [],
     handed_over: true,
     at: "2026-10-05T08:00:00.000Z",
+    banner: null,
+    empty_count: 4,
     ...changes,
   };
 }
@@ -105,9 +108,12 @@ describe("the pre-fill action", () => {
       "Formulaire pré-rempli (version 2) : 3 champs saisis, 4 laissés vides. Relis-le, puis envoie-le toi-même.",
     );
     expect(line.textContent ?? "").not.toMatch(NEVER_SENT);
-    const empty = within(screen.getByRole("list"));
-    expect(empty.getAllByRole("listitem").map((item) => item.textContent)).toEqual([
+    const declined = within(screen.getByRole("list", { name: "Refusés par le navigateur" }));
+    expect(declined.getAllByRole("listitem").map((item) => item.textContent)).toEqual([
       "Phone : champ changé depuis la lecture",
+    ]);
+    const skipped = within(screen.getByRole("list", { name: "Laissés vides" }));
+    expect(skipped.getAllByRole("listitem").map((item) => item.textContent)).toEqual([
       "Salary expectation : pas de valeur",
       "Why this team? : trop long pour le champ",
       "Cover letter : fichier autre que le CV",
@@ -121,7 +127,7 @@ describe("the pre-fill action", () => {
     expect(screen.getByRole("status")).toHaveTextContent("Formulaire pré-rempli (version 1)");
   });
 
-  it("names a stop in words, what it still typed, and what it never reached", () => {
+  it("names a stop in its banner, what it still typed, and what it never reached", () => {
     const stopped = outcome({
       status: "deadline",
       handed_over: false,
@@ -131,16 +137,23 @@ describe("the pre-fill action", () => {
         { label: "Email", reference: "input|id|email" },
         { label: "Resume/CV *", reference: "input|id|resume" },
       ],
+      banner: { kind: "transient", retry: true, open_page: false },
+      empty_count: 5,
     });
-    expect(prefillLine(stopped)).toBe(
-      `${PREFILL_STOPS.deadline} (version 2) : 1 champ saisi, 3 laissés vides, 2 non atteints. Copy Package reste disponible.`,
-    );
+    expect(prefillLine(stopped)).toBeNull();
     action("ready", { prefill: vi.fn() }, stopped);
+    const banner = screen.getByRole("status", { name: "Pré-remplissage : délai dépassé" });
+    expect(banner).toHaveTextContent("Délai dépassé.");
+    expect(banner).toHaveTextContent("1 champ déjà saisi : relis-le.");
     expect(within(screen.getByRole("list", { name: "Saisis" })).getByText("Full name")).toBeInTheDocument();
     const unreached = within(screen.getByRole("list", { name: "Non atteints" }));
-    expect(unreached.getAllByRole("listitem").map((item) => item.textContent)).toEqual(["Email", "Resume/CV *"]);
-    for (const status of Object.keys(PREFILL_STOPS)) {
-      expect(PREFILL_STOPS[status as keyof typeof PREFILL_STOPS]).not.toMatch(NEVER_SENT);
+    expect(unreached.getAllByRole("listitem").map((item) => item.textContent)).toEqual([
+      "Email : pas atteint avant l'arrêt",
+      "Resume/CV * : pas atteint avant l'arrêt",
+    ]);
+    for (const status of Object.keys(FALLBACK_SENTENCES) as (keyof typeof FALLBACK_SENTENCES)[]) {
+      const context = { host: "jobs.lever.co", refusedAs: "linkedin.com", route: "here" as const };
+      expect(FALLBACK_SENTENCES[status].prefill(context)).not.toMatch(NEVER_SENT);
     }
   });
 
@@ -151,22 +164,36 @@ describe("the pre-fill action", () => {
       filled: [],
       declined: [],
       not_attempted: [{ label: "Email", reference: "input|id|email" }],
+      banner: { kind: "transient", retry: false, open_page: true },
+      empty_count: 4,
     });
-    expect(prefillLine(failed)).toContain("vérifie la fenêtre");
-    expect(prefillLine(failed)).not.toMatch(/0 champ/);
     action("ready", { prefill: vi.fn() }, failed);
-    expect(screen.queryByRole("list", { name: "Non atteints" })).toBeNull();
+    const banner = screen.getByRole("status", { name: "Pré-remplissage : échec inattendu" });
+    expect(banner).toHaveTextContent("vérifie la fenêtre");
+    expect(banner.textContent ?? "").not.toMatch(/0 champ/);
   });
 
   it("says one field in the singular", () => {
-    const one = outcome({ status: null, handed_over: false, filled: [], declined: [], skipped: [{ label: "Salary", reason: "no_value" }] });
+    const one = outcome({
+      status: null,
+      handed_over: false,
+      filled: [],
+      declined: [],
+      skipped: [{ label: "Salary", reason: "no_value" }],
+      empty_count: 1,
+    });
     expect(prefillLine(one)).toBe("Rien à pré-remplir (version 2) : 1 champ laissé vide. Copy Package reste disponible.");
-    const ok = outcome({ filled: [{ reference: "a", label: "A", kind: "text" }], declined: [], skipped: [{ label: "S", reason: "no_value" }] });
+    const ok = outcome({
+      filled: [{ reference: "a", label: "A", kind: "text" }],
+      declined: [],
+      skipped: [{ label: "S", reason: "no_value" }],
+      empty_count: 1,
+    });
     expect(prefillLine(ok)).toBe(
       "Formulaire pré-rempli (version 2) : 1 champ saisi, 1 laissé vide. Relis-le, puis envoie-le toi-même.",
     );
-    expect(emptyFields(outcome({ declined: [], skipped: [{ label: "", reason: "unlabelled" }] }))).toEqual([
-      "Champ sans libellé : champ sans libellé",
+    expect(emptyGroups(outcome({ declined: [], skipped: [{ label: "", reason: "unlabelled" }] }))).toEqual([
+      { heading: "Laissés vides", part: "prefill-skipped", items: ["Champ sans libellé : champ sans libellé"] },
     ]);
   });
 
@@ -288,7 +315,7 @@ describe("the Brief footer", () => {
     expect(footer.getByRole("button", { name: "Copy Package" })).toBeInTheDocument();
     expect(footer.getByRole("button", { name: PREFILL_NAME })).toBeInTheDocument();
     expect(footer.getByRole("button", { name: "Mark as submitted" })).toBeInTheDocument();
-    expect(footer.getByRole("status")).toHaveTextContent("Formulaire pré-rempli (version 1)");
+    expect(footer.getAllByRole("status")[0]).toHaveTextContent("Formulaire pré-rempli (version 1)");
 
     await userEvent.setup().click(footer.getByRole("button", { name: PREFILL_NAME }));
 

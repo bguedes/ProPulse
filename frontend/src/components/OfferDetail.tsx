@@ -268,6 +268,8 @@ export function OfferDetail({
             reading={{
               displayNo: offer.display_no,
               readability: offer.form_readability,
+              applyUrl: offer.apply_url ?? "",
+              copyRoute: "brief",
               ...(onGenerated === undefined ? {} : { onRead: onGenerated }),
             }}
           />

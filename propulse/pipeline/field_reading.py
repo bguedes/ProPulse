@@ -21,6 +21,11 @@ shown before stays. A store failure after a good read is ``store_failed`` ("lu, 
 enregistré"), never a failed read. When the stored list asks other open questions than the list
 shown before (other labels or budgets), the outcome says ``questions_changed``: the drafts
 written against the earlier list are stale.
+
+Story 6.6: a read that did not end ``ok`` carries what the Brief's banner needs, derived on the
+server: its ``banner`` (:func:`propulse.domain.driver.banner_of`), the closed ``remedy_code``
+of the companion's remedy (never its English text), the wall markers and ``refused_as``. A read
+types nothing, so its ``empty_count`` is always 0.
 """
 
 from collections.abc import Callable
@@ -33,7 +38,16 @@ from propulse import observability
 from propulse.domain.answers import open_questions
 from propulse.domain.ats import AtsTarget, FieldKind
 from propulse.domain.components import Component
-from propulse.domain.driver import DriverStatus, FormRequest, ObservedForm
+from propulse.domain.driver import (
+    DriverStatus,
+    FallbackBanner,
+    FormRequest,
+    ObservedForm,
+    RemedyCode,
+    WallMarker,
+    banner_of,
+    remedy_code_of,
+)
 from propulse.domain.form_keys import FormKey, UnreadableReason, form_key, form_readability
 from propulse.domain.observed_fields import observed_target
 from propulse.domain.offers import Offer
@@ -75,12 +89,28 @@ class FormReadOutcome:
         field_list: The Offer's field list as the resolver answers it after the read.
         stored: Whether the read was stored as the form's observed list.
         note: What an ``ok`` read adds; ``None`` for a plain stored read or a stop.
+        remedy_code: What resolves a ``driver_unavailable``, as a closed code.
+        wall_markers: What the wall check saw.
+        refused_as: The job board a refused read was refused as.
     """
 
     status: DriverStatus
     field_list: AtsTarget
     stored: bool
     note: ReadNote | None = None
+    remedy_code: RemedyCode | None = None
+    wall_markers: tuple[WallMarker, ...] = ()
+    refused_as: str | None = None
+
+    @property
+    def banner(self) -> FallbackBanner | None:
+        """How the Brief renders a status other than ``ok``; derived, never stored."""
+        return banner_of(self.status)
+
+    @property
+    def empty_count(self) -> int:
+        """The fields left empty: a read types nothing, so always 0."""
+        return 0
 
 
 def storable(form: ObservedForm) -> bool:
@@ -137,7 +167,15 @@ class FieldReading:
         form = self._driving.read_form(FormRequest(url=offer.apply_url), offer_id=offer.id)
         if not storable(form):
             note = ReadNote.NOT_KEPT if form.status is DriverStatus.OK else None
-            return FormReadOutcome(form.status, before, stored=False, note=note)
+            return FormReadOutcome(
+                form.status,
+                before,
+                stored=False,
+                note=note,
+                remedy_code=remedy_code_of(form.remedy),
+                wall_markers=form.wall_markers,
+                refused_as=form.refused_as,
+            )
         if redirected(form, key):
             return FormReadOutcome(form.status, before, stored=False, note=ReadNote.REDIRECTED)
         target = observed_target(form, key.ats, observability.format_timestamp(self._clock()))

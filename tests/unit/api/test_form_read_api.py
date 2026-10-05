@@ -12,7 +12,16 @@ from propulse import observability
 from propulse.api.app import create_app
 from propulse.domain.answers import DraftedAnswer, NewAnswerDraft
 from propulse.domain.ats import AtsTarget, FieldKind
-from propulse.domain.driver import ControlKind, DriverStatus, ObservedControl, ObservedForm
+from propulse.domain.driver import (
+    BROWSER_REMEDY,
+    CLIPBOARD_FALLBACK,
+    FALLBACK_BANNERS,
+    ControlKind,
+    DriverStatus,
+    ObservedControl,
+    ObservedForm,
+    WallMarker,
+)
 from propulse.pipeline.manual_offer import ManualOfferService
 from tests.fixtures.adaptation import adapted_document
 from tests.fixtures.cv.fakes import RecordingSink
@@ -347,3 +356,55 @@ def test_an_edit_follows_its_question_when_a_reread_moves_the_label(rig: Rig) ->
     views = {v["field"]: v for v in rig.client.get("/api/offers/1").json()["data"]["answers"]}
     assert views[moved]["text"] == "Mon texte." and views[moved]["asked"] is True
     assert REAL_QUESTION not in views
+
+
+@pytest.mark.parametrize("status", sorted(CLIPBOARD_FALLBACK))
+def test_a_stop_carries_the_servers_banner_and_no_english_remedy(
+    rig: Rig, status: DriverStatus
+) -> None:
+    """Story 6.6: the server classifies each stop; the Brief only renders it."""
+    rig.add(apply_url=LEVER_APPLY)
+    unavailable = status is DriverStatus.DRIVER_UNAVAILABLE
+    walled = status is DriverStatus.LOGIN_REQUIRED
+    rig.driver.form = ObservedForm(
+        host="jobs.lever.co",
+        status=status,
+        remedy=BROWSER_REMEDY if unavailable else None,
+        refused_as="linkedin.com" if status is DriverStatus.JOB_BOARD_REFUSED else None,
+        wall_markers=(WallMarker.PASSWORD_FIELD,) if walled else (),
+    )
+
+    response = _read(rig)
+
+    data = response.json()["data"]
+    assert data["banner"] == FALLBACK_BANNERS[status].model_dump(mode="json")
+    assert data["remedy_code"] == ("browser_missing" if unavailable else None)
+    assert data["wall_markers"] == (["password_field"] if walled else [])
+    assert data["refused_as"] == (
+        "linkedin.com" if status is DriverStatus.JOB_BOARD_REFUSED else None
+    )
+    assert data["empty_count"] == 0
+    assert BROWSER_REMEDY not in response.text
+
+
+def test_an_ok_read_has_no_banner(rig: Rig) -> None:
+    rig.add(apply_url=LEVER_APPLY)
+
+    data = _read(rig).json()["data"]
+
+    assert data["banner"] is None and data["remedy_code"] is None
+
+
+def test_a_reads_banner_must_be_its_status_and_it_types_nothing() -> None:
+    from propulse.api.form_reading import FormRead
+    from propulse.domain.ats import anticipate
+
+    target = anticipate(LEVER_APPLY)
+    banner = FALLBACK_BANNERS[DriverStatus.CAPTCHA]
+    FormRead(status=DriverStatus.CAPTCHA, field_list=target, stored=False, banner=banner)
+    with pytest.raises(ValueError, match="banner"):
+        FormRead(status=DriverStatus.OK, field_list=target, stored=False, banner=banner)
+    with pytest.raises(ValueError, match="banner"):
+        FormRead(status=DriverStatus.CAPTCHA, field_list=target, stored=False)
+    with pytest.raises(ValueError, match="types nothing"):
+        FormRead(status=DriverStatus.OK, field_list=target, stored=False, empty_count=1)

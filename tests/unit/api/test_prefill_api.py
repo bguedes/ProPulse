@@ -8,7 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from propulse.api.app import create_app
-from propulse.domain.driver import DriverStatus
+from propulse.domain.driver import FALLBACK_BANNERS, DriverStatus
 from propulse.pipeline.manual_offer import ManualOfferService
 from propulse.ports.errors import PrefillInProgress, StoreUnavailable
 from tests.fixtures.adaptation import adapted_document
@@ -257,3 +257,84 @@ def test_a_detail_without_the_resolver_reports_no_readiness(rig: Rig) -> None:
     detail = TestClient(app, headers=CLI).get("/api/offers/1").json()["data"]
 
     assert detail["prefill_readiness"] is None
+
+
+def test_a_stopped_prefill_carries_its_banner_unreached_and_empty_count_everywhere(
+    rig: Rig,
+) -> None:
+    """Story 6.6: the envelope, the Brief and the detail carry the derived fields."""
+    _ready(rig)
+    rig.driver.fill_status = DriverStatus.WINDOW_CLOSED
+
+    outcome = _prefill(rig).json()["data"]
+    brief = rig.client.get("/api/offers/1/brief").json()["data"]["latest_prefill"]
+    detail = rig.client.get("/api/offers/1").json()["data"]["latest_prefill"]
+
+    assert outcome["banner"] == FALLBACK_BANNERS[DriverStatus.WINDOW_CLOSED].model_dump(mode="json")
+    planned = len(rig.driver.fills[0].entries)
+    assert len(outcome["not_attempted"]) == planned
+    assert outcome["empty_count"] == planned + len(outcome["skipped"])
+    assert outcome["remedy_code"] is None
+    assert brief == outcome == detail
+
+
+ACKNOWLEDGE = "/api/offers/{n}/form/prefill/acknowledge"
+
+
+def test_after_the_page_acted_a_prefill_waits_for_the_site_check(rig: Rig) -> None:
+    """Story 6.6: a second fill after ``page_acted`` could send twice; the user checks first."""
+    _ready(rig)
+    rig.driver.fill_status = DriverStatus.PAGE_ACTED
+    assert _prefill(rig).json()["data"]["status"] == "page_acted"
+    rig.driver.fill_status = DriverStatus.OK
+
+    refused = _prefill(rig)
+    brief = rig.client.get("/api/offers/1/brief").json()["data"]
+    detail = rig.client.get("/api/offers/1").json()["data"]
+
+    assert refused.status_code == 409
+    assert refused.json()["error"]["code"] == "check_employer_site"
+    assert brief["prefill_readiness"] == detail["prefill_readiness"] == "check_employer_site"
+    assert brief["latest_prefill"]["status"] == "page_acted"
+    assert len(rig.driver.fills) == 1
+
+    acknowledged = rig.client.post(ACKNOWLEDGE.format(n=1))
+    again = rig.client.post(ACKNOWLEDGE.format(n=1))
+
+    assert acknowledged.status_code == 200
+    assert acknowledged.json()["data"] == {"acknowledged": True}
+    assert again.json()["data"] == {"acknowledged": False}  # nothing pending any more
+    brief = rig.client.get("/api/offers/1/brief").json()["data"]
+    assert brief["prefill_readiness"] == "ready"
+    assert brief["latest_prefill"]["status"] == "page_acted"  # the outcome stays shown
+    assert _prefill(rig).json()["data"]["status"] == "ok"
+    assert len(rig.driver.fills) == 2
+    assert [ack[1] for ack in rig.prefills.acknowledgements] == [1]
+
+
+def test_marking_the_application_sent_ends_the_site_check(rig: Rig) -> None:
+    _ready(rig)
+    rig.driver.fill_status = DriverStatus.PAGE_ACTED
+    _prefill(rig)
+    offer_id = rig.offers.offers[0].id
+    application = rig.offers.applications[offer_id]
+    rig.offers.applications[offer_id] = application.model_copy(
+        update={"status": "submitted_manually"}
+    )
+
+    brief = rig.client.get("/api/offers/1/brief").json()["data"]
+
+    assert brief["prefill_readiness"] == "already_submitted"
+    assert rig.client.post(ACKNOWLEDGE.format(n=1)).json()["data"] == {"acknowledged": False}
+
+
+def test_the_acknowledgement_needs_the_client_header_and_records_nothing_without_a_stop(
+    rig: Rig,
+) -> None:
+    _ready(rig)
+    page = TestClient(rig.client.app, headers={"X-ProPulse-Client": "page"})
+
+    assert page.post(ACKNOWLEDGE.format(n=1)).status_code == 403
+    assert rig.client.post(ACKNOWLEDGE.format(n=1)).json()["data"] == {"acknowledged": False}
+    assert rig.client.post(ACKNOWLEDGE.format(n=99)).status_code == 404
+    assert rig.prefills.acknowledgements == []

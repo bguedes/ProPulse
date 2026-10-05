@@ -29,6 +29,7 @@ from propulse.pipeline.prefill import NOT_RECORDED_EVENT, PREFILLED_EVENT
 from propulse.ports.errors import (
     AdaptationRejected,
     AlreadySubmitted,
+    CheckEmployerSite,
     ExportFailed,
     FormChanged,
     FormNotRead,
@@ -36,6 +37,7 @@ from propulse.ports.errors import (
     GenerationRunning,
     NotAdapted,
     PrefillInProgress,
+    StoreError,
     StoreUnavailable,
 )
 from tests.fixtures.adaptation import adapted_document
@@ -542,3 +544,45 @@ def test_a_freeze_past_its_bound_calls_no_driver_and_reports_deadline(rig: Rig) 
     assert rig.driver.fills == []
     assert outcome.status is DriverStatus.DEADLINE and outcome.handed_over is False
     assert outcome.filled == () and len(outcome.not_attempted) == 5
+
+
+def test_a_page_acted_fill_blocks_the_next_until_acknowledged_and_audits_it(
+    rig: Rig, sink: RecordingSink
+) -> None:
+    """Story 6.6: the refusal comes before any freeze, and the acknowledgement is audited."""
+    _ready(rig)
+    rig.driver.fill_status = DriverStatus.PAGE_ACTED
+    rig.prefill.run(1)
+    frozen = len(rig.snapshots.rows)
+
+    with pytest.raises(CheckEmployerSite):
+        rig.prefill.run(1)
+    assert len(rig.snapshots.rows) == frozen and len(rig.driver.fills) == 1
+
+    assert rig.prefill.acknowledge(1) is True
+    [event] = sink.by_event("application.prefill_site_checked")
+    assert event.payload == {"version": 1} and event.actor == "bruno"
+    rig.driver.fill_status = DriverStatus.OK
+    assert rig.prefill.run(1).status is DriverStatus.OK
+
+
+def test_an_unreadable_acknowledgement_keeps_the_check_pending(
+    rig: Rig, sink: RecordingSink
+) -> None:
+    _ready(rig)
+    rig.driver.fill_status = DriverStatus.PAGE_ACTED
+    rig.prefill.run(1)
+    offer = rig.offers.offers[0]
+    target = rig.field_lists.current(offer)
+    rig.prefills.acknowledge(
+        rig.prefills.rows[-1][1].application_id, offer_id=offer.id, package_version=1, at="x"
+    )
+    assert rig.prefill_states.state(offer, target).readiness.value == "ready"
+
+    original = rig.prefills.acknowledged
+    rig.prefills.acknowledged = lambda _app: (_ for _ in ()).throw(StoreError("down"))  # type: ignore[method-assign]
+    try:
+        assert rig.prefill_states.state(offer, target).readiness.value == "check_employer_site"
+    finally:
+        rig.prefills.acknowledged = original  # type: ignore[method-assign]
+    assert sink.by_event("offer.prefill_state_failed")[-1].payload["part"] == "acknowledged"

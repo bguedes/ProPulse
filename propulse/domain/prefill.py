@@ -25,8 +25,12 @@ still the one its snapshot recorded.
 went (label and reference), what the driver declined, what the plan skipped and what the driver
 never reached because it stopped first, each field exactly once, with their closed reasons,
 the submit controls left untouched, the page's own actions and the walls.
-It never holds a typed value. :func:`prefill_readiness` is the server's one rule for whether
-the Brief's action may run.
+It never holds a typed value. Story 6.6 adds what the Brief renders, derived on every
+read and never stored: the ``banner`` of a status other than ``ok``
+(:data:`~propulse.domain.driver.FALLBACK_BANNERS`) and the ``empty_count`` of fields left
+empty (declined, skipped and not attempted together); and the closed ``remedy_code`` of a
+``driver_unavailable``, never the companion's English text. :func:`prefill_readiness` is the
+server's one rule for whether the Brief's action may run.
 """
 
 import re
@@ -34,10 +38,10 @@ from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from datetime import date
 from enum import StrEnum, unique
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Any, Final
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, computed_field, model_validator
 
 from propulse.domain.applications import ApplicationStatus
 from propulse.domain.ats import (
@@ -56,6 +60,7 @@ from propulse.domain.driver import (
     ControlKind,
     DeclinedControl,
     DriverStatus,
+    FallbackBanner,
     FilledControl,
     FillEntry,
     FillPlan,
@@ -65,9 +70,12 @@ from propulse.domain.driver import (
     ObservedForm,
     PageAction,
     Reference,
+    RemedyCode,
     SubmitControl,
     WallMarker,
     WidgetRole,
+    banner_of,
+    remedy_code_of,
 )
 from propulse.domain.observed_fields import DUPLICATE_SUFFIX, clean_label
 
@@ -120,6 +128,8 @@ DOCX_TYPES: Final = frozenset(
 """The ``accept`` tokens that admit the ``.docx``."""
 PDF_TYPES: Final = frozenset({".pdf", "application/pdf", "application/*", "*/*"})
 """The ``accept`` tokens that admit the ``.pdf``."""
+DERIVED_FIELDS: Final = frozenset({"banner", "empty_count"})
+"""The outcome's fields computed on every read (story 6.6): never stored, ignored on load."""
 
 
 @unique
@@ -164,6 +174,9 @@ class PrefillReadiness(StrEnum):
 
     READY = "ready"
     ALREADY_SUBMITTED = "already_submitted"
+    CHECK_EMPLOYER_SITE = "check_employer_site"
+    """The latest pre-fill ended ``page_acted``: the page may have sent the form, and Bruno has
+    not yet said he checked the employer's site (story 6.6). A second fill could send twice."""
     FORM_NOT_READABLE = "form_not_readable"
     FORM_NOT_READ = "form_not_read"
     NOT_ADAPTED = "not_adapted"
@@ -206,8 +219,11 @@ class PrefillOutcome(_Frozen):
     """What a pre-fill did: where, what was declined, skipped or not reached; never a value.
 
     Every field of the snapshot is in exactly one of ``filled``, ``declined``, ``skipped`` and
-    ``not_attempted`` (a model invariant, by reference). The driver's free-text ``remedy`` is not
-    kept: no closed code names it, and an outcome carries no free text but the page-acted notice.
+    ``not_attempted`` (a model invariant, by reference; by label for a skip without one). The
+    driver's free-text ``remedy`` is not kept, only its closed ``remedy_code``: an outcome
+    carries no free text but the page-acted notice. ``banner`` and ``empty_count`` are derived
+    on every read and never stored (:data:`DERIVED_FIELDS`); outcomes stored before story 6.6
+    load with no ``not_attempted`` and no ``remedy_code``.
 
     Attributes:
         application_id: The Application it filled the form for.
@@ -224,6 +240,7 @@ class PrefillOutcome(_Frozen):
         notice: What a fill the page acted on says, plainly.
         wall_markers: What the wall check saw.
         refused_as: The job board a refused fill was refused as.
+        remedy_code: What resolves a ``driver_unavailable``, as a closed code.
         handed_over: The window was left open with Bruno (the driver ended ``ok``).
         at: When it ended; UTC ISO-8601 with a trailing ``Z``.
     """
@@ -241,8 +258,29 @@ class PrefillOutcome(_Frozen):
     notice: str | None = None
     wall_markers: tuple[WallMarker, ...] = ()
     refused_as: str | None = Field(default=None, max_length=MAX_URL_LENGTH)
+    remedy_code: RemedyCode | None = None
     handed_over: bool = False
     at: str = Field(pattern=OBSERVED_AT_FORMAT.pattern)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _without_derived(cls, data: Any) -> Any:  # noqa: ANN401 - pydantic's raw input
+        """A dumped outcome loads again: its derived fields are recomputed, never read."""
+        if isinstance(data, dict) and DERIVED_FIELDS & data.keys():
+            return {key: value for key, value in data.items() if key not in DERIVED_FIELDS}
+        return data
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def banner(self) -> FallbackBanner | None:
+        """How the Brief renders a status other than ``ok``; ``None`` for ``ok`` or no driver."""
+        return outcome_banner(self.status, typed_known=bool(self.filled))
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def empty_count(self) -> int:
+        """The fields left empty: declined, skipped and not attempted together."""
+        return len(self.declined) + len(self.skipped) + len(self.not_attempted)
 
     @model_validator(mode="after")
     def _each_field_once(self) -> "PrefillOutcome":
@@ -262,13 +300,39 @@ class PrefillOutcome(_Frozen):
         return self
 
 
+def outcome_banner(status: DriverStatus | None, *, typed_known: bool) -> FallbackBanner | None:
+    """The banner of a pre-fill that ended ``status``.
+
+    A ``failed`` fill that reported nothing typed says nothing of what the window holds: pressing
+    again could type into a form already filled, so it loses its retry.
+    """
+    banner = banner_of(status)
+    if banner is not None and status is DriverStatus.FAILED and not typed_known:
+        return banner.model_copy(update={"retry": False})
+    return banner
+
+
+def needs_site_check(latest: PrefillOutcome | None, *, acknowledged: bool) -> bool:
+    """Whether the latest pre-fill ended ``page_acted`` and Bruno has not said he checked."""
+    return latest is not None and latest.status is DriverStatus.PAGE_ACTED and not acknowledged
+
+
 def prefill_readiness(
-    *, submitted: bool, readable: bool, observed: bool, generating: bool, adapted: bool
+    *,
+    submitted: bool,
+    readable: bool,
+    observed: bool,
+    generating: bool,
+    adapted: bool,
+    site_check: bool = False,
 ) -> PrefillReadiness:
     """Whether a pre-fill may run, in the order the Brief names what to do first.
 
+    A submitted Application comes first: marking it sent also ends a pending site check.
+
     Args:
         submitted: The Application was marked submitted, or has moved past it.
+        site_check: The latest pre-fill ended ``page_acted`` and was not acknowledged.
         readable: The apply URL leads to an allowlisted form (6.4's ``form_readability``).
         observed: The Offer's field list was read from the form.
         generating: A generation job of the Offer is queued or running.
@@ -276,6 +340,8 @@ def prefill_readiness(
     """
     if submitted:
         return PrefillReadiness.ALREADY_SUBMITTED
+    if site_check:
+        return PrefillReadiness.CHECK_EMPLOYER_SITE
     if not readable:
         return PrefillReadiness.FORM_NOT_READABLE
     if not observed:
@@ -375,6 +441,26 @@ def _skip(field: ExpectedField, reason: PlanSkip) -> SkippedField:
     )
 
 
+def _distinct(skips: list[SkippedField]) -> tuple[SkippedField, ...]:
+    """``skips`` with each label without a reference made distinct, 6.4's way (`` (2)``).
+
+    Two fields may share a label once cut at the cap; a suffix keeps each one reported once.
+    """
+    seen: set[str] = set()
+    distinct: list[SkippedField] = []
+    for skip in skips:
+        label = skip.label
+        number = 2
+        while skip.reference is None and label in seen:
+            suffix = DUPLICATE_SUFFIX.format(number=number)
+            label = skip.label[: MAX_LABEL_LENGTH - len(suffix)] + suffix
+            number += 1
+        if skip.reference is None:
+            seen.add(label)
+        distinct.append(skip if label == skip.label else skip.model_copy(update={"label": label}))
+    return tuple(distinct)
+
+
 def _mapped(
     field: ExpectedField, controls: Mapping[str, ObservedControl]
 ) -> ObservedControl | None:
@@ -457,7 +543,7 @@ def plan_from_snapshot(
     """
     fields = snapshot.field_list.fields
     if snapshot.field_list.source is not Confidence.OBSERVED:
-        skipped = tuple(_skip(field, PlanSkip.NOT_OBSERVED) for field in fields)
+        skipped = _distinct([_skip(field, PlanSkip.NOT_OBSERVED) for field in fields])
         return PrefillPlan(FillPlan(url=apply_url), skipped)
     by_reference = {control.reference: control for control in controls.controls}
     entries: list[FillEntry] = []
@@ -470,7 +556,7 @@ def plan_from_snapshot(
             skips.append(_skip(field, PlanSkip.PLAN_FULL))
         else:
             entries.append(found)
-    return PrefillPlan(FillPlan(url=apply_url, entries=tuple(entries)), tuple(skips))
+    return PrefillPlan(FillPlan(url=apply_url, entries=tuple(entries)), _distinct(skips))
 
 
 def outcome_of(
@@ -483,14 +569,21 @@ def outcome_of(
     """The outcome of ``planned``: the driver's ``result`` (``None`` when not called).
 
     A planned entry the driver neither set nor declined (it stopped first) is ``not_attempted``.
+    The outcome is total over ``planned`` (:func:`assert_total`): every planned entry and every
+    skip appears exactly once.
+
+    Raises:
+        ValueError: The outcome would not be total over the plan (a bug, never a driver result).
     """
     if result is None:
-        return PrefillOutcome(
+        outcome = PrefillOutcome(
             application_id=application_id,
             package_version=package_version,
             skipped=planned.skipped,
             at=at,
         )
+        assert_total(outcome, planned)
+        return outcome
     planned_refs = {entry.reference for entry in planned.plan.entries}
     filled = tuple(item for item in result.filled if item.reference in planned_refs)
     set_refs = {item.reference for item in filled}
@@ -505,7 +598,7 @@ def outcome_of(
         for entry in planned.plan.entries
         if entry.reference not in reached
     )
-    return PrefillOutcome(
+    outcome = PrefillOutcome(
         application_id=application_id,
         package_version=package_version,
         status=result.status,
@@ -519,6 +612,34 @@ def outcome_of(
         notice=result.notice,
         wall_markers=result.wall_markers,
         refused_as=result.refused_as,
+        remedy_code=remedy_code_of(result.remedy),
         handed_over=result.status is DriverStatus.OK,
         at=at,
     )
+    assert_total(outcome, planned)
+    return outcome
+
+
+def assert_total(outcome: PrefillOutcome, planned: PrefillPlan) -> None:
+    """Every field of ``planned`` appears exactly once in ``outcome``.
+
+    Each planned entry is filled, declined or not attempted, once; the skips are the plan's own,
+    and a skip without a reference is named by a label no other such skip has. Outcomes stored
+    before story 6.6 are never checked here: only a new outcome is.
+
+    Raises:
+        ValueError: A planned field is missing, repeated, or reported but never planned.
+    """
+    reported = [
+        *(item.reference for item in outcome.filled),
+        *(item.reference for item in outcome.declined),
+        *(item.reference for item in outcome.not_attempted),
+    ]
+    planned_refs = [entry.reference for entry in planned.plan.entries]
+    if sorted(reported) != sorted(planned_refs):
+        raise ValueError("every planned entry is filled, declined or not attempted, once")
+    if outcome.skipped != planned.skipped:
+        raise ValueError("the outcome's skips are the plan's own")
+    unreferenced = [item.label for item in outcome.skipped if item.reference is None]
+    if len(unreferenced) != len(set(unreferenced)):
+        raise ValueError("a field without a reference is skipped once, by its label")
