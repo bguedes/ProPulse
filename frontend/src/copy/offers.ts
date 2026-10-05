@@ -268,9 +268,14 @@ export const ATS_NAMES = {
   unknown: "unknown",
 } as const satisfies Record<AtsType, string>;
 
-/** Where the list comes from: `ATS: Greenhouse · anticipated, not read from the form`. */
-export function atsLine(ats: AtsType): string {
-  return `ATS: ${ATS_NAMES[ats]} · anticipated, not read from the form`;
+/**
+ * Where the list comes from: `ATS: Greenhouse · anticipated, not read from the form`, or, for a
+ * list read from the form itself (story 6.4), `ATS: Greenhouse · read from the form`.
+ */
+export function atsLine(ats: AtsType, observed = false): string {
+  return observed
+    ? `ATS: ${ATS_NAMES[ats]} · read from the form`
+    : `ATS: ${ATS_NAMES[ats]} · anticipated, not read from the form`;
 }
 
 export const FIELD_KINDS = {
@@ -280,11 +285,19 @@ export const FIELD_KINDS = {
   file: "file",
   open_question: "open question",
   choice: "choice",
+  fact: "fact",
 } as const satisfies Record<FieldKind, string>;
 
-/** A field's kind and budget: `open question · up to 500 characters`. */
-export function fieldMeta(kind: FieldKind, budget: number): string {
-  return `${FIELD_KINDS[kind]} · up to ${budget} characters`;
+/** An observed field the form marks required (story 6.4). */
+export const FIELD_REQUIRED = "requis";
+
+/**
+ * A field's kind and budget: `open question · up to 500 characters`, then `· requis` for a field
+ * the form marks required (story 6.4).
+ */
+export function fieldMeta(kind: FieldKind, budget: number, required = false): string {
+  const meta = `${FIELD_KINDS[kind]} · up to ${budget} characters`;
+  return required ? `${meta} · ${FIELD_REQUIRED}` : meta;
 }
 
 /** The confidence of an uncertain field, read on keyboard focus of its copy action. */

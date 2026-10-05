@@ -1,7 +1,10 @@
 """The answers stage (story 3.8): one draft per open question, gated on tone and language.
 
-The fields are the ``open_question`` entries of the Offer's anticipated field list, from its
-apply URL, else its listing URL; without one, the stage is ``ok`` at once, with no model call
+The fields are the ``open_question`` entries of the Offer's field list as the resolver answers
+it (story 6.4: the observed list when a read of its form is stored, with the employer's real
+labels and ``maxlength`` budgets, else the one anticipated from its apply URL, else its listing
+URL); a ``fact`` or ``choice`` field is never drafted. An observed list changes the run key, so
+a draft made before the read is stale; without one, the stage is ``ok`` at once, with no model call
 and nothing stored. Otherwise one ``ANSWER_DRAFTER`` call, through the gateway, answers every
 field from the Offer, Bruno's criteria and the current adapted CV (the adaptation stored under
 the adapt stage's cache key, the one the package page shows), in that adaptation's
@@ -67,7 +70,7 @@ from propulse.domain.answers import (
     open_questions,
     run_key,
 )
-from propulse.domain.ats import anticipate
+from propulse.domain.ats import AtsTarget
 from propulse.domain.claim_diff import (
     ANSWER_COMPARATOR_VERSION,
     FABRICATION_REASONS,
@@ -88,6 +91,7 @@ from propulse.domain.llm import ChatMessage, LlmRole
 from propulse.domain.offers import Offer
 from propulse.domain.run_keys import KEY_SEPARATOR, forced_run_key
 from propulse.domain.tone import TONE_VERSION, ToneRule, check_text
+from propulse.pipeline.field_lists import ANTICIPATED, FieldLists
 from propulse.pipeline.results import StageResult
 from propulse.pipeline.stages.adapt import attempt_line
 from propulse.pipeline.stages.adapt_reasons import MAX_ATTEMPTS
@@ -395,6 +399,7 @@ class AnswersStage:
         extract_prompt: str | None = None,
         clock: Callable[[], float] = time.monotonic,
         nonce: Callable[[], str] = _new_nonce,
+        field_lists: FieldLists = ANTICIPATED,
     ) -> None:
         """Wire the stage.
 
@@ -417,8 +422,11 @@ class AnswersStage:
                 ``pipeline/prompts/extract_answer_claims.md`` by default.
             clock: A monotonic clock in seconds, for the duration.
             nonce: A fresh string per forced run, so a forced run key is new.
+            field_lists: The resolver of each Offer's field list (story 6.4); anticipated
+                only by default.
         """
         self._gateway = gateway
+        self._lists = field_lists
         self._drafts = drafts
         self._adaptations = adaptations
         self._inputs = inputs
@@ -476,7 +484,7 @@ class AnswersStage:
         """
         started = self._clock()
         progress = _no_progress if on_progress is None else on_progress
-        fields = open_questions(anticipate(offer.apply_url or offer.listing_url))
+        fields = open_questions(self._lists.current(offer))
         if not fields:
             return self._no_question(offer, started)
         try:
@@ -500,12 +508,13 @@ class AnswersStage:
         )
         return self._run(offer, inputs, canonical, force=force, progress=progress, started=started)
 
-    def cache_key(self, offer: Offer) -> str:
+    def cache_key(self, offer: Offer, target: AtsTarget | None = None) -> str:
         """The cache key a fresh run of the Offer's answers would get now.
 
         It hashes the current adaptation's CV and language, the open questions, the Offer's
         text, Bruno's criteria and the stage's configuration, as :meth:`run` does; Copy Package
-        compares a stored draft's ``cache_key`` with it (Epic 3 retro, S2).
+        compares a stored draft's ``cache_key`` with it (Epic 3 retro, S2), passing the field
+        list it resolved for the same request (``target``; resolved here otherwise).
 
         Raises:
             NotAdapted: No passed adaptation is stored under the current adapt key.
@@ -513,7 +522,8 @@ class AnswersStage:
             NoCvImported: No CV is imported.
             StoreError: The store could not be read.
         """
-        fields = open_questions(anticipate(offer.apply_url or offer.listing_url))
+        listed = self._lists.current(offer) if target is None else target
+        fields = open_questions(listed)
         adaptation = self._adaptations.latest_cached(self._adapt_cache_key(offer))
         if adaptation is None:
             raise NotAdapted(offer.display_no)

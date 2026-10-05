@@ -24,6 +24,7 @@ export function expectedField(
     confidence: "anticipated",
     uncertain: false,
     value: "",
+    budget_observed: false,
     ...changes,
   };
 }
@@ -36,6 +37,7 @@ export function unknownFieldList(): AtsTarget {
     recognised: false,
     source: "anticipated",
     registry_version: "1",
+    fallback: false,
     fields: [
       expectedField("First name", uncertain),
       expectedField("Last name", uncertain),
@@ -75,6 +77,7 @@ export function offer(displayNo: number, changes: Partial<OfferDetail> = {}): Of
     age_label: "2h",
     insufficient_text: false,
     field_list: unknownFieldList(),
+    form_readability: { readable: false, reason: "no_apply_url", board: null },
     ...changes,
   };
 }
@@ -107,6 +110,7 @@ export function briefOf(row: OfferDetail, changes: Partial<BriefView> = {}): Bri
     rejection: null,
     answers: row.answers === null || row.answers === undefined ? null : { views: row.answers, marker: null },
     field_list: row.field_list,
+    form_readability: row.form_readability,
     job:
       row.job === null || row.job === undefined
         ? null

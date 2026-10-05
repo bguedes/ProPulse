@@ -21,6 +21,7 @@ from propulse.domain.claim_diff import SentenceClaim, SentenceExtraction, Senten
 from propulse.domain.llm import ChatMessage
 from propulse.domain.offers import Offer
 from propulse.observability import format_timestamp
+from propulse.pipeline.field_lists import ANTICIPATED, FieldLists
 from propulse.pipeline.stages.answers import AnswersStage
 from propulse.ports.adaptation import AdaptationRepository
 from propulse.ports.errors import StoreError
@@ -261,6 +262,7 @@ def build_answers_stage(
     prompt: str | None = None,
     extract_prompt: str | None = None,
     extractor_chain: str = ANSWER_EXTRACTOR_CHAIN,
+    field_lists: FieldLists = ANTICIPATED,
 ) -> AnswersStage:
     """An answers stage on in-memory stores, the persona's criteria stated, its CV version 1."""
     if inputs is None:
@@ -280,4 +282,5 @@ def build_answers_stage(
         extractor_chain_version=extractor_chain,
         prompt=prompt,
         extract_prompt=extract_prompt,
+        field_lists=field_lists,
     )

@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Fixture custom widgets</title>
+<script>
+  document.addEventListener("submit", function () {
+    navigator.sendBeacon("/submit-event");
+  }, true);
+</script>
+</head>
+<body>
+<!-- Structure only, invented labels (story 6.4): custom widgets, read and never driven. -->
+<form action="/submitted" method="post">
+  <label for="name">Full name</label>
+  <input id="name" name="name" type="text">
+  <div role="combobox" aria-label="Country" aria-expanded="false" tabindex="0"></div>
+  <div contenteditable="true" aria-label="Tell us about a project you led"></div>
+  <span id="remote_q">Remote only?</span>
+  <div role="radiogroup" id="remote" aria-labelledby="remote_q">
+    <div role="radio" aria-checked="false" aria-label="Yes" tabindex="0"></div>
+    <div role="radio" aria-checked="false" aria-label="No" tabindex="-1"></div>
+  </div>
+  <input type="text" role="combobox" aria-label="City" name="city">
+  <button type="submit">Submit application</button>
+</form>
+</body>
+</html>

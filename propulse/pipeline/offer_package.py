@@ -63,7 +63,7 @@ from propulse import observability
 from propulse.domain.adaptation import Adaptation, Rejection
 from propulse.domain.answers import AnswerDraft, AnswerView
 from propulse.domain.applications import Application
-from propulse.domain.ats import FieldKind, anticipate, with_values
+from propulse.domain.ats import AtsTarget, FieldKind, with_values
 from propulse.domain.components import Component
 from propulse.domain.cv_structure import section_regularity
 from propulse.domain.export import ExportResult
@@ -77,6 +77,7 @@ from propulse.domain.packages import (
     PackageSnapshot,
     content_equal,
 )
+from propulse.pipeline.field_lists import ANTICIPATED, FieldLists, ResolvedList
 from propulse.pipeline.results import StageResult
 from propulse.pipeline.stages.adapt import cv_hash
 from propulse.ports.adaptation import AdaptationRepository, RejectionRepository
@@ -105,8 +106,10 @@ type Find = Callable[[UUID | int], Offer]
 type Adapt = Callable[..., StageResult[Adaptation]]
 type CacheKey = Callable[[Offer], str]
 type LatestJob = Callable[[UUID], Job | None]
-type AnswersCacheKey = Callable[[Offer], str]
-type Answers = Callable[[Offer], tuple[tuple[AnswerView, ...] | None, AnswerDraft | None]]
+type AnswersCacheKey = Callable[[Offer, AtsTarget], str]
+type Answers = Callable[
+    [Offer, ResolvedList], tuple[tuple[AnswerView, ...] | None, AnswerDraft | None]
+]
 
 
 @dataclass(frozen=True)
@@ -166,6 +169,7 @@ class OfferPackage:
         snapshots: PackageSnapshotRepository,
         latest_job: LatestJob,
         answers_cache_key: AnswersCacheKey,
+        field_lists: FieldLists = ANTICIPATED,
     ) -> None:
         """Wire the service.
 
@@ -185,8 +189,11 @@ class OfferPackage:
             answers_cache_key: The answers stage's ``cache_key(offer)``: the key a fresh
                 answers run would get now; a draft stored under another key was written for
                 another adaptation (or other inputs), and its unedited answers are stale.
+            field_lists: The resolver of the Offer's field list (story 6.4): the block follows
+                the observed list when one is stored; anticipated only by default.
         """
         self._find = find
+        self._lists = field_lists
         self._adapt = adapt
         self._adaptations = adaptations
         self._exporter = exporter
@@ -427,12 +434,12 @@ class OfferPackage:
             Whatever the answers stage's ``cache_key`` raises.
             StoreError: The answers could not be read.
         """
-        views, draft = self._answers(offer)
-        if refuse_stale and self._stale_answers(offer, views or (), draft):
+        resolved = self._lists.resolve(offer)  # once: the answers, the key and the block agree
+        views, draft = self._answers(offer, resolved)
+        if refuse_stale and self._stale_answers(offer, views or (), draft, resolved.target):
             raise AnswersStale(offer.display_no)
         shown = {view.field: view.text for view in views or () if view.asked}
-        target = anticipate(offer.apply_url or offer.listing_url)
-        filled = with_values(target, adaptation.cv_document.header, "")
+        filled = with_values(resolved.target, adaptation.cv_document.header, "")
         fields = tuple(
             field.model_copy(update={"value": shown.get(field.label, "")})
             if field.kind is FieldKind.OPEN_QUESTION
@@ -455,7 +462,11 @@ class OfferPackage:
         return content, dropped
 
     def _stale_answers(
-        self, offer: Offer, views: tuple[AnswerView, ...], draft: AnswerDraft | None
+        self,
+        offer: Offer,
+        views: tuple[AnswerView, ...],
+        draft: AnswerDraft | None,
+        target: AtsTarget,
     ) -> bool:
         """Whether an asked, unedited answer shows a stale draft.
 
@@ -466,7 +477,9 @@ class OfferPackage:
         if any(_stale(view) for view in views):
             return True
         unedited = any(view.asked and not view.edited for view in views)
-        return unedited and draft is not None and draft.cache_key != self._answers_cache_key(offer)
+        if not unedited or draft is None:
+            return False
+        return draft.cache_key != self._answers_cache_key(offer, target)
 
     def _freeze(
         self,

@@ -30,6 +30,7 @@ from pydantic import BaseModel, ConfigDict, Field, create_model, model_validator
 from propulse.domain.answers import AnswerView
 from propulse.domain.ats import AtsTarget, anticipate
 from propulse.domain.cost import next_month_start
+from propulse.domain.form_keys import FormReadability, form_readability
 from propulse.domain.hashing import short_hash
 from propulse.domain.jobs import OfferJob
 from propulse.domain.scorable import text_is_insufficient
@@ -51,7 +52,15 @@ SERVER_FIELDS: Final = (
 )
 """The fields the API omits, rather than sending ``null``, until a stage or Bruno sets them."""
 LIST_OMITTED: Final = frozenset(
-    {"description", "apply_url", "field_list", "job", "answers", "posting_match"}
+    {
+        "description",
+        "apply_url",
+        "field_list",
+        "form_readability",
+        "job",
+        "answers",
+        "posting_match",
+    }
 )
 """The fields the list payload leaves out; ``GET /api/offers/{ref}`` still carries them."""
 _WHITESPACE: Final = re.compile(r"\s+")
@@ -189,7 +198,12 @@ class OfferDTO(Offer):
         is_dream: Whether Bruno filed it as a dream role; always sent.
         field_list: The fields the form behind its apply URL (else its listing URL) is expected
             to ask for (story 3.3); computed on read, never stored; always sent, values empty
-            until the detail read fills them from the confirmed CV.
+            until the detail read fills them from the confirmed CV. The detail read passes the
+            resolver's list (story 6.4: observed when a read of the form is stored); the list
+            items leave it out.
+        form_readability: Whether the form behind the apply URL may be read on request, else
+            the closed reason (story 6.4); computed on read from the URL string; the list items
+            leave it out.
         job: The Offer's latest generation job (story 3.7B); filled by the detail read only,
             ``null`` everywhere else and without a job; the list items leave it out.
         answers: Its open questions, each drafted answer merged with Bruno's edit (story 3.8);
@@ -218,6 +232,7 @@ class OfferDTO(Offer):
     age_label: str = Field(min_length=2)
     is_dream: bool
     field_list: AtsTarget
+    form_readability: FormReadability
     job: OfferJob | None = None
     answers: tuple[AnswerView, ...] | None = None
     posting_match: PostingMatch | None = None
@@ -230,6 +245,18 @@ class OfferDTO(Offer):
         if isinstance(data, Mapping) and data.get("field_list") is None:
             url = data.get("apply_url") or data.get("listing_url")
             return {**data, "field_list": anticipate(url if isinstance(url, str) else None)}
+        return data
+
+    @model_validator(mode="before")
+    @classmethod
+    def _readability(cls, data: object) -> object:
+        """Compute ``form_readability`` from the apply URL when it is not given."""
+        if isinstance(data, Mapping) and data.get("form_readability") is None:
+            url = data.get("apply_url")
+            return {
+                **data,
+                "form_readability": form_readability(url if isinstance(url, str) else None),
+            }
         return data
 
     @model_validator(mode="before")

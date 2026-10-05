@@ -10,16 +10,21 @@ The list is computed on read, never stored, and no model infers it. :func:`with_
 each identity, contact and link field from the confirmed CV header, and the CV file field with
 the host path the export writes to; a field with nothing to fill keeps ``value = ""``.
 
-Epic 6 adds ``observed`` lists read from the form itself; :class:`AtsTarget` and
-:class:`ExpectedField` keep their shape then, only :class:`Confidence` gains a member.
+Story 6.4 adds ``observed`` lists read from the form itself
+(:mod:`propulse.domain.observed_fields`). :class:`AtsTarget` and :class:`ExpectedField` keep
+one shape, told apart by ``confidence``, never by type (AD-19): an observed field may also carry
+its ``required`` flag, the driver's ``reference`` and the :class:`ValueSlot` that fills it, and
+an observed target its host and time. A target never mixes the two: every field's
+``confidence`` is the target's ``source`` (AD-7, never silently merged).
 """
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum, unique
 from typing import Final
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from propulse.domain.cv import CvHeader
 from propulse.domain.export import (
@@ -43,6 +48,8 @@ LINK_BUDGET: Final = 255
 FILE_BUDGET: Final = 260
 """A file field's value is the CV's host path; 260 is the classic Windows path limit."""
 CHOICE_BUDGET: Final = 100
+FACT_BUDGET: Final = 255
+"""A short factual value without a `maxlength` (a salary, a notice period, a city)."""
 NAME_SEPARATOR: Final = " "
 SURNAME_FIRST_SEPARATOR: Final = ","
 """``Example, Alex``: the surname, a comma, then the given names."""
@@ -76,13 +83,33 @@ class FieldKind(StrEnum):
     FILE = "file"
     OPEN_QUESTION = "open_question"
     CHOICE = "choice"
+    FACT = "fact"
+    """A short factual value Bruno answers himself (a salary, a notice period, a city, a date);
+    never drafted (story 6.4)."""
 
 
 @unique
 class Confidence(StrEnum):
-    """Where a field list comes from: ``anticipated`` from the registry (``observed``: Epic 6)."""
+    """Where a field list comes from.
+
+    ``anticipated`` from the registry, ``observed`` from the form itself (story 6.4).
+    """
 
     ANTICIPATED = "anticipated"
+    OBSERVED = "observed"
+
+
+@unique
+class ValueSlot(StrEnum):
+    """Which CV value fills a field."""
+
+    FIRST_NAME = "first_name"
+    LAST_NAME = "last_name"
+    FULL_NAME = "full_name"
+    EMAIL = "email"
+    PHONE = "phone"
+    LINKEDIN = "linkedin"
+    CV_FILE = "cv_file"
 
 
 class ExpectedField(BaseModel):
@@ -96,6 +123,13 @@ class ExpectedField(BaseModel):
         uncertain: Whether this ATS asks for it only on some forms.
         value: What Bruno would paste in it, from his confirmed CV; ``""`` when nothing is
             known (an open question before story 3.8, or no confirmed CV).
+        required: Whether the form marks it required; ``None`` when anticipated.
+        reference: The driver's reference of the observed control (story 6.5 builds its fill
+            plan from it); never shown; ``None`` when anticipated.
+        slot: The CV value that fills it, when one does; an anticipated field is filled by its
+            registry label instead, an observed one by its slot alone.
+        budget_observed: Whether ``char_budget`` is the form's own ``maxlength`` (story 6.4);
+            ``False`` when it is the kind's default.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -106,6 +140,14 @@ class ExpectedField(BaseModel):
     confidence: Confidence = Confidence.ANTICIPATED
     uncertain: bool = False
     value: str = ""
+    required: bool | None = None
+    reference: str | None = None
+    slot: ValueSlot | None = None
+    budget_observed: bool = False
+
+
+OBSERVED_AT_FORMAT: Final = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z$")
+"""``observed_at``: ISO-8601 UTC with a trailing ``Z``."""
 
 
 class AtsTarget(BaseModel):
@@ -117,6 +159,11 @@ class AtsTarget(BaseModel):
         source: Where the list comes from.
         registry_version: The registry's :data:`REGISTRY_VERSION` when the list was built.
         fields: The fields, in the order the form asks for them.
+        observed_host: The host the observed list was read on; ``None`` when anticipated.
+        observed_at: When it was read, ISO-8601 UTC with a trailing ``Z``; ``None`` when
+            anticipated.
+        fallback: The anticipated list stands in for an observed one the store could not read
+            (story 6.4); shown as one line, never silent.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -126,19 +173,26 @@ class AtsTarget(BaseModel):
     source: Confidence = Confidence.ANTICIPATED
     registry_version: str = REGISTRY_VERSION
     fields: tuple[ExpectedField, ...]
+    observed_host: str | None = None
+    observed_at: str | None = None
+    fallback: bool = False
 
+    @model_validator(mode="after")
+    def _one_source(self) -> "AtsTarget":
+        """Every field comes from the target's source.
 
-@unique
-class _Slot(StrEnum):
-    """Which CV value fills a field."""
-
-    FIRST_NAME = "first_name"
-    LAST_NAME = "last_name"
-    FULL_NAME = "full_name"
-    EMAIL = "email"
-    PHONE = "phone"
-    LINKEDIN = "linkedin"
-    CV_FILE = "cv_file"
+        An observed and an anticipated field never share one list (AD-7).
+        """
+        if any(field.confidence is not self.source for field in self.fields):
+            raise ValueError("every field's confidence must be the target's source")
+        if self.source is Confidence.OBSERVED:
+            if not self.observed_host or not OBSERVED_AT_FORMAT.match(self.observed_at or ""):
+                raise ValueError("an observed list names its host and an ISO observed_at")
+            if self.fallback:
+                raise ValueError("only an anticipated list stands in as a fallback")
+        elif self.observed_host is not None or self.observed_at is not None:
+            raise ValueError("an anticipated list has no observed host or time")
+        return self
 
 
 @dataclass(frozen=True)
@@ -146,18 +200,18 @@ class _Spec:
     label: str
     kind: FieldKind
     budget: int
-    slot: _Slot | None = None
+    slot: ValueSlot | None = None
 
 
-FIRST_NAME: Final = _Spec("First name", FieldKind.IDENTITY, NAME_BUDGET, _Slot.FIRST_NAME)
-LAST_NAME: Final = _Spec("Last name", FieldKind.IDENTITY, NAME_BUDGET, _Slot.LAST_NAME)
-FULL_NAME: Final = _Spec("Full name", FieldKind.IDENTITY, NAME_BUDGET, _Slot.FULL_NAME)
-EMAIL: Final = _Spec("Email", FieldKind.CONTACT, CONTACT_BUDGET, _Slot.EMAIL)
-PHONE: Final = _Spec("Phone", FieldKind.CONTACT, CONTACT_BUDGET, _Slot.PHONE)
-CV: Final = _Spec("CV", FieldKind.FILE, FILE_BUDGET, _Slot.CV_FILE)
-RESUME: Final = _Spec("Resume/CV", FieldKind.FILE, FILE_BUDGET, _Slot.CV_FILE)
-LINKEDIN: Final = _Spec("LinkedIn", FieldKind.LINK, LINK_BUDGET, _Slot.LINKEDIN)
-LINKEDIN_PROFILE: Final = _Spec("LinkedIn profile", FieldKind.LINK, LINK_BUDGET, _Slot.LINKEDIN)
+FIRST_NAME: Final = _Spec("First name", FieldKind.IDENTITY, NAME_BUDGET, ValueSlot.FIRST_NAME)
+LAST_NAME: Final = _Spec("Last name", FieldKind.IDENTITY, NAME_BUDGET, ValueSlot.LAST_NAME)
+FULL_NAME: Final = _Spec("Full name", FieldKind.IDENTITY, NAME_BUDGET, ValueSlot.FULL_NAME)
+EMAIL: Final = _Spec("Email", FieldKind.CONTACT, CONTACT_BUDGET, ValueSlot.EMAIL)
+PHONE: Final = _Spec("Phone", FieldKind.CONTACT, CONTACT_BUDGET, ValueSlot.PHONE)
+CV: Final = _Spec("CV", FieldKind.FILE, FILE_BUDGET, ValueSlot.CV_FILE)
+RESUME: Final = _Spec("Resume/CV", FieldKind.FILE, FILE_BUDGET, ValueSlot.CV_FILE)
+LINKEDIN: Final = _Spec("LinkedIn", FieldKind.LINK, LINK_BUDGET, ValueSlot.LINKEDIN)
+LINKEDIN_PROFILE: Final = _Spec("LinkedIn profile", FieldKind.LINK, LINK_BUDGET, ValueSlot.LINKEDIN)
 WEBSITE: Final = _Spec("Website", FieldKind.LINK, LINK_BUDGET)
 GITHUB: Final = _Spec("GitHub URL", FieldKind.LINK, LINK_BUDGET)
 COVER_LETTER: Final = _Spec("Cover letter", FieldKind.OPEN_QUESTION, LONG_ANSWER_BUDGET)
@@ -285,13 +339,26 @@ DOMAINS: Final[Mapping[str, AtsType]] = {
 PERSONIO_SUFFIXES: Final = (".jobs.personio.de", ".jobs.personio.com")
 """Personio career sites: ``<company>.jobs.personio.de`` or ``.com``; a subdomain is required."""
 
-_SLOTS: Final[Mapping[str, _Slot]] = {
+_SLOTS: Final[Mapping[str, ValueSlot]] = {
     spec.label: spec.slot
     for entries in (*REGISTRY.values(), GENERIC)
     for spec, _ in entries
     if spec.slot is not None
 }
 """Which CV value fills a field, by label."""
+
+
+def is_cv_file(field: ExpectedField) -> bool:
+    """Whether ``field`` takes the CV file.
+
+    An observed file field takes it only with the CV slot (a cover-letter upload does not, story
+    6.4); the file field of an anticipated list always does.
+    """
+    if field.kind is not FieldKind.FILE:
+        return False
+    if field.slot is not None:
+        return field.slot is ValueSlot.CV_FILE
+    return field.confidence is Confidence.ANTICIPATED
 
 
 def ats_of(host: str) -> AtsType:
@@ -350,24 +417,33 @@ def _is_capitalised_surname(word: str) -> bool:
     return len(letters) >= MIN_SURNAME_LETTERS and all(char.isupper() for char in letters)
 
 
+def _slot_of(field: ExpectedField) -> ValueSlot | None:
+    """The slot that fills ``field``: an observed field's own, never guessed from its label."""
+    if field.confidence is Confidence.OBSERVED:
+        return field.slot
+    return field.slot or _SLOTS.get(field.label)
+
+
 def with_values(target: AtsTarget, header: CvHeader, cv_host_path: str) -> AtsTarget:
     """``target`` with each field's value from the confirmed CV ``header`` and the CV's path.
 
-    A field no CV value fills (an open question, a choice, a website) keeps its value.
+    An observed field is filled by its ``slot`` alone; an anticipated one by its registry
+    label. A field no CV value fills (an open question, a choice, a fact,
+    a website) keeps its value.
     """
     first, last = split_name(header.name)
     values = {
-        _Slot.FIRST_NAME: first,
-        _Slot.LAST_NAME: last,
-        _Slot.FULL_NAME: one_line(header.name),
-        _Slot.EMAIL: first_email(header.contacts),
-        _Slot.PHONE: first_phone(header.contacts),
-        _Slot.LINKEDIN: linkedin_link(header.contacts),
-        _Slot.CV_FILE: no_line_breaks(cv_host_path),
+        ValueSlot.FIRST_NAME: first,
+        ValueSlot.LAST_NAME: last,
+        ValueSlot.FULL_NAME: one_line(header.name),
+        ValueSlot.EMAIL: first_email(header.contacts),
+        ValueSlot.PHONE: first_phone(header.contacts),
+        ValueSlot.LINKEDIN: linkedin_link(header.contacts),
+        ValueSlot.CV_FILE: no_line_breaks(cv_host_path),
     }
     filled = tuple(
         field
-        if (slot := _SLOTS.get(field.label)) is None
+        if (slot := _slot_of(field)) is None
         else field.model_copy(update={"value": values[slot]})
         for field in target.fields
     )

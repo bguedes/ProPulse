@@ -59,6 +59,7 @@ import { cvPlainLines, CvPreviewCard } from "./CvPreviewCard";
 import { EnsembleFallbackNotice } from "./EnsembleFallbackNotice";
 import { EnsembleInspector } from "./EnsembleOverlay";
 import { FieldAnticipationPanel, fieldClipboardText } from "./FieldAnticipationPanel";
+import type { ReadFormApi } from "./FormReadAction";
 import { GenerationPanel, goTo, PackageLink } from "./GenerationPanel";
 import { InlineErrorBanner } from "./InlineErrorBanner";
 import { localDate } from "./localDate";
@@ -258,6 +259,8 @@ interface ApplicationBriefProps {
   applicationApi?: ApplicationApi;
   /** The latest stored Ensemble run (`GET /api/offers/{ref}/ensemble/latest`), read by the overlay. */
   ensembleApi?: EnsembleApi;
+  /** Reads the Offer's form on request (story 6.4, `POST /api/offers/{ref}/form/read`). */
+  formReadApi?: ReadFormApi;
   navigate?: (path: string) => void;
 }
 
@@ -298,6 +301,7 @@ export function ApplicationBrief({
   packageApi = SERVER_PACKAGE,
   applicationApi = SERVER_APPLICATION,
   ensembleApi = SERVER_ENSEMBLE,
+  formReadApi,
   navigate = goTo,
 }: ApplicationBriefProps) {
   const titleId = useId();
@@ -416,7 +420,15 @@ export function ApplicationBrief({
             </p>
           ) : null}
         </BriefRow>
-        {brief === null ? null : <BriefSections brief={brief} answers={answers} navigate={navigate} />}
+        {brief === null ? null : (
+          <BriefSections
+            brief={brief}
+            answers={answers}
+            navigate={navigate}
+            formReadApi={formReadApi}
+            onRead={onGenerated}
+          />
+        )}
       </div>
       {!showFooter ? null : (
         <BriefFooter
@@ -527,10 +539,15 @@ function BriefSections({
   brief,
   answers,
   navigate,
+  formReadApi,
+  onRead,
 }: {
   brief: BriefView;
   answers: AnswersApi;
   navigate: (path: string) => void;
+  formReadApi?: ReadFormApi | undefined;
+  /** Reads the Offer and its Brief again once its form was read. */
+  onRead?: (() => void) | undefined;
 }) {
   const score = brief.score;
   const views = present(brief.answers) ? (brief.answers.views ?? []) : null;
@@ -587,6 +604,12 @@ function BriefSections({
             target={brief.field_list}
             action={action}
             banner={banner}
+            reading={{
+              displayNo: brief.display_no,
+              readability: brief.form_readability,
+              ...(formReadApi === undefined ? {} : { api: formReadApi }),
+              ...(onRead === undefined ? {} : { onRead }),
+            }}
           />
         )}
       </BriefSection>

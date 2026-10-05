@@ -72,12 +72,14 @@ from propulse.api.ensemble import (
     EnsembleRunner,
     build_ensemble_router,
 )
+from propulse.api.form_reading import FormReader, add_form_read_route
 from propulse.api.gate import FirstRunSource, GateEnvelope, ServeMode, gate_data
 from propulse.api.gate_page import render_gate_page
 from propulse.api.hidden_offers import HiddenOfferService
 from propulse.api.jobs import JobService, build_jobs_router
 from propulse.api.offer_services import (
     AnswerViews,
+    FieldListResolver,
     FieldValues,
     LatestJobs,
     OfferScoringService,
@@ -262,6 +264,8 @@ def create_app(
     offers: OfferService | None = None,
     scoring: OfferScoringService | None = None,
     field_values: FieldValues | None = None,
+    field_lists: FieldListResolver | None = None,
+    form_reader: FormReader | None = None,
     criteria: CriteriaService | None = None,
     package: PackageService | None = None,
     ensemble: EnsembleRunner | None = None,
@@ -296,6 +300,10 @@ def create_app(
         scoring: The scoring service the Offer routes serve Scores from; none in error mode.
         field_values: Fills an Offer detail's field list from the confirmed CV (story 3.3);
             without it, the values are empty.
+        field_lists: Resolves an Offer's field list, observed or anticipated (story 6.4);
+            without it, the detail shows the anticipated list.
+        form_reader: Reads an Offer's form on Bruno's request (story 6.4), whose route then
+            sits with the Offer routes; without it, no read route.
         criteria: The criteria service, whose routes then sit behind the guard; none in error
             mode.
         package: The thin slice's service (story 3.1), whose routes and package page then sit
@@ -386,17 +394,19 @@ def create_app(
     if cv is not None:
         app.include_router(build_cv_router(cv))
     if offers is not None:
-        app.include_router(
-            build_offers_router(
-                offers,
-                scoring,
-                field_values=field_values,
-                jobs=latest_jobs,
-                answers=answers,
-                matches=posting_matches,
-                hidden=hidden_offers,
-            )
+        router = build_offers_router(
+            offers,
+            scoring,
+            field_values=field_values,
+            jobs=latest_jobs,
+            answers=answers,
+            matches=posting_matches,
+            hidden=hidden_offers,
+            field_lists=field_lists,
         )
+        if form_reader is not None:
+            add_form_read_route(router, offers, form_reader, field_values=field_values)
+        app.include_router(router)
     if url_proposals is not None and registry_proposals is None:
         raise ValueError("url_proposals needs registry_proposals: the routes share a router")
     if registry_proposals is not None:

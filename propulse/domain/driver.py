@@ -159,6 +159,21 @@ class ControlKind(StrEnum):
 
 
 @unique
+class WidgetRole(StrEnum):
+    """What a custom widget is, by its ARIA role (story 6.4); it is read, never driven."""
+
+    TEXTBOX = "textbox"
+    EDITABLE = "editable"
+    """A ``contenteditable`` element with no ARIA role."""
+    COMBOBOX = "combobox"
+    LISTBOX = "listbox"
+    RADIO = "radio"
+    CHECKBOX = "checkbox"
+    SWITCH = "switch"
+    OTHER = "other"
+
+
+@unique
 class FilledKind(StrEnum):
     """How a control was set: typed, selected, uploaded, or a native radio or checkbox set."""
 
@@ -247,13 +262,22 @@ class FormRequest(_Frozen):
 
 
 class ObservedControl(_Frozen):
-    """One form control as read: never its current value."""
+    """One form control as read: never its current value.
+
+    ``group`` is the ``name`` of a radio or checkbox, and ``group_label`` the accessible name of
+    its ``fieldset`` legend or of an enclosing ``role=radiogroup`` or ``role=group``, else, for a
+    named native radio, the nearest preceding heading, standalone label or paragraph (story
+    6.4); both are ``None`` for any other control. ``widget`` is a custom widget's role.
+    """
 
     reference: Reference
     label: Label
     kind: ControlKind
     required: bool = False
     maxlength: int | None = Field(default=None, ge=0)
+    group: Label | None = None
+    group_label: Label | None = None
+    widget: WidgetRole | None = None
 
 
 class SubmitControl(_Frozen):
@@ -286,6 +310,9 @@ class ObservedForm(_Frozen):
     """The job board a ``job_board_refused`` read was refused as (``linkedin.com``)."""
     wall_markers: tuple[WallMarker, ...] = Field(default=(), max_length=len(WallMarker))
     """What the wall check saw: the markers of a wall, or ``captcha_on_submit`` alone."""
+    page_url: str | None = Field(default=None, max_length=MAX_URL_LENGTH)
+    """The URL of the page the controls were read on (story 6.4: a redirect is told apart
+    from the requested form); never stored nor audited."""
 
     @model_validator(mode="after")
     def _refused_as_with_its_status(self) -> "ObservedForm":

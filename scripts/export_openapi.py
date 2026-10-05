@@ -42,6 +42,7 @@ def build_schema() -> dict[str, Any]:
         cv=unused,
         offers=unused,
         scoring=unused,
+        form_reader=unused,
         criteria=unused,
         package=unused,
         ensemble=unused,

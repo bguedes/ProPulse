@@ -18,6 +18,7 @@ from propulse.domain.llm import LlmRole
 from propulse.domain.offers import Offer
 from propulse.pipeline.answer_book import AnswerBook, offer_questions
 from propulse.pipeline.brief import PART_FAILED_EVENT, BriefReader
+from propulse.pipeline.field_lists import ResolvedList
 from propulse.pipeline.offer_package import OfferPackage
 from propulse.pipeline.stages.adapt import AdaptStage
 from propulse.ports.errors import OfferNotFound, StoreError, StoreUnavailable
@@ -134,7 +135,7 @@ class Rig:
             return self.offer
         raise OfferNotFound("no Offer has this id or number")
 
-    def answers_key(self, _: Offer) -> str:
+    def answers_key(self, _: Offer, __: object = None) -> str:
         """The latest draft's own key: the Brief's drafts are current by construction."""
         return self.drafts.rows[-1].cache_key if self.drafts.rows else ""
 
@@ -158,6 +159,7 @@ class Rig:
     def draft(self, *, labels: tuple[str, ...] | None = None) -> AnswerDraft:
         fields = offer_questions(self.offer)
         chosen = labels if labels is not None else tuple(field.label for field in fields)
+        budgets = {field.label: field.char_budget for field in fields}
         key = f"{len(self.drafts.rows) + 1:016x}"
         return self.drafts.add(
             NewAnswerDraft(
@@ -167,7 +169,8 @@ class Rig:
                 target_language="en",
                 prompt_version="p",
                 answers=tuple(
-                    DraftedAnswer(field=label, text=EN_TEXT, char_budget=2000) for label in chosen
+                    DraftedAnswer(field=label, text=EN_TEXT, char_budget=budgets.get(label, 2000))
+                    for label in chosen
                 ),
             )
         )
@@ -555,9 +558,11 @@ def test_the_latest_job_is_read_before_the_artifacts() -> None:
         order.append("cv")
         return rig.package.current(offer)
 
-    def answers(offer: Offer) -> tuple[tuple[AnswerView, ...] | None, AnswerDraft | None]:
+    def answers(
+        offer: Offer, resolved: ResolvedList
+    ) -> tuple[tuple[AnswerView, ...] | None, AnswerDraft | None]:
         order.append("answers")
-        return rig.book.read(offer)
+        return rig.book.read(offer, resolved)
 
     reader = BriefReader(
         rig.find,

@@ -25,7 +25,7 @@ This module does not import :mod:`propulse.domain.offers`, which imports it.
 """
 
 import json
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from typing import Final, Literal
 from uuid import UUID
 
@@ -341,10 +341,26 @@ def _view(
 def is_stale(
     draft: AnswerDraft, fields: Iterable[AnswerField], language: AnswerLanguage | None
 ) -> bool:
-    """Whether ``draft`` was made for another target language or other open questions."""
-    labels = [answer.field for answer in draft.answers]
+    """Whether ``draft`` was made for another target language or other open questions.
+
+    Other questions include the same labels with other budgets (story 6.4: a form's
+    ``maxlength`` read after the draft), as the answers stage's run key counts them.
+    """
+    drafted = [(answer.field, answer.char_budget) for answer in draft.answers]
     other_language = language is not None and draft.target_language != language
-    return other_language or labels != [field.label for field in fields]
+    return other_language or drafted != [(field.label, field.char_budget) for field in fields]
+
+
+def _renamed[T](by_label: Mapping[str, T], aliases: Mapping[str, str]) -> dict[str, T]:
+    """``by_label`` keyed by current labels.
+
+    An earlier label moves to its alias, unless the current label holds a value of its own.
+    """
+    current = dict(by_label)
+    for earlier, now in aliases.items():
+        if earlier in current and now not in by_label:
+            current[now] = current.pop(earlier)
+    return current
 
 
 def merge(
@@ -353,6 +369,7 @@ def merge(
     edits: Iterable[AnswerEdit],
     *,
     language: AnswerLanguage | None = None,
+    aliases: Mapping[str, str] | None = None,
 ) -> tuple[AnswerView, ...] | None:
     """The views of ``fields``: each draft answer merged with Bruno's edit of the same field.
 
@@ -361,6 +378,9 @@ def merge(
         draft: The Offer's latest draft, or ``None`` before the first.
         edits: Bruno's edits of the Offer's Application.
         language: The Offer's current target language, from its Score; ``None`` when unscored.
+        aliases: Earlier labels of the current questions, by the form control they name
+            (story 6.4: a re-read moved a label); a draft answer or an edit stored under an
+            earlier label is shown under the current one. The draft is still stale.
 
     Returns:
         One view per field, in order, then one per edit of a field no longer asked (by
@@ -368,12 +388,13 @@ def merge(
         draft nor an edit yet.
     """
     wanted = tuple(fields)
-    by_field = {edit.field: edit for edit in edits}
+    renamed = aliases or {}
+    by_field = _renamed({edit.field: edit for edit in edits}, renamed)
     if not wanted and not by_field:
         return ()
     if draft is None and not by_field:
         return None
-    drafted = {} if draft is None else {answer.field: answer for answer in draft.answers}
+    drafted = {} if draft is None else _renamed({a.field: a for a in draft.answers}, renamed)
     drafted_at = None if draft is None else draft.created_at
     target = language if draft is None else draft.target_language
     stale = draft is not None and is_stale(draft, wanted, language)

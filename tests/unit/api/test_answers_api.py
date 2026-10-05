@@ -360,7 +360,7 @@ def test_an_unexpected_answers_error_leaves_the_detail_up(
 ) -> None:
     rig.add()
 
-    def broken(offer: object) -> None:
+    def broken(offer: object, resolved: object = None) -> None:
         raise RuntimeError("secret detail")
 
     monkeypatch.setattr(rig.answers, "views", broken)

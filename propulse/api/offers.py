@@ -14,10 +14,14 @@
   ``posting_unreadable``, and nothing is written. It requires ``X-ProPulse-Client: app`` or
   ``cli`` and a same-origin request;
 - ``GET /api/offers/{ref}`` reads one Offer by its UUID or its number, its full text included,
-  and its ``field_list`` (story 3.3): the fields the form behind its apply URL is expected to
-  ask for, each value filled from the confirmed CV by the injected :class:`FieldValues`. The
-  list is computed from the URL string; nothing is fetched. Every other answer carries the
-  list with empty values, and the list items leave it out. The detail also carries ``job``,
+  and its ``field_list`` (story 3.3): the fields the form behind its apply URL asks for, as the
+  injected :class:`FieldListResolver` answers them (story 6.4: the observed list when a read of
+  the form is stored, else the one anticipated from the URL string), each value filled from the
+  confirmed CV by the injected :class:`FieldValues`; nothing is fetched, and no browser opens.
+  The detail also carries ``form_readability`` (story 6.4): whether the form may be read on
+  request (``POST .../form/read``, :mod:`propulse.api.form_reading`), else the closed reason.
+  Every other answer carries the list with empty values, and the list items leave it out. The
+  detail also carries ``job``,
   the Offer's latest generation job (``{job_id, status, result}``, story 3.7B), or ``null``
   without one, and ``answers`` (story 3.8): its open questions, each drafted answer merged with
   Bruno's edit (:class:`~propulse.domain.answers.AnswerView`), ``[]`` without an open question,
@@ -108,6 +112,7 @@ from propulse.api.hidden_offers import (
 )
 from propulse.api.offer_services import (
     AnswerViews,
+    FieldListResolver,
     FieldValues,
     LatestJobs,
     OfferScoringService,
@@ -125,6 +130,7 @@ from propulse.domain.offers import (
     PostingMatch,
 )
 from propulse.domain.scoring import describe
+from propulse.pipeline.field_lists import ResolvedList
 from propulse.ports.errors import (
     ApplyUrlNotReadable,
     ApplyUrlUndeclared,
@@ -337,10 +343,12 @@ def _latest_job(jobs: LatestJobs, offer_id: UUID) -> OfferJob | None:
         return None
 
 
-def _answers(answers: AnswerViews, offer: Offer) -> tuple[AnswerView, ...] | None:
+def _answers(
+    answers: AnswerViews, offer: Offer, resolved: ResolvedList | None
+) -> tuple[AnswerView, ...] | None:
     """The Offer's merged answers; ``None`` when they cannot be read, recorded by type."""
     try:
-        return answers.views(offer)
+        return answers.views(offer, resolved)
     except Exception as err:  # the detail must still answer; nothing leaks but the type
         report_failure(ANSWERS_FAILED, err)
         return None
@@ -354,22 +362,27 @@ def detail_json(
     jobs: LatestJobs | None = None,
     answers: AnswerViews | None = None,
     matches: PostingMatchService | None = None,
+    lists: FieldListResolver | None = None,
 ) -> dict[str, Any]:
     """:func:`offer_json`, filled for the detail read.
 
-    Its field list's values come from ``values``, its latest generation job from ``jobs``, its
+    Its field list is the one ``lists`` resolves, when given (else the DTO's anticipated one), its
+    values come from ``values``, its latest generation job from ``jobs``, its
     merged answers from ``answers`` and its found posting from ``matches``, each when given;
     without one, or when its store cannot be read, ``job`` or ``answers`` is ``null``.
     """
     dto = _dto(offer, scoring, clock)
     if matches is not None:
         dto = with_match(dto, matches.proposal(offer))
+    resolved = None if lists is None else lists.resolve(offer)  # once per request
+    if resolved is not None:
+        dto = dto.model_copy(update={"field_list": resolved.target})
     if values is not None:
         dto = dto.model_copy(update={"field_list": values.fill(offer.id, dto.field_list)})
     if jobs is not None:
         dto = dto.model_copy(update={"job": _latest_job(jobs, offer.id)})
     if answers is not None:
-        dto = dto.model_copy(update={"answers": _answers(answers, offer)})
+        dto = dto.model_copy(update={"answers": _answers(answers, offer, resolved)})
     return dto.to_json()
 
 
@@ -560,6 +573,7 @@ def build_offers_router(
     answers: AnswerViews | None = None,
     matches: PostingMatchService | None = None,
     hidden: HiddenOfferService | None = None,
+    field_lists: FieldListResolver | None = None,
 ) -> APIRouter:
     """Build the Offer routes around ``service``.
 
@@ -579,6 +593,8 @@ def build_offers_router(
             absent.
         hidden: The hidden Offers (quick fix QF-1); without it, ``?hidden=true`` lists none,
             ``meta.chrome_hidden`` is 0 and the unhide route is absent.
+        field_lists: Resolves the detail's field list (story 6.4); without it, the DTO's
+            anticipated list is shown.
 
     Returns:
         The router. The blocking service calls run in the thread pool.
@@ -588,7 +604,7 @@ def build_offers_router(
     hidden_service = hidden
 
     def detail(offer: Offer) -> dict[str, Any]:
-        return detail_json(offer, scoring, clock, field_values, jobs, answers, matches)
+        return detail_json(offer, scoring, clock, field_values, jobs, answers, matches, field_lists)
 
     def describe_offer(offer: Offer) -> OfferDTO:
         return _dto(offer, scoring, clock)

@@ -20,6 +20,7 @@ from propulse.domain.offers import (
     PostingMatch,
 )
 from propulse.domain.scoring import OfferScore
+from propulse.pipeline.field_lists import ResolvedList
 from propulse.pipeline.results import ScoreResult
 
 
@@ -62,6 +63,14 @@ class FieldValues(Protocol):
         ...
 
 
+class FieldListResolver(Protocol):
+    """Resolves an Offer's field list; ``pipeline.field_lists.FieldLists`` has it (story 6.4)."""
+
+    def resolve(self, offer: Offer) -> ResolvedList:
+        """The observed list when a read of its form is stored, else the anticipated one."""
+        ...
+
+
 class LatestJobs(Protocol):
     """The latest generation job of an Offer; ``pipeline.generation.GenerationService`` has it."""
 
@@ -73,7 +82,9 @@ class LatestJobs(Protocol):
 class AnswerViews(AnswerEdits, Protocol):
     """The drafted answers and Bruno's edits; ``pipeline.answer_book.AnswerBook`` has them."""
 
-    def views(self, offer: Offer) -> tuple[AnswerView, ...] | None:
+    def views(
+        self, offer: Offer, resolved: ResolvedList | None = None
+    ) -> tuple[AnswerView, ...] | None:
         """The Offer's open questions, each draft merged with Bruno's edit."""
         ...
 

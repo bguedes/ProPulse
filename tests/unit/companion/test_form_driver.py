@@ -837,18 +837,22 @@ def test_controls_with_inline_handlers_are_declined_and_nothing_is_called() -> N
         result = driver.fill_form(
             FillPlan(
                 url=url,
-                entries=_entries(
-                    form,
-                    {
-                        "City": "paris",
-                        "Newsletter": "true",
-                        "Linked to a scripted form": "x",
-                        "Quiet field": "fine",
-                    },
+                entries=(
+                    *_entries(form, {"City": "paris", "Newsletter": "true", "Quiet field": "fine"}),
+                    # Outside the application form, so the read leaves it out (story 6.4); a
+                    # plan that names it anyway is still declined.
+                    FillEntry(
+                        reference="input|id|linked",
+                        label="Linked to a scripted form",
+                        kind=ControlKind.TEXT,
+                        value="x",
+                    ),
                 ),
             )
         )
         page = pages.made[-1]
+
+    assert "Linked to a scripted form" not in {c.label for c in form.controls}
 
     assert {(d.label, d.reason) for d in result.declined} == {
         ("City", DeclineReason.PAGE_SCRIPT_ATTACHED),

@@ -29,6 +29,7 @@ from propulse.domain.ats import AtsTarget
 from propulse.domain.cost import Producer
 from propulse.domain.cv import CvDocument
 from propulse.domain.cv_structure import SectionRegularity
+from propulse.domain.form_keys import FormReadability
 from propulse.domain.jobs import Job, JobResult, JobStatus, JobSummary
 from propulse.domain.llm import LOCAL_PROVIDERS
 from propulse.domain.offers import Hydration, ScoreBand, TargetLanguage
@@ -265,7 +266,10 @@ class BriefView(_Part):
         rejection: The current key's rejection, when no adaptation passed under it.
         answers: The merged answers; ``None`` before any draft or edit, for an Offer not
             hydrated, or when they cannot be read.
-        field_list: The fields the form is expected to ask for, filled from the confirmed CV.
+        field_list: The fields the form asks for, filled from the confirmed CV: observed when a
+            read of the form is stored, else anticipated (story 6.4); ``source`` says which.
+        form_readability: Whether the form may be read on request, else the closed reason
+            (story 6.4); the server computes it and the frontend re-derives nothing.
         job: The latest generation job; ``None`` without one or when it cannot be read.
         complete: Whether the package is complete (:func:`is_complete`).
         application: The Offer's Application and what was marked submitted (story 3.11);
@@ -283,6 +287,7 @@ class BriefView(_Part):
     rejection: BriefRejection | None = None
     answers: BriefAnswers | None = None
     field_list: AtsTarget
+    form_readability: FormReadability
     job: BriefJob | None = None
     complete: bool = False
     application: BriefApplication | None = None

@@ -24,6 +24,7 @@ function greenhouse(): AtsTarget {
     recognised: true,
     source: "anticipated",
     registry_version: "1",
+    fallback: false,
     fields: [
       expectedField("First name", { value: "Alex" }),
       expectedField("Last name", { value: "Example" }),

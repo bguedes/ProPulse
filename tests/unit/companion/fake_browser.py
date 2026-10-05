@@ -19,7 +19,7 @@ from typing import Any
 
 from playwright.sync_api import Error as PlaywrightError
 
-from companion.driver import _dom, _walls
+from companion.driver import _dom, _scope, _walls
 
 FORMS = Path(__file__).resolve().parents[2] / "fixtures" / "forms"
 VOID = frozenset({"input", "meta", "link", "br", "img", "hr", "source"})
@@ -160,6 +160,47 @@ def _has_handler(element: El) -> bool:
     return any(name.startswith("on") for name in element.attrs)
 
 
+_IN_FORM = re.compile(re.escape(_scope.IN_FORM).replace(r"\{index\}", r"(\d+)"))
+_HEADINGS = frozenset({"h1", "h2", "h3", "h4", "h5", "h6", "p"})
+_CONTROLS = frozenset({"input", "select", "textarea"})
+
+
+def _root(element: El) -> El:
+    node = element
+    while node.parent is not None:
+        node = node.parent
+    return node
+
+
+def _in_form(element: El, index: int) -> list[El]:
+    forms = [el for el in _root(element).descendants() if el.tag == "form"]
+    nearest = next((a for a in element.ancestors() if a.tag == "form"), None)
+    if nearest is None or nearest not in forms:
+        return []
+    return [nearest] if forms.index(nearest) == index else []
+
+
+def _standalone(el: El) -> bool:
+    if el.tag in _HEADINGS:
+        return True
+    return (
+        el.tag == "label"
+        and "for" not in el.attrs
+        and not any(d.tag in _CONTROLS for d in el.descendants())
+    )
+
+
+def _preceding_question(element: El) -> list[El]:
+    before: list[El] = []
+    ancestors = set(map(id, element.ancestors()))
+    for el in _root(element).descendants():
+        if el is element:
+            break
+        if id(el) not in ancestors and _standalone(el):
+            before.append(el)
+    return before[-1:]
+
+
 def _xpath(element: El, selector: str) -> list[El]:
     if selector == _dom.WRAPPING_LABEL:
         return [a for a in element.ancestors() if a.tag == "label"][:1]
@@ -167,6 +208,20 @@ def _xpath(element: El, selector: str) -> list[El]:
         fieldset = next((a for a in element.ancestors() if a.tag == "fieldset"), None)
         legends = [] if fieldset is None else [c for c in fieldset.children if c.tag == "legend"]
         return legends[:1]
+    found_form = _IN_FORM.fullmatch(selector)
+    if found_form is not None:
+        return _in_form(element, int(found_form.group(1)))
+    if selector == _scope.IN_MAIN:
+        return [a for a in element.ancestors() if a.tag == "main"]
+    if selector == _dom.PRECEDING_QUESTION:
+        return _preceding_question(element)
+    if selector == _dom.ROLE_GROUP:
+        groups = [a for a in element.ancestors() if a.attrs.get("role") in {"radiogroup", "group"}]
+        return groups[:1]
+    for tag, self_selector in _dom.SELF_OF.items():
+        if selector == self_selector:
+            css = _dom.CATEGORY_SELECTORS[tag]
+            return [element] if any(_matches(element, c) for c in _split(css)) else []
     if selector == _dom.ACTION_ANCESTOR:
         return [
             a

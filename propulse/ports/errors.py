@@ -511,6 +511,25 @@ class HiddenOffersAppendOnlyViolation(StoreError):  # noqa: N818 - named like it
     """The database refused to change, delete or repeat an Offer's hidden marker (QF-1)."""
 
 
+class ObservedFormsAppendOnlyViolation(StoreError):  # noqa: N818 - named like its siblings
+    """The database refused to change, delete or repeat an observed field list (story 6.4)."""
+
+
+class FormNotReadable(Exception):  # noqa: N818 - named like the other refusals
+    """The Offer's form cannot be read: no apply URL, a job board, or off the allowlist (6.4).
+
+    Attributes:
+        reason: The closed reason: ``no_apply_url``, ``job_board`` or ``not_allowlisted``.
+        board: The job board's domain, with ``job_board`` only.
+    """
+
+    def __init__(self, display_no: int, reason: str, board: str | None = None) -> None:
+        """Build the error; the message names the reason, never the URL."""
+        super().__init__(f"the form of Offer #{display_no} cannot be read: {reason}")
+        self.reason = reason
+        self.board = board
+
+
 class OverrideRefused(Exception):  # noqa: N818 - named like the other refusals
     """Bruno's choice of a candidate over the Judge's pick was refused; nothing was written."""
 

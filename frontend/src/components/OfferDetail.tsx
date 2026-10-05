@@ -262,7 +262,15 @@ export function OfferDetail({
       ) : null}
       {!hydrated ? null : (
         <>
-          <FieldAnticipationPanel key={offer.display_no} target={offer.field_list} />
+          <FieldAnticipationPanel
+            key={offer.display_no}
+            target={offer.field_list}
+            reading={{
+              displayNo: offer.display_no,
+              readability: offer.form_readability,
+              ...(onGenerated === undefined ? {} : { onRead: onGenerated }),
+            }}
+          />
           <GenerationPanel
             key={`generation-${offer.display_no}`}
             displayNo={offer.display_no}

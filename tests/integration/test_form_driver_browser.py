@@ -29,6 +29,7 @@ import pytest
 
 from companion import launcher
 from companion.driver import DriverStop, FormDriver, visible_launcher
+from propulse.domain.ats import AtsType, FieldKind, ValueSlot
 from propulse.domain.driver import (
     PAGE_ACTED_NOTICE,
     ControlKind,
@@ -42,7 +43,9 @@ from propulse.domain.driver import (
     PageActionKind,
     SubmitKind,
     WallMarker,
+    WidgetRole,
 )
+from propulse.domain.observed_fields import observed_target
 from tests.fixtures.forms.server import (
     REDIRECT_AWAY,
     REDIRECT_TO_LOGIN,
@@ -256,14 +259,16 @@ def test_controls_with_inline_handlers_are_declined_and_nothing_is_sent(
     result = driver.fill_form(
         FillPlan(
             url=server.url("inline_handlers.html"),
-            entries=_entries(
-                form,
-                {
-                    "City": "paris",
-                    "Newsletter": "true",
-                    "Linked to a scripted form": "x",
-                    "Quiet field": "fine",
-                },
+            entries=(
+                *_entries(form, {"City": "paris", "Newsletter": "true", "Quiet field": "fine"}),
+                # Outside the application form, the read leaves it out (story 6.4); named
+                # anyway, it is still declined.
+                FillEntry(
+                    reference="input|id|linked",
+                    label="Linked to a scripted form",
+                    kind=ControlKind.TEXT,
+                    value="x",
+                ),
             ),
         )
     )
@@ -528,4 +533,127 @@ def test_a_submit_bound_captcha_and_a_job_alerts_footer_read_ok(
 
     assert (form.status, form.wall_markers) == (DriverStatus.OK, markers)
     assert form.controls
+    assert server.sentinel_hits() == 0
+
+
+# ------------------------------------------------------------------ story 6.4: the field list
+
+
+def test_controls_come_back_in_document_order_with_their_groups(
+    driven: tuple[FormDriver, DriverStop], server: FixtureServer
+) -> None:
+    driver, _ = driven
+
+    form = _read(driver, server, "greenhouse_like.html")
+
+    assert form.status is DriverStatus.OK
+    assert [control.kind for control in form.controls] == [
+        ControlKind.TEXT,
+        ControlKind.FILE,
+        ControlKind.TEXT,
+        ControlKind.TEXTAREA,
+        ControlKind.EMAIL,
+        ControlKind.TEXT,
+        ControlKind.TEL,
+        ControlKind.TEXT,
+        ControlKind.RADIO,
+        ControlKind.RADIO,
+        ControlKind.FILE,
+        ControlKind.CHECKBOX,
+        ControlKind.SELECT,
+    ]
+    radios = [control for control in form.controls if control.kind is ControlKind.RADIO]
+    assert {(r.group, r.group_label) for r in radios} == {("arrangement", "Work arrangement")}
+    question = next(c for c in form.controls if c.kind is ControlKind.TEXTAREA)
+    assert (question.maxlength, question.required) == (1000, True)
+    assert server.sentinel_hits() == 0
+
+
+def test_the_greenhouse_like_form_converts_to_the_observed_list(
+    driven: tuple[FormDriver, DriverStop], server: FixtureServer
+) -> None:
+    driver, _ = driven
+    form = _read(driver, server, "greenhouse_like.html")
+
+    target = observed_target(form, AtsType.GREENHOUSE, "2026-10-05T08:00:00.000Z")
+
+    assert [(f.label, f.kind, f.char_budget, f.slot) for f in target.fields] == [
+        ("First Name", FieldKind.IDENTITY, 100, ValueSlot.FIRST_NAME),
+        ("Cover Letter", FieldKind.FILE, 260, None),
+        ("Last Name", FieldKind.IDENTITY, 100, ValueSlot.LAST_NAME),
+        ("Describe a system you took to production", FieldKind.OPEN_QUESTION, 1000, None),
+        ("Email", FieldKind.CONTACT, 255, ValueSlot.EMAIL),
+        ("Why this team?", FieldKind.OPEN_QUESTION, 500, None),
+        ("Phone", FieldKind.CONTACT, 255, ValueSlot.PHONE),
+        ("Salary expectation", FieldKind.FACT, 255, None),
+        ("Work arrangement", FieldKind.CHOICE, 100, None),
+        ("Resume/CV", FieldKind.FILE, 260, ValueSlot.CV_FILE),
+        ("I consent to the processing of my data", FieldKind.CHOICE, 100, None),
+        ("Source", FieldKind.CHOICE, 100, None),
+    ]
+    assert server.sentinel_hits() == 0
+
+
+def test_the_lever_like_form_names_its_aria_group_and_its_unlabelled_field(
+    driven: tuple[FormDriver, DriverStop], server: FixtureServer
+) -> None:
+    driver, _ = driven
+    form = _read(driver, server, "lever_like.html")
+
+    radios = [control for control in form.controls if control.kind is ControlKind.RADIO]
+    assert {r.group_label for r in radios} == {"Open to relocating?"}
+    target = observed_target(form, AtsType.LEVER, "2026-10-05T08:00:00.000Z")
+    assert [(f.label, f.kind, f.uncertain) for f in target.fields] == [
+        ("Full name", FieldKind.IDENTITY, False),
+        ("Link", FieldKind.FACT, False),
+        ("Link (2)", FieldKind.FACT, False),
+        ("Unlabelled field 1", FieldKind.FACT, True),
+        ("Open to relocating?", FieldKind.CHOICE, False),
+    ]
+    assert server.sentinel_hits() == 0
+
+
+def test_custom_widgets_are_read_by_role_in_document_order(
+    driven: tuple[FormDriver, DriverStop], server: FixtureServer
+) -> None:
+    driver, _ = driven
+    form = _read(driver, server, "custom_widgets.html")
+
+    assert [(c.reference, c.kind, c.widget) for c in form.controls] == [
+        ("input|id|name", ControlKind.TEXT, None),
+        ("custom|nth|0", ControlKind.CUSTOM, WidgetRole.COMBOBOX),
+        ("custom|nth|1", ControlKind.CUSTOM, WidgetRole.EDITABLE),
+        ("custom|nth|2", ControlKind.CUSTOM, WidgetRole.RADIO),
+        ("custom|nth|3", ControlKind.CUSTOM, WidgetRole.RADIO),
+        ("input|name|city", ControlKind.CUSTOM, WidgetRole.COMBOBOX),
+    ]
+    target = observed_target(form, AtsType.ASHBY, "2026-10-05T08:00:00.000Z")
+    assert [(f.label, f.kind) for f in target.fields] == [
+        ("Full name", FieldKind.IDENTITY),
+        ("Country", FieldKind.CHOICE),
+        ("Tell us about a project you led", FieldKind.OPEN_QUESTION),
+        ("Remote only?", FieldKind.CHOICE),
+        ("City", FieldKind.CHOICE),
+    ]
+    assert server.sentinel_hits() == 0
+
+
+def test_only_the_application_form_is_read_and_no_prefilled_value_is_kept(
+    driven: tuple[FormDriver, DriverStop], server: FixtureServer
+) -> None:
+    driver, _ = driven
+    form = _read(driver, server, "careers_page.html")
+
+    target = observed_target(form, AtsType.GREENHOUSE, "2026-10-05T08:00:00.000Z")
+
+    assert [(f.label, f.kind, f.slot) for f in target.fields] == [
+        ("Full name", FieldKind.IDENTITY, ValueSlot.FULL_NAME),
+        ("Email", FieldKind.CONTACT, ValueSlot.EMAIL),
+        ("Notice period", FieldKind.CHOICE, None),
+        ("Referrer email", FieldKind.FACT, None),
+        ("Are you willing to travel?", FieldKind.CHOICE, None),
+        ("Why do you want to work at GitHub?", FieldKind.OPEN_QUESTION, None),
+        ("Upload", FieldKind.FILE, ValueSlot.CV_FILE),
+    ]
+    assert "PREFILLED" not in form.model_dump_json() + target.model_dump_json()
     assert server.sentinel_hits() == 0

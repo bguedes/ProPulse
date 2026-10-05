@@ -57,6 +57,7 @@ def test_the_summary_is_the_detail_without_its_text() -> None:
         "description",
         "apply_url",
         "field_list",
+        "form_readability",
         "job",
         "answers",
         "posting_match",

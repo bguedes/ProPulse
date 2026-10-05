@@ -11,7 +11,7 @@ import { isAnswerView, isViolation } from "./answers";
 import { isBriefApplication } from "./application";
 import { type Fetcher, isRecord, readInit, requestData, unreadable } from "./http";
 import { isOfferJob, isSummary } from "./jobs";
-import { isAtsTarget } from "./offers";
+import { isAtsTarget, isFormReadability } from "./offers";
 import { isPackageVersion } from "./package";
 import type { components, paths } from "./schema";
 
@@ -233,6 +233,7 @@ export function isBriefView(value: unknown): value is BriefView {
     optional(value["rejection"], isRejection) &&
     optional(value["answers"], isAnswers) &&
     isAtsTarget(value["field_list"]) &&
+    isFormReadability(value["form_readability"]) &&
     optional(value["job"], isJob) &&
     (value["complete"] === undefined || typeof value["complete"] === "boolean") &&
     optional(value["application"], isBriefApplication)

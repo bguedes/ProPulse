@@ -295,6 +295,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/offers/{ref}/form/read": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Read Form */
+        post: operations["read_form_api_offers__ref__form_read_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/employers/proposals": {
         parameters: {
             query?: never;
@@ -932,6 +949,11 @@ export interface components {
          *         source: Where the list comes from.
          *         registry_version: The registry's :data:`REGISTRY_VERSION` when the list was built.
          *         fields: The fields, in the order the form asks for them.
+         *         observed_host: The host the observed list was read on; ``None`` when anticipated.
+         *         observed_at: When it was read, ISO-8601 UTC with a trailing ``Z``; ``None`` when
+         *             anticipated.
+         *         fallback: The anticipated list stands in for an observed one the store could not read
+         *             (story 6.4); shown as one line, never silent.
          */
         AtsTarget: {
             ats: components["schemas"]["AtsType"];
@@ -946,6 +968,15 @@ export interface components {
             registry_version: string;
             /** Fields */
             fields: components["schemas"]["ExpectedField"][];
+            /** Observed Host */
+            observed_host?: string | null;
+            /** Observed At */
+            observed_at?: string | null;
+            /**
+             * Fallback
+             * @default false
+             */
+            fallback: boolean;
         };
         /**
          * AtsType
@@ -1158,7 +1189,10 @@ export interface components {
          *         rejection: The current key's rejection, when no adaptation passed under it.
          *         answers: The merged answers; ``None`` before any draft or edit, for an Offer not
          *             hydrated, or when they cannot be read.
-         *         field_list: The fields the form is expected to ask for, filled from the confirmed CV.
+         *         field_list: The fields the form asks for, filled from the confirmed CV: observed when a
+         *             read of the form is stored, else anticipated (story 6.4); ``source`` says which.
+         *         form_readability: Whether the form may be read on request, else the closed reason
+         *             (story 6.4); the server computes it and the frontend re-derives nothing.
          *         job: The latest generation job; ``None`` without one or when it cannot be read.
          *         complete: Whether the package is complete (:func:`is_complete`).
          *         application: The Offer's Application and what was marked submitted (story 3.11);
@@ -1181,6 +1215,7 @@ export interface components {
             rejection?: components["schemas"]["BriefRejection"] | null;
             answers?: components["schemas"]["BriefAnswers"] | null;
             field_list: components["schemas"]["AtsTarget"];
+            form_readability: components["schemas"]["FormReadability"];
             job?: components["schemas"]["BriefJob"] | null;
             /**
              * Complete
@@ -1310,10 +1345,12 @@ export interface components {
         ClaimCheck: "passed" | "flagged";
         /**
          * Confidence
-         * @description Where a field list comes from: ``anticipated`` from the registry (``observed``: Epic 6).
+         * @description Where a field list comes from.
+         *
+         *     ``anticipated`` from the registry, ``observed`` from the form itself (story 6.4).
          * @enum {string}
          */
-        Confidence: "anticipated";
+        Confidence: "anticipated" | "observed";
         /**
          * ConfirmResult
          * @description What a confirmation did.
@@ -1675,6 +1712,12 @@ export interface components {
             };
         };
         /**
+         * DriverStatus
+         * @description How a driver operation ended: a closed set; story 6.6 renders every one but ``ok``.
+         * @enum {string}
+         */
+        DriverStatus: "ok" | "host_refused" | "driver_busy" | "driver_unavailable" | "navigation_failed" | "window_closed" | "failed" | "deadline" | "page_acted" | "form_in_frame" | "no_form" | "job_board_refused" | "captcha" | "login_required" | "account_required";
+        /**
          * DroppedView
          * @description One dropped node.
          *
@@ -1851,6 +1894,13 @@ export interface components {
          *         uncertain: Whether this ATS asks for it only on some forms.
          *         value: What Bruno would paste in it, from his confirmed CV; ``""`` when nothing is
          *             known (an open question before story 3.8, or no confirmed CV).
+         *         required: Whether the form marks it required; ``None`` when anticipated.
+         *         reference: The driver's reference of the observed control (story 6.5 builds its fill
+         *             plan from it); never shown; ``None`` when anticipated.
+         *         slot: The CV value that fills it, when one does; an anticipated field is filled by its
+         *             registry label instead, an observed one by its slot alone.
+         *         budget_observed: Whether ``char_budget`` is the form's own ``maxlength`` (story 6.4);
+         *             ``False`` when it is the kind's default.
          */
         ExpectedField: {
             /** Label */
@@ -1870,6 +1920,16 @@ export interface components {
              * @default
              */
             value: string;
+            /** Required */
+            required?: boolean | null;
+            /** Reference */
+            reference?: string | null;
+            slot?: components["schemas"]["ValueSlot"] | null;
+            /**
+             * Budget Observed
+             * @default false
+             */
+            budget_observed: boolean;
         };
         /**
          * ExperienceEntry
@@ -1926,7 +1986,7 @@ export interface components {
          *     ``open_question`` fields are the ones that get a drafted answer.
          * @enum {string}
          */
-        FieldKind: "identity" | "contact" | "link" | "file" | "open_question" | "choice";
+        FieldKind: "identity" | "contact" | "link" | "file" | "open_question" | "choice" | "fact";
         /**
          * FirstRun
          * @description What the first-run panels need beyond the checks.
@@ -1940,6 +2000,54 @@ export interface components {
             cv_version: number | null;
             /** Welcomed */
             welcomed: boolean;
+        };
+        /**
+         * FormRead
+         * @description What a read answers.
+         *
+         *     Attributes:
+         *         status: The driver's status.
+         *         field_list: The Offer's field list after the read, its values filled when the CV can
+         *             be read (else unfilled: a fill failure never makes a read look failed).
+         *         stored: Whether the read was stored as the form's observed list.
+         *         note: What an ``ok`` read adds: why nothing was stored, or that the questions changed.
+         */
+        FormRead: {
+            status: components["schemas"]["DriverStatus"];
+            field_list: components["schemas"]["AtsTarget"];
+            /** Stored */
+            stored: boolean;
+            note?: components["schemas"]["ReadNote"] | null;
+        };
+        /**
+         * FormReadEnvelope
+         * @description The envelope of ``POST /api/offers/{ref}/form/read``.
+         */
+        FormReadEnvelope: {
+            /** Ok */
+            ok: boolean;
+            data: components["schemas"]["FormRead"] | null;
+            error: components["schemas"]["ApiError"] | null;
+            /** Meta */
+            meta: {
+                [key: string]: components["schemas"]["JsonValue"];
+            };
+        };
+        /**
+         * FormReadability
+         * @description Whether the driver may read the Offer's form, and why not.
+         *
+         *     Attributes:
+         *         readable: The apply URL leads to an allowlisted form with a key.
+         *         reason: Why not; ``None`` when readable.
+         *         board: The job board's domain, with ``job_board`` only (``linkedin.com``).
+         */
+        FormReadability: {
+            /** Readable */
+            readable: boolean;
+            reason?: components["schemas"]["UnreadableReason"] | null;
+            /** Board */
+            board?: string | null;
         };
         /**
          * GateData
@@ -2368,7 +2476,12 @@ export interface components {
          *         is_dream: Whether Bruno filed it as a dream role; always sent.
          *         field_list: The fields the form behind its apply URL (else its listing URL) is expected
          *             to ask for (story 3.3); computed on read, never stored; always sent, values empty
-         *             until the detail read fills them from the confirmed CV.
+         *             until the detail read fills them from the confirmed CV. The detail read passes the
+         *             resolver's list (story 6.4: observed when a read of the form is stored); the list
+         *             items leave it out.
+         *         form_readability: Whether the form behind the apply URL may be read on request, else
+         *             the closed reason (story 6.4); computed on read from the URL string; the list items
+         *             leave it out.
          *         job: The Offer's latest generation job (story 3.7B); filled by the detail read only,
          *             ``null`` everywhere else and without a job; the list items leave it out.
          *         answers: Its open questions, each drafted answer merged with Bruno's edit (story 3.8);
@@ -2438,6 +2551,7 @@ export interface components {
             /** Age Label */
             age_label: string;
             field_list: components["schemas"]["AtsTarget"];
+            form_readability: components["schemas"]["FormReadability"];
             job?: components["schemas"]["OfferJob"] | null;
             /** Answers */
             answers?: components["schemas"]["AnswerView"][] | null;
@@ -2681,6 +2795,12 @@ export interface components {
          */
         Provider: "ollama" | "lmstudio" | "anthropic" | "openai_compatible";
         /**
+         * ReadNote
+         * @description What an ``ok`` read's outcome adds: why nothing was stored, or what changed.
+         * @enum {string}
+         */
+        ReadNote: "not_kept" | "redirected" | "store_failed" | "questions_changed";
+        /**
          * RegistryProposalsDTO
          * @description The pending proposals, the entries accepted in the app, and those a file entry shadows.
          */
@@ -2815,6 +2935,12 @@ export interface components {
             };
         };
         /**
+         * UnreadableReason
+         * @description Why an Offer's form cannot be read: a closed set the frontend maps to its copy.
+         * @enum {string}
+         */
+        UnreadableReason: "no_apply_url" | "job_board" | "not_allowlisted";
+        /**
          * UrlAcceptedDTO
          * @description What a URL acceptance did, and the proposals as now shown.
          *
@@ -2917,6 +3043,12 @@ export interface components {
             /** Context */
             ctx?: Record<string, never>;
         };
+        /**
+         * ValueSlot
+         * @description Which CV value fills a field.
+         * @enum {string}
+         */
+        ValueSlot: "first_name" | "last_name" | "full_name" | "email" | "phone" | "linkedin" | "cv_file";
         /**
          * WatcherRunEnvelope
          * @description The envelope of ``POST /api/watcher/run``.
@@ -4045,6 +4177,73 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    read_form_api_offers__ref__form_read_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                ref: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FormReadEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
         };

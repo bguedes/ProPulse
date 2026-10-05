@@ -27,7 +27,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from propulse.domain.ats import AtsTarget, ExpectedField, FieldKind
+from propulse.domain.ats import AtsTarget, ExpectedField, FieldKind, is_cv_file
 from propulse.domain.cv import CvDocument
 from propulse.domain.export import no_line_breaks
 from propulse.domain.offers import TargetLanguage
@@ -81,7 +81,7 @@ class PackageContent(BaseModel):
         """This content with every CV file field's value set to ``host_path``."""
         path = no_line_breaks(host_path)
         fields = tuple(
-            field.model_copy(update={"value": path}) if field.kind is FieldKind.FILE else field
+            field.model_copy(update={"value": path}) if is_cv_file(field) else field
             for field in self.field_list.fields
         )
         return self.model_copy(
@@ -92,8 +92,7 @@ class PackageContent(BaseModel):
 def _values(fields: Iterable[ExpectedField]) -> tuple[tuple[str, FieldKind, str], ...]:
     """Each field's label, kind and value; a CV file's value is left out."""
     return tuple(
-        (field.label, field.kind, "" if field.kind is FieldKind.FILE else field.value)
-        for field in fields
+        (field.label, field.kind, "" if is_cv_file(field) else field.value) for field in fields
     )
 
 
@@ -162,7 +161,7 @@ class PackageBlock(BaseModel):
         path = no_line_breaks(cv_host_path)
 
         def value(field: ExpectedField) -> str:
-            if field.kind is FieldKind.FILE:
+            if is_cv_file(field):
                 return path
             if field.kind is FieldKind.OPEN_QUESTION:
                 return texts.get(field.label, "")

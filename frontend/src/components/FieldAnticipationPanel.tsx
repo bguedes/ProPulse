@@ -1,7 +1,7 @@
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 
 import { reasonOf } from "../api/http";
-import type { AtsTarget, ExpectedField } from "../api/offers";
+import type { AtsTarget, ExpectedField, FormReadability } from "../api/offers";
 import { copyText } from "../clipboard/copyText";
 import {
   ATS_UNRECOGNISED,
@@ -15,9 +15,19 @@ import {
   fieldNotCopied,
   SECTION_FIELDS,
 } from "../copy/offers";
+import {
+  anticipatedSource,
+  FALLBACK_SOURCE,
+  observedBudget,
+  observedSource,
+  READ_AGAIN_ADVISED,
+  STALE_AFTER_DAYS,
+} from "../copy/formRead";
 import { chordPending, chordsHeld, isEditable } from "../keyboard/chords";
 import { useToast } from "../toast/ToastProvider";
+import { FormReadAction, type ReadFormApi } from "./FormReadAction";
 import { GhostButton } from "./GhostButton";
+import { daysSince, parisDate } from "./parisDate";
 import { InlineErrorBanner } from "./InlineErrorBanner";
 
 /** The key that opens the panel and focuses its header, in either case. */
@@ -31,6 +41,39 @@ export function fieldClipboardText(field: ExpectedField): string {
 /** An uncertain field's label gains a trailing `?`, unless it already ends with one. */
 export function shownLabel(field: ExpectedField): string {
   return field.uncertain && !field.label.endsWith("?") ? `${field.label}?` : field.label;
+}
+
+/**
+ * The panel's source line (story 6.4): `Lu sur le formulaire · host · date` for a list read from
+ * the form, the date in Paris time; `Anticipé d'après le modèle X` for an anticipated one; none for
+ * an unrecognised ATS, whose warning stands in for it.
+ */
+export function sourceLine(target: AtsTarget, now: Date = new Date()): string | null {
+  if (target.source === "observed") {
+    const at = target.observed_at ?? "";
+    const line = observedSource(target.observed_host ?? "", at === "" ? "" : parisDate(at));
+    const age = at === "" ? null : daysSince(at, now);
+    return age !== null && age > STALE_AFTER_DAYS ? `${line} · ${READ_AGAIN_ADVISED}` : line;
+  }
+  if (target.fallback === true) return FALLBACK_SOURCE;
+  return target.recognised ? anticipatedSource(target.ats) : null;
+}
+
+/** An observed text field's budget line: the form's own limit, or the default (story 6.4). */
+function budgetLine(field: ExpectedField): string | null {
+  if (field.confidence !== "observed" || field.kind === "choice" || field.kind === "file") {
+    return null;
+  }
+  return observedBudget(field.char_budget, field.budget_observed === true);
+}
+
+/** What the panel needs to read the form on request (story 6.4). */
+export interface FormReading {
+  displayNo: number;
+  readability: FormReadability;
+  api?: ReadFormApi;
+  /** Called after a read, for the surface to read its Offer again. */
+  onRead?: () => void;
 }
 
 interface Failure {
@@ -59,8 +102,13 @@ function FieldRow({
           {shownLabel(field)}
         </p>
         <p className="font-mono text-row-meta text-text-annotation">
-          {fieldMeta(field.kind, field.char_budget)}
+          {fieldMeta(field.kind, field.char_budget, field.required === true)}
         </p>
+        {budgetLine(field) === null ? null : (
+          <p data-part="field-budget" className="font-mono text-row-meta text-text-annotation">
+            {budgetLine(field)}
+          </p>
+        )}
         <p className="font-mono text-masthead-meta break-all text-text-secondary">
           {field.value === "" ? FIELD_NO_VALUE : field.value}
         </p>
@@ -95,8 +143,11 @@ export function FieldAnticipationPanel({
   target,
   action = null,
   banner = null,
+  reading = null,
 }: {
   target: AtsTarget;
+  /** The read action beside the source line; none on a surface that cannot read. */
+  reading?: FormReading | null;
   /** An action beside the header (the Brief's `Copy section`). */
   action?: ReactNode;
   /** A banner under the header, inside the region (the Brief's copy failure). */
@@ -104,11 +155,15 @@ export function FieldAnticipationPanel({
 }) {
   const [open, setOpen] = useState(false);
   const [failure, setFailure] = useState<Failure | null>(null);
+  const [read, setRead] = useState<{ from: AtsTarget; list: AtsTarget } | null>(null);
+  // A list just read replaces the one shown until the surface hands a newer one.
+  const shown = read !== null && read.from === target ? read.list : target;
+  const source = sourceLine(shown);
   const header = useRef<HTMLButtonElement>(null);
   const titleId = useId();
   const listId = useId();
   const toast = useToast();
-  const uncertain = target.fields.filter((field) => field.uncertain).length;
+  const uncertain = shown.fields.filter((field) => field.uncertain).length;
 
   useEffect(() => {
     // Capture phase: runs before the chord listener settles a pending first key.
@@ -146,6 +201,23 @@ export function FieldAnticipationPanel({
         </h3>
         {action}
       </div>
+      {source === null ? null : (
+        <p data-part="field-source" className="mt-1 font-mono text-row-meta text-text-primary">
+          {source}
+        </p>
+      )}
+      {reading === null ? null : (
+        <FormReadAction
+          displayNo={reading.displayNo}
+          readability={reading.readability}
+          observed={shown.source === "observed"}
+          onRead={(list) => {
+            setRead({ from: target, list });
+            reading.onRead?.();
+          }}
+          {...(reading.api === undefined ? {} : { api: reading.api })}
+        />
+      )}
       {banner}
       <button
         ref={header}
@@ -156,9 +228,9 @@ export function FieldAnticipationPanel({
         className="mt-2 cursor-pointer rounded-none border-0 bg-transparent p-0 font-mono text-masthead-meta text-text-primary"
       >
         <span aria-hidden="true">{open ? "▾ " : "▸ "}</span>
-        {fieldCount(target.fields.length, uncertain)}
+        {fieldCount(shown.fields.length, uncertain)}
       </button>
-      {target.recognised ? null : (
+      {shown.recognised ? null : (
         <p
           data-part="ats-warning"
           className="mt-2 border-l-2 border-l-rule pl-3 font-serif text-body-prose text-text-primary"
@@ -167,14 +239,14 @@ export function FieldAnticipationPanel({
         </p>
       )}
       <div id={listId} hidden={!open} className="mt-2">
-        <p className="font-mono text-row-meta text-text-annotation">{atsLine(target.ats)}</p>
+        <p className="font-mono text-row-meta text-text-annotation">{atsLine(shown.ats, shown.source === "observed")}</p>
         {failure === null ? null : (
           <div className="mt-2">
             <InlineErrorBanner message={failure.message} onRetry={() => copy(failure.field)} />
           </div>
         )}
         <ul className="mt-1">
-          {target.fields.map((field) => (
+          {shown.fields.map((field) => (
             <FieldRow key={field.label} field={field} onCopy={copy} />
           ))}
         </ul>

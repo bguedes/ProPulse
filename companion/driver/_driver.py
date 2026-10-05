@@ -71,6 +71,7 @@ from companion.driver._watch import Gate, JobBoardBlock, Stop, Watch, is_job_boa
 from propulse.domain.driver import (
     BROWSER_REMEDY,
     CHANNEL_REMEDY,
+    MAX_URL_LENGTH,
     PAGE_ACTED_NOTICE,
     DeclinedControl,
     DriverStatus,
@@ -228,6 +229,12 @@ def _stopped_fill(host: str, stop: Stop) -> FillResult:
     )
 
 
+def _page_url(page: Page) -> str | None:
+    """The URL the controls were read on, when it fits a result (story 6.4)."""
+    url = page.url
+    return url if len(url) <= MAX_URL_LENGTH else None
+
+
 def _read(page: Page, url: str, host: str, context: _Context) -> tuple[ObservedForm, bool]:
     """Read the form at ``url``; the window is never handed over after a read."""
     watch = Watch(page, context.block)
@@ -261,6 +268,7 @@ def _read(page: Page, url: str, host: str, context: _Context) -> tuple[ObservedF
         submit_controls=submits.controls,
         submit_controls_truncated=submits.truncated,
         wall_markers=markers,
+        page_url=_page_url(page),
     )
     return form, False
 

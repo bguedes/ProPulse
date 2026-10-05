@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Fixture Lever-like application</title>
+</head>
+<body>
+<!-- Structure only, invented labels (story 6.4): an unlabelled text area, duplicate labels,
+     and an ARIA radio group named through aria-labelledby. -->
+<form action="/submitted" method="post">
+  <label for="name">Full name</label>
+  <input id="name" name="name" type="text" required>
+  <label for="link_a">Link</label>
+  <input id="link_a" name="urls[a]" type="text">
+  <label for="link_b">Link</label>
+  <input id="link_b" name="urls[b]" type="text">
+  <textarea></textarea>
+  <p id="relocate_label">Open to relocating?</p>
+  <div role="radiogroup" aria-labelledby="relocate_label">
+    <label><input type="radio" name="relocate" value="yes"> Yes</label>
+    <label><input type="radio" name="relocate" value="no"> No</label>
+  </div>
+  <button type="submit">Submit application</button>
+</form>
+</body>
+</html>

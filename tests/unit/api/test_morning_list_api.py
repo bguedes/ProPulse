@@ -136,7 +136,14 @@ def test_the_list_omits_the_text_and_the_detail_keeps_it(rig: Rig) -> None:
     assert "job" not in listed and "job" in detail
     assert "answers" not in listed and "answers" in detail
     assert "posting_match" not in listed and detail["posting_match"] is None
-    detail_only = {"description", "field_list", "job", "answers", "posting_match"}
+    detail_only = {
+        "description",
+        "field_list",
+        "form_readability",
+        "job",
+        "answers",
+        "posting_match",
+    }
     assert {key: value for key, value in detail.items() if key not in detail_only} == listed
 
 

@@ -35,9 +35,9 @@ from uuid import UUID
 
 from propulse import observability
 from propulse.domain.adaptation import Adaptation, Rejection, is_hydrated
-from propulse.domain.answers import AnswerDraft, AnswerView
+from propulse.domain.answers import AnswerDraft, AnswerView, open_questions
 from propulse.domain.applications import Application, ApplicationTransition
-from propulse.domain.ats import AtsTarget, anticipate
+from propulse.domain.ats import AtsTarget
 from propulse.domain.brief import (
     BriefAnswers,
     BriefApplication,
@@ -54,12 +54,13 @@ from propulse.domain.components import Component
 from propulse.domain.cv_structure import section_regularity
 from propulse.domain.ensemble import EnsembleAdapter
 from propulse.domain.ensemble_adoption import EnsembleFallback
+from propulse.domain.form_keys import form_readability
 from propulse.domain.jobs import Job
 from propulse.domain.llm import LlmRole
 from propulse.domain.offers import Offer
 from propulse.domain.packages import PackageSnapshot
 from propulse.domain.scoring import OfferScore
-from propulse.pipeline.answer_book import offer_questions
+from propulse.pipeline.field_lists import ANTICIPATED, FieldLists, ResolvedList
 from propulse.ports.cost import ModelProducers
 from propulse.ports.errors import NoCvImported, OfferNotScored
 from propulse.ports.scoring import ScoreRepository
@@ -70,7 +71,9 @@ PRECONDITIONS: Final = (OfferNotScored, NoCvImported)
 
 type Find = Callable[[UUID | int], Offer]
 type Outcome = Callable[[Offer], Adaptation | Rejection | None]
-type Answers = Callable[[Offer], tuple[tuple[AnswerView, ...] | None, AnswerDraft | None]]
+type Answers = Callable[
+    [Offer, ResolvedList], tuple[tuple[AnswerView, ...] | None, AnswerDraft | None]
+]
 type LatestJob = Callable[[UUID], Job | None]
 type Fill = Callable[[UUID, AtsTarget], AtsTarget]
 type PageUrl = Callable[[int], str]
@@ -106,6 +109,7 @@ class BriefReader:
         submitted: SubmittedOf | None = None,
         local_endpoints: Collection[str] = frozenset(),
         fallback: FallbackOf | None = None,
+        field_lists: FieldLists = ANTICIPATED,
     ) -> None:
         """Wire the reader.
 
@@ -130,6 +134,8 @@ class BriefReader:
                 are ``local``.
             fallback: The latest Ensemble fallback against an adaptation's run key
                 (``EnsembleFallbackRepository.latest_for``); without it, none is shown.
+            field_lists: The resolver of the Offer's field list: observed when a read of its
+                form is stored, else anticipated (story 6.4); anticipated only by default.
         """
         self._find = find
         self._scores = scores
@@ -144,6 +150,7 @@ class BriefReader:
         self._submitted_of = submitted
         self._local_endpoints = frozenset(local_endpoints)
         self._fallback_of = fallback
+        self._lists = field_lists
 
     def brief(self, ref: UUID | int) -> BriefView:
         """The Brief of the Offer ``ref``.
@@ -158,8 +165,9 @@ class BriefReader:
         outcome = self._current(offer)
         version = self._package_version(offer) if is_hydrated(offer) else None
         cv = self._cv(offer, outcome, version) if isinstance(outcome, Adaptation) else None
-        views, draft = self._drafted(offer)
-        questions = bool(offer_questions(offer))
+        resolved = self._lists.resolve(offer)  # once: every part reads the same list
+        views, draft = self._drafted(offer, resolved)
+        questions = bool(open_questions(resolved.target))
         current_draft = (
             draft is not None and views is not None and not any(view.stale for view in views)
         )
@@ -174,7 +182,8 @@ class BriefReader:
             cv=cv,
             rejection=self._rejection(offer, outcome) if isinstance(outcome, Rejection) else None,
             answers=None if views is None else self._with_marker(offer, views, draft),
-            field_list=self._field_list(offer),
+            field_list=self._field_list(offer, resolved.target),
+            form_readability=form_readability(offer.apply_url),
             job=None if isinstance(job, _Unread) else job,
             complete=not isinstance(job, _Unread)
             and is_complete(
@@ -183,8 +192,7 @@ class BriefReader:
             application=self._application(offer, version),
         )
 
-    def _field_list(self, offer: Offer) -> AtsTarget:
-        target = anticipate(offer.apply_url or offer.listing_url)
+    def _field_list(self, offer: Offer, target: AtsTarget) -> AtsTarget:
         try:
             return self._fill(offer.id, target)
         except Exception as err:  # the list still shows, its values empty; only the type
@@ -286,11 +294,13 @@ class BriefReader:
             package_url=self._page_url(offer.display_no),
         )
 
-    def _drafted(self, offer: Offer) -> tuple[tuple[AnswerView, ...] | None, AnswerDraft | None]:
+    def _drafted(
+        self, offer: Offer, resolved: ResolvedList
+    ) -> tuple[tuple[AnswerView, ...] | None, AnswerDraft | None]:
         if not is_hydrated(offer):
             return None, None
         try:
-            return self._answers(offer)
+            return self._answers(offer, resolved)
         except Exception as err:  # the Brief still answers; only the type is recorded
             _record(offer, "answers", err)
             return None, None

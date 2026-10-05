@@ -134,7 +134,7 @@ def test_a_row_stored_before_0028_reads_back_as_the_baselines(
             },
         )
 
-    assert run_migrations(migrated) == ("0027", "0033")
+    assert run_migrations(migrated) == ("0027", "0034")
     current = StoreAdaptations(sessions).current(offer.id)
     assert current is not None and current.source == "baseline"
     assert current.ensemble_run_id is None and current.ensemble_winner is None
@@ -249,7 +249,7 @@ def _still_at_head(engine: Engine) -> None:
     """The refused downgrade rolled back whole: the head revision, the table, the columns."""
     with engine.connect() as connection:
         version = connection.execute(text("SELECT version_num FROM alembic_version")).scalar()
-    assert version == "0033"
+    assert version == "0034"
     assert "ensemble_fallbacks" in inspect(engine).get_table_names()
     columns = {column["name"] for column in inspect(engine).get_columns("adaptations")}
     assert {"source", "ensemble_run_id", "ensemble_winner"} <= columns
@@ -304,6 +304,6 @@ def test_the_0028_downgrade_drops_what_it_added_and_upgrades_again(
     assert "ensemble_fallbacks" not in inspect(migrated).get_table_names()
     columns = {column["name"] for column in inspect(migrated).get_columns("adaptations")}
     assert not columns & {"source", "ensemble_run_id", "ensemble_winner"}
-    assert run_migrations(migrated) == ("0027", "0033")
+    assert run_migrations(migrated) == ("0027", "0034")
     current = StoreAdaptations(sessions).current(offer.id)
     assert current is not None and current.source == "baseline"

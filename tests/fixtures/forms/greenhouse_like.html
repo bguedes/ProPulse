@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Fixture Greenhouse-like application</title>
+<script>
+  document.addEventListener("submit", function () {
+    navigator.sendBeacon("/submit-event");
+  }, true);
+</script>
+</head>
+<body>
+<!-- Structure only, invented labels (story 6.4): the controls are interleaved on purpose. -->
+<form id="application_form" action="/submitted" method="post">
+  <label for="first_name">First Name *</label>
+  <input id="first_name" name="first_name" type="text" required>
+  <label for="cover_letter">Cover Letter</label>
+  <input id="cover_letter" name="cover_letter" type="file">
+  <label for="last_name">Last Name *</label>
+  <input id="last_name" name="last_name" type="text" required>
+  <label for="q_production">Describe a system you took to production *</label>
+  <textarea id="q_production" name="q_production" maxlength="1000" required></textarea>
+  <label for="email">Email *</label>
+  <input id="email" name="email" type="email" required>
+  <label for="q_why">Why this team?</label>
+  <input id="q_why" name="q_why" type="text">
+  <label for="phone">Phone</label>
+  <input id="phone" name="phone" type="tel">
+  <label for="salary">Salary expectation</label>
+  <input id="salary" name="salary" type="text">
+  <fieldset>
+    <legend>Work arrangement</legend>
+    <label><input type="radio" name="arrangement" value="hybrid" required> Hybrid</label>
+    <label><input type="radio" name="arrangement" value="remote"> Remote</label>
+  </fieldset>
+  <label for="resume">Resume/CV *</label>
+  <input id="resume" name="resume" type="file" required>
+  <label><input type="checkbox" name="consent" value="yes" required> I consent to the processing of my data</label>
+  <label for="source">Source</label>
+  <select id="source" name="source"><option value="">--</option><option value="web">Web</option></select>
+  <button type="submit">Submit application</button>
+</form>
+</body>
+</html>

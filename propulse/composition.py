@@ -81,6 +81,7 @@ from propulse.adapters.store import (
     StoreHiddenOffers,
     StoreInputs,
     StoreJobs,
+    StoreObservedForms,
     StoreOffers,
     StorePackageSnapshots,
     StorePostingMatches,
@@ -136,6 +137,8 @@ from propulse.pipeline.cv_inputs import CvInputsService
 from propulse.pipeline.ensemble_adoption import EnsembleAdapt
 from propulse.pipeline.ensemble_override import EnsembleOverrides
 from propulse.pipeline.field_list import FieldListValues
+from propulse.pipeline.field_lists import FieldLists
+from propulse.pipeline.field_reading import FieldReading
 from propulse.pipeline.form_driving import FormDriving
 from propulse.pipeline.generation import (
     GenerationService,
@@ -587,8 +590,11 @@ class Services:
         ensemble: The Ensemble's demo service (story 4.1); ``None`` without its budgets.
         ensemble_overrides: Bruno's choices over the Judge's pick (story 4.5); ``None``
             without the Ensemble's budgets.
-        form_driving: The host companion's form driver, audited (story 6.1); no route uses
-            it yet (stories 6.4 and 6.5).
+        form_driving: The host companion's form driver, audited (story 6.1).
+        field_lists: The one resolver of an Offer's field list: observed when a read of its
+            form is stored, else anticipated (story 6.4); ``None`` without a store.
+        form_reader: Reads an Offer's form on Bruno's request and stores the observed list
+            (story 6.4); ``None`` without a store.
         registry_proposals: The registry's proposals and Bruno's declarations (story 8.6a);
             ``None`` without careers settings.
         url_proposals: A pasted apply URL's proposal and its one-click declaration (story
@@ -622,6 +628,8 @@ class Services:
     registry_proposals: RegistryProposals | None = None
     url_proposals: UrlProposals | None = None
     hidden_offers: HiddenOfferService | None = None
+    field_lists: FieldLists | None = None
+    form_reader: FieldReading | None = None
 
     def start_resolver(self) -> Callable[[], None]:
         """Start the resolution worker, if any; return what stops it (a no-op without one)."""
@@ -642,6 +650,8 @@ class Services:
             offers=self.offers,
             scoring=self.scoring,
             field_values=self.field_values,
+            field_lists=self.field_lists,
+            form_reader=self.form_reader,
             criteria=self.scoring,
             package=self.package,
             ensemble=self.ensemble,
@@ -1336,7 +1346,16 @@ def wire_services(
     exporter = FileExporter(settings, render_docx, render_pdf)
     drafts = StoreAnswerDrafts(sessions)
     applications = StoreApplications(sessions)
-    answers = AnswerBook(manual.get, applications, drafts, StoreAnswerEdits(sessions), scores)
+    observed = StoreObservedForms(sessions)
+    field_lists = FieldLists(observed)
+    answers = AnswerBook(
+        manual.get,
+        applications,
+        drafts,
+        StoreAnswerEdits(sessions),
+        scores,
+        field_lists=field_lists,
+    )
     snapshots = StorePackageSnapshots(sessions)
     transitions = StoreApplicationTransitions(sessions)
     jobs = StoreJobs(sessions)
@@ -1352,6 +1371,7 @@ def wire_services(
         chain_version=chain_version(routing, LlmRole.ANSWER_DRAFTER),
         extractor_budget_s=extract_budget_s,
         extractor_chain_version=chain_version(routing, LlmRole.CLAIM_EXTRACTOR),
+        field_lists=field_lists,
     )
     package = OfferPackage(
         manual.get,
@@ -1365,6 +1385,7 @@ def wire_services(
         snapshots=snapshots,
         latest_job=jobs.latest_for_offer,
         answers_cache_key=drafter.cache_key,
+        field_lists=field_lists,
     )
     fallbacks = StoreEnsembleFallbacks(sessions)
     ensemble = (
@@ -1397,6 +1418,7 @@ def wire_services(
     }
     generator = GenerationWorker(JobRunner(jobs, manual.get, stages), jobs)
     field_values = FieldListValues(inputs.current, exported_cv(exporter, snapshots))
+    form_driving = wire_form_driving(settings)
     return Services(
         cv=cv,
         offers=manual,
@@ -1422,6 +1444,7 @@ def wire_services(
             submitted=transitions.submitted,
             local_endpoints=local_endpoints(routing),
             fallback=fallbacks.latest_for,
+            field_lists=field_lists,
         ),
         submission=Submission(manual.get, applications, transitions),
         settings=StoreSettings(sessions),
@@ -1447,7 +1470,9 @@ def wire_services(
         posting_matches=posting_matches,
         ensemble=None if ensemble is None else ensemble[0],
         ensemble_overrides=overrides,
-        form_driving=wire_form_driving(settings),
+        form_driving=form_driving,
+        field_lists=field_lists,
+        form_reader=FieldReading(form_driving, observed, field_lists),
         registry_proposals=registry_proposals,
         url_proposals=url_proposals,
         hidden_offers=HiddenOfferService(StoreHiddenOffers(sessions), manual.get),

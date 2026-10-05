@@ -62,6 +62,7 @@ from propulse.adapters.store.hidden_offers import StoreHiddenOffers, sweep_diges
 from propulse.adapters.store.inputs import ClaimRequirementRow, InputVersionRow, StoreInputs
 from propulse.adapters.store.jobs import JobEventRow, JobRow, StoreJobs
 from propulse.adapters.store.migrate import SchemaState, run_migrations, schema_state
+from propulse.adapters.store.observed_forms import StoreObservedForms
 from propulse.adapters.store.offers import HiddenOfferRow, OfferRow, StoreOffers
 from propulse.adapters.store.ownership import (
     StoreNotWritable,
@@ -149,6 +150,7 @@ __all__ = [
     "StoreEnsembleOverrides",
     "StoreEnsembleRuns",
     "StoreHiddenOffers",
+    "StoreObservedForms",
     "StoreInputs",
     "StoreJobs",
     "StoreNotWritable",

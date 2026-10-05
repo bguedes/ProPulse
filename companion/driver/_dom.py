@@ -32,6 +32,7 @@ from companion.driver._refs import (
     decode,
     encode,
 )
+from companion.driver._scope import application_scope
 from propulse.domain.driver import (
     MAX_CONTROLS,
     MAX_LABEL_LENGTH,
@@ -40,6 +41,7 @@ from propulse.domain.driver import (
     ObservedControl,
     SubmitControl,
     SubmitKind,
+    WidgetRole,
 )
 
 ACTION_TIMEOUT_MS: Final = 5_000
@@ -89,6 +91,43 @@ FRAME_FORM_SELECTOR: Final = "input, select, textarea, button, form, [role=butto
 """Anything form-like inside a child frame: such a page is reported ``form_in_frame``."""
 WRAPPING_LABEL: Final = "xpath=ancestor::label[1]"
 GROUP_LEGEND: Final = "xpath=ancestor::fieldset[1]/legend[1]"
+ROLE_GROUP: Final = "xpath=ancestor::*[@role='radiogroup' or @role='group'][1]"
+"""The nearest enclosing ARIA radio group or group: a radio or checkbox's group name (6.4)."""
+PRECEDING_QUESTION: Final = (
+    "xpath=preceding::*[self::h1 or self::h2 or self::h3 or self::h4 or self::h5 or self::h6"
+    " or self::p or (self::label and not(@for) and not(.//input) and not(.//select)"
+    " and not(.//textarea))][1]"
+)
+"""The nearest heading, paragraph or standalone label before a radio: its question (6.4)."""
+LABEL_NESTED: Final = "select, textarea, option, button, [contenteditable]"
+"""What a label may wrap whose text is not label text: option texts, values, editable text."""
+MAX_NESTED: Final = 50
+WIDGET_ROLES: Final = {
+    "textbox": WidgetRole.TEXTBOX,
+    "combobox": WidgetRole.COMBOBOX,
+    "listbox": WidgetRole.LISTBOX,
+    "radio": WidgetRole.RADIO,
+    "checkbox": WidgetRole.CHECKBOX,
+    "switch": WidgetRole.SWITCH,
+}
+CATEGORY_ORDER: Final = (INPUT, TEXTAREA, SELECT, CUSTOM)
+DOCUMENT_ORDER: Final = ", ".join(CATEGORY_SELECTORS[tag] for tag in CATEGORY_ORDER)
+"""Every control of every category, in one pass: the page answers them in document order."""
+SELF_CUSTOM: Final = (
+    "xpath=self::*[(@role='combobox' and not(self::input) and not(self::select))"
+    " or (@role='listbox' and not(self::select))"
+    " or (@role='textbox' and not(self::input) and not(self::textarea))"
+    " or (@role='radio' and not(self::input)) or (@role='checkbox' and not(self::input))"
+    " or (@role='switch' and not(self::input)) or @contenteditable]"
+)
+"""The element itself matching ``CUSTOM_SELECTOR``, written as XPath (no script is run)."""
+SELF_OF: Final = {
+    INPUT: "xpath=self::input",
+    TEXTAREA: "xpath=self::textarea",
+    SELECT: "xpath=self::select",
+    CUSTOM: SELF_CUSTOM,
+}
+"""Whether an element belongs to a category: one locator count, read-only."""
 ACTION_ANCESTOR: Final = (
     "xpath=ancestor::*[self::button or self::a or @role='button' or @role='link']"
 )
@@ -166,6 +205,25 @@ def _text_of(found: Locator) -> str:
     return clean(found.nth(0).inner_text(timeout=ACTION_TIMEOUT_MS))
 
 
+def _label_text(found: Locator) -> str:
+    """The text of the first label ``found`` matches, without what it wraps (story 6.4).
+
+    A select's options, a text area's text and an editable element's content are cut out, so a
+    pre-filled value or an option never becomes part of a label.
+    """
+    if found.count() == 0:
+        return ""
+    label = found.nth(0)
+    text = label.inner_text(timeout=ACTION_TIMEOUT_MS)
+    nested = label.locator(LABEL_NESTED)
+    for index in range(min(nested.count(), MAX_NESTED)):
+        inner = nested.nth(index).inner_text(timeout=ACTION_TIMEOUT_MS).strip()
+        at = text.rfind(inner) if inner else -1
+        if at >= 0:
+            text = f"{text[:at]} {text[at + len(inner) :]}"
+    return clean(text)
+
+
 def _by_id(identifier: str) -> str:
     return f"[id={css_string(identifier)}]"
 
@@ -182,10 +240,10 @@ def _own_label(page: Page, element: Locator) -> str:
             return clean(joined)
     identifier = attribute(element, "id")
     if identifier:
-        text = _text_of(page.locator(f"label[for={css_string(identifier)}]"))
+        text = _label_text(page.locator(f"label[for={css_string(identifier)}]"))
         if text:
             return text
-    wrapping = _text_of(element.locator(WRAPPING_LABEL))
+    wrapping = _label_text(element.locator(WRAPPING_LABEL))
     if wrapping:
         return wrapping
     for fallback in ("placeholder", "title", "name"):
@@ -202,6 +260,62 @@ def label_of(page: Page, element: Locator, *, choice: bool = False) -> str:
         return own
     legend = _text_of(element.locator(GROUP_LEGEND))
     return clean(f"{legend}: {own}") if legend and own else (own or legend)
+
+
+def _accessible_name(page: Page, element: Locator) -> str:
+    """An element's ARIA name: its ``aria-label``, else the text its ``aria-labelledby`` names."""
+    aria = attribute(element, "aria-label")
+    if aria:
+        return clean(aria)
+    labelled_by = attribute(element, "aria-labelledby")
+    if not labelled_by:
+        return ""
+    return clean(" ".join(_text_of(page.locator(_by_id(part))) for part in labelled_by.split()))
+
+
+def group_label_of(page: Page, element: Locator, *, preceding: bool = False) -> str | None:
+    """The name of a radio or checkbox's group, or ``None`` without one.
+
+    Its ``fieldset`` legend, else the ARIA name of an enclosing ``role=radiogroup`` or
+    ``role=group``; with ``preceding`` (a named native radio), else the nearest preceding
+    heading, paragraph or standalone label.
+    """
+    legend = _text_of(element.locator(GROUP_LEGEND))
+    if legend:
+        return legend
+    group = element.locator(ROLE_GROUP)
+    if group.count() != 0:
+        named = _accessible_name(page, group.nth(0))
+        if named:
+            return named
+    if preceding:
+        return _label_text(element.locator(PRECEDING_QUESTION)) or None
+    return None
+
+
+def widget_of(element: Locator) -> WidgetRole:
+    """A custom widget's role: its ARIA role, ``editable`` for ``contenteditable``."""
+    role = lowered(element, "role")
+    if role is not None and role in WIDGET_ROLES:
+        return WIDGET_ROLES[role]
+    if attribute(element, "contenteditable") is not None:
+        return WidgetRole.EDITABLE
+    return WidgetRole.OTHER
+
+
+def _custom_group(element: Locator) -> str | None:
+    """The group of a custom radio: its ``radiogroup``'s id, when it has one."""
+    group = element.locator(ROLE_GROUP)
+    if group.count() == 0:
+        return None
+    identifier = attribute(group.nth(0), "id")
+    return clean(identifier) if identifier else None
+
+
+def group_of(element: Locator) -> str | None:
+    """The ``name`` a radio or checkbox shares with its group, capped like a label."""
+    name = attribute(element, "name")
+    return clean(name) if name else None
 
 
 def is_required(element: Locator) -> bool:
@@ -286,29 +400,70 @@ def resolve(page: Page, ref: ControlRef) -> Locator | None:
     return found.nth(0) if found.count() == 1 else None
 
 
+def _categories(element: Locator) -> tuple[str, ...]:
+    """The categories ``element`` belongs to, in :data:`CATEGORY_ORDER` (usually one)."""
+    return tuple(tag for tag in CATEGORY_ORDER if element.locator(SELF_OF[tag]).count() != 0)
+
+
+def _groups(
+    page: Page, kind: ControlKind, element: Locator, widget: WidgetRole | None
+) -> tuple[str | None, str | None]:
+    """A radio's or checkbox's group and group label; ``(None, None)`` for anything else."""
+    if widget is WidgetRole.RADIO:
+        return _custom_group(element), group_label_of(page, element)
+    if kind not in {ControlKind.RADIO, ControlKind.CHECKBOX}:
+        return None, None
+    group = group_of(element)
+    radio = kind is ControlKind.RADIO
+    return group, group_label_of(page, element, preceding=radio and group is not None)
+
+
+def _observed(page: Page, tag: str, element: Locator, position: int) -> ObservedControl | None:
+    """``element`` read as a control of ``tag`` at ``position``; ``None`` when not listed."""
+    kind = control_kind(tag, element)
+    if kind is None:
+        return None
+    choice = kind in {ControlKind.RADIO, ControlKind.CHECKBOX}
+    widget = widget_of(element) if kind is ControlKind.CUSTOM else None
+    group, group_label = _groups(page, kind, element, widget)
+    return ObservedControl(
+        reference=reference_of(page, tag, element, position),
+        label=label_of(page, element, choice=choice),
+        kind=kind,
+        required=is_required(element),
+        maxlength=maxlength_of(element),
+        group=group,
+        group_label=group_label,
+        widget=widget,
+    )
+
+
 def read_controls(page: Page, budget: Budget) -> ControlSurvey:
-    """Every form control on ``page``: inputs, text areas, selects, then custom widgets."""
+    """Every control of the application form on ``page``, in document order (story 6.4).
+
+    One pass over the union of the category selectors; each element keeps the position it has
+    among its own category's controls page-wide, so its reference is the one :func:`resolve`
+    finds. An element in two categories is listed once, under the first. Only the controls of
+    the application form are listed (:mod:`companion.driver._scope`).
+    """
+    scope = application_scope(page, DOCUMENT_ORDER)
     controls: list[ObservedControl] = []
-    for tag in (INPUT, TEXTAREA, SELECT, CUSTOM):
-        found = page.locator(CATEGORY_SELECTORS[tag])
-        for position in range(found.count()):
-            if len(controls) == MAX_CONTROLS:
-                return ControlSurvey(tuple(controls), truncated=True)
-            budget.guard()
-            element = found.nth(position)
-            kind = control_kind(tag, element)
-            if kind is None:
-                continue
-            choice = kind in {ControlKind.RADIO, ControlKind.CHECKBOX}
-            controls.append(
-                ObservedControl(
-                    reference=reference_of(page, tag, element, position),
-                    label=label_of(page, element, choice=choice),
-                    kind=kind,
-                    required=is_required(element),
-                    maxlength=maxlength_of(element),
-                )
-            )
+    positions = dict.fromkeys(CATEGORY_ORDER, 0)
+    found = page.locator(DOCUMENT_ORDER)
+    for index in range(found.count()):
+        element = found.nth(index)
+        categories = _categories(element)
+        places = {tag: positions[tag] for tag in categories}
+        for tag in categories:
+            positions[tag] += 1
+        if not categories or not scope.holds(element):
+            continue
+        if len(controls) == MAX_CONTROLS:
+            return ControlSurvey(tuple(controls), truncated=True)
+        budget.guard()
+        control = _observed(page, categories[0], element, places[categories[0]])
+        if control is not None:
+            controls.append(control)
     return ControlSurvey(tuple(controls), truncated=False)
 
 

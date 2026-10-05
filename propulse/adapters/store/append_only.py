@@ -36,7 +36,9 @@ and ``ensemble_overrides`` from migration ``0029``, whose messages map onto
 whose messages map onto
 :class:`propulse.ports.errors.EmployerRegistryAppendOnlyViolation`, and ``hidden_offers`` from
 migration ``0033``, whose messages map onto
-:class:`propulse.ports.errors.HiddenOffersAppendOnlyViolation`.
+:class:`propulse.ports.errors.HiddenOffersAppendOnlyViolation`, and ``observed_forms`` from
+migration ``0034``, whose messages map onto
+:class:`propulse.ports.errors.ObservedFormsAppendOnlyViolation`.
 """
 
 from typing import Final
@@ -427,6 +429,20 @@ HIDDEN_OFFERS_TRIGGER_MESSAGES: Final = frozenset(
 )
 """The ``hidden_offers`` messages (migration ``0033``), mapped onto
 ``HiddenOffersAppendOnlyViolation``."""
+
+OBSERVED_FORMS_UPDATE_REJECTED: Final = "observed_forms is append-only: updates are rejected"
+OBSERVED_FORMS_DELETE_REJECTED: Final = "observed_forms is append-only: deletes are rejected"
+OBSERVED_FORMS_REPLACE_REJECTED: Final = "observed_forms is append-only: a read is written once"
+
+OBSERVED_FORMS_TRIGGER_MESSAGES: Final = frozenset(
+    {
+        OBSERVED_FORMS_UPDATE_REJECTED,
+        OBSERVED_FORMS_DELETE_REJECTED,
+        OBSERVED_FORMS_REPLACE_REJECTED,
+    }
+)
+"""The ``observed_forms`` messages (migration ``0034``), mapped onto
+``ObservedFormsAppendOnlyViolation``."""
 
 HIDDEN_ACTION_CHECK: Final = "action IN ('hidden', 'unhidden')"
 """The ``hidden_offers.action`` check (migration ``0033``), mirrored on the ORM row."""

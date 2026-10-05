@@ -14,6 +14,9 @@ from propulse.domain.offers import MANUAL_SOURCE, RawOffer
 from propulse.domain.preconditions import CheckOutcome, CheckResult, GateReport, Precondition
 from propulse.pipeline.answer_book import AnswerBook
 from propulse.pipeline.brief import BriefReader
+from propulse.pipeline.field_lists import FieldLists
+from propulse.pipeline.field_reading import FieldReading
+from propulse.pipeline.form_driving import FormDriving
 from propulse.pipeline.generation import (
     GenerationService,
     GenerationWorker,
@@ -45,6 +48,7 @@ from tests.fixtures.applications import MemoryApplicationTransitions
 from tests.fixtures.brief import MemoryProducers
 from tests.fixtures.cv.fakes import MemoryInputs
 from tests.fixtures.jobs import MemoryJobs
+from tests.fixtures.observed import MemoryObservedForms, RecordingDriver
 from tests.fixtures.offers import MemoryOffers
 from tests.fixtures.packages import MemoryPackageSnapshots
 from tests.fixtures.scoring import MemoryLedger, MemoryScores, cv_version
@@ -111,18 +115,27 @@ class Rig:
             page_url=page_url,
         )
         manual = ManualOfferService(self.offers)
+        self.observed = MemoryObservedForms()
+        self.field_lists = lists = FieldLists(self.observed)
+        self.driver = RecordingDriver()
+        self.reader = FieldReading(FormDriving(self.driver), self.observed, lists)
         self.drafts = MemoryAnswerDrafts()
         self.edits = MemoryAnswerEdits()
         self.applications = MemoryApplications(self.offers.applications)
         self.answers = AnswerBook(
-            manual.get, self.applications, self.drafts, self.edits, self.scores
+            manual.get, self.applications, self.drafts, self.edits, self.scores, field_lists=lists
         )
         self.snapshots = MemoryPackageSnapshots()
         self.transitions = MemoryApplicationTransitions(self.offers.applications, self.snapshots)
         self.submission = Submission(manual.get, self.applications, self.transitions)
         self.jobs = MemoryJobs()
         self.drafting = drafting = build_answers_stage(
-            self.gateway, self.adaptations, stage.cache_key, self.drafts, inputs=self.inputs
+            self.gateway,
+            self.adaptations,
+            stage.cache_key,
+            self.drafts,
+            inputs=self.inputs,
+            field_lists=lists,
         )
         self.service = OfferPackage(
             manual.get,
@@ -136,6 +149,7 @@ class Rig:
             snapshots=self.snapshots,
             latest_job=self.jobs.latest_for_offer,
             answers_cache_key=drafting.cache_key,
+            field_lists=lists,
         )
         stages = {"adapt": adapt_stage(stage.run), "answers": answers_stage(drafting.run)}
         self.worker = GenerationWorker(
@@ -156,10 +170,13 @@ class Rig:
             latest_package=self.snapshots.latest_for_offer,
             application=self.applications.for_offer,
             submitted=self.transitions.submitted,
+            field_lists=lists,
         )
         app = create_app(
             lambda: gate,
             offers=manual,
+            field_lists=lists,
+            form_reader=self.reader,
             package=self.service,
             jobs=self.generation,
             latest_jobs=self.generation,
@@ -185,6 +202,7 @@ class Rig:
         hydration: str = "pasted",
         scored: bool = True,
         matched: tuple[str, ...] | None = None,
+        apply_url: str | None = None,
     ) -> int:
         number = len(self.offers.offers) + 1
         raw = RawOffer(
@@ -195,7 +213,14 @@ class Rig:
             listing_url=f"https://example.com/{number}",
             snippet="text",
         )
-        offer = self.offers.add(raw, hydration=hydration, description="Full text.").offer  # type: ignore[arg-type]
+        offer = self.offers.add(
+            raw,
+            hydration=hydration,  # type: ignore[arg-type]
+            description="Full text.",
+        ).offer
+        if apply_url is not None:
+            offer = offer.model_copy(update={"apply_url": apply_url})
+            self.offers._replace(offer)
         if scored:
             score = score_in(offer.id, "fr")
             if matched is not None:

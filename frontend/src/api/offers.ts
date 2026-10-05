@@ -45,6 +45,10 @@ export type AtsType = Schemas["AtsType"];
 export type ExpectedField = Schemas["ExpectedField"];
 export type FieldKind = Schemas["FieldKind"];
 export type Confidence = Schemas["Confidence"];
+export type ValueSlot = Schemas["ValueSlot"];
+/** Whether the Offer's form may be read on request, else the closed reason (story 6.4). */
+export type FormReadability = Schemas["FormReadability"];
+export type UnreadableReason = Schemas["UnreadableReason"];
 type DreamBody =
   paths["/api/offers/{ref}/dream"]["put"]["requestBody"]["content"]["application/json"];
 type HydrateBody =
@@ -90,8 +94,26 @@ const FIELD_KIND_SET = {
   file: true,
   open_question: true,
   choice: true,
+  fact: true,
 } as const satisfies Record<FieldKind, true>;
-const CONFIDENCE_SET = { anticipated: true } as const satisfies Record<Confidence, true>;
+const CONFIDENCE_SET = {
+  anticipated: true,
+  observed: true,
+} as const satisfies Record<Confidence, true>;
+const SLOT_SET = {
+  first_name: true,
+  last_name: true,
+  full_name: true,
+  email: true,
+  phone: true,
+  linkedin: true,
+  cv_file: true,
+} as const satisfies Record<ValueSlot, true>;
+const UNREADABLE_SET = {
+  no_apply_url: true,
+  job_board: true,
+  not_allowlisted: true,
+} as const satisfies Record<UnreadableReason, true>;
 /** A calendar date as the server sends it: `YYYY-MM-DD`. */
 const ISO_DATE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
 /**
@@ -188,7 +210,47 @@ function isExpectedField(value: unknown): boolean {
     (value["char_budget"] as number) > 0 &&
     member(CONFIDENCE_SET, value["confidence"]) &&
     typeof value["uncertain"] === "boolean" &&
-    typeof value["value"] === "string"
+    typeof value["value"] === "string" &&
+    optional(value["required"], (present) => typeof present === "boolean") &&
+    optional(value["reference"], (present) => typeof present === "string") &&
+    optional(value["slot"], (present) => member(SLOT_SET, present)) &&
+    optional(value["budget_observed"], (present) => typeof present === "boolean")
+  );
+}
+
+/** `observed_at`: ISO-8601 UTC with a trailing `Z`, as the server writes it. */
+const OBSERVED_AT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z$/;
+
+/**
+ * An observed list names its host and an ISO time, and never stands in as a fallback; an
+ * anticipated list has neither host nor time (the server's own rule, mirrored).
+ */
+function isSourced(value: Record<string, unknown>): boolean {
+  const host = value["observed_host"];
+  const at = value["observed_at"];
+  if (!optional(value["fallback"], (present) => typeof present === "boolean")) return false;
+  if (value["source"] === "observed") {
+    return (
+      typeof host === "string" &&
+      host !== "" &&
+      typeof at === "string" &&
+      OBSERVED_AT.test(at) &&
+      value["fallback"] !== true
+    );
+  }
+  return absent(host) && absent(at);
+}
+
+/** Whether an Offer's form may be read (story 6.4): readable, or one closed reason. */
+export function isFormReadability(value: unknown): boolean {
+  if (!isRecord(value) || typeof value["readable"] !== "boolean") return false;
+  const reason = value["reason"];
+  if (value["readable"]) return absent(reason) && absent(value["board"]);
+  return (
+    member(UNREADABLE_SET, reason) &&
+    (reason === "job_board"
+      ? typeof value["board"] === "string" && value["board"] !== ""
+      : absent(value["board"]))
   );
 }
 
@@ -202,7 +264,10 @@ export function isAtsTarget(value: unknown): boolean {
     typeof value["registry_version"] === "string" &&
     value["registry_version"] !== "" &&
     Array.isArray(value["fields"]) &&
-    value["fields"].every(isExpectedField)
+    value["fields"].every(isExpectedField) &&
+    // Observed or anticipated, never both (AD-7): every field carries the list's source.
+    value["fields"].every((field) => isRecord(field) && field["confidence"] === value["source"]) &&
+    isSourced(value)
   );
 }
 
@@ -227,6 +292,7 @@ function asDetail(data: unknown): OfferDetail {
   if (description !== null && typeof description !== "string") throw unreadable();
   if (!optional(record["apply_url"], (present) => typeof present === "string")) throw unreadable();
   if (!isAtsTarget(record["field_list"])) throw unreadable();
+  if (!isFormReadability(record["form_readability"])) throw unreadable();
   if (!optional(record["job"], isOfferJob)) throw unreadable();
   if (!isAnswerList(record["answers"])) throw unreadable();
   if (!optional(record["posting_match"], isPostingMatch)) throw unreadable();
