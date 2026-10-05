@@ -186,7 +186,7 @@ def test_the_0007_downgrade_drops_empty_tables(migrated: Engine) -> None:
         command.downgrade(migration_config(connection), "0006")
 
     assert not {"criteria_versions", "offer_scores"} & set(inspect(migrated).get_table_names())
-    assert run_migrations(migrated) == ("0006", "0030")
+    assert run_migrations(migrated) == ("0006", "0031")
 
 
 @pytest.mark.parametrize("call", ["criteria", "add_criteria", "scores", "stale", "cached"])

@@ -4,7 +4,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from propulse.domain.careers import FetchResult, FetchStatus
+from propulse.domain.careers import FetchResult, FetchStatus, HostTally
 from propulse.domain.employers import AtsKind, Employer
 
 FIXTURES = Path(__file__).resolve().parents[3] / "fixtures" / "careers"
@@ -69,6 +69,15 @@ class FakeRun:
         if page is None:
             return FetchResult(url, FetchStatus.HTTP_ERROR, http_status=404)
         return ok(url, page) if isinstance(page, bytes) else page
+
+    @property
+    def tallies(self) -> dict[str, HostTally]:
+        """Each host's requests: one per read, as no ``robots.txt`` is scripted."""
+        counts: dict[str, int] = {}
+        for url in self.reads:
+            host = url.split("/")[2]
+            counts[host] = counts.get(host, 0) + 1
+        return {host: HostTally(host, count) for host, count in counts.items()}
 
     def get(self, url: str, *, accept: str | None = None) -> FetchResult:
         self.accepts.append(accept)

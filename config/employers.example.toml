@@ -17,6 +17,11 @@
 # The hosts ProPulse may read are derived from these identifiers, never written separately:
 # the sitemap URLs' hosts, each Workday host, plus boards-api.greenhouse.io, api.lever.co and
 # api.ashbyhq.com. Only https:// is accepted, and LinkedIn or any job board is refused by name.
+#
+# The app may hold entries too (story 8.6a): an employer it proposed from your digests, which you
+# accepted in one click, is kept in the encrypted store, never in this file. When this file and
+# an accepted entry share a name or an alias, this file wins and the accepted entry is shown
+# "shadowed". To change an accepted entry, choose "Ne plus lire" in the app, then write it here.
 # Identifiers measured on 2026-09-30.
 
 [[employer]]

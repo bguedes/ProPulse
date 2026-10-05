@@ -30,6 +30,8 @@ import { HydrateForm } from "./HydrateForm";
 import { InlineErrorBanner } from "./InlineErrorBanner";
 import { OpenAnswersGrid } from "./OpenAnswersGrid";
 import { PostingMatchStrip } from "./PostingMatchStrip";
+import { ProposalStrip } from "./ProposalStrip";
+import type { RegistryProposalsState } from "../offers/useRegistryProposals";
 
 interface OfferDetailProps {
   offer: Offer | null;
@@ -65,6 +67,8 @@ interface OfferDetailProps {
   onConfirmMatch?: () => void;
   /** Set the found posting aside: the next one is proposed, or the paste form stays alone. */
   onRejectMatch?: () => void;
+  /** The registry proposals (story 8.6a): this Offer's proposal strip, above the paste form. */
+  registry?: RegistryProposalsState | undefined;
 }
 
 function ignore(): void {
@@ -121,6 +125,7 @@ export function OfferDetail({
   noMatchHost = null,
   onConfirmMatch = ignore,
   onRejectMatch = ignore,
+  registry,
 }: OfferDetailProps) {
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
@@ -263,6 +268,9 @@ export function OfferDetail({
           />
         </>
       )}
+      {hydrated || registry === undefined ? null : (
+        <OfferProposal offer={offer} registry={registry} />
+      )}
       {hydrated ? null : (
         <HydrateForm
           key={offer.display_no}
@@ -274,5 +282,27 @@ export function OfferDetail({
         />
       )}
     </article>
+  );
+}
+
+/** This Offer's registry proposal and app entry, picked from the state, as a strip. */
+function OfferProposal({ offer, registry }: { offer: Offer; registry: RegistryProposalsState }) {
+  const proposal = registry.proposals.find((p) => p.matches.some((m) => m.offer_id === offer.id));
+  const match = proposal?.matches.find((m) => m.offer_id === offer.id);
+  const entry = registry.accepted.find((e) => e.offer_ids.includes(offer.id)) ?? null;
+  const notice = registry.notice?.displayNo === offer.display_no ? registry.notice.text : null;
+  const mine = proposal !== undefined || entry !== null;
+  return (
+    <ProposalStrip
+      proposal={proposal === undefined || match === undefined ? null : { proposal, match }}
+      entry={entry}
+      busy={registry.busy !== null}
+      error={mine ? registry.error : null}
+      notice={notice}
+      onDeclareAndRead={(id) => registry.declareAndRead(id, offer.display_no)}
+      onDismissMatch={(id) => registry.dismissMatch(id, offer.display_no)}
+      onDismiss={registry.dismiss}
+      onRevoke={registry.revoke}
+    />
   );
 }

@@ -7,14 +7,20 @@ named status and parses nothing. Its one request that is not a GET is the Workda
 search, ADR-0010's named exception (story 8.3a).
 """
 
+from collections.abc import Mapping
 from contextlib import AbstractContextManager
 from typing import Protocol
 
-from propulse.domain.careers import FetchResult
+from propulse.domain.careers import FetchResult, HostTally
 
 
 class CareersRun(Protocol):
     """One run's reads; every request it sends is a GET, but the Workday search's POST."""
+
+    @property
+    def tallies(self) -> Mapping[str, HostTally]:
+        """Each host's requests and outcomes so far in this run, ``robots.txt`` included."""
+        ...
 
     def get(self, url: str, *, accept: str | None = None) -> FetchResult:
         """Read ``url``.

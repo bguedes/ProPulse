@@ -26,6 +26,13 @@ export, recorded at the OTLP exporter's HTTP transport, is a ``POST`` of protobu
 ``<url>/v1/traces`` with the Basic authorization, and the LangSmith client's own API URL is the
 collector too, so nothing reaches LangSmith's hosted platform.
 
+The registry proposes itself (story 8.6a, ADR-0010 amended 2026-10-04): a run's careers hosts
+are computed when it opens, from the file's entries and the active entries accepted in the app
+(a revoked one is gone from the next run, a board entry adds no host, a shadowed or job-board
+entry adds nothing); the board probe sends only GETs to the three public ATS API hosts, on their
+documented list paths alone; a pending proposal never adds a host; and an accepted entry never
+widens the form driver's allowlist.
+
 The form driver's client (story 6.1, AD-29; the container-to-companion link named under AD-5's
 form-driver row): its only destination is ``PROPULSE_COMPANION_URL``, every request is a ``POST``
 to ``/ops/read_form`` or ``/ops/fill_form`` carrying the bearer token, from a client that trusts
@@ -34,11 +41,13 @@ browser, on the host, never from the container.
 """
 
 import json
+import re
 import shutil
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 from urllib.parse import urlsplit
+from uuid import UUID
 
 import httpx
 import httpx2
@@ -47,8 +56,10 @@ from pydantic import BaseModel
 
 from propulse.adapters.careers import (
     HttpCareersFetcher,
+    board_name,
     careers_cache_dir,
     index_employer,
+    probe_board,
     read_posting,
     search_workday,
 )
@@ -58,7 +69,7 @@ from propulse.adapters.llm.anthropic_provider import AnthropicProvider
 from propulse.adapters.llm.lmstudio_provider import LmStudioProvider
 from propulse.adapters.llm.ollama_provider import OllamaProvider
 from propulse.adapters.llm.probe import probe_inference
-from propulse.config.careers import load_careers_config
+from propulse.config.careers import DEFAULT_DENYLIST, DEFAULT_DENYLIST_EXACT, load_careers_config
 from propulse.config.employers import DEFAULT_EMPLOYERS_PATH, load_employers
 from propulse.config.models import ModelConfig, load_model_config
 from propulse.config.pricing import load_pricing
@@ -72,10 +83,26 @@ from propulse.domain.employers import (
     AtsKind,
     Employer,
     EmployerRegistry,
+    employer_hosts,
+    permitted_hosts,
 )
 from propulse.domain.job_boards import JOB_BOARD_DOMAINS, job_board_of
 from propulse.domain.llm import ChatMessage, Provider
+from propulse.domain.registry_proposals import (
+    Declaration,
+    DeclarationAction,
+    Denylist,
+    MatchedPosting,
+    NewDeclaration,
+    NewProbe,
+    ProbeLimits,
+    ProbeOutcome,
+    Provenance,
+)
 from propulse.domain.resolution import Candidate
+from propulse.pipeline.registry import LiveRegistry
+from propulse.pipeline.registry_probe import RegistryProber
+from tests.fixtures.registry import NOW, ListedOffers, MemoryEmployerRegistry, digest_offer
 from tests.unit.adapters.llm.support import InMemoryLedger, ignore_usage
 
 ANTHROPIC_HOST = "api.anthropic.com"
@@ -595,3 +622,261 @@ def test_the_driver_client_reaches_only_the_companion_with_its_token_and_no_prox
     assert len(clients) == 2
     assert all(kwargs.get("trust_env", True) is False for kwargs in clients)
     assert all(kwargs.get("follow_redirects", True) is False for kwargs in clients)
+
+
+# ------------------------------------------------- the registry proposes itself (story 8.6a)
+
+PROBE_LIST_PATHS = (
+    re.compile(r"^/v1/boards/[A-Za-z0-9._%-]+/jobs$"),  # boards-api.greenhouse.io
+    re.compile(r"^/v1/boards/[A-Za-z0-9._%-]+$"),  # its board, for its name only
+    re.compile(r"^/v0/postings/[A-Za-z0-9._%-]+$"),  # api.lever.co, ?mode=json
+    re.compile(r"^/posting-api/job-board/[A-Za-z0-9._%-]+$"),  # api.ashbyhq.com
+)
+ACCEPTED_WORKDAY = Employer(
+    name="Northwind",
+    aliases=("Northwind",),
+    kind=AtsKind.WORKDAY,
+    host="northwind.wd5.myworkdayjobs.com",
+    tenant="northwind",
+    sites=("NorthwindCareers",),
+)
+ACCEPTED_LEVER = Employer(
+    name="Adventure Works", aliases=("Adventure Works",), kind=AtsKind.LEVER, board="adventureworks"
+)
+REVOKED_GENERIC = Employer(
+    name="Contoso",
+    aliases=("Contoso",),
+    kind=AtsKind.GENERIC,
+    sitemaps=("https://careers.contoso-revoked.com/sitemap.xml",),
+)
+
+
+SECRET = b"\x09" * 32
+
+
+class NoScores:
+    """No Offer is scored: only thin ones are worth reading."""
+
+    def current(self, offer_ids: object) -> dict[UUID, object]:
+        return {}
+
+
+def _accept(store: MemoryEmployerRegistry, entry: Employer) -> Declaration:
+    return store.add_declaration(
+        NewDeclaration(
+            action=DeclarationAction.ACCEPTED,
+            provenance=Provenance.URL,
+            company=entry.name,
+            entry=entry,
+        )
+    )
+
+
+def _revoke(store: MemoryEmployerRegistry, accepted: Declaration) -> None:
+    store.add_declaration(
+        NewDeclaration(
+            action=DeclarationAction.REVOKED,
+            provenance=accepted.provenance,
+            company=accepted.company,
+            entry=accepted.entry,
+            entry_id=accepted.id,
+        )
+    )
+
+
+def _example_registry(tmp_path: Path) -> EmployerRegistry:
+    path = tmp_path / "config" / "employers.toml"
+    path.parent.mkdir(exist_ok=True)
+    shutil.copyfile(EMPLOYERS_EXAMPLE, path)
+    return load_employers(path)
+
+
+def test_a_runs_careers_hosts_are_the_file_and_the_active_accepted_entries_read_per_run(
+    tmp_path: Path,
+) -> None:
+    file = _example_registry(tmp_path)
+    store = MemoryEmployerRegistry()
+    _accept(store, ACCEPTED_WORKDAY)
+    _accept(store, ACCEPTED_LEVER)
+    _revoke(store, _accept(store, REVOKED_GENERIC))
+    seen: list[httpx.Request] = []
+
+    def site(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.url.path == "/robots.txt":
+            return httpx.Response(200, text="User-agent: *\nAllow: /\n")
+        return httpx.Response(200, content=b"<urlset/>")
+
+    live = LiveRegistry(file, store, lambda: SECRET)
+    careers = HttpCareersFetcher(
+        live.current,
+        load_careers_config(),
+        careers_cache_dir(tmp_path / "data"),
+        version="0.1.0",
+        transport=httpx.MockTransport(site),
+        pause=lambda seconds: None,
+    )
+
+    active = (*file.employers, ACCEPTED_WORKDAY, ACCEPTED_LEVER)
+    assert careers.permitted_hosts() == permitted_hosts(active)
+    assert careers.permitted_hosts() == file.permitted_hosts | {ACCEPTED_WORKDAY.host}
+    assert "careers.contoso-revoked.com" not in careers.permitted_hosts()  # revoked
+    assert employer_hosts(ACCEPTED_LEVER) == frozenset()  # a board adds no host
+
+    # Accepted after the fetcher was built: in the next run's set, without a restart.
+    later = _accept(store, REVOKED_GENERIC)
+    live.invalidate()  # what every declaration writer does
+    with careers.run("0123456789abcdef") as run:
+        assert run.get_sitemap(REVOKED_GENERIC.sitemaps[0]).ok
+    # Revoked: gone from the next run, and nothing is sent to it.
+    _revoke(store, later)
+    live.invalidate()
+    before = len(seen)
+    with careers.run("fedcba9876543210") as run:  # pragma: allowlist secret
+        refused = run.get_sitemap(REVOKED_GENERIC.sitemaps[0])
+    assert refused.status is FetchStatus.HOST_REFUSED
+    assert len(seen) == before
+    assert {request.url.host for request in seen} <= permitted_hosts((*active, REVOKED_GENERIC))
+
+
+def test_a_shadowed_or_job_board_entry_adds_no_host(tmp_path: Path) -> None:
+    file = _example_registry(tmp_path)
+    store = MemoryEmployerRegistry()
+    shadow = Employer(
+        name="Thales again",
+        aliases=("Thales",),
+        kind=AtsKind.GENERIC,
+        sitemaps=("https://careers.thales-shadow.com/sitemap.xml",),
+    )
+    board = Employer(
+        name="Boards",
+        aliases=("Boards",),
+        kind=AtsKind.GENERIC,
+        sitemaps=("https://www.linkedin.com/jobs/sitemap.xml",),
+    )
+    _accept(store, shadow)
+    _accept(store, board)
+
+    hosts = LiveRegistry(file, store, lambda: SECRET).current().permitted_hosts
+
+    assert hosts == file.permitted_hosts
+    assert not any(job_board_of(host) for host in hosts)
+
+
+def test_probes_reach_only_the_three_api_hosts_on_their_documented_list_paths(
+    tmp_path: Path,
+) -> None:
+    seen: list[httpx.Request] = []
+
+    def api(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.url.path == "/robots.txt":
+            return httpx.Response(200, text="User-agent: *\nAllow: /\n")
+        return httpx.Response(404, json={"error": "not found"})
+
+    file = _example_registry(tmp_path)
+    store = MemoryEmployerRegistry()
+    live = LiveRegistry(file, store, lambda: SECRET)
+    careers = HttpCareersFetcher(
+        live.current,
+        load_careers_config(),
+        careers_cache_dir(tmp_path / "data"),
+        version="0.1.0",
+        transport=httpx.MockTransport(api),
+        pause=lambda seconds: None,
+    )
+    offers = ListedOffers(
+        [
+            digest_offer("Mistral AI", "Solutions Architect", number=1),
+            digest_offer("Société Générale", "Architecte Data", number=2),
+            digest_offer("Thales", "Architecte IA", number=3),  # declared in the file
+            digest_offer("Jobgether", "Data Architect", number=4),  # an aggregator
+        ]
+    )
+    prober = RegistryProber(
+        live.current,
+        offers,
+        store,
+        careers,
+        probe_board,
+        ProbeLimits(
+            max_companies=15,
+            max_slugs=2,
+            requests_per_host=40,
+            denylist=Denylist(DEFAULT_DENYLIST, DEFAULT_DENYLIST_EXACT),
+        ),
+        threshold=50,
+        scores=NoScores(),
+        application=lambda offer_id: None,
+        secret=lambda: SECRET,
+        name=board_name,
+        now=lambda: NOW,
+    )
+    hosts_before = careers.permitted_hosts()
+
+    prober.run()
+
+    probes = [request for request in seen if request.url.path != "/robots.txt"]
+    assert len(probes) == 2 * 2 * 3  # two probeable companies, two slugs, three boards
+    for request in seen:
+        assert request.method == "GET"
+        assert request.url.scheme == "https"
+        assert request.url.host in ATS_API_HOSTS
+        assert "Cookie" not in request.headers
+        assert "Authorization" not in request.headers
+        assert request.headers["Accept"] == "*/*"
+    for request in probes:
+        assert any(pattern.fullmatch(request.url.path) for pattern in PROBE_LIST_PATHS)
+        assert request.url.query in (b"", b"mode=json")
+    assert all(p.outcome is ProbeOutcome.NOT_FOUND for p in store.stored_probes)
+    assert careers.permitted_hosts() == hosts_before  # probing declares nothing
+
+
+def test_no_request_targets_a_host_from_a_pending_proposal(tmp_path: Path) -> None:
+    file = _example_registry(tmp_path)
+    store = MemoryEmployerRegistry()
+    pending_url = "https://careers.pending.example/1"
+    match = MatchedPosting(UUID(int=1), "AI Architect", "Paris", pending_url, 900)
+    store.add_probe(
+        NewProbe(
+            "Pending Co",
+            "pending co",
+            AtsKind.LEVER,
+            "pendingco",
+            ProbeOutcome.PROPOSED,
+            None,
+            (match,),
+            "0" * 16,
+        )
+    )
+    careers = HttpCareersFetcher(
+        LiveRegistry(file, store, lambda: SECRET).current,
+        load_careers_config(),
+        careers_cache_dir(tmp_path / "data"),
+        version="0.1.0",
+        transport=httpx.MockTransport(lambda request: httpx.Response(500)),
+        pause=lambda seconds: None,
+    )
+
+    assert careers.permitted_hosts() == file.permitted_hosts
+    with careers.run("0123456789abcdef") as run:
+        assert run.get(pending_url).status is FetchStatus.HOST_REFUSED
+        assert run.tallies["careers.pending.example"].requests == 0
+
+
+def test_accepted_entries_never_widen_the_form_drivers_allowlist(tmp_path: Path) -> None:
+    from companion.driver._policy import REFUSE_ALL  # noqa: PLC0415 - the companion's policy
+
+    store = MemoryEmployerRegistry()
+    _accept(store, ACCEPTED_WORKDAY)
+    accepted_hosts = (
+        LiveRegistry(_example_registry(tmp_path), store, lambda: SECRET).current().permitted_hosts
+    )
+
+    assert ACCEPTED_WORKDAY.host in accepted_hosts
+    assert not any(REFUSE_ALL("https", host, None) for host in accepted_hosts)
+    companion_source = "\n".join(
+        path.read_text(encoding="utf-8") for path in Path("companion").rglob("*.py")
+    )
+    for name in ("registry_proposals", "employer_registry", "employer_declarations"):
+        assert name not in companion_source  # the driver's policy never reads them

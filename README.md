@@ -72,6 +72,10 @@ imports the CV before it shows the dashboard.
 - No secrets are in the repository.
 - The backend coverage figure is the one CI measures.
 
+Employer careers hosts count as declared destinations when they are declared in the file or
+accepted in the app; public ATS boards are probed only to propose an entry, and nothing is read
+from a proposal until the user accepts it ([ADR-0010](docs/adr/0010-employer-postings-are-read-where-employers-publish-them.md)).
+
 Each claim, and the CI gate or decision record that proves it, is in
 [docs/claims.md](docs/claims.md).
 

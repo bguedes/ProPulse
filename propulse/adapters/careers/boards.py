@@ -143,22 +143,40 @@ def read_board(run: CareersRun, employer: Employer) -> IndexResult:
     reader = BOARDS.get(employer.kind)
     if reader is None or not employer.board:
         return IndexResult(employer.name, (), IndexStatus.UNREACHABLE, NOT_REGISTERED)
-    list_url, jobs_of, job_of = reader
-    fetched = run.get(list_url(employer.board))
+    fetched = run.get(reader[0](employer.board))
     if not fetched.ok or fetched.body is None:
         return IndexResult(employer.name, (), IndexStatus.UNREACHABLE, fetched.status.value)
+    return parse_board(employer.kind, employer.name, fetched.body)
+
+
+def parse_board(kind: AtsKind, name: str, body: bytes) -> IndexResult:
+    """The postings a board list answer of ``kind`` holds, as :func:`read_board` reads them.
+
+    Args:
+        kind: ``greenhouse``, ``lever`` or ``ashby``.
+        name: The name the result carries.
+        body: The answer's raw body.
+
+    Returns:
+        ``ok``, ``empty`` or ``unparseable``, as :func:`read_board`; ``unreachable``
+        (``not_registered``) for another kind.
+    """
+    reader = BOARDS.get(kind)
+    if reader is None:
+        return IndexResult(name, (), IndexStatus.UNREACHABLE, NOT_REGISTERED)
+    _, jobs_of, job_of = reader
     try:
-        document: object = json.loads(fetched.body)
+        document: object = json.loads(body)
     except JSON_ERRORS:
-        return IndexResult(employer.name, (), IndexStatus.UNPARSEABLE, INVALID_JSON)
+        return IndexResult(name, (), IndexStatus.UNPARSEABLE, INVALID_JSON)
     jobs = jobs_of(document)
     if jobs is None:
-        return IndexResult(employer.name, (), IndexStatus.UNPARSEABLE, WRONG_SHAPE)
+        return IndexResult(name, (), IndexStatus.UNPARSEABLE, WRONG_SHAPE)
     if not jobs:
-        return IndexResult(employer.name, (), IndexStatus.EMPTY, SOURCE_EMPTY)
+        return IndexResult(name, (), IndexStatus.EMPTY, SOURCE_EMPTY)
     refs = unique_postings(
         ref for job in jobs if isinstance(job, Mapping) and (ref := job_of(job)) is not None
     )
     if not refs:
-        return IndexResult(employer.name, (), IndexStatus.UNPARSEABLE, WRONG_SHAPE)
-    return IndexResult(employer.name, refs, IndexStatus.OK)
+        return IndexResult(name, (), IndexStatus.UNPARSEABLE, WRONG_SHAPE)
+    return IndexResult(name, refs, IndexStatus.OK)

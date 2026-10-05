@@ -4,8 +4,9 @@ It also holds the adaptations of story 3.1 and their rejections of story 3.4, th
 of story 2.3, Bruno's settings of story 2.5, the generation jobs of story 3.7 and the drafted
 answers and Bruno's edits of story 3.8, the frozen packages of story 3.10A, the
 Applications' transitions of story 3.11, the resolution attempts of story 8.3b, the posting
-reads of story 8.4a, the careers health of story 8.5, the Ensemble runs of story 4.3, their
-overrides of story 4.5, and the copy of the database taken before a pending migration.
+reads of story 8.4a, the careers health of story 8.5, the board probes and registry
+declarations of story 8.6a, the Ensemble runs of story 4.3, their overrides of story 4.5, and
+the copy of the database taken before a pending migration.
 
 Imported only by ``propulse.main``. The database key arrives through the environment, so
 this package never imports ``keyring``, ``playwright``, ``companion``, LangGraph or LangChain.
@@ -34,6 +35,14 @@ from propulse.adapters.store.backup import backup_before_migration
 from propulse.adapters.store.careers_health import CareersHealthRow, StoreCareersHealth
 from propulse.adapters.store.cost_ledger import CostLedgerRow, StoreCostLedger
 from propulse.adapters.store.criteria import CriteriaVersionRow, StoreCriteria
+from propulse.adapters.store.employer_registry import (
+    EmployerDeclarationRow,
+    EmployerProbeRow,
+    ProbeHostBackoffRow,
+    ProbeRunRow,
+    StoreAuditSecret,
+    StoreEmployerRegistry,
+)
 from propulse.adapters.store.engine import build_engine
 from propulse.adapters.store.ensemble_fallbacks import (
     EnsembleFallbackRow,
@@ -89,6 +98,12 @@ __all__ = [
     "backup_before_migration",
     "build_engine",
     "CareersHealthRow",
+    "EmployerDeclarationRow",
+    "EmployerProbeRow",
+    "ProbeHostBackoffRow",
+    "ProbeRunRow",
+    "StoreAuditSecret",
+    "StoreEmployerRegistry",
     "ClaimRequirementRow",
     "compact_audit_log",
     "Compaction",

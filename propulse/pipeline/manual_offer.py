@@ -332,9 +332,26 @@ class ManualOfferService:
             raise OfferInputInvalid("text", "must not be blank")
         found = self.get(ref)
         read = self._read_url(found.id, checked_url)
+        return self.hydrate_read(found.id, read, checked_url)
+
+    def hydrate_read(self, ref: UUID | int, read: PostingRead, apply_url: str) -> OfferHydration:
+        """Store a posting read for the Offer ``ref`` as ``driven``: Bruno chose it.
+
+        The 8.4c path's second half, shared with a proposal accepted from an Offer's Brief
+        (story 8.6a): the read's text, and ``apply_url``. The Offer is then handed over to be
+        scored again.
+
+        Raises:
+            OfferInputInvalid: ``read`` holds no text; nothing was stored.
+            OfferNotFound: No Offer matches.
+            StoreError: The store could not be read or written.
+        """
         description = read.description or ""
+        if not description.strip():
+            raise OfferInputInvalid("text", "must not be blank")
+        found = self.get(ref)
         outcome = self._repository.hydrate(
-            found.id, description=description, apply_url=checked_url, hydration=DRIVEN
+            found.id, description=description, apply_url=apply_url, hydration=DRIVEN
         )
         if outcome is None:  # removed between the two calls; Offers are never deleted today
             raise OfferNotFound(_NOT_FOUND)

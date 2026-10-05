@@ -1,0 +1,421 @@
+"""The registry proposals' endpoints, behind the first-run gate (story 8.6a, ADR-0010 amended).
+
+- ``GET /api/employers/proposals`` answers :class:`RegistryProposalsDTO`: the pending proposals
+  (one per undeclared company: its public board and a link to it, the posting it matched, and
+  every offer it matched), the entries accepted in the app with the offers they declare, and
+  the accepted entries a file entry shadows. It fetches nothing.
+- ``POST /api/employers/proposals/{id}/accept`` declares the proposed entry and queues that
+  employer's offers for resolution at once; ``data`` is :class:`AcceptedDTO`. Its body is
+  ``{}`` from the morning list, which confirms no match, or ``{"offer": n}`` from the Brief of
+  Offer number ``n``, which also reads that offer's matched posting and stores it as ``driven``
+  (decision 3 = A); ``confirmed`` says whether it was.
+- ``POST /api/employers/proposals/{id}/reject`` sets the proposed board aside for good ("Ce
+  n'est pas elle");
+- ``POST /api/employers/proposals/{id}/reject-match`` with ``{"offer": n}`` sets aside the
+  posting the proposal matched for Offer ``n`` only ("Ce n'est pas cette annonce"); the board
+  stays proposable;
+- ``POST /api/employers/proposals/{id}/exclude`` never searches the proposal's company again
+  ("Ne plus chercher cette entreprise");
+- ``POST /api/employers/entries/{id}/revoke`` ends an accepted entry ("Ne plus lire").
+
+A decision is committed first; the proposals as now shown are then built for the answer
+(``state``), and are ``null`` when that read fails: the decision stands and the client reads
+them again. Every state-changing route requires ``X-ProPulse-Client: app`` or ``cli`` and a
+same-origin request (:mod:`propulse.api.guard`). Errors use the ``{ok, data, error, meta}``
+envelope: ``invalid_input`` (422, a malformed request or an Offer outside the proposal's
+evidence), ``offer_not_found`` (404), ``proposal_not_pending``, ``employer_already_declared``
+and ``entry_not_active`` (409), ``entry_on_a_job_board`` (422), ``store_unavailable`` (500)
+and, for anything unexpected, ``employers_failed`` (500) with no message leaked. The work is
+done by a :class:`RegistryProposalService` the composition root injects, so this ring never
+imports an adapter.
+"""
+
+from collections.abc import Callable
+from typing import Any, Final, Literal, Protocol
+from uuid import UUID
+
+from fastapi import APIRouter, Request
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, ValidationError
+
+from propulse.api import guard
+from propulse.api.common import (
+    APP_CLIENT_VALUE,
+    CLIENT_VALUE,
+    HTTP_CONFLICT,
+    HTTP_ERROR,
+    HTTP_FORBIDDEN,
+    HTTP_INVALID,
+    HTTP_NOT_FOUND,
+    INVALID_INPUT,
+    STORE_UNAVAILABLE,
+    Classified,
+    ErrorTable,
+    classify,
+    error_responses,
+    failure,
+    ok,
+    report_failure,
+)
+from propulse.api.envelope import Envelope
+from propulse.domain.registry_proposals import MatchedPosting
+from propulse.pipeline.registry_proposals import Acceptance, AppEntryView, RegistryState
+from propulse.ports.errors import (
+    EmployerAlreadyDeclared,
+    EntryNotActive,
+    EntryRefusedJobBoard,
+    OfferNotFound,
+    OfferNotInEvidence,
+    ProposalNotPending,
+    StoreError,
+)
+
+PROPOSALS_PATH: Final = "/api/employers/proposals"
+ACCEPT_PATH: Final = "/api/employers/proposals/{proposal_id}/accept"
+REJECT_PATH: Final = "/api/employers/proposals/{proposal_id}/reject"
+REJECT_MATCH_PATH: Final = "/api/employers/proposals/{proposal_id}/reject-match"
+EXCLUDE_PATH: Final = "/api/employers/proposals/{proposal_id}/exclude"
+REVOKE_PATH: Final = "/api/employers/entries/{entry_id}/revoke"
+CLIENTS: Final = frozenset({APP_CLIENT_VALUE, CLIENT_VALUE})
+MAX_BODY_BYTES: Final = 1_000
+BAD_ID: Final = "must be a UUID"
+BODY_MESSAGE: Final = 'the body must be {} or exactly {"offer": <Offer number>}'
+OFFER_BODY_MESSAGE: Final = 'the body must be exactly {"offer": <Offer number>}'
+PROPOSAL_NOT_PENDING: Final = "proposal_not_pending"
+EMPLOYER_ALREADY_DECLARED: Final = "employer_already_declared"
+ENTRY_ON_A_JOB_BOARD: Final = "entry_on_a_job_board"
+ENTRY_NOT_ACTIVE: Final = "entry_not_active"
+OFFER_NOT_FOUND: Final = "offer_not_found"
+STATE_FAILED: Final = "employers_state_failed"
+FAILED_MESSAGE: Final = "the registry proposal could not be handled: check the app's output"
+
+type BoardKind = Literal[
+    "greenhouse", "lever", "ashby", "phenom", "workday", "successfactors", "generic"
+]
+
+
+class MatchedPostingDTO(BaseModel):
+    """One digest offer and the board posting it matched."""
+
+    offer_id: UUID
+    title: str
+    location: str | None
+    url: str
+    similarity: int
+
+
+class ProposalDTO(BaseModel):
+    """One pending proposal: the company, its board, a link to it, and what the board listed."""
+
+    id: UUID
+    employer: str
+    kind: BoardKind
+    board: str
+    board_url: str | None
+    match: MatchedPostingDTO
+    matches: list[MatchedPostingDTO]
+    proposed_at: str
+
+
+class AppEntryDTO(BaseModel):
+    """One entry declared in the app, and the stored offers whose company it declares."""
+
+    id: UUID
+    employer: str
+    kind: BoardKind
+    board: str | None
+    provenance: Literal["probe", "url"]
+    accepted_at: str
+    offer_ids: list[UUID]
+
+
+class RegistryProposalsDTO(BaseModel):
+    """The pending proposals, the entries accepted in the app, and those a file entry shadows."""
+
+    proposals: list[ProposalDTO]
+    accepted: list[AppEntryDTO]
+    shadowed: list[AppEntryDTO]
+
+
+class AcceptedDTO(BaseModel):
+    """What an acceptance did, and the proposals as now shown.
+
+    Attributes:
+        entry_id: The ``accepted`` row, the id "Ne plus lire" revokes.
+        queued: How many of that employer's offers were queued for resolution at once.
+        confirmed: Whether the Offer it was accepted from had its posting read and stored.
+        state: The proposals as now shown; ``null`` when they could not be read after the
+            acceptance, which stands.
+    """
+
+    entry_id: UUID
+    queued: int
+    confirmed: bool
+    state: RegistryProposalsDTO | None
+
+
+class DecidedDTO(BaseModel):
+    """A decision taken, and the proposals as now shown (``null`` when they could not be read)."""
+
+    state: RegistryProposalsDTO | None
+
+
+class AcceptBody(BaseModel):
+    """The body of an acceptance: the Offer number whose Brief it came from, if any."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    offer: StrictInt | None = Field(default=None, gt=0)
+
+
+class OfferBody(BaseModel):
+    """The body of a match rejection: the Offer number whose match is set aside."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    offer: StrictInt = Field(gt=0)
+
+
+class RegistryProposalsEnvelope(Envelope[RegistryProposalsDTO]):
+    """The envelope of the proposals' read."""
+
+
+class AcceptedEnvelope(Envelope[AcceptedDTO]):
+    """The envelope of an acceptance."""
+
+
+class DecidedEnvelope(Envelope[DecidedDTO]):
+    """The envelope of a rejection, a match rejection, an exclusion and a revocation."""
+
+
+class RegistryProposalService(Protocol):
+    """The proposals; ``propulse.pipeline.registry_proposals.RegistryProposals`` has it."""
+
+    def state(self) -> RegistryState:
+        """The pending proposals, the accepted entries and those shadowed; never fetches."""
+        ...
+
+    def accept(self, probe_id: UUID, *, offer: UUID | int | None = None) -> Acceptance:
+        """Declare the proposed entry; with ``offer``, confirm that offer's match too."""
+        ...
+
+    def reject(self, probe_id: UUID) -> object:
+        """Set the proposed board aside for good."""
+        ...
+
+    def reject_match(self, probe_id: UUID, offer: UUID | int) -> object:
+        """Set aside the posting the proposal matched for ``offer`` only."""
+        ...
+
+    def exclude(self, probe_id: UUID) -> object:
+        """Never search the proposal's company again."""
+        ...
+
+    def revoke(self, entry_id: UUID) -> object:
+        """End the accepted entry from the next run on."""
+        ...
+
+
+READ_ERRORS: Final = error_responses(HTTP_ERROR)
+WRITE_ERRORS: Final = error_responses(
+    HTTP_FORBIDDEN, HTTP_NOT_FOUND, HTTP_CONFLICT, HTTP_INVALID, HTTP_ERROR
+)
+ACCEPT_BODY: Final[dict[str, Any]] = {
+    "requestBody": {
+        "required": False,
+        "content": {"application/json": {"schema": AcceptBody.model_json_schema()}},
+    }
+}
+OFFER_BODY: Final[dict[str, Any]] = {
+    "requestBody": {
+        "required": True,
+        "content": {"application/json": {"schema": OfferBody.model_json_schema()}},
+    }
+}
+ERRORS: Final[ErrorTable] = (
+    (OfferNotFound, OFFER_NOT_FOUND, HTTP_NOT_FOUND),
+    (OfferNotInEvidence, INVALID_INPUT, HTTP_INVALID),
+    (ProposalNotPending, PROPOSAL_NOT_PENDING, HTTP_CONFLICT),
+    (EmployerAlreadyDeclared, EMPLOYER_ALREADY_DECLARED, HTTP_CONFLICT),
+    (EntryNotActive, ENTRY_NOT_ACTIVE, HTTP_CONFLICT),
+    (EntryRefusedJobBoard, ENTRY_ON_A_JOB_BOARD, HTTP_INVALID),
+    (StoreError, STORE_UNAVAILABLE, HTTP_ERROR),
+)
+FALLBACK: Final[Classified] = ("employers_failed", FAILED_MESSAGE, HTTP_ERROR)
+
+
+def _match(match: MatchedPosting) -> MatchedPostingDTO:
+    return MatchedPostingDTO(
+        offer_id=match.offer_id,
+        title=match.title,
+        location=match.location,
+        url=match.url,
+        similarity=match.similarity,
+    )
+
+
+def _entry(entry: AppEntryView) -> AppEntryDTO:
+    return AppEntryDTO(
+        id=entry.id,
+        employer=entry.employer,
+        kind=entry.kind.value,
+        board=entry.board,
+        provenance=entry.provenance.value,
+        accepted_at=entry.accepted_at,
+        offer_ids=list(entry.offer_ids),
+    )
+
+
+def state_dto(state: RegistryState) -> RegistryProposalsDTO:
+    """The API form of the proposals' state."""
+    return RegistryProposalsDTO(
+        proposals=[
+            ProposalDTO(
+                id=p.id,
+                employer=p.employer,
+                kind=p.kind.value,
+                board=p.board,
+                board_url=p.board_url,
+                match=_match(p.match),
+                matches=[_match(m) for m in p.matches],
+                proposed_at=p.proposed_at,
+            )
+            for p in state.proposals
+        ],
+        accepted=[_entry(e) for e in state.accepted],
+        shadowed=[_entry(e) for e in state.shadowed],
+    )
+
+
+def _answer(call: Callable[[], BaseModel]) -> JSONResponse:
+    try:
+        data = call()
+    except Exception as err:  # every failure becomes an envelope; none leaks a message
+        return failure(*classify(err, ERRORS, FALLBACK))
+    return ok(data.model_dump(mode="json"))
+
+
+def _parse_id(value: str) -> UUID | None:
+    try:
+        return UUID(value)
+    except ValueError:
+        return None
+
+
+def _accept_body(raw: bytes) -> AcceptBody | None:
+    if len(raw) > MAX_BODY_BYTES:
+        return None
+    if not raw.strip():
+        return AcceptBody()
+    try:
+        return AcceptBody.model_validate_json(raw)
+    except ValidationError:  # the body is never echoed back
+        return None
+
+
+def _offer_body(raw: bytes) -> OfferBody | None:
+    if len(raw) > MAX_BODY_BYTES:
+        return None
+    try:
+        return OfferBody.model_validate_json(raw)
+    except ValidationError:  # the body is never echoed back
+        return None
+
+
+def build_employers_router(service: RegistryProposalService) -> APIRouter:
+    """Build the registry proposals' routes around ``service``.
+
+    Returns:
+        The router. The blocking service calls run in the thread pool.
+    """
+    router = APIRouter()
+
+    def shown() -> RegistryProposalsDTO | None:
+        """The proposals as now shown, after a committed decision; ``None`` when unreadable."""
+        try:
+            return state_dto(service.state())
+        except Exception as err:  # the decision stands: the client reads them again
+            report_failure(STATE_FAILED, err)
+            return None
+
+    def accepted(proposal_id: UUID, offer: int | None) -> AcceptedDTO:
+        outcome = service.accept(proposal_id, offer=offer)
+        return AcceptedDTO(
+            entry_id=outcome.entry.id,
+            queued=outcome.queued,
+            confirmed=outcome.confirmed is not None,
+            state=shown(),
+        )
+
+    def decided(decide: Callable[[], object]) -> DecidedDTO:
+        decide()
+        return DecidedDTO(state=shown())
+
+    @router.get(PROPOSALS_PATH, response_model=RegistryProposalsEnvelope, responses=READ_ERRORS)
+    def read_proposals() -> JSONResponse:
+        return _answer(lambda: state_dto(service.state()))
+
+    @router.post(
+        ACCEPT_PATH,
+        response_model=AcceptedEnvelope,
+        responses=WRITE_ERRORS,
+        openapi_extra=ACCEPT_BODY,
+    )
+    async def accept(request: Request, proposal_id: str) -> JSONResponse:
+        refusal = guard.refused(request, CLIENTS)
+        if refusal is not None:
+            return refusal
+        parsed = _parse_id(proposal_id)
+        if parsed is None:
+            return failure(INVALID_INPUT, f"proposal_id {BAD_ID}", HTTP_INVALID)
+        body = _accept_body(await request.body())
+        if body is None:
+            return failure(INVALID_INPUT, BODY_MESSAGE, HTTP_INVALID)
+        return await run_in_threadpool(_answer, lambda: accepted(parsed, body.offer))
+
+    @router.post(
+        REJECT_MATCH_PATH,
+        response_model=DecidedEnvelope,
+        responses=WRITE_ERRORS,
+        openapi_extra=OFFER_BODY,
+    )
+    async def reject_match(request: Request, proposal_id: str) -> JSONResponse:
+        refusal = guard.refused(request, CLIENTS)
+        if refusal is not None:
+            return refusal
+        parsed = _parse_id(proposal_id)
+        if parsed is None:
+            return failure(INVALID_INPUT, f"proposal_id {BAD_ID}", HTTP_INVALID)
+        body = _offer_body(await request.body())
+        if body is None:
+            return failure(INVALID_INPUT, OFFER_BODY_MESSAGE, HTTP_INVALID)
+        offer = body.offer
+        return await run_in_threadpool(
+            _answer, lambda: decided(lambda: service.reject_match(parsed, offer))
+        )
+
+    async def _decide(
+        request: Request, ident: str, decide: Callable[[UUID], object]
+    ) -> JSONResponse:
+        refusal = guard.refused(request, CLIENTS)
+        if refusal is not None:
+            return refusal
+        parsed = _parse_id(ident)
+        if parsed is None:
+            return failure(INVALID_INPUT, f"id {BAD_ID}", HTTP_INVALID)
+        return await run_in_threadpool(_answer, lambda: decided(lambda: decide(parsed)))
+
+    @router.post(REJECT_PATH, response_model=DecidedEnvelope, responses=WRITE_ERRORS)
+    async def reject(request: Request, proposal_id: str) -> JSONResponse:
+        return await _decide(request, proposal_id, service.reject)
+
+    @router.post(EXCLUDE_PATH, response_model=DecidedEnvelope, responses=WRITE_ERRORS)
+    async def exclude(request: Request, proposal_id: str) -> JSONResponse:
+        return await _decide(request, proposal_id, service.exclude)
+
+    @router.post(REVOKE_PATH, response_model=DecidedEnvelope, responses=WRITE_ERRORS)
+    async def revoke(request: Request, entry_id: str) -> JSONResponse:
+        return await _decide(request, entry_id, service.revoke)
+
+    return router

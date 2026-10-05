@@ -12,9 +12,40 @@
 #   max_body_bytes         the largest body read; a larger one is refused as too_large
 #   sitemap_ttl_hours      how long a cached sitemap is served without a request (1 to 168);
 #                          a stale one is revalidated with a conditional GET
+#
+# The board probe (story 8.6a, ADR-0010 amended 2026-10-04): for a digest company the registry
+# does not declare, slugs derived from its name are tried on the three public ATS API hosts
+# above, after the night's declared reads, to PROPOSE an entry Bruno accepts in one click.
+#
+#   max_probe_companies_per_run  digest companies one night probes (0 to 100; 0 turns it off)
+#   max_slugs_per_company        slugs tried per company (1 to 3)
+#   max_probe_requests_per_host  probe requests per API host per run, robots.txt included;
+#                                at least 2, at most max_requests_per_host
+#   probe_offer_window_days      only companies with an offer stored in the last N days (1 to 365)
+#   probe_interval_hours         the least time between two probe runs, across restarts (1 to 168)
+#   max_probe_seconds            a probe run's wall-clock cap, checked between tries (10 to 3600)
+#   probe_denylist               aggregators, staffing firms, job boards: never probed (the whole
+#                                name or its first words, compared case- and accent-insensitively)
+#   probe_denylist_exact         names too common to match by their first words: whole name only
 
 max_requests_per_host = 60
 min_interval_seconds = 1.0
 timeout_seconds = 20
 max_body_bytes = 20_000_000
 sitemap_ttl_hours = 24
+max_probe_companies_per_run = 15
+max_slugs_per_company = 3
+max_probe_requests_per_host = 40
+probe_offer_window_days = 60
+probe_interval_hours = 12
+max_probe_seconds = 300
+probe_denylist = [
+  "jobgether", "jooble", "talent.com", "neuvoo", "jobted", "jobijoba", "jobleads", "remotive",
+  "crossover", "toptal", "braintrust", "free-work",
+  "randstad", "adecco", "manpower", "manpowergroup", "hays", "michael page", "page personnel",
+  "page group", "robert half", "robert walters", "expectra", "proman", "synergie",
+  "kelly services",
+  "linkedin", "indeed", "glassdoor", "monster", "apec", "hellowork", "jobteaser", "otta",
+  "stepstone", "welcome to the jungle",
+]
+probe_denylist_exact = ["spring", "turing", "talent", "malt"]

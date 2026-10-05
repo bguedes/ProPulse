@@ -1,6 +1,6 @@
 # ToS-drift checklist: careers sources
 
-The recurring ToS-drift maintenance story (epics, "Recurring: every careers source is still ours to read") runs this checklist. It covers every host the careers fetcher may read ([ADR-0010](../adr/0010-employer-postings-are-read-where-employers-publish-them.md)): each registry host in `config/employers.toml` (the shipped example lists the measured ones), the three public ATS APIs, and Workday's `/wday/cxs` search, the one undocumented source.
+The recurring ToS-drift maintenance story (epics, "Recurring: every careers source is still ours to read") runs this checklist. It covers every host the careers fetcher may read ([ADR-0010](../adr/0010-employer-postings-are-read-where-employers-publish-them.md)): each registry host declared in `config/employers.toml` (the shipped example lists the measured ones) or accepted in the app (story 8.6a), the three public ATS APIs and the paths the board probe asks on them, and Workday's `/wday/cxs` search, the one undocumented source.
 
 Run it at least once a month, on the day a `Careers site changed` notice appears in the morning list, and before adding a registry entry. Record each run as one line in the log at the end.
 
@@ -22,7 +22,17 @@ Run it at least once a month, on the day a `Careers site changed` notice appears
 | `api.lever.co` | Lever Postings API, list and posting | <https://api.lever.co/robots.txt> | <https://www.lever.co/terms/> |
 | `api.ashbyhq.com` | Ashby Posting API, job board | <https://api.ashbyhq.com/robots.txt> | <https://www.ashbyhq.com/terms> |
 
-A registry entry added to `config/employers.toml` adds a row here in the same change.
+A registry entry added to `config/employers.toml` adds a row here in the same change. An entry accepted in the app with a host of its own (a Workday tenant or a sitemap host, story 8.6b) adds its row at the next run: list the hosts accepted since the last logged run (`GET /api/employers/proposals`, its `accepted` entries) and check each like the others. A Greenhouse, Lever or Ashby entry adds no host. An entry revoked in the app ("Ne plus lire") leaves the fetcher's hosts at the next read; remove its row.
+
+## The board probe (story 8.6a)
+
+To propose an entry for a digest company the registry does not declare, ProPulse asks the three public ATS APIs above, and only these paths, with GET:
+
+- `https://boards-api.greenhouse.io/v1/boards/<slug>/jobs`, the board's job list, and `https://boards-api.greenhouse.io/v1/boards/<slug>`, the board's name, asked only when the list matched one of the company's offers;
+- `https://api.lever.co/v0/postings/<slug>?mode=json`, the posting list;
+- `https://api.ashbyhq.com/posting-api/job-board/<slug>`, the job board.
+
+On each run, also check that each API's `robots.txt` still allows these paths and that its terms still allow reading its public job lists; that `careers.toml` still caps the probe (`max_probe_companies_per_run`, `max_probe_requests_per_host`, `probe_interval_hours`, `max_probe_seconds`); and that the probe's audit entries (`careers.probe.run`) name no host but these three. A 429 or a 5xx leaves the host alone across runs for its `Retry-After`.
 
 ## Workday `/wday/cxs`: undocumented and fragile
 

@@ -8,7 +8,8 @@ the CV endpoints of :mod:`propulse.api.cv`, the Offer endpoints of :mod:`propuls
 the criteria endpoints of :mod:`propulse.api.criteria` and the thin slice's endpoints and
 package page of :mod:`propulse.api.package`, the mark route of :mod:`propulse.api.applications`
 and the Watcher's endpoints of
-:mod:`propulse.api.watcher` and the cost meter's read of :mod:`propulse.api.cost` included,
+:mod:`propulse.api.watcher`, the registry proposals of :mod:`propulse.api.employers` and
+the cost meter's read of :mod:`propulse.api.cost` included,
 answers 503
 (``preconditions_failed`` for ``/api/*``, the gate page elsewhere). The gate and the services
 are injected by the composition root, so this ring never imports an adapter.
@@ -60,6 +61,7 @@ from propulse.api.common import HTTP_OK, HTTP_UNAVAILABLE, NO_STORE, failure, ok
 from propulse.api.cost import CostSource, build_cost_router
 from propulse.api.criteria import CriteriaService, build_criteria_router
 from propulse.api.cv import CvService, build_cv_router
+from propulse.api.employers import RegistryProposalService, build_employers_router
 from propulse.api.ensemble import (
     ENSEMBLE_ACTION,
     EnsembleOverrider,
@@ -263,6 +265,7 @@ def create_app(
     latest_jobs: LatestJobs | None = None,
     answers: AnswerViews | None = None,
     posting_matches: PostingMatchService | None = None,
+    registry_proposals: RegistryProposalService | None = None,
     brief: BriefService | None = None,
     submission: SubmissionService | None = None,
     watcher: WatcherService | None = None,
@@ -302,6 +305,8 @@ def create_app(
             edits (story 3.8); without it, the detail's ``answers`` is ``null``.
         posting_matches: The postings found on employers' sites and Bruno's answer to them
             (story 8.4b); without it, every Offer keeps its stored hydration.
+        registry_proposals: The registry's proposals and Bruno's declarations (story 8.6a),
+            whose routes then sit behind the guard; without it, no proposal route.
         brief: Reads an Offer's Application Brief (story 3.9A), whose route then sits behind
             the guard; none in error mode.
         submission: Marks an Offer's Application submitted (story 3.11), whose route then
@@ -379,6 +384,8 @@ def create_app(
                 matches=posting_matches,
             )
         )
+    if registry_proposals is not None:
+        app.include_router(build_employers_router(registry_proposals))
     if brief is not None:
         app.include_router(build_brief_router(brief))
     if criteria is not None:

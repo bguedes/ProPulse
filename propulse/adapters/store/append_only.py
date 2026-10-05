@@ -31,7 +31,10 @@ from migration ``0026``, whose messages map onto
 :class:`propulse.ports.errors.CareersHealthAppendOnlyViolation`, and ``ensemble_runs`` and
 ``ensemble_candidates`` from migration ``0027``, ``ensemble_fallbacks`` from migration ``0028``
 and ``ensemble_overrides`` from migration ``0029``, whose messages map onto
-:class:`propulse.ports.errors.EnsembleRunsAppendOnlyViolation`.
+:class:`propulse.ports.errors.EnsembleRunsAppendOnlyViolation`, and ``employer_probes`` and
+``employer_declarations``, ``probe_host_backoffs`` and ``probe_runs`` from migration ``0031``,
+whose messages map onto
+:class:`propulse.ports.errors.EmployerRegistryAppendOnlyViolation`.
 """
 
 from typing import Final
@@ -333,6 +336,65 @@ ENSEMBLE_RUNS_TRIGGER_MESSAGES: Final = frozenset(
 """The ``ensemble_runs`` and ``ensemble_candidates`` messages (migration ``0027``), the
 ``ensemble_fallbacks`` ones (migration ``0028``) and the ``ensemble_overrides`` ones (migration
 ``0029``), mapped onto ``EnsembleRunsAppendOnlyViolation``."""
+
+EMPLOYER_PROBES_UPDATE_REJECTED: Final = "employer_probes is append-only: updates are rejected"
+EMPLOYER_PROBES_DELETE_REJECTED: Final = "employer_probes is append-only: deletes are rejected"
+EMPLOYER_PROBES_REPLACE_REJECTED: Final = "employer_probes is append-only: a probe is written once"
+EMPLOYER_DECLARATIONS_UPDATE_REJECTED: Final = (
+    "employer_declarations is append-only: updates are rejected"
+)
+EMPLOYER_DECLARATIONS_DELETE_REJECTED: Final = (
+    "employer_declarations is append-only: deletes are rejected"
+)
+EMPLOYER_DECLARATIONS_REPLACE_REJECTED: Final = (
+    "employer_declarations is append-only: a declaration is written once"
+)
+
+EMPLOYER_DECLARATIONS_ENTRY_REJECTED: Final = (
+    "employer_declarations: a revocation names an accepted entry"
+)
+PROBE_BACKOFFS_UPDATE_REJECTED: Final = "probe_host_backoffs is append-only: updates are rejected"
+PROBE_BACKOFFS_DELETE_REJECTED: Final = "probe_host_backoffs is append-only: deletes are rejected"
+PROBE_BACKOFFS_REPLACE_REJECTED: Final = (
+    "probe_host_backoffs is append-only: a back-off is written once"
+)
+PROBE_RUNS_UPDATE_REJECTED: Final = "probe_runs is append-only: updates are rejected"
+PROBE_RUNS_DELETE_REJECTED: Final = "probe_runs is append-only: deletes are rejected"
+PROBE_RUNS_REPLACE_REJECTED: Final = "probe_runs is append-only: a run is written once"
+
+NOT_FOUND_RETENTION_SQL: Final = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-30 days')"
+"""Before this, a ``not_found`` probe row is past its retry window: it may be compacted."""
+UNREACHABLE_RETENTION_SQL: Final = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 days')"
+"""Before this, an ``unreachable`` probe row is past its retry window: it may be compacted."""
+PROBE_RETENTION_SQL: Final = (
+    f"((outcome = 'not_found' AND probed_at < {NOT_FOUND_RETENTION_SQL}) "
+    f"OR (outcome = 'unreachable' AND probed_at < {UNREACHABLE_RETENTION_SQL}))"
+)
+"""The ``employer_probes`` rows retention may delete (migration ``0031``'s documented exception
+to append-only): negative rows past their retry window, which no longer decide anything. A
+proposal, a ``board_without_match`` and every younger row are never deleted. The delete trigger
+and the store's compaction use this one expression, so they can never disagree."""
+
+EMPLOYER_REGISTRY_TRIGGER_MESSAGES: Final = frozenset(
+    {
+        EMPLOYER_PROBES_UPDATE_REJECTED,
+        EMPLOYER_PROBES_DELETE_REJECTED,
+        EMPLOYER_PROBES_REPLACE_REJECTED,
+        EMPLOYER_DECLARATIONS_UPDATE_REJECTED,
+        EMPLOYER_DECLARATIONS_DELETE_REJECTED,
+        EMPLOYER_DECLARATIONS_REPLACE_REJECTED,
+        EMPLOYER_DECLARATIONS_ENTRY_REJECTED,
+        PROBE_BACKOFFS_UPDATE_REJECTED,
+        PROBE_BACKOFFS_DELETE_REJECTED,
+        PROBE_BACKOFFS_REPLACE_REJECTED,
+        PROBE_RUNS_UPDATE_REJECTED,
+        PROBE_RUNS_DELETE_REJECTED,
+        PROBE_RUNS_REPLACE_REJECTED,
+    }
+)
+"""The ``employer_probes``, ``employer_declarations``, ``probe_host_backoffs`` and
+``probe_runs`` messages (migration ``0031``), mapped onto
+``EmployerRegistryAppendOnlyViolation``."""
 
 ADAPTATION_SOURCE_CHECK: Final = "source IN ('baseline', 'ensemble')"
 """The ``adaptations.source`` check (migration ``0028``), mirrored on the ORM row."""

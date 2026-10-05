@@ -230,6 +230,12 @@ OPEN_MODEL_ROUTES: Final = frozenset({("POST", "/api/cv/import")})
 """A route that calls a model and stays open while red: the first-run panel needs it."""
 NO_MODEL_ROUTES: Final = frozenset(
     {
+        ("GET", "/api/employers/proposals"),
+        ("POST", "/api/employers/proposals/{proposal_id}/accept"),
+        ("POST", "/api/employers/proposals/{proposal_id}/reject"),
+        ("POST", "/api/employers/proposals/{proposal_id}/reject-match"),
+        ("POST", "/api/employers/proposals/{proposal_id}/exclude"),
+        ("POST", "/api/employers/entries/{entry_id}/revoke"),
         ("GET", "/"),
         ("GET", "/api/gate"),
         ("GET", "/api/health"),

@@ -24,6 +24,7 @@ from propulse.adapters.store.append_only import (
     APPLICATION_TRANSITIONS_TRIGGER_MESSAGES,
     CAREERS_HEALTH_TRIGGER_MESSAGES,
     COST_TRIGGER_MESSAGES,
+    EMPLOYER_REGISTRY_TRIGGER_MESSAGES,
     ENSEMBLE_RUNS_TRIGGER_MESSAGES,
     INPUTS_TRIGGER_MESSAGES,
     JOB_EVENTS_TRIGGER_MESSAGES,
@@ -43,6 +44,7 @@ from propulse.ports.errors import (
     AuditAppendOnlyViolation,
     CareersHealthAppendOnlyViolation,
     CostLedgerAppendOnlyViolation,
+    EmployerRegistryAppendOnlyViolation,
     EnsembleRunsAppendOnlyViolation,
     InputsAppendOnlyViolation,
     JobEventsAppendOnlyViolation,
@@ -261,6 +263,8 @@ def _raise_append_only_violation(context: ExceptionContext) -> None:
         CareersHealthAppendOnlyViolation: A ``careers_health`` trigger aborted the statement.
         EnsembleRunsAppendOnlyViolation: An ``ensemble_runs`` or ``ensemble_candidates``
             trigger aborted the statement.
+        EmployerRegistryAppendOnlyViolation: An ``employer_probes`` or
+            ``employer_declarations`` trigger aborted the statement.
     """
     original = context.original_exception
     if isinstance(original, sqlcipher3.dbapi2.IntegrityError):
@@ -295,6 +299,8 @@ def _raise_append_only_violation(context: ExceptionContext) -> None:
             raise CareersHealthAppendOnlyViolation(message)
         if message in ENSEMBLE_RUNS_TRIGGER_MESSAGES:
             raise EnsembleRunsAppendOnlyViolation(message)
+        if message in EMPLOYER_REGISTRY_TRIGGER_MESSAGES:
+            raise EmployerRegistryAppendOnlyViolation(message)
 
 
 def build_engine(

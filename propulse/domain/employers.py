@@ -8,7 +8,7 @@ derivation. Nothing here fetches. :meth:`EmployerRegistry.employer_for` matches 
 company against the aliases (story 8.3b).
 """
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from enum import StrEnum, unique
 from typing import Final
@@ -99,6 +99,16 @@ class EmployerRegistry:
 
 
 EMPTY_REGISTRY: Final = EmployerRegistry()
+
+type RegistrySource = Callable[[], EmployerRegistry]
+"""Reads the registry as it is now: the file merged with the entries accepted in the app."""
+type RegistryLike = EmployerRegistry | RegistrySource
+"""A fixed registry, or what reads it now (story 8.6a)."""
+
+
+def registry_now(registry: RegistryLike) -> EmployerRegistry:
+    """``registry`` itself, or what its source reads now."""
+    return registry if isinstance(registry, EmployerRegistry) else registry()
 
 
 def entry_hash(entry: Employer) -> str:

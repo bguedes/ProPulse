@@ -278,6 +278,108 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/employers/proposals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read Proposals */
+        get: operations["read_proposals_api_employers_proposals_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/employers/proposals/{proposal_id}/accept": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Accept */
+        post: operations["accept_api_employers_proposals__proposal_id__accept_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/employers/proposals/{proposal_id}/reject-match": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Reject Match */
+        post: operations["reject_match_api_employers_proposals__proposal_id__reject_match_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/employers/proposals/{proposal_id}/reject": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Reject */
+        post: operations["reject_api_employers_proposals__proposal_id__reject_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/employers/proposals/{proposal_id}/exclude": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Exclude */
+        post: operations["exclude_api_employers_proposals__proposal_id__exclude_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/employers/entries/{entry_id}/revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Revoke */
+        post: operations["revoke_api_employers_entries__entry_id__revoke_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/offers/{ref}/brief": {
         parameters: {
             query?: never;
@@ -590,6 +692,43 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /**
+         * AcceptedDTO
+         * @description What an acceptance did, and the proposals as now shown.
+         *
+         *     Attributes:
+         *         entry_id: The ``accepted`` row, the id "Ne plus lire" revokes.
+         *         queued: How many of that employer's offers were queued for resolution at once.
+         *         confirmed: Whether the Offer it was accepted from had its posting read and stored.
+         *         state: The proposals as now shown; ``null`` when they could not be read after the
+         *             acceptance, which stands.
+         */
+        AcceptedDTO: {
+            /**
+             * Entry Id
+             * Format: uuid
+             */
+            entry_id: string;
+            /** Queued */
+            queued: number;
+            /** Confirmed */
+            confirmed: boolean;
+            state: components["schemas"]["RegistryProposalsDTO"] | null;
+        };
+        /**
+         * AcceptedEnvelope
+         * @description The envelope of an acceptance.
+         */
+        AcceptedEnvelope: {
+            /** Ok */
+            ok: boolean;
+            data: components["schemas"]["AcceptedDTO"] | null;
+            error: components["schemas"]["ApiError"] | null;
+            /** Meta */
+            meta: {
+                [key: string]: components["schemas"]["JsonValue"];
+            };
+        };
         /** @enum {string} */
         AdaptationSource: "baseline" | "ensemble";
         /**
@@ -700,6 +839,31 @@ export interface components {
             detail?: string[] | null;
         };
         /**
+         * AppEntryDTO
+         * @description One entry declared in the app, and the stored offers whose company it declares.
+         */
+        AppEntryDTO: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Employer */
+            employer: string;
+            kind: components["schemas"]["BoardKind"];
+            /** Board */
+            board: string | null;
+            /**
+             * Provenance
+             * @enum {string}
+             */
+            provenance: "probe" | "url";
+            /** Accepted At */
+            accepted_at: string;
+            /** Offer Ids */
+            offer_ids: string[];
+        };
+        /**
          * ApplicationStatus
          * @description Where an Application stands; closed.
          * @enum {string}
@@ -736,6 +900,8 @@ export interface components {
          * @enum {string}
          */
         AtsType: "greenhouse" | "lever" | "workday" | "smartrecruiters" | "ashby" | "personio" | "join" | "unknown";
+        /** @enum {string} */
+        BoardKind: "greenhouse" | "lever" | "ashby" | "phenom" | "workday" | "successfactors" | "generic";
         /**
          * BriefAnswers
          * @description The drafted answers merged with Bruno's edits, as the Offer detail answers them.
@@ -1328,6 +1494,27 @@ export interface components {
              * @default 0
              */
             unmatched_source_lines: number;
+        };
+        /**
+         * DecidedDTO
+         * @description A decision taken, and the proposals as now shown (``null`` when they could not be read).
+         */
+        DecidedDTO: {
+            state: components["schemas"]["RegistryProposalsDTO"] | null;
+        };
+        /**
+         * DecidedEnvelope
+         * @description The envelope of a rejection, a match rejection, an exclusion and a revocation.
+         */
+        DecidedEnvelope: {
+            /** Ok */
+            ok: boolean;
+            data: components["schemas"]["DecidedDTO"] | null;
+            error: components["schemas"]["ApiError"] | null;
+            /** Meta */
+            meta: {
+                [key: string]: components["schemas"]["JsonValue"];
+            };
         };
         /**
          * DigestProblem
@@ -2069,6 +2256,25 @@ export interface components {
             };
         };
         /**
+         * MatchedPostingDTO
+         * @description One digest offer and the board posting it matched.
+         */
+        MatchedPostingDTO: {
+            /**
+             * Offer Id
+             * Format: uuid
+             */
+            offer_id: string;
+            /** Title */
+            title: string;
+            /** Location */
+            location: string | null;
+            /** Url */
+            url: string;
+            /** Similarity */
+            similarity: number;
+        };
+        /**
          * MeterState
          * @description The cost meter's state, computed by the server (AD-17).
          * @enum {string}
@@ -2375,6 +2581,29 @@ export interface components {
          */
         Precondition: "keychain" | "local_inference" | "cv_location";
         /**
+         * ProposalDTO
+         * @description One pending proposal: the company, its board, a link to it, and what the board listed.
+         */
+        ProposalDTO: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Employer */
+            employer: string;
+            kind: components["schemas"]["BoardKind"];
+            /** Board */
+            board: string;
+            /** Board Url */
+            board_url: string | null;
+            match: components["schemas"]["MatchedPostingDTO"];
+            /** Matches */
+            matches: components["schemas"]["MatchedPostingDTO"][];
+            /** Proposed At */
+            proposed_at: string;
+        };
+        /**
          * Provider
          * @description Where a model runs: Ollama or LM Studio on the host (local), or hosted.
          *
@@ -2383,6 +2612,32 @@ export interface components {
          * @enum {string}
          */
         Provider: "ollama" | "lmstudio" | "anthropic" | "openai_compatible";
+        /**
+         * RegistryProposalsDTO
+         * @description The pending proposals, the entries accepted in the app, and those a file entry shadows.
+         */
+        RegistryProposalsDTO: {
+            /** Proposals */
+            proposals: components["schemas"]["ProposalDTO"][];
+            /** Accepted */
+            accepted: components["schemas"]["AppEntryDTO"][];
+            /** Shadowed */
+            shadowed: components["schemas"]["AppEntryDTO"][];
+        };
+        /**
+         * RegistryProposalsEnvelope
+         * @description The envelope of the proposals' read.
+         */
+        RegistryProposalsEnvelope: {
+            /** Ok */
+            ok: boolean;
+            data: components["schemas"]["RegistryProposalsDTO"] | null;
+            error: components["schemas"]["ApiError"] | null;
+            /** Meta */
+            meta: {
+                [key: string]: components["schemas"]["JsonValue"];
+            };
+        };
         /**
          * RunStatus
          * @description A run's outcome: by its number of survivors, or ``judge_unavailable`` (story 4.3).
@@ -3573,6 +3828,384 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    read_proposals_api_employers_proposals_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RegistryProposalsEnvelope"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    accept_api_employers_proposals__proposal_id__accept_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                proposal_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": {
+                    /** Offer */
+                    offer?: number | null;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AcceptedEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    reject_match_api_employers_proposals__proposal_id__reject_match_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                proposal_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Offer */
+                    offer: number;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DecidedEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    reject_api_employers_proposals__proposal_id__reject_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                proposal_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DecidedEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    exclude_api_employers_proposals__proposal_id__exclude_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                proposal_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DecidedEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    revoke_api_employers_entries__entry_id__revoke_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                entry_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DecidedEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
         };

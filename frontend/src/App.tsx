@@ -11,12 +11,14 @@ import { Masthead } from "./components/Masthead";
 import { OfferDetail } from "./components/OfferDetail";
 import { OfferRail, type RailHandle } from "./components/OfferRail";
 import { OnboardingSurface } from "./components/OnboardingSurface";
+import { RegistryProposalsNotice } from "./components/RegistryProposalsNotice";
 import { ResizeNotice } from "./components/ResizeNotice";
 import { WelcomeLine } from "./components/WelcomeLine";
 import { CHECK_AGAIN, CHECKS_UNREAD, checkNotPassed } from "./copy/onboarding";
 import { type CostApi, SERVER_COST, useCostMeter } from "./cost/useCostMeter";
 import { registerChord } from "./keyboard/chords";
 import { type MorningApi, SERVER_MORNING, useMorningList } from "./offers/useMorningList";
+import { useRegistryProposals } from "./offers/useRegistryProposals";
 import {
   type OnboardingApi,
   type OnboardingState,
@@ -52,7 +54,9 @@ interface DashboardProps {
  * over the page, without an overlay, when a request is refused by the cap. A failed Watcher run
  * and an unsaved colour mode are error banners at the top of the main pane, each retrying its
  * action; a check that turned red after onboarding comes first, with its remedy and Check again.
- * The careers sites found changed (story 8.5) follow, in one notice that is not an alert.
+ * The careers sites found changed (story 8.5) follow, in one notice that is not an alert, and
+ * the employers the overnight probe proposed (story 8.6a), in another, each declared in one
+ * click; an Offer whose posting a proposal matched shows it above its paste form.
  * A hydrated Offer's pane is its Application Brief (story 3.9B); a snippet-only one keeps the
  * detail with its paste form, and so does a `fetched` one, with its found posting to confirm
  * (story 8.4b). The shell holds the viewport: the rail and the main pane each
@@ -61,6 +65,7 @@ interface DashboardProps {
  */
 function Dashboard({ theme, morning, cost, generation, welcome, gateBanners }: DashboardProps) {
   const list = useMorningList(morning);
+  const registry = useRegistryProposals(morning.registry, list.refreshDetail);
   const meter = useCostMeter(cost);
   const wasRunning = useRef(false);
   const rail = useRef<RailHandle>(null);
@@ -99,7 +104,9 @@ function Dashboard({ theme, morning, cost, generation, welcome, gateBanners }: D
             {gateBanners.length === 0 &&
             list.watcherError === null &&
             theme.error === null &&
-            list.careersDegraded.length === 0 ? null : (
+            list.careersDegraded.length === 0 &&
+            registry.proposals.length + registry.accepted.length + registry.shadowed.length ===
+              0 ? null : (
               <div className="flex flex-col gap-3 px-6 pt-5">
                 {gateBanners}
                 {list.watcherError === null ? null : (
@@ -109,6 +116,17 @@ function Dashboard({ theme, morning, cost, generation, welcome, gateBanners }: D
                   <InlineErrorBanner message={theme.error} onRetry={theme.retry} />
                 )}
                 <CareersNotice degraded={list.careersDegraded} />
+                <RegistryProposalsNotice
+                  proposals={registry.proposals}
+                  accepted={registry.accepted}
+                  shadowed={registry.shadowed}
+                  busy={registry.busy}
+                  error={registry.error}
+                  onDeclare={registry.declare}
+                  onDismiss={registry.dismiss}
+                  onExclude={registry.exclude}
+                  onRevoke={registry.revoke}
+                />
               </div>
             )}
             {welcome}
@@ -147,6 +165,7 @@ function Dashboard({ theme, morning, cost, generation, welcome, gateBanners }: D
                 noMatchHost={list.noMatchHost}
                 onConfirmMatch={list.confirmMatch}
                 onRejectMatch={list.rejectMatch}
+                registry={registry}
               />
             ) : empty && !list.running ? (
               <EmptyState lastRun={list.lastRun} />

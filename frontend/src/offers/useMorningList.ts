@@ -62,6 +62,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { type BriefView, readBrief } from "../api/brief";
+import { type RegistryApi, registryApi } from "../api/employers";
 import { type Fetcher, reasonOf } from "../api/http";
 import {
   confirmMatch,
@@ -112,6 +113,8 @@ export interface MorningApi {
   brief: (ref: number) => Promise<BriefView>;
   run: () => Promise<WatcherRun>;
   watcher: () => Promise<WatcherState>;
+  /** The registry proposals (story 8.6a); a test that leaves it out sends none of them. */
+  registry?: RegistryApi;
 }
 
 /** The API over `fetcher`: the only requests the morning list ever sends. */
@@ -126,6 +129,7 @@ export function morningApi(fetcher: Fetcher): MorningApi {
     brief: (ref) => readBrief(ref, fetcher),
     run: () => runWatcher(fetcher),
     watcher: () => readWatcher(fetcher),
+    registry: registryApi(fetcher),
   };
 }
 

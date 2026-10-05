@@ -21,12 +21,19 @@ from typing import Final
 from uuid import UUID
 
 from propulse import observability
-from propulse.domain.careers_urls import readable_target, url_host, url_read_run_key
+from propulse.domain.careers_urls import (
+    URL_RANK,
+    URL_SIMILARITY,
+    readable_target,
+    url_host,
+    url_read_run_key,
+)
 from propulse.domain.components import Component
-from propulse.domain.employers import Employer, EmployerRegistry
+from propulse.domain.employers import Employer, RegistryLike, registry_now
 from propulse.domain.hashing import short_hash
 from propulse.domain.hosts import host_of
 from propulse.domain.ids import uuid7
+from propulse.domain.job_boards import job_board_of
 from propulse.domain.postings import PostingRead, ReadStatus
 from propulse.domain.resolution import Candidate
 from propulse.ports.careers import CareersFetcher, CareersRun
@@ -51,7 +58,7 @@ class PostingUrlReader:
 
     def __init__(
         self,
-        registry: EmployerRegistry,
+        registry: RegistryLike,
         fetcher: CareersFetcher,
         read: PostingReader,
         *,
@@ -60,7 +67,8 @@ class PostingUrlReader:
         """Wire the reader.
 
         Args:
-            registry: The employer registry: its hosts, and its board entries.
+            registry: The employer registry, or what reads it now (story 8.6a): its hosts, and
+                its board entries.
             fetcher: Opens the careers run the read goes through.
             read: The 8.4a reader: one candidate, through a run, with its entry's reader.
             new_nonce: A fresh UUIDv7 for each request's run key.
@@ -86,10 +94,36 @@ class PostingUrlReader:
                 (emitted with status ``raised`` and the error's type).
         """
         host = _host(url)
-        target = readable_target(url, self._registry)
+        target = readable_target(url, registry_now(self._registry))
         if target is None:
             raise ApplyUrlNotReadable(host)
         employer, candidate = target
+        return self._read_target(offer_id, employer, candidate, host)
+
+    def read_entry(self, offer_id: UUID, employer: Employer, url: str) -> PostingRead:
+        """Read the posting at ``url`` with ``employer``'s reader: a declared entry's posting.
+
+        For a proposal Bruno has just accepted from an offer's Brief (story 8.6a): the entry
+        is declared, the posting is the one he saw. The URL must still be ``https`` on port
+        443 and on no job board.
+
+        Raises:
+            ApplyUrlNotReadable: The URL is not ``https``, or on a job board; nothing was sent.
+            PostingUnreadable: As :meth:`read`.
+        """
+        host = _host(url)
+        checked = url_host(url)
+        if checked is None or job_board_of(checked) is not None:
+            raise ApplyUrlNotReadable(host)
+        candidate = Candidate(
+            rank=URL_RANK, title="", location=None, url=url.strip(), similarity=URL_SIMILARITY
+        )
+        return self._read_target(offer_id, employer, candidate, host)
+
+    def _read_target(
+        self, offer_id: UUID, employer: Employer, candidate: Candidate, host: str
+    ) -> PostingRead:
+        """Read ``candidate`` in a run of its own, emit the read, and answer it when ``ok``."""
         run_key = url_read_run_key(offer_id, candidate.url, self._new_nonce())
         try:
             with self._fetcher.run(run_key) as run:

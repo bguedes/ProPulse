@@ -1178,6 +1178,479 @@
         }
       }
     },
+    "/api/employers/proposals": {
+      "get": {
+        "summary": "Read Proposals",
+        "operationId": "read_proposals_api_employers_proposals_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RegistryProposalsEnvelope"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/employers/proposals/{proposal_id}/accept": {
+      "post": {
+        "summary": "Accept",
+        "operationId": "accept_api_employers_proposals__proposal_id__accept_post",
+        "parameters": [
+          {
+            "name": "proposal_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Proposal Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AcceptedEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "description": "The body of an acceptance: the Offer number whose Brief it came from, if any.",
+                "properties": {
+                  "offer": {
+                    "anyOf": [
+                      {
+                        "exclusiveMinimum": 0,
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Offer"
+                  }
+                },
+                "title": "AcceptBody",
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/employers/proposals/{proposal_id}/reject-match": {
+      "post": {
+        "summary": "Reject Match",
+        "operationId": "reject_match_api_employers_proposals__proposal_id__reject_match_post",
+        "parameters": [
+          {
+            "name": "proposal_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Proposal Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DecidedEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "description": "The body of a match rejection: the Offer number whose match is set aside.",
+                "properties": {
+                  "offer": {
+                    "exclusiveMinimum": 0,
+                    "title": "Offer",
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "offer"
+                ],
+                "title": "OfferBody",
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/employers/proposals/{proposal_id}/reject": {
+      "post": {
+        "summary": "Reject",
+        "operationId": "reject_api_employers_proposals__proposal_id__reject_post",
+        "parameters": [
+          {
+            "name": "proposal_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Proposal Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DecidedEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        }
+      }
+    },
+    "/api/employers/proposals/{proposal_id}/exclude": {
+      "post": {
+        "summary": "Exclude",
+        "operationId": "exclude_api_employers_proposals__proposal_id__exclude_post",
+        "parameters": [
+          {
+            "name": "proposal_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Proposal Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DecidedEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        }
+      }
+    },
+    "/api/employers/entries/{entry_id}/revoke": {
+      "post": {
+        "summary": "Revoke",
+        "operationId": "revoke_api_employers_entries__entry_id__revoke_post",
+        "parameters": [
+          {
+            "name": "entry_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Entry Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DecidedEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        }
+      }
+    },
     "/api/offers/{ref}/brief": {
       "get": {
         "summary": "Get Brief",
@@ -2335,6 +2808,86 @@
   },
   "components": {
     "schemas": {
+      "AcceptedDTO": {
+        "properties": {
+          "entry_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Entry Id"
+          },
+          "queued": {
+            "type": "integer",
+            "title": "Queued"
+          },
+          "confirmed": {
+            "type": "boolean",
+            "title": "Confirmed"
+          },
+          "state": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RegistryProposalsDTO"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "entry_id",
+          "queued",
+          "confirmed",
+          "state"
+        ],
+        "title": "AcceptedDTO",
+        "description": "What an acceptance did, and the proposals as now shown.\n\nAttributes:\n    entry_id: The ``accepted`` row, the id \"Ne plus lire\" revokes.\n    queued: How many of that employer's offers were queued for resolution at once.\n    confirmed: Whether the Offer it was accepted from had its posting read and stored.\n    state: The proposals as now shown; ``null`` when they could not be read after the\n        acceptance, which stands."
+      },
+      "AcceptedEnvelope": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "title": "Ok"
+          },
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AcceptedDTO"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "error": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ApiError"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "meta": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ok",
+          "data",
+          "error",
+          "meta"
+        ],
+        "title": "AcceptedEnvelope",
+        "description": "The envelope of an acceptance."
+      },
       "AdaptationSource": {
         "type": "string",
         "enum": [
@@ -2523,6 +3076,65 @@
         "title": "ApiError",
         "description": "The ``error`` of an envelope: a stable code and a message naming the remedy.\n\n``detail`` lists the offending strings when the error has some to show, as\n``cv_not_faithful`` does (the strings the CV import could not trace to the CV); it is\nabsent otherwise."
       },
+      "AppEntryDTO": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "employer": {
+            "type": "string",
+            "title": "Employer"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/BoardKind"
+          },
+          "board": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Board"
+          },
+          "provenance": {
+            "type": "string",
+            "enum": [
+              "probe",
+              "url"
+            ],
+            "title": "Provenance"
+          },
+          "accepted_at": {
+            "type": "string",
+            "title": "Accepted At"
+          },
+          "offer_ids": {
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "type": "array",
+            "title": "Offer Ids"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "employer",
+          "kind",
+          "board",
+          "provenance",
+          "accepted_at",
+          "offer_ids"
+        ],
+        "title": "AppEntryDTO",
+        "description": "One entry declared in the app, and the stored offers whose company it declares."
+      },
       "ApplicationStatus": {
         "type": "string",
         "enum": [
@@ -2587,6 +3199,18 @@
         ],
         "title": "AtsType",
         "description": "The applicant tracking systems the registry knows, and ``unknown`` for any other host."
+      },
+      "BoardKind": {
+        "type": "string",
+        "enum": [
+          "greenhouse",
+          "lever",
+          "ashby",
+          "phenom",
+          "workday",
+          "successfactors",
+          "generic"
+        ]
       },
       "BriefAnswers": {
         "properties": {
@@ -3633,6 +4257,70 @@
         ],
         "title": "CvSummary",
         "description": "What an import found, shown to Bruno before he confirms.\n\nAttributes:\n    summary_sentences: How many summary sentences.\n    experience: Each experience's employer, role and period, in order.\n    education: How many degrees.\n    certifications: How many certifications.\n    languages: How many languages.\n    voice_samples: How many voice samples the version will hold.\n    claim_count: How many claims the CV yields.\n    source_coverage_percent: The share of non-trivial source lines the document accounts\n        for; a low value means the model left something out.\n    unmatched_source_lines: How many non-trivial source lines it does not account for."
+      },
+      "DecidedDTO": {
+        "properties": {
+          "state": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RegistryProposalsDTO"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "state"
+        ],
+        "title": "DecidedDTO",
+        "description": "A decision taken, and the proposals as now shown (``null`` when they could not be read)."
+      },
+      "DecidedEnvelope": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "title": "Ok"
+          },
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DecidedDTO"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "error": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ApiError"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "meta": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ok",
+          "data",
+          "error",
+          "meta"
+        ],
+        "title": "DecidedEnvelope",
+        "description": "The envelope of a rejection, a match rejection, an exclusion and a revocation."
       },
       "DigestProblem": {
         "properties": {
@@ -5078,6 +5766,48 @@
         "title": "MarkedSubmittedEnvelope",
         "description": "The envelope of ``POST /api/offers/{ref}/application/mark-submitted``."
       },
+      "MatchedPostingDTO": {
+        "properties": {
+          "offer_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Offer Id"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "location": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Location"
+          },
+          "url": {
+            "type": "string",
+            "title": "Url"
+          },
+          "similarity": {
+            "type": "integer",
+            "title": "Similarity"
+          }
+        },
+        "type": "object",
+        "required": [
+          "offer_id",
+          "title",
+          "location",
+          "url",
+          "similarity"
+        ],
+        "title": "MatchedPostingDTO",
+        "description": "One digest offer and the board posting it matched."
+      },
       "MeterState": {
         "type": "string",
         "enum": [
@@ -5857,6 +6587,64 @@
         "title": "Precondition",
         "description": "The three preconditions, in the order they are checked.\n\nThe local model comes before the CV location (story 2.8): the CV import calls the\n``CV_IMPORTER`` model, so a missing CV must never hide whether the model answers."
       },
+      "ProposalDTO": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "employer": {
+            "type": "string",
+            "title": "Employer"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/BoardKind"
+          },
+          "board": {
+            "type": "string",
+            "title": "Board"
+          },
+          "board_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Board Url"
+          },
+          "match": {
+            "$ref": "#/components/schemas/MatchedPostingDTO"
+          },
+          "matches": {
+            "items": {
+              "$ref": "#/components/schemas/MatchedPostingDTO"
+            },
+            "type": "array",
+            "title": "Matches"
+          },
+          "proposed_at": {
+            "type": "string",
+            "title": "Proposed At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "employer",
+          "kind",
+          "board",
+          "board_url",
+          "match",
+          "matches",
+          "proposed_at"
+        ],
+        "title": "ProposalDTO",
+        "description": "One pending proposal: the company, its board, a link to it, and what the board listed."
+      },
       "Provider": {
         "type": "string",
         "enum": [
@@ -5867,6 +6655,83 @@
         ],
         "title": "Provider",
         "description": "Where a model runs: Ollama or LM Studio on the host (local), or hosted.\n\nHosted models run on Anthropic, or on an OpenAI-compatible endpoint Bruno declares in\n``config/providers.toml`` (ADR-0009)."
+      },
+      "RegistryProposalsDTO": {
+        "properties": {
+          "proposals": {
+            "items": {
+              "$ref": "#/components/schemas/ProposalDTO"
+            },
+            "type": "array",
+            "title": "Proposals"
+          },
+          "accepted": {
+            "items": {
+              "$ref": "#/components/schemas/AppEntryDTO"
+            },
+            "type": "array",
+            "title": "Accepted"
+          },
+          "shadowed": {
+            "items": {
+              "$ref": "#/components/schemas/AppEntryDTO"
+            },
+            "type": "array",
+            "title": "Shadowed"
+          }
+        },
+        "type": "object",
+        "required": [
+          "proposals",
+          "accepted",
+          "shadowed"
+        ],
+        "title": "RegistryProposalsDTO",
+        "description": "The pending proposals, the entries accepted in the app, and those a file entry shadows."
+      },
+      "RegistryProposalsEnvelope": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "title": "Ok"
+          },
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RegistryProposalsDTO"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "error": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ApiError"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "meta": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ok",
+          "data",
+          "error",
+          "meta"
+        ],
+        "title": "RegistryProposalsEnvelope",
+        "description": "The envelope of the proposals' read."
       },
       "RunStatus": {
         "type": "string",

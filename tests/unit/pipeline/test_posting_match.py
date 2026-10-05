@@ -345,12 +345,17 @@ def test_every_remaining_candidate_unreadable_leaves_no_proposal(rig: Rig) -> No
     ]
 
 
-def test_a_company_no_longer_declared_is_never_read() -> None:
+def test_a_company_no_longer_declared_goes_back_to_the_paste_path_and_is_never_read() -> None:
+    # Story 8.6a: an entry revoked or removed takes its Offers back to the paste path; the
+    # posting read before is no longer proposed, so it can be neither confirmed nor rejected.
     rig = Rig(company="Someone Else")
     rig.attempt()
     read = rig.read_top()
 
-    assert rig.service.reject(rig.offer.id, read.id) is None
+    assert rig.service.proposal(rig.current()) is None
+    assert rig.service.fetched_ids([rig.current()]) == frozenset()
+    with pytest.raises(PostingMatchChanged):
+        rig.service.reject(rig.offer.id, read.id)
     assert rig.fetcher.keys == []
 
 

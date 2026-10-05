@@ -50,6 +50,7 @@ class FetchResult:
         content_type: The response's ``Content-Type``, if any.
         http_status: The last HTTP status received, if any (the code of an ``http_error``).
         from_cache: Whether the body came from the sitemap cache.
+        retry_after: The response's ``Retry-After`` header, as sent, if any (story 8.6a).
     """
 
     url: str
@@ -59,6 +60,7 @@ class FetchResult:
     content_type: str | None = None
     http_status: int | None = None
     from_cache: bool = False
+    retry_after: str | None = None
 
     @property
     def ok(self) -> bool:

@@ -515,7 +515,7 @@ def _still_at_0029(engine: Engine) -> None:
     """The refused downgrade rolled back whole: the head revision, the table, the columns."""
     with engine.connect() as connection:
         version = connection.execute(text("SELECT version_num FROM alembic_version")).scalar()
-    assert version == "0030"
+    assert version == "0031"
     assert "ensemble_overrides" in inspect(engine).get_table_names()
     columns = {column["name"] for column in inspect(engine).get_columns("adaptations")}
     assert {"ensemble_overridden", "ensemble_unjudged"} <= columns
@@ -562,6 +562,6 @@ def test_the_0029_downgrade_drops_what_it_added_and_upgrades_again(
     assert "ensemble_overrides" not in inspect(migrated).get_table_names()
     columns = {column["name"] for column in inspect(migrated).get_columns("adaptations")}
     assert not columns & {"ensemble_overridden", "ensemble_unjudged"}
-    assert run_migrations(migrated) == ("0028", "0030")
+    assert run_migrations(migrated) == ("0028", "0031")
     current = StoreAdaptations(sessions).latest_cached(CACHE_KEY)
     assert current is not None and current.adopted and not current.chosen

@@ -4,6 +4,9 @@
 
 - refuses, without sending anything, a URL that is not ``https://`` on a permitted host (the
   registry's hosts plus the public ATS API hosts), and any job board by name (``job_board_of``);
+  the registry is read when the run opens (story 8.6a: the file merged with the entries Bruno
+  accepted in the app), so an acceptance is in the next run's set without a restart and a
+  revocation is out of it;
 - reads each host's ``robots.txt`` on first contact and obeys it (:mod:`.robots`);
 - spaces two requests to one host by ``min_interval_seconds``, or by a larger ``Crawl-delay``,
   and caps them at ``max_requests_per_host``, ``robots.txt`` included; two hosts never wait on
@@ -53,7 +56,7 @@ from propulse.adapters.careers.robots import ROBOTS_PATH, UNAVAILABLE, RobotsPol
 from propulse.config.careers import CareersConfig
 from propulse.domain.careers import FetchResult, FetchStatus, HostTally
 from propulse.domain.components import Component
-from propulse.domain.employers import AtsKind, EmployerRegistry
+from propulse.domain.employers import AtsKind, EmployerRegistry, RegistryLike, registry_now
 from propulse.domain.job_boards import job_board_of
 from propulse.ports.careers import CareersFetcher, CareersRun
 
@@ -151,6 +154,7 @@ class _Response:
     location: str | None
     etag: str | None
     last_modified: str | None
+    retry_after: str | None = None
 
 
 @dataclass(frozen=True)
@@ -166,7 +170,7 @@ class HttpCareersFetcher:
 
     def __init__(
         self,
-        registry: EmployerRegistry,
+        registry: RegistryLike,
         config: CareersConfig,
         cache_dir: Path,
         *,
@@ -179,7 +183,8 @@ class HttpCareersFetcher:
         """Bind the fetcher.
 
         Args:
-            registry: The validated employer registry; its hosts are the only ones read.
+            registry: The validated employer registry, or what reads it now; its hosts are the
+                only ones read, computed when each run opens.
             config: The request discipline (``careers.toml``).
             cache_dir: The sitemap cache's directory, :func:`careers_cache_dir` of the data
                 directory; created on the first write.
@@ -189,8 +194,7 @@ class HttpCareersFetcher:
             pause: Waits, in seconds, between two requests to one host.
             now: The timezone-aware wall clock, for the cache's freshness.
         """
-        self._hosts = frozenset(h for h in registry.permitted_hosts if job_board_of(h) is None)
-        self._workday_sites = registry_workday_sites(registry)
+        self._registry = registry
         self._config = config
         self._cache = SitemapCache(cache_dir)
         self._agent = user_agent(version)
@@ -204,9 +208,12 @@ class HttpCareersFetcher:
         """Makes each run's wait-and-stamp atomic: runs open concurrently from API threads
         (a rejection, a pasted URL) and the resolution worker."""
 
+    def _current(self) -> EmployerRegistry:
+        return registry_now(self._registry)
+
     def permitted_hosts(self) -> frozenset[str]:
-        """Every host a run may read: the registry's hosts and the public ATS API hosts."""
-        return self._hosts
+        """Every host a run opened now may read: the registry's hosts and the ATS API hosts."""
+        return _hosts_of(self._current())
 
     @contextmanager
     def run(self, run_key: str) -> Iterator["HttpCareersRun"]:
@@ -217,9 +224,10 @@ class HttpCareersFetcher:
         """
         if RUN_KEY_PATTERN.fullmatch(run_key) is None:
             raise ValueError("a careers run key is 16 lowercase hex characters")
+        registry = self._current()  # read once per run: the set holds for the whole run
         run = HttpCareersRun(
-            hosts=self._hosts,
-            workday_sites=self._workday_sites,
+            hosts=_hosts_of(registry),
+            workday_sites=registry_workday_sites(registry),
             config=self._config,
             cache=self._cache,
             agent=self._agent,
@@ -614,7 +622,13 @@ class HttpCareersRun:
             location=response.headers.get("Location"),
             etag=response.headers.get("ETag"),
             last_modified=response.headers.get("Last-Modified"),
+            retry_after=response.headers.get("Retry-After"),
         )
+
+
+def _hosts_of(registry: EmployerRegistry) -> frozenset[str]:
+    """The registry's permitted hosts, any job board left out."""
+    return frozenset(h for h in registry.permitted_hosts if job_board_of(h) is None)
 
 
 def _host_key(url: str) -> str:
@@ -636,6 +650,7 @@ def _result(url: str, response: _Response) -> FetchResult:
         final_url=response.url,
         content_type=response.content_type,
         http_status=response.status,
+        retry_after=response.retry_after,
     )
 
 

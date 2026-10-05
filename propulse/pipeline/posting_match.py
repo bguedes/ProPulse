@@ -36,7 +36,7 @@ from uuid import UUID
 
 from propulse import observability
 from propulse.domain.components import Component
-from propulse.domain.employers import Employer, EmployerRegistry
+from propulse.domain.employers import Employer, RegistryLike, registry_now
 from propulse.domain.hashing import short_hash
 from propulse.domain.hosts import host_of
 from propulse.domain.offers import Hydration, Offer, OfferHydration, PostingMatch
@@ -101,7 +101,7 @@ class PostingMatches:
         reads: PostingReadRepository,
         decisions: PostingMatchRepository,
         *,
-        registry: EmployerRegistry,
+        registry: RegistryLike,
         fetcher: CareersFetcher,
         read_rank: RankReader,
         on_hydrated: Callable[[Offer], None] = _ignore,
@@ -114,7 +114,10 @@ class PostingMatches:
             resolutions: The resolution attempts and their candidates.
             reads: The posting reads.
             decisions: The match decisions, appended and read back.
-            registry: The employer registry, to read a candidate with its employer's reader.
+            registry: The employer registry, or what reads it now (story 8.6a), to read a
+                candidate with its employer's reader; an Offer whose company it no longer
+                declares (an entry revoked or removed) has no proposal and goes back to the
+                paste path.
             fetcher: Opens the careers run a rejection reads the next candidates through.
             read_rank: Reads one candidate of an attempt through a run, appends the read and
                 emits it (the resolution stage's ``read_rank``).
@@ -147,7 +150,12 @@ class PostingMatches:
         Raises:
             StoreError: The store could not be read.
         """
-        thin = {offer.id: offer for offer in offers if offer.hydration == SNIPPET_ONLY}
+        registry = registry_now(self._registry)
+        thin = {
+            offer.id: offer
+            for offer in offers
+            if offer.hydration == SNIPPET_ONLY and registry.employer_for(offer.company)
+        }
         if not thin:
             return frozenset()
         attempts = self._resolutions.latest_for_offers(tuple(thin))
@@ -172,6 +180,8 @@ class PostingMatches:
     def _proposal(self, offer: Offer) -> Proposal | None:
         if offer.hydration != SNIPPET_ONLY:
             return None
+        if registry_now(self._registry).employer_for(offer.company) is None:
+            return None  # no longer declared: back to the paste path
         attempt = self._resolutions.latest_for_offer(offer.id)
         if attempt is None:
             return None
@@ -293,7 +303,7 @@ class PostingMatches:
 
         An ``unreachable`` read stops the walk with no decision; the overnight sweep retries it.
         """
-        employer = self._registry.employer_for(offer.company)
+        employer = registry_now(self._registry).employer_for(offer.company)
         with ExitStack() as stack:
             run: CareersRun | None = None
             while (candidate := next_undecided(attempt, made)) is not None:

@@ -481,6 +481,10 @@ class EnsembleRunsAppendOnlyViolation(StoreError):  # noqa: N818 - named like it
     """
 
 
+class EmployerRegistryAppendOnlyViolation(StoreError):  # noqa: N818 - named like its siblings
+    """The database refused to change or delete a board probe or a declaration (story 8.6a)."""
+
+
 class OverrideRefused(Exception):  # noqa: N818 - named like the other refusals
     """Bruno's choice of a candidate over the Judge's pick was refused; nothing was written."""
 
@@ -570,3 +574,47 @@ class PostingUnreadable(PostingUrlRefused):
     def __init__(self, host: str) -> None:
         """Build the error; the message names the host."""
         super().__init__(f"Couldn't read the posting at {host}: paste its text.")
+
+
+class EmployerProposalRefused(Exception):  # noqa: N818 - named like the other refusals
+    """A decision on a registry proposal or an accepted entry was refused; nothing was written."""
+
+
+class ProposalNotPending(EmployerProposalRefused):
+    """The proposal is unknown, already decided, or its company is declared now (story 8.6a)."""
+
+    def __init__(self) -> None:
+        """Build the error; the message says to read the proposals again."""
+        super().__init__("this proposal is no longer pending: read the proposals again")
+
+
+class EmployerAlreadyDeclared(EmployerProposalRefused):
+    """The entry's name or an alias is already declared, in the file or in the app."""
+
+    def __init__(self, name: str) -> None:
+        """Build the error, naming the entry."""
+        super().__init__(f"{name} is already declared: nothing was added")
+
+
+class EntryRefusedJobBoard(EmployerProposalRefused):
+    """The entry points at LinkedIn or another job board, which ProPulse never reads."""
+
+    def __init__(self, board: str) -> None:
+        """Build the error, naming the job board."""
+        super().__init__(f"{board} is a job board ProPulse never reads: nothing was added")
+
+
+class EntryNotActive(EmployerProposalRefused):
+    """The entry to revoke is unknown or already revoked."""
+
+    def __init__(self) -> None:
+        """Build the error; the message says to read the proposals again."""
+        super().__init__("this entry is not declared in the app: read the proposals again")
+
+
+class OfferNotInEvidence(EmployerProposalRefused):
+    """The proposal matched no posting for this Offer: it cannot be decided from its Brief."""
+
+    def __init__(self, display_no: int) -> None:
+        """Build the error, naming the Offer."""
+        super().__init__(f"this proposal matched no posting for Offer #{display_no}")

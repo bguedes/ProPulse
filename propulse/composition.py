@@ -28,6 +28,7 @@ import os
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import timedelta
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Final
@@ -39,8 +40,10 @@ from fastapi import FastAPI
 from propulse import observability
 from propulse.adapters.careers import (
     HttpCareersFetcher,
+    board_name,
     careers_cache_dir,
     index_employer,
+    probe_board,
     read_posting,
     search_workday,
 )
@@ -66,9 +69,11 @@ from propulse.adapters.store import (
     StoreAnswerEdits,
     StoreApplications,
     StoreApplicationTransitions,
+    StoreAuditSecret,
     StoreCareersHealth,
     StoreCostLedger,
     StoreCriteria,
+    StoreEmployerRegistry,
     StoreEnsembleFallbacks,
     StoreEnsembleOverrides,
     StoreEnsembleRuns,
@@ -99,12 +104,18 @@ from propulse.domain.brief import is_local_host
 from propulse.domain.careers import DegradedSource, in_registry
 from propulse.domain.components import Component
 from propulse.domain.cv import CvDocument
-from propulse.domain.employers import EMPTY_REGISTRY, EmployerRegistry
+from propulse.domain.employers import (
+    EMPTY_REGISTRY,
+    Employer,
+    EmployerRegistry,
+    RegistryLike,
+    registry_now,
+)
 from propulse.domain.ensemble import ADAPTER_ROLES, EnsembleAdapter
 from propulse.domain.ensemble_record import EnsembleRecord
 from propulse.domain.jobs import StageName
 from propulse.domain.llm import LlmRole, Provider
-from propulse.domain.offers import Offer
+from propulse.domain.offers import Offer, OfferHydration
 from propulse.domain.preconditions import (
     CheckOutcome,
     CheckResult,
@@ -112,6 +123,7 @@ from propulse.domain.preconditions import (
     Precondition,
     evaluate,
 )
+from propulse.domain.registry_proposals import Denylist, ProbeLimits
 from propulse.ensemble import Ensemble
 from propulse.ensemble.service import EnsembleService
 from propulse.pipeline.answer_book import AnswerBook
@@ -135,6 +147,9 @@ from propulse.pipeline.offer_package import OfferPackage
 from propulse.pipeline.offer_scoring import OfferScoring
 from propulse.pipeline.posting_match import PostingMatches
 from propulse.pipeline.posting_url import PostingUrlReader
+from propulse.pipeline.registry import LiveRegistry
+from propulse.pipeline.registry_probe import RegistryProber
+from propulse.pipeline.registry_proposals import RegistryProposals
 from propulse.pipeline.resolution import ResolutionWorker, ResolveStage
 from propulse.pipeline.scoring_worker import ScoringWorker
 from propulse.pipeline.stages.adapt import AdaptStage
@@ -569,6 +584,8 @@ class Services:
             without the Ensemble's budgets.
         form_driving: The host companion's form driver, audited (story 6.1); no route uses
             it yet (stories 6.4 and 6.5).
+        registry_proposals: The registry's proposals and Bruno's declarations (story 8.6a);
+            ``None`` without careers settings.
     """
 
     cv: CvInputsService
@@ -593,6 +610,7 @@ class Services:
     ensemble: EnsembleService | None = None
     ensemble_overrides: EnsembleOverrides | None = None
     form_driving: FormDriving | None = None
+    registry_proposals: RegistryProposals | None = None
 
     def start_resolver(self) -> Callable[[], None]:
         """Start the resolution worker, if any; return what stops it (a no-op without one)."""
@@ -621,6 +639,7 @@ class Services:
             latest_jobs=self.generation,
             answers=self.answers,
             posting_matches=self.posting_matches,
+            registry_proposals=self.registry_proposals,
             brief=self.brief,
             submission=self.submission,
             watcher=self.discover,
@@ -692,7 +711,7 @@ def wire_watcher(
     offers: StoreOffers,
     config: WatcherConfig,
     on_created: Callable[[Offer], None],
-    employers: EmployerRegistry = EMPTY_REGISTRY,
+    employers: RegistryLike = EMPTY_REGISTRY,
 ) -> DiscoverStage:
     """Build the discover stage on the read-only IMAP mailbox and the LinkedIn digest parser.
 
@@ -722,11 +741,15 @@ def wire_watcher(
 
 
 def _live_degraded(
-    health: StoreCareersHealth, employers: EmployerRegistry
+    health: StoreCareersHealth, employers: RegistryLike
 ) -> Callable[[], list[DegradedSource]]:
-    """The degraded careers sources of the registry's employers, read on each call."""
-    names = tuple(entry.name for entry in employers.employers)
-    return lambda: in_registry(health.degraded_now(), names)
+    """The degraded careers sources of the registry's employers, both read on each call."""
+
+    def degraded() -> list[DegradedSource]:
+        names = tuple(entry.name for entry in registry_now(employers).employers)
+        return in_registry(health.degraded_now(), names)
+
+    return degraded
 
 
 def _no_stop() -> None:
@@ -751,17 +774,44 @@ def wire_resolver(
     """Build the resolution worker on the careers fetcher over the employer registry (8.3b).
 
     The stage reads the top candidate's posting after a resolution finds candidates (8.4a).
+    The registry is the file's merged with the entries accepted in the app, read when needed,
+    and the idle worker runs the board probe (story 8.6a).
 
     It is not started. An empty registry makes a worker that never queues anything.
 
     Args:
         settings: The settings: the score threshold and the data directory.
         sessions: The store's one :class:`StoreSessions`.
-        employers: The validated employer registry.
+        employers: The validated employer registry, from the file.
         careers: The careers fetcher's settings.
         fetcher: The careers fetcher; the HTTP one over the registry by default.
     """
-    return _wire_careers(settings, sessions, employers, careers, fetcher)[1]
+    return _wire_careers(settings, sessions, employers, careers, fetcher).worker
+
+
+@dataclass(frozen=True)
+class _Careers:
+    """The careers wiring: the live registry, the stage, its worker and the fetcher."""
+
+    live: LiveRegistry
+    store: StoreEmployerRegistry
+    stage: ResolveStage
+    worker: ResolutionWorker
+    fetcher: CareersFetcher
+    secret: StoreAuditSecret
+
+
+def probe_limits(careers: CareersConfig) -> ProbeLimits:
+    """The board probe's caps from ``careers.toml`` (story 8.6a)."""
+    return ProbeLimits(
+        max_companies=careers.max_probe_companies_per_run,
+        max_slugs=careers.max_slugs_per_company,
+        requests_per_host=careers.probe_requests_per_host,
+        offer_window=timedelta(days=careers.probe_offer_window_days),
+        interval=timedelta(hours=careers.probe_interval_hours),
+        max_seconds=float(careers.max_probe_seconds),
+        denylist=Denylist(careers.probe_denylist, careers.probe_denylist_exact),
+    )
 
 
 def _wire_careers(
@@ -770,15 +820,22 @@ def _wire_careers(
     employers: EmployerRegistry,
     careers: CareersConfig,
     fetcher: CareersFetcher | None,
-) -> tuple[ResolveStage, ResolutionWorker, CareersFetcher]:
-    """The resolution stage, its worker, and the careers fetcher both read through."""
+) -> _Careers:
+    """The live registry, the resolution stage, its worker, and the fetcher all read through.
+
+    Every consumer reads the registry through the live one (story 8.6a): the file merged with
+    the active accepted entries, from the store, at the moment it is needed.
+    """
+    store = StoreEmployerRegistry(sessions)
+    secret = StoreAuditSecret(StoreSettings(sessions))
+    live = LiveRegistry(employers, store, secret)
     if fetcher is None:
         fetcher = HttpCareersFetcher(
-            employers, careers, careers_cache_dir(settings.data_dir), version=propulse_version()
+            live.current, careers, careers_cache_dir(settings.data_dir), version=propulse_version()
         )
     resolutions = StoreResolutions(sessions)
     stage = ResolveStage(
-        employers,
+        live.current,
         fetcher,
         resolutions,
         index=index_employer,
@@ -788,21 +845,36 @@ def _wire_careers(
         decisions=StorePostingMatches(sessions),
         health=StoreCareersHealth(sessions),
     )
+    offers = StoreOffers(sessions)
+    prober = RegistryProber(
+        live.current,
+        offers,
+        store,
+        fetcher,
+        probe_board,
+        probe_limits(careers),
+        threshold=settings.score_threshold,
+        scores=StoreScores(sessions),
+        application=StoreApplications(sessions).for_offer,
+        secret=secret,
+        name=board_name,
+    )
     worker = ResolutionWorker(
         stage.run,
-        employers,
+        live.current,
         threshold=settings.score_threshold,
-        offers=StoreOffers(sessions),
+        offers=offers,
         resolutions=resolutions,
+        probe=prober.run_if_due,
     )
-    return stage, worker, fetcher
+    return _Careers(live, store, stage, worker, fetcher, secret)
 
 
-def wire_url_reader(employers: EmployerRegistry, fetcher: CareersFetcher) -> PostingUrlReader:
+def wire_url_reader(employers: RegistryLike, fetcher: CareersFetcher) -> PostingUrlReader:
     """Build the reader of a pasted apply URL on the careers fetcher (story 8.4c).
 
     Args:
-        employers: The validated employer registry: its hosts and board entries.
+        employers: The employer registry, or what reads it now: its hosts and board entries.
         fetcher: The careers fetcher the resolution worker reads through too.
     """
     return PostingUrlReader(employers, fetcher, read_posting)
@@ -810,7 +882,7 @@ def wire_url_reader(employers: EmployerRegistry, fetcher: CareersFetcher) -> Pos
 
 def wire_posting_matches(
     sessions: StoreSessions,
-    employers: EmployerRegistry,
+    employers: RegistryLike,
     fetcher: CareersFetcher,
     stage: ResolveStage,
     get: Callable[[UUID | int], Offer],
@@ -820,7 +892,7 @@ def wire_posting_matches(
 
     Args:
         sessions: The store's one :class:`StoreSessions`.
-        employers: The validated employer registry.
+        employers: The employer registry, or what reads it now.
         fetcher: The careers fetcher a rejection reads the next candidates through.
         stage: The resolution stage, whose ``read_rank`` reads one candidate.
         get: The Offer with an id or a number.
@@ -836,6 +908,36 @@ def wire_posting_matches(
         fetcher=fetcher,
         read_rank=stage.read_rank,
         on_hydrated=on_hydrated,
+    )
+
+
+def wire_registry_proposals(
+    sessions: StoreSessions,
+    wired: _Careers,
+    manual: ManualOfferService,
+    reader: PostingUrlReader,
+) -> RegistryProposals:
+    """Build the registry proposals' service (story 8.6a).
+
+    An acceptance runs the resolution sweep at once; one from an Offer's Brief reads that
+    offer's matched posting with the new entry's reader and stores it as ``driven``.
+    """
+
+    def confirm(offer_id: UUID, entry: Employer, url: str) -> OfferHydration:
+        read = reader.read_entry(offer_id, entry, url)
+        return manual.hydrate_read(offer_id, read, read.apply_url or url)
+
+    return RegistryProposals(
+        wired.store,
+        wired.live.merged,
+        wired.live.strict,
+        manual.list,
+        manual.get,
+        decisions=StorePostingMatches(sessions),
+        secret=wired.secret,
+        invalidate=wired.live.invalidate,
+        requeue=wired.worker.enqueue_due,
+        confirm=confirm,
     )
 
 
@@ -1095,7 +1197,8 @@ def wire_services(
         if careers is None
         else _wire_careers(settings, sessions, employers, careers, careers_fetcher)
     )
-    resolver = None if wired is None else wired[1]
+    resolver = None if wired is None else wired.worker
+    url_reader = None if wired is None else wire_url_reader(wired.live.current, wired.fetcher)
     worker = ScoringWorker(
         stage.run,
         offers,
@@ -1139,14 +1242,19 @@ def wire_services(
         offers,
         on_created=worker.enqueue,
         on_hydrated=worker.enqueue,
-        read_url=None if wired is None else wire_url_reader(employers, wired[2]).read,
+        read_url=None if url_reader is None else url_reader.read,
     )
     posting_matches = (
         None
         if wired is None
         else wire_posting_matches(
-            sessions, employers, wired[2], wired[0], manual.get, worker.enqueue
+            sessions, wired.live.current, wired.fetcher, wired.stage, manual.get, worker.enqueue
         )
+    )
+    registry_proposals = (
+        None
+        if wired is None or url_reader is None
+        else wire_registry_proposals(sessions, wired, manual, url_reader)
     )
     exporter = FileExporter(settings, render_docx, render_pdf)
     drafts = StoreAnswerDrafts(sessions)
@@ -1243,7 +1351,14 @@ def wire_services(
         discover=(
             None
             if watcher is None
-            else wire_watcher(settings, sessions, offers, watcher, worker.enqueue, employers)
+            else wire_watcher(
+                settings,
+                sessions,
+                offers,
+                watcher,
+                worker.enqueue,
+                employers if wired is None else wired.live.current,
+            )
         ),
         watcher=watcher,
         cost=(
@@ -1256,4 +1371,5 @@ def wire_services(
         ensemble=None if ensemble is None else ensemble[0],
         ensemble_overrides=overrides,
         form_driving=wire_form_driving(settings),
+        registry_proposals=registry_proposals,
     )

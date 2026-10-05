@@ -27,7 +27,13 @@ no other Offer ever causes a request. That queue is only a fast path: at start a
 latest Score reaches the threshold or whose text is too thin to score, and whose company
 matches an alias, with no attempt yet or an
 ``employer_unreachable`` one older than :data:`~propulse.domain.resolution.RETRY_AFTER`, or
-with candidates whose top one still needs reading (story 8.4a). An
+with candidates whose top one still needs reading (story 8.4a). The registry is read when it
+is needed, once per sweep and per Offer resolved (story 8.6a: the file merged with the entries
+Bruno accepted in the app), so an acceptance takes effect without a restart. When a sweep
+leaves the queue empty, the worker starts the board probe (story 8.6a) in a thread of its own,
+at most every ``probe_check_s`` and only after a sweep that succeeded: after the declared reads,
+never before them, and never in their way (the probe gates itself on the interval it keeps in
+the store, and stops between two tries once the worker stops). An
 Offer scored before the resolver existed, or still queued at a stop, is found again. The
 worker never dies on one Offer: an error is emitted as ``offer.resolve_failed``, by type name
 only, and the next Offer is resolved.
@@ -81,7 +87,9 @@ from propulse.domain.employers import (
     AtsKind,
     Employer,
     EmployerRegistry,
+    RegistryLike,
     entry_hash,
+    registry_now,
 )
 from propulse.domain.hashing import short_hash
 from propulse.domain.hosts import host_of
@@ -130,6 +138,10 @@ QUEUE_POLL_S: Final = 0.5
 SWEEP_S: Final = 3600.0
 SWEEP_FAILED_EVENT: Final = "offer.resolve_sweep_failed"
 PARKED_EVENT: Final = "offer.resolve_parked"
+PROBE_FAILED_EVENT: Final = "careers.probe_failed"
+PROBE_CHECK_S: Final = 600.0
+"""How often, at most, the idle worker asks the board probe whether it is due (story 8.6a);
+the probe's own interval is ``careers.toml``'s ``probe_interval_hours``, kept in the store."""
 MAX_FAILURES: Final = 3
 """Consecutive raising resolves after which an Offer is set aside until the next start."""
 
@@ -150,7 +162,7 @@ class ResolveStage:
 
     def __init__(
         self,
-        registry: EmployerRegistry,
+        registry: RegistryLike,
         fetcher: CareersFetcher,
         resolutions: ResolutionRepository,
         *,
@@ -165,7 +177,8 @@ class ResolveStage:
         """Wire the stage.
 
         Args:
-            registry: The validated employer registry.
+            registry: The validated employer registry, or what reads it now (story 8.6a: the
+                file merged with the accepted entries), read for each Offer.
             fetcher: Opens the careers run every read goes through.
             resolutions: The attempts, appended and checked by run key.
             index: Reads an employer's posting index through a run.
@@ -203,7 +216,7 @@ class ResolveStage:
         Raises:
             StoreError: The attempts could not be read or written.
         """
-        employer = self._registry.employer_for(offer.company)
+        employer = registry_now(self._registry).employer_for(offer.company)
         if employer is None:
             return None
         input_hash = resolution_input_hash(offer, entry_hash(employer))
@@ -477,7 +490,7 @@ class ResolutionWorker:
     def __init__(  # noqa: PLR0913 - the worker's whole wiring, bound once
         self,
         resolve: Resolver,
-        registry: EmployerRegistry,
+        registry: RegistryLike,
         *,
         threshold: int,
         offers: OfferRepository | None = None,
@@ -486,12 +499,15 @@ class ResolutionWorker:
         sweep_s: float = SWEEP_S,
         clock: Monotonic = time.monotonic,
         now: WallClock = _utc_now,
+        probe: Callable[[Callable[[], bool]], object] | None = None,
+        probe_check_s: float = PROBE_CHECK_S,
     ) -> None:
         """Wire the worker.
 
         Args:
             resolve: Resolves one Offer (the stage's ``run``).
-            registry: The employer registry, to refuse an Offer no alias matches.
+            registry: The employer registry, or what reads it now, to refuse an Offer no alias
+                matches.
             threshold: The Score at or above which an Offer is resolved.
             offers: The Offer store, to read the Offers a sweep finds; with ``resolutions``,
                 without which the worker never sweeps.
@@ -500,7 +516,16 @@ class ResolutionWorker:
             sweep_s: How often the loop sweeps the store, in seconds.
             clock: A monotonic clock, in seconds; it times the sweeps.
             now: The timezone-aware wall clock, for the retry delay.
+            probe: The board probe (story 8.6a), given what says the worker is stopping; run
+                only once a sweep succeeded and left the queue empty, so it always comes after
+                the declared reads; without it, nothing is probed.
+            probe_check_s: How long, at least, between two asks to the probe, in seconds.
         """
+        self._probe = probe
+        self._probe_check_s = probe_check_s
+        self._last_probe: float | None = None
+        self._sweep_ok = False
+        self._probe_thread: threading.Thread | None = None
         self._resolve = resolve
         self._registry = registry
         self._threshold = threshold
@@ -537,32 +562,46 @@ class ResolutionWorker:
             return False
         return self._put(offer)
 
-    def enqueue_due(self) -> int:
+    def enqueue_due(self, only: Callable[[str], bool] | None = None) -> int:
         """Queue every Offer the store says is due whose company is declared; never raises.
+
+        Args:
+            only: Narrows the sweep to the companies it accepts (an employer just declared,
+                story 8.6a); every declared company by default.
 
         Returns:
             How many Offers were queued; 0 without a store or on a failure (emitted).
         """
         self._last_sweep = self._clock()
         if self._offers is None or self._resolutions is None:
+            self._sweep_ok = False
             return 0
         retry_before = observability.format_timestamp(self._now() - RETRY_AFTER)
         try:
-            due = self._resolutions.due(self._threshold, retry_before, self._declared)
+            registry = registry_now(self._registry)  # one read of the registry per sweep
+            due = self._resolutions.due(
+                self._threshold,
+                retry_before,
+                lambda c: registry.employer_for(c) is not None and (only is None or only(c)),
+            )
         except Exception as err:  # reported by type name; the loop must go on
+            self._sweep_ok = False
             self._sweep_failed(None, err)
             return 0
+        self._sweep_ok = True
         offers = self._offers
-        return sum(1 for offer_id in due if self._put_stored(offers, offer_id))
+        return sum(1 for offer_id in due if self._put_stored(offers, offer_id, registry))
 
-    def _put_stored(self, offers: OfferRepository, offer_id: UUID) -> bool:
+    def _put_stored(
+        self, offers: OfferRepository, offer_id: UUID, registry: EmployerRegistry
+    ) -> bool:
         """Read one due Offer and queue it; a failure is emitted and the sweep goes on."""
         try:
             offer = offers.get(offer_id)
         except Exception as err:  # one unreadable Offer must not end the sweep
             self._sweep_failed(offer_id, err)
             return False
-        return offer is not None and self._put(offer)
+        return offer is not None and self._put(offer, registry)
 
     @staticmethod
     def _sweep_failed(offer_id: UUID | None, err: BaseException) -> None:
@@ -596,13 +635,17 @@ class ResolutionWorker:
         thread.start()
 
     def stop(self, timeout_s: float = STOP_TIMEOUT_S) -> None:
-        """End the thread after its current Offer; wait up to ``timeout_s``, never raise."""
+        """End the thread after its current Offer, and the probe after its current try.
+
+        Waits up to ``timeout_s`` for each; never raises.
+        """
         thread, self._thread = self._thread, None
+        prober, self._probe_thread = self._probe_thread, None
         self._stop.set()
-        if thread is None:
-            return
-        thread.join(timeout_s)
-        if thread.is_alive():
+        for running in (thread, prober):
+            if running is not None:
+                running.join(timeout_s)
+        if any(running is not None and running.is_alive() for running in (thread, prober)):
             observability.emit(
                 STOP_TIMEOUT_EVENT,
                 component=Component.CAREERS,
@@ -630,12 +673,9 @@ class ResolutionWorker:
             self._process(offer)
             done += 1
 
-    def _declared(self, company: str) -> bool:
-        """Whether ``company`` matches a registry alias; the sweep reads no other Offer."""
-        return self._registry.employer_for(company) is not None
-
-    def _put(self, offer: Offer) -> bool:
-        if self._registry.employer_for(offer.company) is None:
+    def _put(self, offer: Offer, registry: EmployerRegistry | None = None) -> bool:
+        declared = registry_now(self._registry) if registry is None else registry
+        if declared.employer_for(offer.company) is None:
             return False
         with self._lock:
             if offer.id in self._waiting or self._failures.get(offer.id, 0) >= MAX_FAILURES:
@@ -644,12 +684,56 @@ class ResolutionWorker:
         self._queue.put(offer)
         return True
 
+    def probe_if_due(self, *, background: bool = True) -> bool:
+        """Start the board probe when it may run; never raise.
+
+        It may run once the latest sweep succeeded and left the queue empty, no probe is
+        running, and ``probe_check_s`` has passed since it was last started (the first idle
+        moment after a start may). It runs in a thread of its own, so the queue is never kept
+        waiting, and is told to stop when the worker stops; ``background=False`` runs it here,
+        for tests. A probe that raises is emitted as ``careers.probe_failed``, by type name.
+
+        Returns:
+            Whether the probe was started.
+        """
+        probe = self._probe
+        if probe is None or not self._sweep_ok or not self._queue.empty():
+            return False
+        if self._probe_thread is not None and self._probe_thread.is_alive():
+            return False
+        last = self._last_probe
+        if last is not None and self._clock() - last < self._probe_check_s:
+            return False
+        self._last_probe = self._clock()
+        if not background:
+            self._run_probe(probe)
+            return True
+        thread = threading.Thread(
+            target=self._run_probe, args=(probe,), name="propulse-probe", daemon=True
+        )
+        self._probe_thread = thread
+        thread.start()
+        return True
+
+    def _run_probe(self, probe: Callable[[Callable[[], bool]], object]) -> None:
+        try:
+            probe(self._stop.is_set)
+        except Exception as err:  # the worker must outlive the probe
+            observability.emit(
+                PROBE_FAILED_EVENT,
+                component=Component.CAREERS,
+                level="error",
+                status="failed",
+                payload=observability.describe_error(err),
+            )
+
     def _loop(self) -> None:
         while not self._stop.is_set():
             try:
                 offer = self._queue.get(timeout=self._queue_poll_s)
             except queue.Empty:
                 self.sweep()
+                self.probe_if_due()
                 continue
             self._process(offer)
 
