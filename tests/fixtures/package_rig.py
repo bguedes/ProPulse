@@ -26,6 +26,7 @@ from propulse.pipeline.generation import (
 )
 from propulse.pipeline.manual_offer import ManualOfferService
 from propulse.pipeline.offer_package import OfferPackage
+from propulse.pipeline.prefill import Prefill, PrefillStates
 from propulse.pipeline.stages.adapt import AdaptStage
 from propulse.pipeline.submission import Submission
 from tests.fixtures.adaptation import (
@@ -51,6 +52,7 @@ from tests.fixtures.jobs import MemoryJobs
 from tests.fixtures.observed import MemoryObservedForms, RecordingDriver
 from tests.fixtures.offers import MemoryOffers
 from tests.fixtures.packages import MemoryPackageSnapshots
+from tests.fixtures.prefills import MemoryPrefills
 from tests.fixtures.scoring import MemoryLedger, MemoryScores, cv_version
 
 GREEN = GateReport(
@@ -158,6 +160,25 @@ class Rig:
         )
         self.generation = GenerationService(manual.get, stage.cache_key, self.jobs, self.worker)
         self.producers = MemoryProducers()
+        self.prefills = MemoryPrefills()
+        self.prefill_states = PrefillStates(
+            self.service.current,
+            self.jobs.latest_for_offer,
+            self.applications.for_offer,
+            self.prefills,
+        )
+        self.prefill = Prefill(
+            manual.get,
+            self.service.package,
+            lists,
+            self.observed,
+            FormDriving(self.driver),
+            self.prefills,
+            application=self.applications.for_offer,
+            file_hashes=lambda snapshot: self.exporter.file_hashes(
+                snapshot.offer_id, snapshot.package_version, snapshot.cv_document
+            ),
+        )
         self.brief = BriefReader(
             manual.get,
             self.scores,
@@ -171,12 +192,15 @@ class Rig:
             application=self.applications.for_offer,
             submitted=self.transitions.submitted,
             field_lists=lists,
+            prefill_state=self.prefill_states.state,
         )
         app = create_app(
             lambda: gate,
             offers=manual,
             field_lists=lists,
             form_reader=self.reader,
+            prefill=self.prefill,
+            prefill_states=self.prefill_states,
             package=self.service,
             jobs=self.generation,
             latest_jobs=self.generation,

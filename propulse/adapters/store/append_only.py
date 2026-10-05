@@ -38,7 +38,8 @@ whose messages map onto
 migration ``0033``, whose messages map onto
 :class:`propulse.ports.errors.HiddenOffersAppendOnlyViolation`, and ``observed_forms`` from
 migration ``0034``, whose messages map onto
-:class:`propulse.ports.errors.ObservedFormsAppendOnlyViolation`.
+:class:`propulse.ports.errors.ObservedFormsAppendOnlyViolation`, and ``prefills`` from migration
+``0035``, whose messages map onto :class:`propulse.ports.errors.PrefillsAppendOnlyViolation`.
 """
 
 from typing import Final
@@ -443,6 +444,19 @@ OBSERVED_FORMS_TRIGGER_MESSAGES: Final = frozenset(
 )
 """The ``observed_forms`` messages (migration ``0034``), mapped onto
 ``ObservedFormsAppendOnlyViolation``."""
+
+PREFILLS_UPDATE_REJECTED: Final = "prefills is append-only: updates are rejected"
+PREFILLS_DELETE_REJECTED: Final = "prefills is append-only: deletes are rejected"
+PREFILLS_REPLACE_REJECTED: Final = "prefills is append-only: a pre-fill is written once"
+
+PREFILLS_TRIGGER_MESSAGES: Final = frozenset(
+    {
+        PREFILLS_UPDATE_REJECTED,
+        PREFILLS_DELETE_REJECTED,
+        PREFILLS_REPLACE_REJECTED,
+    }
+)
+"""The ``prefills`` messages (migration ``0035``), mapped onto ``PrefillsAppendOnlyViolation``."""
 
 HIDDEN_ACTION_CHECK: Final = "action IN ('hidden', 'unhidden')"
 """The ``hidden_offers.action`` check (migration ``0033``), mirrored on the ORM row."""

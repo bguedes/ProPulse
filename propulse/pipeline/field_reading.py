@@ -34,7 +34,7 @@ from propulse.domain.answers import open_questions
 from propulse.domain.ats import AtsTarget, FieldKind
 from propulse.domain.components import Component
 from propulse.domain.driver import DriverStatus, FormRequest, ObservedForm
-from propulse.domain.form_keys import FormKey, form_key, form_readability
+from propulse.domain.form_keys import FormKey, UnreadableReason, form_key, form_readability
 from propulse.domain.observed_fields import observed_target
 from propulse.domain.offers import Offer
 from propulse.pipeline.field_lists import FieldLists
@@ -131,7 +131,7 @@ class FieldReading:
         readability = form_readability(offer.apply_url)
         key = form_key(offer.apply_url)
         if not readability.readable or key is None or offer.apply_url is None:
-            reason = readability.reason.value if readability.reason is not None else "unknown"
+            reason = (readability.reason or UnreadableReason.NOT_ALLOWLISTED).value
             raise FormNotReadable(offer.display_no, reason, readability.board)
         before = self._lists.current(offer)
         form = self._driving.read_form(FormRequest(url=offer.apply_url), offer_id=offer.id)

@@ -118,6 +118,7 @@ from propulse.api.offer_services import (
     OfferScoringService,
     OfferService,
     PostingMatchService,
+    PrefillStateReader,
 )
 from propulse.domain.answers import AnswerView
 from propulse.domain.jobs import OfferJob
@@ -363,6 +364,7 @@ def detail_json(
     answers: AnswerViews | None = None,
     matches: PostingMatchService | None = None,
     lists: FieldListResolver | None = None,
+    prefills: PrefillStateReader | None = None,
 ) -> dict[str, Any]:
     """:func:`offer_json`, filled for the detail read.
 
@@ -370,6 +372,8 @@ def detail_json(
     values come from ``values``, its latest generation job from ``jobs``, its
     merged answers from ``answers`` and its found posting from ``matches``, each when given;
     without one, or when its store cannot be read, ``job`` or ``answers`` is ``null``.
+    Its pre-fill readiness and latest outcome come from ``prefills`` (story 6.5), when it and
+    ``lists`` are given; without the resolver, readiness is not reported.
     """
     dto = _dto(offer, scoring, clock)
     if matches is not None:
@@ -383,6 +387,11 @@ def detail_json(
         dto = dto.model_copy(update={"job": _latest_job(jobs, offer.id)})
     if answers is not None:
         dto = dto.model_copy(update={"answers": _answers(answers, offer, resolved)})
+    if prefills is not None and resolved is not None:  # never "not read" from a guessed list
+        state = prefills.state(offer, resolved.target)
+        dto = dto.model_copy(
+            update={"prefill_readiness": state.readiness, "latest_prefill": state.latest}
+        )
     return dto.to_json()
 
 
@@ -574,6 +583,7 @@ def build_offers_router(
     matches: PostingMatchService | None = None,
     hidden: HiddenOfferService | None = None,
     field_lists: FieldListResolver | None = None,
+    prefill_states: PrefillStateReader | None = None,
 ) -> APIRouter:
     """Build the Offer routes around ``service``.
 
@@ -595,6 +605,8 @@ def build_offers_router(
             ``meta.chrome_hidden`` is 0 and the unhide route is absent.
         field_lists: Resolves the detail's field list (story 6.4); without it, the DTO's
             anticipated list is shown.
+        prefill_states: Reads the detail's pre-fill readiness and latest outcome (story
+            6.5); without it, both are ``null``.
 
     Returns:
         The router. The blocking service calls run in the thread pool.
@@ -604,7 +616,17 @@ def build_offers_router(
     hidden_service = hidden
 
     def detail(offer: Offer) -> dict[str, Any]:
-        return detail_json(offer, scoring, clock, field_values, jobs, answers, matches, field_lists)
+        return detail_json(
+            offer,
+            scoring,
+            clock,
+            field_values,
+            jobs,
+            answers,
+            matches,
+            field_lists,
+            prefill_states,
+        )
 
     def describe_offer(offer: Offer) -> OfferDTO:
         return _dto(offer, scoring, clock)

@@ -96,7 +96,8 @@ class FormReadEnvelope(Envelope[FormRead]):
     """The envelope of ``POST /api/offers/{ref}/form/read``."""
 
 
-def _not_readable(err: FormNotReadable) -> JSONResponse:
+def not_readable(err: FormNotReadable) -> JSONResponse:
+    """``409 form_not_readable``, ``meta`` carrying the reason and the board (also 6.5's)."""
     meta = {"reason": err.reason, "board": err.board}
     body = envelope(ok=False, error={"code": FORM_NOT_READABLE, "message": str(err)}, meta=meta)
     return JSONResponse(body, status_code=HTTP_CONFLICT, headers=NO_STORE)
@@ -109,7 +110,7 @@ def _read(
         offer = offers.get(ref)
         outcome = reader.read(offer)
     except FormNotReadable as err:
-        return _not_readable(err)
+        return not_readable(err)
     except Exception as err:  # every failure becomes an envelope; none leaks a message
         return error_response(err)
     read = FormRead(

@@ -6,12 +6,18 @@ from uuid import UUID
 from propulse.domain.ats import AtsTarget
 from propulse.domain.driver import (
     ControlKind,
+    DeclinedControl,
+    DeclineReason,
     DriverStatus,
+    FilledControl,
+    FilledKind,
     FillPlan,
     FillResult,
     FormRequest,
     ObservedControl,
     ObservedForm,
+    SubmitControl,
+    SubmitKind,
     request_host,
 )
 from propulse.domain.form_keys import FormKey
@@ -57,6 +63,16 @@ class MemoryObservedForms:
         found = self.history(key)
         return found[-1] if found else None
 
+    def form_of(self, key: FormKey, observed_at: str) -> ObservedForm | None:
+        if self.fail:
+            raise StoreError("the store failed to read the observed field lists")
+        found = [
+            row.form
+            for row in self.rows
+            if row.key == key and row.target.observed_at == observed_at
+        ]
+        return found[-1] if found else None
+
 
 def observed_form(
     *,
@@ -93,11 +109,17 @@ def observed_form(
 
 @dataclass
 class RecordingDriver:
-    """A :class:`FormDriverPort` that answers ``form`` and records every request."""
+    """A :class:`FormDriverPort` that answers ``form`` and records every request.
+
+    A fill answers ``failed`` by default; ``fill_status`` names another status, and with ``ok``
+    every entry is reported set (a file by its name), except the references in ``decline``.
+    """
 
     form: ObservedForm = field(default_factory=observed_form)
     reads: list[FormRequest] = field(default_factory=list)
     fills: list[FillPlan] = field(default_factory=list)
+    fill_status: DriverStatus = DriverStatus.FAILED
+    decline: frozenset[str] = frozenset()
 
     def read_form(self, request: FormRequest) -> ObservedForm:
         self.reads.append(request)
@@ -105,4 +127,34 @@ class RecordingDriver:
 
     def fill_form(self, plan: FillPlan) -> FillResult:
         self.fills.append(plan)
-        return FillResult(host=request_host(plan.url), status=DriverStatus.FAILED)
+        host = request_host(plan.url)
+        if self.fill_status is not DriverStatus.OK:
+            refused = "linkedin.com" if self.fill_status is DriverStatus.JOB_BOARD_REFUSED else None
+            return FillResult(host=host, status=self.fill_status, refused_as=refused)
+        filled = tuple(
+            FilledControl(
+                reference=entry.reference,
+                label=entry.label,
+                kind=FilledKind.FILE if entry.kind is ControlKind.FILE else FilledKind.TEXT,
+                file_name=entry.value.replace("\\", "/").rsplit("/", 1)[-1]
+                if entry.kind is ControlKind.FILE
+                else None,
+            )
+            for entry in plan.entries
+            if entry.reference not in self.decline
+        )
+        declined = tuple(
+            DeclinedControl(
+                reference=entry.reference, label=entry.label, reason=DeclineReason.CONTROL_CHANGED
+            )
+            for entry in plan.entries
+            if entry.reference in self.decline
+        )
+        submits = (SubmitControl(label="Submit application", kind=SubmitKind.BUTTON),)
+        return FillResult(
+            host=host,
+            status=DriverStatus.OK,
+            filled=filled,
+            declined=declined,
+            submit_controls=submits,
+        )

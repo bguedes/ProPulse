@@ -7,7 +7,8 @@ the adapt stage's cache key by :meth:`OfferPackage.current`) or the rejection un
 its merged answers (the same merge as the Offer detail's), its filled field list, its latest
 job, its latest frozen package version (story 3.10B; read once, shown beside the adaptation
 and, whether or not a current adaptation exists, on the Application, Epic 3 retro S3), and its
-Application's status with what Bruno marked submitted (story 3.11). Each
+Application's status with what Bruno marked submitted (story 3.11), whether a pre-fill may
+run and the latest one's outcome (story 6.5). Each
 model-produced part is marked with the provider and model the cost ledger names for the
 artifact's run key and producing role (``SCORER``, ``CV_ADAPTER``, ``ANSWER_DRAFTER``; for an
 adopted Ensemble winner, the winning adapter's role). The CV says which source wrote it,
@@ -61,6 +62,7 @@ from propulse.domain.offers import Offer
 from propulse.domain.packages import PackageSnapshot
 from propulse.domain.scoring import OfferScore
 from propulse.pipeline.field_lists import ANTICIPATED, FieldLists, ResolvedList
+from propulse.pipeline.prefill import PrefillState
 from propulse.ports.cost import ModelProducers
 from propulse.ports.errors import NoCvImported, OfferNotScored
 from propulse.ports.scoring import ScoreRepository
@@ -81,6 +83,7 @@ type LatestPackage = Callable[[UUID], PackageSnapshot | None]
 type ApplicationOf = Callable[[UUID], Application | None]
 type SubmittedOf = Callable[[UUID], ApplicationTransition | None]
 type FallbackOf = Callable[[str], EnsembleFallback | None]
+type PrefillStateOf = Callable[[Offer, AtsTarget], PrefillState]
 
 
 class _Unread:
@@ -110,6 +113,7 @@ class BriefReader:
         local_endpoints: Collection[str] = frozenset(),
         fallback: FallbackOf | None = None,
         field_lists: FieldLists = ANTICIPATED,
+        prefill_state: PrefillStateOf | None = None,
     ) -> None:
         """Wire the reader.
 
@@ -136,6 +140,9 @@ class BriefReader:
                 (``EnsembleFallbackRepository.latest_for``); without it, none is shown.
             field_lists: The resolver of the Offer's field list: observed when a read of its
                 form is stored, else anticipated (story 6.4); anticipated only by default.
+            prefill_state: Whether a pre-fill may run and the latest one's outcome
+                (``PrefillStates.state``, story 6.5, the reader the detail shares), which never
+                raises; without it, both are ``None``.
         """
         self._find = find
         self._scores = scores
@@ -151,6 +158,7 @@ class BriefReader:
         self._local_endpoints = frozenset(local_endpoints)
         self._fallback_of = fallback
         self._lists = field_lists
+        self._prefill_state = prefill_state
 
     def brief(self, ref: UUID | int) -> BriefView:
         """The Brief of the Offer ``ref``.
@@ -166,6 +174,9 @@ class BriefReader:
         version = self._package_version(offer) if is_hydrated(offer) else None
         cv = self._cv(offer, outcome, version) if isinstance(outcome, Adaptation) else None
         resolved = self._lists.resolve(offer)  # once: every part reads the same list
+        prefill = (
+            None if self._prefill_state is None else self._prefill_state(offer, resolved.target)
+        )
         views, draft = self._drafted(offer, resolved)
         questions = bool(open_questions(resolved.target))
         current_draft = (
@@ -190,6 +201,8 @@ class BriefReader:
                 job, adapted=cv is not None, questions=questions, current_draft=current_draft
             ),
             application=self._application(offer, version),
+            prefill_readiness=None if prefill is None else prefill.readiness,
+            latest_prefill=None if prefill is None else prefill.latest,
         )
 
     def _field_list(self, offer: Offer, target: AtsTarget) -> AtsTarget:

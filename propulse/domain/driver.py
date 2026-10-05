@@ -268,6 +268,8 @@ class ObservedControl(_Frozen):
     its ``fieldset`` legend or of an enclosing ``role=radiogroup`` or ``role=group``, else, for a
     named native radio, the nearest preceding heading, standalone label or paragraph (story
     6.4); both are ``None`` for any other control. ``widget`` is a custom widget's role.
+    ``accept`` is a file input's ``accept`` attribute, as written (story 6.5 picks the CV
+    format the form takes from it); ``None`` for any other control or without one.
     """
 
     reference: Reference
@@ -278,6 +280,7 @@ class ObservedControl(_Frozen):
     group: Label | None = None
     group_label: Label | None = None
     widget: WidgetRole | None = None
+    accept: Label | None = None
 
 
 class SubmitControl(_Frozen):

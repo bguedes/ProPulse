@@ -23,6 +23,7 @@ from propulse.domain.export import ExportResult
 from propulse.domain.hashing import short_hash
 from propulse.domain.llm import ChatMessage, LlmRole
 from propulse.domain.offers import TargetLanguage
+from propulse.domain.prefill import CvFormat
 from propulse.domain.scoring import NewOfferScore
 from propulse.observability import format_timestamp
 from propulse.ports.errors import ExportFailed, StoreError
@@ -107,6 +108,7 @@ class FakeExporter:
         self.files: dict[tuple[UUID, int], CvDocument] = {}
         self.restored: list[int] = []
         self.template = HOST_PATH
+        self.changed: set[CvFormat] = set()
 
     def host_path(self, offer_id: UUID, version: int, document: CvDocument) -> str:
         return self.template.format(offer_id=offer_id, version=version, name=document.header.name)
@@ -116,6 +118,19 @@ class FakeExporter:
 
     def exists(self, offer_id: UUID, version: int, document: CvDocument) -> bool:
         return (offer_id, version) in self.files
+
+    def file_hashes(
+        self, offer_id: UUID, version: int, document: CvDocument
+    ) -> dict[CvFormat, str | None]:
+        """The hashes :meth:`export` records, for a placed version; ``changed`` overrides them."""
+        if (offer_id, version) not in self.files:
+            return {CvFormat.DOCX: None, CvFormat.PDF: None}
+        placed = self.files[(offer_id, version)].model_dump_json()
+        hashes: dict[CvFormat, str | None] = {
+            CvFormat.DOCX: short_hash(placed),
+            CvFormat.PDF: short_hash(placed + ".pdf"),
+        }
+        return {kind: (None if kind in self.changed else value) for kind, value in hashes.items()}
 
     def export(
         self,

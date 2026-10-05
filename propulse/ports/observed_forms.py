@@ -43,3 +43,14 @@ class ObservedFormRepository(Protocol):
             StoreError: The store could not be read.
         """
         ...
+
+    def form_of(self, key: FormKey, observed_at: str) -> ObservedForm | None:
+        """The stored controls of the read of ``key`` that produced the list of ``observed_at``.
+
+        A snapshot's observed list names its read by its host, its ``observed_at`` and the
+        Offer's form key (story 6.5); ``None`` when no such read is stored.
+
+        Raises:
+            StoreError: The store could not be read.
+        """
+        ...

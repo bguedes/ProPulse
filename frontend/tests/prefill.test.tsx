@@ -1,0 +1,301 @@
+/**
+ * Story 6.5 on the Brief: `Pré-remplir le formulaire` beside Copy Package, its server-given
+ * disabled reasons, its busy state, and the one outcome line with the fields left empty. The line
+ * never says the form was sent; `Mark as submitted` stays the only way to record that.
+ */
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+
+import { registerFlush } from "../src/answers/flush";
+import type { ApplicationApi } from "../src/api/application";
+import type { FormReadability } from "../src/api/offers";
+import type { PackageApi } from "../src/api/package";
+import {
+  isPrefillOutcome,
+  type PrefillApi,
+  type PrefillOutcome,
+  type PrefillReadiness,
+  prefillForm,
+  prefillPath,
+} from "../src/api/prefill";
+import { ApplicationBrief } from "../src/components/ApplicationBrief";
+import { emptyFields, newerOutcome, PrefillAction, prefillLine } from "../src/components/PrefillAction";
+import { NOT_READY, PREFILL_NAME, PREFILL_STOPS } from "../src/copy/prefill";
+import { ToastProvider } from "../src/toast/ToastProvider";
+import { briefOf, offer } from "./morning-support";
+import { type Deferred, deferred } from "./support";
+
+const READABLE: FormReadability = { readable: true, reason: null, board: null };
+const NEVER_SENT = /\bsent\b|envoy[ée]e|submitted|soumis\b/i;
+
+function outcome(changes: Partial<PrefillOutcome> = {}): PrefillOutcome {
+  return {
+    application_id: "01900000-0000-7000-8000-00000000000a",
+    package_version: 2,
+    status: "ok",
+    filled: [
+      { reference: "input|id|name", label: "Full name", kind: "text" },
+      { reference: "input|id|email", label: "Email", kind: "text" },
+      { reference: "input|id|resume", label: "Resume/CV *", kind: "file", file_name: "cv.docx" },
+    ],
+    declined: [{ reference: "input|id|phone", label: "Phone", reason: "control_changed" }],
+    skipped: [
+      { label: "Salary expectation", reference: "input|id|salary", reason: "no_value" },
+      { label: "Why this team?", reference: "input|id|q2", reason: "over_budget" },
+      { label: "Cover letter", reference: "input|id|cover", reason: "not_a_cv_file" },
+    ],
+    submit_controls: [{ label: "Submit application", kind: "button", touched: false }],
+    submit_controls_truncated: false,
+    not_attempted: [],
+    page_actions: [],
+    wall_markers: [],
+    handed_over: true,
+    at: "2026-10-05T08:00:00.000Z",
+    ...changes,
+  };
+}
+
+function action(readiness: PrefillReadiness, api: PrefillApi, latest: PrefillOutcome | null = null, onDone = vi.fn()) {
+  render(<PrefillAction displayNo={7} readiness={readiness} latest={latest} api={api} onDone={onDone} />);
+  return onDone;
+}
+
+describe("the pre-fill action", () => {
+  it.each([
+    ["form_not_read", "Lis d'abord le formulaire"],
+    ["form_not_readable", "URL hors des formulaires employeurs"],
+    ["not_adapted", "Adapte d'abord le CV"],
+    ["generation_running", "Génération en cours"],
+    ["already_submitted", "Candidature déjà marquée : rien à pré-remplir"],
+  ] as [Exclude<PrefillReadiness, "ready">, string][])("is disabled with the server's reason (%s)", async (readiness, reason) => {
+    const prefill = vi.fn<(ref: number) => Promise<PrefillOutcome>>();
+    action(readiness, { prefill });
+    const button = screen.getByRole("button", { name: PREFILL_NAME });
+    expect(button).toHaveAttribute("aria-disabled", "true");
+    expect(button).toHaveAccessibleDescription(reason);
+    expect(NOT_READY[readiness]).toBe(reason);
+    button.focus();
+    expect(button).toHaveFocus();
+    await userEvent.setup().keyboard("{Enter}");
+    expect(prefill).not.toHaveBeenCalled();
+  });
+
+  it("says it opens a window and never submits, is busy while it runs, then shows its outcome", async () => {
+    const answer = deferred<PrefillOutcome>();
+    const prefill = vi.fn((_ref: number) => answer.promise);
+    const onDone = action("ready", { prefill });
+    const button = screen.getByRole("button", { name: PREFILL_NAME });
+    expect(PREFILL_NAME).toMatch(/fenêtre de navigateur/);
+    expect(PREFILL_NAME).toMatch(/ne soumet jamais/);
+    expect(button).toHaveTextContent("Pré-remplir le formulaire");
+
+    const user = userEvent.setup();
+    button.focus();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(prefill).toHaveBeenCalledWith(7));
+    const busy = screen.getByRole("button", { name: "Pré-remplissage…" });
+    expect(busy).toHaveAttribute("aria-busy", "true");
+    await user.keyboard("{Enter}");
+    expect(prefill).toHaveBeenCalledTimes(1);
+
+    answer.resolve(outcome());
+    const line = await screen.findByRole("status");
+    expect(line).toHaveTextContent(
+      "Formulaire pré-rempli (version 2) : 3 champs saisis, 4 laissés vides. Relis-le, puis envoie-le toi-même.",
+    );
+    expect(line.textContent ?? "").not.toMatch(NEVER_SENT);
+    const empty = within(screen.getByRole("list"));
+    expect(empty.getAllByRole("listitem").map((item) => item.textContent)).toEqual([
+      "Phone : champ changé depuis la lecture",
+      "Salary expectation : pas de valeur",
+      "Why this team? : trop long pour le champ",
+      "Cover letter : fichier autre que le CV",
+    ]);
+    expect(onDone).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("button", { name: PREFILL_NAME })).toHaveAttribute("aria-disabled", "false");
+  });
+
+  it("shows the latest outcome on reload, before any press", () => {
+    action("ready", { prefill: vi.fn() }, outcome({ package_version: 1 }));
+    expect(screen.getByRole("status")).toHaveTextContent("Formulaire pré-rempli (version 1)");
+  });
+
+  it("names a stop in words, what it still typed, and what it never reached", () => {
+    const stopped = outcome({
+      status: "deadline",
+      handed_over: false,
+      filled: [{ reference: "input|id|name", label: "Full name", kind: "text" }],
+      declined: [],
+      not_attempted: [
+        { label: "Email", reference: "input|id|email" },
+        { label: "Resume/CV *", reference: "input|id|resume" },
+      ],
+    });
+    expect(prefillLine(stopped)).toBe(
+      `${PREFILL_STOPS.deadline} (version 2) : 1 champ saisi, 3 laissés vides, 2 non atteints. Copy Package reste disponible.`,
+    );
+    action("ready", { prefill: vi.fn() }, stopped);
+    expect(within(screen.getByRole("list", { name: "Saisis" })).getByText("Full name")).toBeInTheDocument();
+    const unreached = within(screen.getByRole("list", { name: "Non atteints" }));
+    expect(unreached.getAllByRole("listitem").map((item) => item.textContent)).toEqual(["Email", "Resume/CV *"]);
+    for (const status of Object.keys(PREFILL_STOPS)) {
+      expect(PREFILL_STOPS[status as keyof typeof PREFILL_STOPS]).not.toMatch(NEVER_SENT);
+    }
+  });
+
+  it("never says nothing was typed after a failure the browser did not report", () => {
+    const failed = outcome({
+      status: "failed",
+      handed_over: false,
+      filled: [],
+      declined: [],
+      not_attempted: [{ label: "Email", reference: "input|id|email" }],
+    });
+    expect(prefillLine(failed)).toContain("vérifie la fenêtre");
+    expect(prefillLine(failed)).not.toMatch(/0 champ/);
+    action("ready", { prefill: vi.fn() }, failed);
+    expect(screen.queryByRole("list", { name: "Non atteints" })).toBeNull();
+  });
+
+  it("says one field in the singular", () => {
+    const one = outcome({ status: null, handed_over: false, filled: [], declined: [], skipped: [{ label: "Salary", reason: "no_value" }] });
+    expect(prefillLine(one)).toBe("Rien à pré-remplir (version 2) : 1 champ laissé vide. Copy Package reste disponible.");
+    const ok = outcome({ filled: [{ reference: "a", label: "A", kind: "text" }], declined: [], skipped: [{ label: "S", reason: "no_value" }] });
+    expect(prefillLine(ok)).toBe(
+      "Formulaire pré-rempli (version 2) : 1 champ saisi, 1 laissé vide. Relis-le, puis envoie-le toi-même.",
+    );
+    expect(emptyFields(outcome({ declined: [], skipped: [{ label: "", reason: "unlabelled" }] }))).toEqual([
+      "Champ sans libellé : champ sans libellé",
+    ]);
+  });
+
+  it("shows the newer of its own answer and the Brief's latest", async () => {
+    const older = outcome({ package_version: 1, at: "2026-10-05T08:00:00.000Z" });
+    const newer = outcome({ package_version: 3, at: "2026-10-05T09:00:00.000Z" });
+    expect(newerOutcome(older, newer)).toBe(newer);
+    expect(newerOutcome(newer, older)).toBe(newer);
+    expect(newerOutcome(null, older)).toBe(older);
+
+    const prefill = vi.fn((_ref: number) => Promise.resolve(older));
+    const { rerender } = render(<PrefillAction displayNo={7} readiness="ready" latest={null} api={{ prefill }} />);
+    await userEvent.setup().click(screen.getByRole("button", { name: PREFILL_NAME }));
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("(version 1)"));
+    rerender(<PrefillAction displayNo={7} readiness="ready" latest={newer} api={{ prefill }} />);
+    expect(screen.getByRole("status")).toHaveTextContent("(version 3)");
+  });
+
+  it("on a failure reads the Brief again, never says nothing was typed, and retries only while ready", async () => {
+    const prefill = vi.fn(() => Promise.reject(new Error("timed out")));
+    const onDone = vi.fn();
+    const { rerender } = render(
+      <PrefillAction displayNo={7} readiness="ready" latest={null} api={{ prefill }} onDone={onDone} />,
+    );
+    await userEvent.setup().click(screen.getByRole("button", { name: PREFILL_NAME }));
+    const banner = await screen.findByText(/Pré-remplissage sans réponse/);
+    expect(banner.textContent ?? "").not.toMatch(/non pré-rempli|rien n'a été/i);
+    expect(onDone).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("button", { name: /retry|réessayer/i })).toBeInTheDocument();
+
+    rerender(<PrefillAction displayNo={7} readiness="already_submitted" latest={null} api={{ prefill }} onDone={onDone} />);
+    expect(screen.queryByRole("button", { name: /retry|réessayer/i })).toBeNull();
+  });
+
+  it("sends a pending edit before the POST, and proceeds when a flush fails", async () => {
+    const log: string[] = [];
+    const pending: Deferred<void> = deferred();
+    const unregister = registerFlush(async () => {
+      await pending.promise;
+      log.push("flushed");
+    });
+    const unregisterFailing = registerFlush(() => Promise.reject(new Error("save failed")));
+    const prefill = vi.fn((_ref: number) => {
+      log.push("post");
+      return Promise.resolve(outcome());
+    });
+    try {
+      action("ready", { prefill });
+      fireEvent.click(screen.getByRole("button", { name: PREFILL_NAME }));
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(prefill).not.toHaveBeenCalled();
+      pending.resolve();
+      await waitFor(() => expect(prefill).toHaveBeenCalledWith(7));
+      expect(log).toEqual(["flushed", "post"]);
+    } finally {
+      unregister();
+      unregisterFailing();
+    }
+  });
+});
+
+describe("the pre-fill request", () => {
+  it("posts to its path and checks the answer", async () => {
+    const fetcher = vi.fn((_input: string, _init?: RequestInit) =>
+      Promise.resolve(
+        new Response(JSON.stringify({ ok: true, data: outcome(), error: null, meta: {} }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      ),
+    );
+
+    const answered = await prefillForm(7, fetcher);
+
+    expect(answered.package_version).toBe(2);
+    expect(fetcher.mock.calls[0]?.[0]).toBe(prefillPath(7));
+    expect(fetcher.mock.calls[0]?.[1]?.method).toBe("POST");
+  });
+
+  it("refuses an answer that hands over a window without an ok fill, or an unknown reason", () => {
+    expect(isPrefillOutcome(outcome())).toBe(true);
+    expect(isPrefillOutcome(outcome({ status: "captcha", handed_over: true }))).toBe(false);
+    expect(isPrefillOutcome({ ...outcome(), skipped: [{ label: "x", reason: "guessed" }] })).toBe(false);
+    expect(isPrefillOutcome({ ...outcome(), status: "submitted" })).toBe(false);
+  });
+});
+
+describe("the Brief footer", () => {
+  it("holds the action beside Copy Package and keeps Mark as submitted unchanged", async () => {
+    const row = offer(5, { hydration: "pasted", apply_url: "https://jobs.lever.co/acme/1", form_readability: READABLE });
+    const brief = briefOf(row, {
+      prefill_readiness: "ready",
+      latest_prefill: outcome({ package_version: 1 }),
+      application: { status: "identified", submitted: null, package_version: 1 },
+    });
+    const packageApi: PackageApi = { copy: vi.fn() };
+    const applicationApi: ApplicationApi = { markSubmitted: vi.fn() };
+    const prefill = vi.fn((_ref: number) => Promise.resolve(outcome({ package_version: 1 })));
+    const onReloadBrief = vi.fn();
+    render(
+      <ToastProvider>
+        <ApplicationBrief
+          offer={row}
+          brief={brief}
+          briefError={null}
+          onReloadBrief={onReloadBrief}
+          dreamError={null}
+          onToggleDream={vi.fn()}
+          packageApi={packageApi}
+          applicationApi={applicationApi}
+          prefillApi={{ prefill }}
+        />
+      </ToastProvider>,
+    );
+
+    const footer = within(document.querySelector("[data-part='brief-footer']") as HTMLElement);
+    expect(footer.getByRole("button", { name: "Copy Package" })).toBeInTheDocument();
+    expect(footer.getByRole("button", { name: PREFILL_NAME })).toBeInTheDocument();
+    expect(footer.getByRole("button", { name: "Mark as submitted" })).toBeInTheDocument();
+    expect(footer.getByRole("status")).toHaveTextContent("Formulaire pré-rempli (version 1)");
+
+    await userEvent.setup().click(footer.getByRole("button", { name: PREFILL_NAME }));
+
+    await waitFor(() => expect(onReloadBrief).toHaveBeenCalled());
+    expect(prefill).toHaveBeenCalledWith(5);
+    expect(packageApi.copy).not.toHaveBeenCalled();
+    expect(applicationApi.markSubmitted).not.toHaveBeenCalled();
+    expect(footer.getByRole("button", { name: "Mark as submitted" })).toBeInTheDocument();
+  });
+});

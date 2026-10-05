@@ -7,6 +7,7 @@ import { type EnsembleApi, SERVER_ENSEMBLE } from "../api/ensemble";
 import { type GenerationApi, offerPackagePath, packagePath, SERVER_GENERATION } from "../api/jobs";
 import type { OfferDetail as Offer } from "../api/offers";
 import { type PackageApi, SERVER_PACKAGE } from "../api/package";
+import { type PrefillApi, SERVER_PREFILL } from "../api/prefill";
 import {
   adaptationMode,
   type CvChoice,
@@ -66,6 +67,7 @@ import { localDate } from "./localDate";
 import { MarkSubmittedButton, useMarkSubmitted } from "./MarkSubmittedButton";
 import { MarginNote, ModelMarker } from "./ModelMarker";
 import { OpenAnswersGrid } from "./OpenAnswersGrid";
+import { PrefillAction } from "./PrefillAction";
 
 type AnswerLine = { field: string; text: string };
 
@@ -261,6 +263,8 @@ interface ApplicationBriefProps {
   ensembleApi?: EnsembleApi;
   /** Reads the Offer's form on request (story 6.4, `POST /api/offers/{ref}/form/read`). */
   formReadApi?: ReadFormApi;
+  /** Pre-fills the Offer's form from its frozen package (story 6.5, `POST .../form/prefill`). */
+  prefillApi?: PrefillApi;
   navigate?: (path: string) => void;
 }
 
@@ -276,7 +280,8 @@ interface ApplicationBriefProps {
  * overlay (story 4.4), an inline panel hung under the sticky header across the prose column,
  * never a modal, where a kept candidate can be chosen over the Judge's pick (story 4.5; the
  * Brief is then read again, its CV card saying `Ensemble · your choice`). A sticky
- * footer holds the actions that exist once a CV exists: `Copy Package` (key `C`), the package
+ * footer holds the actions that exist once a CV exists: `Copy Package` (key `C`), beside it
+ * `Pré-remplir le formulaire` (story 6.5: freeze, fill a visible window, hand it over), the package
  * link, the latest package version and, once a package is frozen, `Mark as submitted` (key `M`,
  * confirmed by a second press), replaced by `Submitted · v<N> · <date>` once the Application is
  * marked (the panel keeps its own link otherwise). Every
@@ -302,6 +307,7 @@ export function ApplicationBrief({
   applicationApi = SERVER_APPLICATION,
   ensembleApi = SERVER_ENSEMBLE,
   formReadApi,
+  prefillApi = SERVER_PREFILL,
   navigate = goTo,
 }: ApplicationBriefProps) {
   const titleId = useId();
@@ -437,6 +443,9 @@ export function ApplicationBrief({
           packageLink={offerPackagePath(offer.display_no)}
           knownVersion={knownVersion}
           application={brief.application ?? null}
+          prefillReadiness={brief.prefill_readiness}
+          latestPrefill={brief.latest_prefill ?? null}
+          prefillApi={prefillApi}
           onReloadBrief={onReloadBrief}
           api={packageApi}
           applicationApi={applicationApi}
@@ -461,6 +470,9 @@ function BriefFooter({
   packageLink,
   knownVersion,
   application,
+  prefillReadiness,
+  latestPrefill,
+  prefillApi,
   onReloadBrief,
   api,
   applicationApi,
@@ -472,6 +484,11 @@ function BriefFooter({
   knownVersion: number | null;
   /** The Application's status and what was marked submitted; `null` when unread or absent. */
   application: BriefApplication | null;
+  /** Whether `Pré-remplir le formulaire` may run, as the server says (story 6.5); absent: no action. */
+  prefillReadiness: BriefView["prefill_readiness"];
+  /** The Application's latest pre-fill outcome, from the Brief read. */
+  latestPrefill: NonNullable<BriefView["latest_prefill"]> | null;
+  prefillApi: PrefillApi;
   /** Read the Brief again: after an `illegal_transition` (marked elsewhere) or a `package_changed`. */
   onReloadBrief: () => void;
   api: PackageApi;
@@ -499,6 +516,15 @@ function BriefFooter({
         <div className="py-3">
           <div className="flex flex-wrap items-baseline gap-5">
             <CopyPackageButton copy={copy} />
+            {prefillReadiness === null || prefillReadiness === undefined ? null : (
+              <PrefillAction
+                displayNo={displayNo}
+                readiness={prefillReadiness}
+                latest={latestPrefill}
+                api={prefillApi}
+                onDone={onReloadBrief}
+              />
+            )}
             <PackageLink path={packageLink} navigate={navigate} />
             {version === null ? null : (
               <span data-part="package-version" className="font-mono text-row-meta text-text-annotation">

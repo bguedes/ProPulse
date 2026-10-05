@@ -21,6 +21,7 @@ from propulse.domain.offers import (
 )
 from propulse.domain.scoring import OfferScore
 from propulse.pipeline.field_lists import ResolvedList
+from propulse.pipeline.prefill import PrefillState
 from propulse.pipeline.results import ScoreResult
 
 
@@ -68,6 +69,14 @@ class FieldListResolver(Protocol):
 
     def resolve(self, offer: Offer) -> ResolvedList:
         """The observed list when a read of its form is stored, else the anticipated one."""
+        ...
+
+
+class PrefillStateReader(Protocol):
+    """An Offer's pre-fill readiness and latest outcome; ``PrefillStates`` has it (6.5)."""
+
+    def state(self, offer: Offer, target: AtsTarget) -> PrefillState:
+        """Whether a pre-fill may run against the resolved ``target``, and the last one."""
         ...
 
 

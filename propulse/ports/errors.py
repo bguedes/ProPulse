@@ -515,6 +515,10 @@ class ObservedFormsAppendOnlyViolation(StoreError):  # noqa: N818 - named like i
     """The database refused to change, delete or repeat an observed field list (story 6.4)."""
 
 
+class PrefillsAppendOnlyViolation(StoreError):  # noqa: N818 - named like its siblings
+    """The database refused to change, delete or repeat a pre-fill outcome (story 6.5)."""
+
+
 class FormNotReadable(Exception):  # noqa: N818 - named like the other refusals
     """The Offer's form cannot be read: no apply URL, a job board, or off the allowlist (6.4).
 
@@ -528,6 +532,50 @@ class FormNotReadable(Exception):  # noqa: N818 - named like the other refusals
         super().__init__(f"the form of Offer #{display_no} cannot be read: {reason}")
         self.reason = reason
         self.board = board
+
+
+class FormNotRead(Exception):  # noqa: N818 - named like the other refusals
+    """The Offer's field list was not read from its form: a pre-fill needs it (story 6.5)."""
+
+    def __init__(self, display_no: int) -> None:
+        """Build the error; the message names the remedy: read the form first."""
+        super().__init__(
+            f"the form of Offer #{display_no} was not read: press Lire le formulaire first"
+        )
+
+
+class FormChanged(Exception):  # noqa: N818 - named like the other refusals
+    """The frozen list no longer matches a stored read of the Offer's form (story 6.5).
+
+    The form was re-read between the freeze and the fill, or the apply URL changed; nothing was
+    typed, and pressing again freezes or reuses against the current read.
+    """
+
+    def __init__(self, display_no: int) -> None:
+        """Build the error; the message tells Bruno to press again."""
+        super().__init__(
+            f"the form of Offer #{display_no} changed since its package was frozen: press again"
+        )
+
+
+class AlreadySubmitted(Exception):  # noqa: N818 - named like the other refusals
+    """The Application was marked submitted, or has moved past it: no pre-fill (story 6.5)."""
+
+    def __init__(self, display_no: int) -> None:
+        """Build the error; the message says why nothing is filled."""
+        super().__init__(
+            f"Offer #{display_no}'s application is already marked submitted: nothing is filled"
+        )
+
+
+class PrefillInProgress(Exception):  # noqa: N818 - named like the other refusals
+    """A pre-fill of the same Application is running: the second press waits (story 6.5)."""
+
+    def __init__(self, display_no: int) -> None:
+        """Build the error; the message says to wait for the first pre-fill."""
+        super().__init__(
+            f"a pre-fill of Offer #{display_no} is already running: wait for it to finish"
+        )
 
 
 class OverrideRefused(Exception):  # noqa: N818 - named like the other refusals

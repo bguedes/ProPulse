@@ -74,6 +74,7 @@ from propulse.adapters.store.ownership import (
 from propulse.adapters.store.packages import PackageSnapshotRow, StorePackageSnapshots
 from propulse.adapters.store.posting_matches import PostingMatchDecisionRow, StorePostingMatches
 from propulse.adapters.store.postings import PostingReadRow, StorePostingReads
+from propulse.adapters.store.prefills import PrefillRow, StorePrefills
 from propulse.adapters.store.resolutions import (
     ResolutionAttemptRow,
     ResolutionCandidateRow,
@@ -127,6 +128,7 @@ __all__ = [
     "PackageSnapshotRow",
     "PostingMatchDecisionRow",
     "PostingReadRow",
+    "PrefillRow",
     "RejectionRow",
     "ResolutionAttemptRow",
     "ResolutionCandidateRow",
@@ -158,6 +160,7 @@ __all__ = [
     "StorePackageSnapshots",
     "StorePostingMatches",
     "StorePostingReads",
+    "StorePrefills",
     "StoreRejections",
     "StoreResolutions",
     "StoreScores",

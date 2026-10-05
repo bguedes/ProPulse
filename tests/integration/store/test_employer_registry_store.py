@@ -396,4 +396,4 @@ def test_the_0031_downgrade_drops_the_empty_tables_and_upgrades_again(migrated: 
         "probe_host_backoffs",
         "probe_runs",
     }
-    assert run_migrations(migrated) == ("0030", "0034")
+    assert run_migrations(migrated) == ("0030", "0035")

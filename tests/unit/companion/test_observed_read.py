@@ -201,3 +201,12 @@ def test_custom_widgets_are_read_by_role_in_document_order(driver: FormDriver) -
         ("Remote only?", FieldKind.CHOICE),
         ("City", FieldKind.CHOICE),
     ]
+
+
+def test_a_file_input_keeps_its_accept_attribute_and_others_none(driver: FormDriver) -> None:
+    form = _read(driver, "greenhouse_like.html")
+
+    accepts = {control.label: control.accept for control in form.controls}
+    assert accepts["Resume/CV *"] == ".pdf,.doc,.docx"
+    assert accepts["Cover Letter"] is None
+    assert all(c.accept is None for c in form.controls if c.kind is not ControlKind.FILE)

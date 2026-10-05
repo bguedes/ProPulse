@@ -181,7 +181,7 @@ def test_the_0004_downgrade_refuses_while_a_version_exists(
     with pytest.raises(RuntimeError, match="refusing to drop"), migrated.begin() as connection:
         command.downgrade(migration_config(connection), "0003")
 
-    assert _revision(migrated) == "0034"
+    assert _revision(migrated) == "0035"
     assert inputs.get(1) == stored
 
 

@@ -11,7 +11,8 @@ assembles the same block for the package page without writing anything: the bloc
 of the version the next copy would freeze.
 
 Versions count from 1 per Application. A copy whose content (the CV's run key, the answers'
-shown texts, the field list's values, the target language) equals the latest snapshot's, and
+shown texts, the field list's source and read, its values, references and budgets, the target
+language: :func:`~propulse.domain.packages.content_equal`) equals the latest snapshot's, and
 whose files the exporter would still put at the snapshot's path, reuses that version: no row is
 written, and only a missing file of it is written again from the snapshot; an existing file is
 never replaced, so the file behind an earlier paste never changes. Any difference freezes
@@ -126,6 +127,8 @@ class Package:
         created: Whether this copy froze a new version; for a preview, whether a copy would.
         file_hash: The written ``.docx``'s hash; ``None`` for a preview, which writes nothing.
         pdf_file_hash: The written ``.pdf``'s hash; ``None`` for a preview.
+        snapshot: The snapshot frozen or reused (story 6.5 types from it alone); ``None`` for a
+            preview.
     """
 
     offer: Offer
@@ -137,6 +140,7 @@ class Package:
     created: bool
     file_hash: str | None = None
     pdf_file_hash: str | None = None
+    snapshot: PackageSnapshot | None = None
 
 
 @dataclass(frozen=True)
@@ -576,6 +580,7 @@ class OfferPackage:
             created=created,
             file_hash=snapshot.docx_hash,
             pdf_file_hash=snapshot.pdf_hash,
+            snapshot=snapshot,
         )
 
 

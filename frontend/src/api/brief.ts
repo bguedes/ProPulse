@@ -13,6 +13,7 @@ import { type Fetcher, isRecord, readInit, requestData, unreadable } from "./htt
 import { isOfferJob, isSummary } from "./jobs";
 import { isAtsTarget, isFormReadability } from "./offers";
 import { isPackageVersion } from "./package";
+import { isPrefillOutcome, isPrefillReadiness } from "./prefill";
 import type { components, paths } from "./schema";
 
 type Schemas = components["schemas"];
@@ -236,7 +237,9 @@ export function isBriefView(value: unknown): value is BriefView {
     isFormReadability(value["form_readability"]) &&
     optional(value["job"], isJob) &&
     (value["complete"] === undefined || typeof value["complete"] === "boolean") &&
-    optional(value["application"], isBriefApplication)
+    optional(value["application"], isBriefApplication) &&
+    optional(value["prefill_readiness"], isPrefillReadiness) &&
+    optional(value["latest_prefill"], isPrefillOutcome)
   );
 }
 

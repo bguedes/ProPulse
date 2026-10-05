@@ -182,6 +182,14 @@ def attribute(element: Locator, name: str) -> str | None:
     return None if value is None else value.strip()
 
 
+def accept_of(element: Locator) -> str | None:
+    """A file input's ``accept`` attribute, whitespace collapsed and capped; ``None`` if absent."""
+    value = attribute(element, "accept")
+    if value is None:
+        return None
+    return _SPACES.sub(" ", value).strip()[:MAX_LABEL_LENGTH] or None
+
+
 def lowered(element: Locator, name: str) -> str | None:
     """The attribute ``name`` of ``element``, stripped and lower-cased, or ``None``."""
     value = attribute(element, name)
@@ -435,6 +443,7 @@ def _observed(page: Page, tag: str, element: Locator, position: int) -> Observed
         group=group,
         group_label=group_label,
         widget=widget,
+        accept=accept_of(element) if kind is ControlKind.FILE else None,
     )
 
 

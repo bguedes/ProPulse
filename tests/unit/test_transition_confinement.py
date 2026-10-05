@@ -122,3 +122,25 @@ def test_the_scans_catch_a_planted_call_and_import(tmp_path: Path) -> None:
         "ApplicationTransitionRepository",
         "propulse.adapters.store.transitions",
     ]
+
+
+PREFILL = PIPELINE / "prefill.py"
+"""Story 6.5's pre-fill: it fills a form and hands it over, and never changes a status."""
+STATUS_WORDS = frozenset({TRANSITION_METHOD, "transition", "mark_submitted", "submitted"})
+
+
+def test_the_prefill_reaches_for_no_transition_and_imports_none() -> None:
+    tree = ast.parse(PREFILL.read_text(encoding="utf-8"), filename=str(PREFILL))
+    reached = sorted(
+        node.attr
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Attribute) and node.attr in STATUS_WORDS
+    )
+    names = sorted(
+        node.id for node in ast.walk(tree) if isinstance(node, ast.Name) and node.id in STATUS_WORDS
+    )
+
+    assert PREFILL in _python_files(PIPELINE), "the scans must see the pre-fill"
+    assert reached == [] and names == []
+    assert _transition_imports(PREFILL) == []
+    assert all(path != PREFILL for path, _ in _mark_calls(PIPELINE))

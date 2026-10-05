@@ -33,6 +33,7 @@ from propulse.adapters.store.append_only import (
     OBSERVED_FORMS_TRIGGER_MESSAGES,
     PACKAGE_SNAPSHOTS_TRIGGER_MESSAGES,
     POSTING_READS_TRIGGER_MESSAGES,
+    PREFILLS_TRIGGER_MESSAGES,
     RESOLUTIONS_TRIGGER_MESSAGES,
     SCORING_TRIGGER_MESSAGES,
     TRIGGER_MESSAGES,
@@ -55,6 +56,7 @@ from propulse.ports.errors import (
     PackageSnapshotsAppendOnlyViolation,
     PostingMatchDecisionsAppendOnlyViolation,
     PostingReadsAppendOnlyViolation,
+    PrefillsAppendOnlyViolation,
     ResolutionsAppendOnlyViolation,
     ScoringAppendOnlyViolation,
     StoreKeyRejected,
@@ -272,6 +274,7 @@ def _raise_append_only_violation(context: ExceptionContext) -> None:
         HiddenOffersAppendOnlyViolation: A ``hidden_offers`` trigger aborted the statement.
         ObservedFormsAppendOnlyViolation: An ``observed_forms`` trigger aborted the
             statement.
+        PrefillsAppendOnlyViolation: A ``prefills`` trigger aborted the statement.
     """
     original = context.original_exception
     if isinstance(original, sqlcipher3.dbapi2.IntegrityError):
@@ -312,6 +315,8 @@ def _raise_append_only_violation(context: ExceptionContext) -> None:
             raise HiddenOffersAppendOnlyViolation(message)
         if message in OBSERVED_FORMS_TRIGGER_MESSAGES:
             raise ObservedFormsAppendOnlyViolation(message)
+        if message in PREFILLS_TRIGGER_MESSAGES:
+            raise PrefillsAppendOnlyViolation(message)
 
 
 def build_engine(

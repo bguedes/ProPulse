@@ -1,6 +1,6 @@
 # ADR-0008 — A visible browser may fill the form. Only a hand may submit it.
 
-- **Status:** Accepted. **Amended by [ADR-0010](0010-employer-postings-are-read-where-employers-publish-them.md) on 2026-09-30:** posting reads move from the driver to a GET-only careers fetcher. The driver keeps `read_form` and `fill_form`. **Amended 2026-10-04** (see the amendment below): the driver may set a plain native radio or checkbox through one audited helper, declines controls with inline handlers, and stops a fill when the page itself acts; submitting stays absent, and the residual risk of page scripts is stated. **Amended 2026-10-05** (story 6.2, see the amendment below): the form hosts are declared in code, the job-board denylist is asked first and job-board hosts are blocked at the network layer, CAPTCHA, login and account walls stop the driver with named statuses, and a refused or walled window is closed, never handed over.
+- **Status:** Accepted. **Amended by [ADR-0010](0010-employer-postings-are-read-where-employers-publish-them.md) on 2026-09-30:** posting reads move from the driver to a GET-only careers fetcher. The driver keeps `read_form` and `fill_form`. **Amended 2026-10-04** (see the amendment below): the driver may set a plain native radio or checkbox through one audited helper, declines controls with inline handlers, and stops a fill when the page itself acts; submitting stays absent, and the residual risk of page scripts is stated. **Amended 2026-10-05** (story 6.2, see the amendment below): the form hosts are declared in code, the job-board denylist is asked first and job-board hosts are blocked at the network layer, CAPTCHA, login and account walls stop the driver with named statuses, and a refused or walled window is closed, never handed over. Also on 2026-10-05 (story 6.5, see the second amendment of that date): the field-mapping confidence threshold is resolved (story 6.5): a field is typed only on an exact match of its read reference, cleaned label and compatible kind, from an observed list; anything else is left empty and reported.
 - **Date:** 2026-09-22
 - **Binds:** FR-3, FR-6, FR-8, FR-13 · **Spine invariants:** AD-5, AD-6, AD-7, AD-29, AD-30
 - **Supersedes:** [ADR-0004](0004-propulse-never-connects-to-a-recruiter-system.md)
@@ -90,3 +90,14 @@ Taken while story 6.2 built the allowlist, on the recommended option at every ch
 **A refused or walled window is closed, never handed over.** The driver holds no session, so nothing is lost, and credentials are never typed into a window it opened. The user continues in his own browser from the clipboard path.
 
 The cost, stated: most Workday flows ask for an account and will usually end at `account_required` or `login_required`, and an employer-hosted embed of an allowed ATS is refused until a later decision maps it.
+
+## Amendment — 2026-10-05 (story 6.5)
+
+Taken while story 6.5 connected the driver to the frozen package, on the recommended option (the user asked for it on 2026-10-04).
+
+**The confidence threshold is set, and it is exact.** The Consequences above left open where the threshold sits. A field of the frozen package is typed only when the 6.4 read recorded its control's reference, the stored control still has the same cleaned label (the duplicate suffix aside) and a kind compatible with the field (an email into an email or text input, a phone into a tel, text or number input, a link into a URL or text input, an open question into a text input or a text area, the CV into a file input that accepts its format). Nothing fuzzy is matched, no value slot is guessed, and an anticipated list is never filled: the user reads the form first. Every field below the threshold is left empty and listed with a closed reason, and the driver re-checks label and kind at fill time.
+
+**What is typed is the frozen version, and only it.** A pre-fill freezes or reuses the package in the same operation, and a re-read of the form freezes the next version, so the plan always names the form's latest read; the uploaded file is the version's own, checked against its recorded hash.
+
+The cost, stated: the user presses `Lire le formulaire` once per form, a re-read after a freeze types a new version, and a field the employer labels differently between two reads stays empty until the next read.
+

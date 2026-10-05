@@ -85,9 +85,11 @@ from propulse.api.offer_services import (
     OfferScoringService,
     OfferService,
     PostingMatchService,
+    PrefillStateReader,
 )
 from propulse.api.offers import build_offers_router
 from propulse.api.package import PackageService, build_package_router
+from propulse.api.prefill import Prefiller, build_prefill_router
 from propulse.api.server import APP_URL
 from propulse.api.settings import build_settings_router
 from propulse.api.watcher import WatcherService, build_watcher_router
@@ -266,6 +268,8 @@ def create_app(
     field_values: FieldValues | None = None,
     field_lists: FieldListResolver | None = None,
     form_reader: FormReader | None = None,
+    prefill: Prefiller | None = None,
+    prefill_states: PrefillStateReader | None = None,
     criteria: CriteriaService | None = None,
     package: PackageService | None = None,
     ensemble: EnsembleRunner | None = None,
@@ -304,6 +308,10 @@ def create_app(
             without it, the detail shows the anticipated list.
         form_reader: Reads an Offer's form on Bruno's request (story 6.4), whose route then
             sits with the Offer routes; without it, no read route.
+        prefill: Pre-fills an Offer's form on Bruno's request (story 6.5), whose route then
+            sits behind the guard; without it, no pre-fill route.
+        prefill_states: Reads the detail's pre-fill readiness and latest outcome (story
+            6.5); without it, both are ``null`` on the detail.
         criteria: The criteria service, whose routes then sit behind the guard; none in error
             mode.
         package: The thin slice's service (story 3.1), whose routes and package page then sit
@@ -403,6 +411,7 @@ def create_app(
             matches=posting_matches,
             hidden=hidden_offers,
             field_lists=field_lists,
+            prefill_states=prefill_states,
         )
         if form_reader is not None:
             add_form_read_route(router, offers, form_reader, field_values=field_values)
@@ -413,6 +422,8 @@ def create_app(
         app.include_router(build_employers_router(registry_proposals, url_proposals))
     if brief is not None:
         app.include_router(build_brief_router(brief))
+    if prefill is not None:
+        app.include_router(build_prefill_router(prefill))
     if criteria is not None:
         app.include_router(build_criteria_router(criteria))
     if package is not None:

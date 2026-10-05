@@ -33,6 +33,7 @@ from propulse.domain.form_keys import FormReadability
 from propulse.domain.jobs import Job, JobResult, JobStatus, JobSummary
 from propulse.domain.llm import LOCAL_PROVIDERS
 from propulse.domain.offers import Hydration, ScoreBand, TargetLanguage
+from propulse.domain.prefill import PrefillOutcome, PrefillReadiness
 from propulse.domain.tone import ToneViolation
 
 type Locality = Literal["local", "hosted"]
@@ -274,6 +275,11 @@ class BriefView(_Part):
         complete: Whether the package is complete (:func:`is_complete`).
         application: The Offer's Application and what was marked submitted (story 3.11);
             ``None`` for an Offer not hydrated, or when it cannot be read.
+        prefill_readiness: Whether ``Pré-remplir le formulaire`` may run, else the closed
+            reason (story 6.5); the server computes it and the frontend re-derives nothing;
+            ``None`` when the Brief is read without the pre-fill reader.
+        latest_prefill: The Application's latest pre-fill outcome (story 6.5); ``None`` before
+            the first, or when it cannot be read.
     """
 
     display_no: int
@@ -291,6 +297,8 @@ class BriefView(_Part):
     job: BriefJob | None = None
     complete: bool = False
     application: BriefApplication | None = None
+    prefill_readiness: PrefillReadiness | None = None
+    latest_prefill: PrefillOutcome | None = None
 
 
 def is_complete(

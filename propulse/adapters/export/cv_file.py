@@ -52,6 +52,7 @@ from propulse.domain.cv import CvDocument
 from propulse.domain.export import ExportResult
 from propulse.domain.hashing import short_hash
 from propulse.domain.offers import TargetLanguage
+from propulse.domain.prefill import CvFormat
 from propulse.ports.errors import ExportFailed
 from propulse.ports.export import CvExporter, Record
 
@@ -193,6 +194,25 @@ class FileExporter:
     def exists(self, offer_id: UUID, version: int, document: CvDocument) -> bool:
         """Whether the version's ``.docx`` is on disk."""
         return self.path(offer_id, version, document).is_file()
+
+    def file_hashes(
+        self, offer_id: UUID, version: int, document: CvDocument
+    ) -> dict[CvFormat, str | None]:
+        """The short hash of each of the version's files as on disk now; ``None`` when unread.
+
+        Story 6.5 uploads a file only when this is still the hash its snapshot recorded.
+        """
+        found: dict[CvFormat, str | None] = {}
+        targets = (
+            (CvFormat.DOCX, self.path(offer_id, version, document)),
+            (CvFormat.PDF, self.pdf_path(offer_id, version, document)),
+        )
+        for kind, target in targets:
+            try:
+                found[kind] = short_hash(target.read_bytes())
+            except OSError:
+                found[kind] = None
+        return found
 
     def legacy_host_path(self, offer_id: UUID, document: CvDocument) -> str | None:
         """The host path of the unversioned ``.docx`` exported before 3.10A, when it exists."""

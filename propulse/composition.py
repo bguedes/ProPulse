@@ -86,6 +86,7 @@ from propulse.adapters.store import (
     StorePackageSnapshots,
     StorePostingMatches,
     StorePostingReads,
+    StorePrefills,
     StoreRejections,
     StoreResolutions,
     StoreScores,
@@ -154,6 +155,7 @@ from propulse.pipeline.offer_package import OfferPackage
 from propulse.pipeline.offer_scoring import OfferScoring
 from propulse.pipeline.posting_match import PostingMatches
 from propulse.pipeline.posting_url import PostingUrlReader, RunHook
+from propulse.pipeline.prefill import Prefill, PrefillStates
 from propulse.pipeline.registry import LiveRegistry
 from propulse.pipeline.registry_probe import RegistryProber
 from propulse.pipeline.registry_proposals import RegistryProposals
@@ -595,6 +597,10 @@ class Services:
             form is stored, else anticipated (story 6.4); ``None`` without a store.
         form_reader: Reads an Offer's form on Bruno's request and stores the observed list
             (story 6.4); ``None`` without a store.
+        prefill: Freezes an Offer's package and pre-fills its form from that snapshot, on
+            Bruno's request (story 6.5); ``None`` without a store.
+        prefill_states: An Offer's pre-fill readiness and latest outcome, for its detail
+            (story 6.5); ``None`` without a store.
         registry_proposals: The registry's proposals and Bruno's declarations (story 8.6a);
             ``None`` without careers settings.
         url_proposals: A pasted apply URL's proposal and its one-click declaration (story
@@ -630,6 +636,8 @@ class Services:
     hidden_offers: HiddenOfferService | None = None
     field_lists: FieldLists | None = None
     form_reader: FieldReading | None = None
+    prefill: Prefill | None = None
+    prefill_states: PrefillStates | None = None
 
     def start_resolver(self) -> Callable[[], None]:
         """Start the resolution worker, if any; return what stops it (a no-op without one)."""
@@ -652,6 +660,8 @@ class Services:
             field_values=self.field_values,
             field_lists=self.field_lists,
             form_reader=self.form_reader,
+            prefill=self.prefill,
+            prefill_states=self.prefill_states,
             criteria=self.scoring,
             package=self.package,
             ensemble=self.ensemble,
@@ -1419,6 +1429,10 @@ def wire_services(
     generator = GenerationWorker(JobRunner(jobs, manual.get, stages), jobs)
     field_values = FieldListValues(inputs.current, exported_cv(exporter, snapshots))
     form_driving = wire_form_driving(settings)
+    prefills = StorePrefills(sessions)
+    prefill_states = PrefillStates(
+        package.current, jobs.latest_for_offer, applications.for_offer, prefills
+    )
     return Services(
         cv=cv,
         offers=manual,
@@ -1445,6 +1459,7 @@ def wire_services(
             local_endpoints=local_endpoints(routing),
             fallback=fallbacks.latest_for,
             field_lists=field_lists,
+            prefill_state=prefill_states.state,
         ),
         submission=Submission(manual.get, applications, transitions),
         settings=StoreSettings(sessions),
@@ -1473,6 +1488,19 @@ def wire_services(
         form_driving=form_driving,
         field_lists=field_lists,
         form_reader=FieldReading(form_driving, observed, field_lists),
+        prefill=Prefill(
+            manual.get,
+            package.package,
+            field_lists,
+            observed,
+            form_driving,
+            prefills,
+            application=applications.for_offer,
+            file_hashes=lambda snapshot: exporter.file_hashes(
+                snapshot.offer_id, snapshot.package_version, snapshot.cv_document
+            ),
+        ),
+        prefill_states=prefill_states,
         registry_proposals=registry_proposals,
         url_proposals=url_proposals,
         hidden_offers=HiddenOfferService(StoreHiddenOffers(sessions), manual.get),

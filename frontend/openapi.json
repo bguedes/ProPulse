@@ -2072,6 +2072,85 @@
         }
       }
     },
+    "/api/offers/{ref}/form/prefill": {
+      "post": {
+        "summary": "Prefill Form",
+        "operationId": "prefill_form_api_offers__ref__form_prefill_post",
+        "parameters": [
+          {
+            "name": "ref",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Ref"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrefillEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        }
+      }
+    },
     "/api/criteria": {
       "get": {
         "summary": "Read",
@@ -4035,6 +4114,26 @@
                 "type": "null"
               }
             ]
+          },
+          "prefill_readiness": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PrefillReadiness"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "latest_prefill": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PrefillOutcome"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false,
@@ -4048,7 +4147,7 @@
           "form_readability"
         ],
         "title": "BriefView",
-        "description": "Everything the Application Brief shows, read from the store alone.\n\nAttributes:\n    display_no: The Offer's number.\n    title: Its title.\n    company: Its company.\n    location: Its location, when stated.\n    hydration: How much of its text is known.\n    apply_url: Its apply URL, when known; never fetched.\n    score: Its Score; ``None`` when unscored or unreadable.\n    cv: The current adaptation; ``None`` without a passed one under the current key.\n    rejection: The current key's rejection, when no adaptation passed under it.\n    answers: The merged answers; ``None`` before any draft or edit, for an Offer not\n        hydrated, or when they cannot be read.\n    field_list: The fields the form asks for, filled from the confirmed CV: observed when a\n        read of the form is stored, else anticipated (story 6.4); ``source`` says which.\n    form_readability: Whether the form may be read on request, else the closed reason\n        (story 6.4); the server computes it and the frontend re-derives nothing.\n    job: The latest generation job; ``None`` without one or when it cannot be read.\n    complete: Whether the package is complete (:func:`is_complete`).\n    application: The Offer's Application and what was marked submitted (story 3.11);\n        ``None`` for an Offer not hydrated, or when it cannot be read."
+        "description": "Everything the Application Brief shows, read from the store alone.\n\nAttributes:\n    display_no: The Offer's number.\n    title: Its title.\n    company: Its company.\n    location: Its location, when stated.\n    hydration: How much of its text is known.\n    apply_url: Its apply URL, when known; never fetched.\n    score: Its Score; ``None`` when unscored or unreadable.\n    cv: The current adaptation; ``None`` without a passed one under the current key.\n    rejection: The current key's rejection, when no adaptation passed under it.\n    answers: The merged answers; ``None`` before any draft or edit, for an Offer not\n        hydrated, or when they cannot be read.\n    field_list: The fields the form asks for, filled from the confirmed CV: observed when a\n        read of the form is stored, else anticipated (story 6.4); ``source`` says which.\n    form_readability: Whether the form may be read on request, else the closed reason\n        (story 6.4); the server computes it and the frontend re-derives nothing.\n    job: The latest generation job; ``None`` without one or when it cannot be read.\n    complete: Whether the package is complete (:func:`is_complete`).\n    application: The Offer's Application and what was marked submitted (story 3.11);\n        ``None`` for an Offer not hydrated, or when it cannot be read.\n    prefill_readiness: Whether ``Pré-remplir le formulaire`` may run, else the closed\n        reason (story 6.5); the server computes it and the frontend re-derives nothing;\n        ``None`` when the Brief is read without the pre-fill reader.\n    latest_prefill: The Application's latest pre-fill outcome (story 6.5); ``None`` before\n        the first, or when it cannot be read."
       },
       "BriefViewEnvelope": {
         "properties": {
@@ -4727,6 +4826,51 @@
         ],
         "title": "DecidedEnvelope",
         "description": "The envelope of a rejection, a match rejection, an exclusion and a revocation."
+      },
+      "DeclineReason": {
+        "type": "string",
+        "enum": [
+          "missing",
+          "custom_widget",
+          "action_control",
+          "credential",
+          "not_fillable",
+          "not_plain_choice",
+          "page_script_attached",
+          "in_shadow_root",
+          "control_changed",
+          "invalid_value",
+          "fill_failed"
+        ],
+        "title": "DeclineReason",
+        "description": "Why a plan entry was left alone; nothing was called on its control."
+      },
+      "DeclinedControl": {
+        "properties": {
+          "reference": {
+            "type": "string",
+            "maxLength": 1024,
+            "minLength": 1,
+            "title": "Reference"
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 500,
+            "title": "Label"
+          },
+          "reason": {
+            "$ref": "#/components/schemas/DeclineReason"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "reference",
+          "label",
+          "reason"
+        ],
+        "title": "DeclinedControl",
+        "description": "A plan entry the driver left alone, and why."
       },
       "DigestProblem": {
         "properties": {
@@ -5461,6 +5605,56 @@
         ],
         "title": "FieldKind",
         "description": "What a field asks for; closed, the discriminator story 3.8 reads (R-31).\n\n``open_question`` fields are the ones that get a drafted answer."
+      },
+      "FilledControl": {
+        "properties": {
+          "reference": {
+            "type": "string",
+            "maxLength": 1024,
+            "minLength": 1,
+            "title": "Reference"
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 500,
+            "title": "Label"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/FilledKind"
+          },
+          "file_name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 500
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "File Name"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "reference",
+          "label",
+          "kind"
+        ],
+        "title": "FilledControl",
+        "description": "A control the driver set: where and how, never the value (an upload names its file)."
+      },
+      "FilledKind": {
+        "type": "string",
+        "enum": [
+          "text",
+          "select",
+          "file",
+          "choice"
+        ],
+        "title": "FilledKind",
+        "description": "How a control was set: typed, selected, uploaded, or a native radio or checkbox set."
       },
       "FirstRun": {
         "properties": {
@@ -6665,6 +6859,26 @@
           "insufficient_text": {
             "type": "boolean",
             "title": "Insufficient Text"
+          },
+          "prefill_readiness": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PrefillReadiness"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "latest_prefill": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PrefillOutcome"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false,
@@ -6689,7 +6903,7 @@
           "insufficient_text"
         ],
         "title": "OfferDTO",
-        "description": "An Offer as the API answers it, with the server-computed fields.\n\nAttributes:\n    score: The Score in ``[0, 100]``, once scored.\n    score_band: ``high``, ``mid`` or ``low``, once scored.\n    rationale: Why, naming matches and misses, once scored.\n    matched: The criteria and skills the Offer matches, once scored.\n    missed: Those it misses, once scored.\n    target_language: ``en`` or ``fr``, once scored.\n    paused: Why the Scorer set it aside and when it will retry; only while unscored.\n    is_aging: More than 7 days since it was first seen; always sent.\n    age_label: How long ago it was first seen: ``Nm``, ``Nh`` or ``Nd``; always sent.\n    is_dream: Whether Bruno filed it as a dream role; always sent.\n    field_list: The fields the form behind its apply URL (else its listing URL) is expected\n        to ask for (story 3.3); computed on read, never stored; always sent, values empty\n        until the detail read fills them from the confirmed CV. The detail read passes the\n        resolver's list (story 6.4: observed when a read of the form is stored); the list\n        items leave it out.\n    form_readability: Whether the form behind the apply URL may be read on request, else\n        the closed reason (story 6.4); computed on read from the URL string; the list items\n        leave it out.\n    job: The Offer's latest generation job (story 3.7B); filled by the detail read only,\n        ``null`` everywhere else and without a job; the list items leave it out.\n    answers: Its open questions, each drafted answer merged with Bruno's edit (story 3.8);\n        filled by the detail read only, ``[]`` without an open question, ``null`` before\n        any draft or edit and everywhere else; the list items leave it out.\n    hydration: The stored hydration, or ``fetched`` while a found posting awaits Bruno's\n        confirmation (story 8.4b).\n    posting_match: That found posting; filled by the detail read only, ``null`` without\n        one and everywhere else; the list items leave it out.\n    insufficient_text: The Offer has no description and too little snippet text to be\n        scored (quick fix QF-2, :mod:`propulse.domain.scorable`); computed on read, never\n        stored; always sent. While it holds, no Score is sent, an older one included."
+        "description": "An Offer as the API answers it, with the server-computed fields.\n\nAttributes:\n    score: The Score in ``[0, 100]``, once scored.\n    score_band: ``high``, ``mid`` or ``low``, once scored.\n    rationale: Why, naming matches and misses, once scored.\n    matched: The criteria and skills the Offer matches, once scored.\n    missed: Those it misses, once scored.\n    target_language: ``en`` or ``fr``, once scored.\n    paused: Why the Scorer set it aside and when it will retry; only while unscored.\n    is_aging: More than 7 days since it was first seen; always sent.\n    age_label: How long ago it was first seen: ``Nm``, ``Nh`` or ``Nd``; always sent.\n    is_dream: Whether Bruno filed it as a dream role; always sent.\n    field_list: The fields the form behind its apply URL (else its listing URL) is expected\n        to ask for (story 3.3); computed on read, never stored; always sent, values empty\n        until the detail read fills them from the confirmed CV. The detail read passes the\n        resolver's list (story 6.4: observed when a read of the form is stored); the list\n        items leave it out.\n    form_readability: Whether the form behind the apply URL may be read on request, else\n        the closed reason (story 6.4); computed on read from the URL string; the list items\n        leave it out.\n    job: The Offer's latest generation job (story 3.7B); filled by the detail read only,\n        ``null`` everywhere else and without a job; the list items leave it out.\n    answers: Its open questions, each drafted answer merged with Bruno's edit (story 3.8);\n        filled by the detail read only, ``[]`` without an open question, ``null`` before\n        any draft or edit and everywhere else; the list items leave it out.\n    hydration: The stored hydration, or ``fetched`` while a found posting awaits Bruno's\n        confirmation (story 8.4b).\n    posting_match: That found posting; filled by the detail read only, ``null`` without\n        one and everywhere else; the list items leave it out.\n    insufficient_text: The Offer has no description and too little snippet text to be\n        scored (quick fix QF-2, :mod:`propulse.domain.scorable`); computed on read, never\n        stored; always sent. While it holds, no Score is sent, an older one included.\n    prefill_readiness: Whether ``Pré-remplir le formulaire`` may run, else the closed reason\n        (story 6.5); filled by the detail read only, ``null`` everywhere else; the list items\n        leave it out.\n    latest_prefill: The Application's latest pre-fill outcome (story 6.5); filled by the\n        detail read only, ``null`` without one and everywhere else; the list items leave it\n        out."
       },
       "OfferEnvelope": {
         "properties": {
@@ -7097,6 +7311,48 @@
         "title": "PackageFrozenEnvelope",
         "description": "The envelope of ``POST /api/offers/{ref}/package``."
       },
+      "PageAction": {
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/PageActionKind"
+          },
+          "method": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 16
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Method"
+          },
+          "host": {
+            "type": "string",
+            "maxLength": 2048,
+            "title": "Host",
+            "default": ""
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind"
+        ],
+        "title": "PageAction",
+        "description": "One thing the page did during a fill: a method and a host, never a body or a query."
+      },
+      "PageActionKind": {
+        "type": "string",
+        "enum": [
+          "request",
+          "navigation",
+          "popup"
+        ],
+        "title": "PageActionKind",
+        "description": "What the page itself did while a form was being filled."
+      },
       "PauseReason": {
         "type": "string",
         "enum": [
@@ -7124,6 +7380,47 @@
         ],
         "title": "Paused",
         "description": "Why the Scorer set an unscored Offer aside, and when it will try it again.\n\nThe first sweep of the next UTC month releases every park, whatever its reason; a restart,\na criteria change or a CV confirm releases it earlier.\n\nAttributes:\n    reason: ``cost_cap``, ``max_failures`` or ``precondition``.\n    retry_on: The first day of the UTC month after the park, for every reason."
+      },
+      "PlanSkip": {
+        "type": "string",
+        "enum": [
+          "not_observed",
+          "not_mapped",
+          "no_value",
+          "over_budget",
+          "multiline_value",
+          "unlabelled",
+          "not_a_cv_file",
+          "kind_mismatch",
+          "file_type_not_accepted",
+          "file_changed",
+          "plan_full"
+        ],
+        "title": "PlanSkip",
+        "description": "Why a field was left out of the plan before the driver saw it: a closed set."
+      },
+      "PlannedField": {
+        "properties": {
+          "label": {
+            "type": "string",
+            "maxLength": 500,
+            "title": "Label"
+          },
+          "reference": {
+            "type": "string",
+            "maxLength": 1024,
+            "minLength": 1,
+            "title": "Reference"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "label",
+          "reference"
+        ],
+        "title": "PlannedField",
+        "description": "A planned entry the driver never reached (it stopped first); never its value."
       },
       "PostingMatch": {
         "properties": {
@@ -7178,6 +7475,193 @@
         ],
         "title": "Precondition",
         "description": "The three preconditions, in the order they are checked.\n\nThe local model comes before the CV location (story 2.8): the CV import calls the\n``CV_IMPORTER`` model, so a missing CV must never hide whether the model answers."
+      },
+      "PrefillEnvelope": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "title": "Ok"
+          },
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PrefillOutcome"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "error": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ApiError"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "meta": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ok",
+          "data",
+          "error",
+          "meta"
+        ],
+        "title": "PrefillEnvelope",
+        "description": "The envelope of ``POST /api/offers/{ref}/form/prefill``."
+      },
+      "PrefillOutcome": {
+        "properties": {
+          "application_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Application Id"
+          },
+          "package_version": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Package Version"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DriverStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "filled": {
+            "items": {
+              "$ref": "#/components/schemas/FilledControl"
+            },
+            "type": "array",
+            "maxItems": 200,
+            "title": "Filled",
+            "default": []
+          },
+          "declined": {
+            "items": {
+              "$ref": "#/components/schemas/DeclinedControl"
+            },
+            "type": "array",
+            "maxItems": 200,
+            "title": "Declined",
+            "default": []
+          },
+          "skipped": {
+            "items": {
+              "$ref": "#/components/schemas/SkippedField"
+            },
+            "type": "array",
+            "title": "Skipped",
+            "default": []
+          },
+          "not_attempted": {
+            "items": {
+              "$ref": "#/components/schemas/PlannedField"
+            },
+            "type": "array",
+            "maxItems": 200,
+            "title": "Not Attempted",
+            "default": []
+          },
+          "submit_controls": {
+            "items": {
+              "$ref": "#/components/schemas/SubmitControl"
+            },
+            "type": "array",
+            "title": "Submit Controls",
+            "default": []
+          },
+          "submit_controls_truncated": {
+            "type": "boolean",
+            "title": "Submit Controls Truncated",
+            "default": false
+          },
+          "page_actions": {
+            "items": {
+              "$ref": "#/components/schemas/PageAction"
+            },
+            "type": "array",
+            "title": "Page Actions",
+            "default": []
+          },
+          "notice": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notice"
+          },
+          "wall_markers": {
+            "items": {
+              "$ref": "#/components/schemas/WallMarker"
+            },
+            "type": "array",
+            "title": "Wall Markers",
+            "default": []
+          },
+          "refused_as": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2048
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Refused As"
+          },
+          "handed_over": {
+            "type": "boolean",
+            "title": "Handed Over",
+            "default": false
+          },
+          "at": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,6})?Z$",
+            "title": "At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "application_id",
+          "package_version",
+          "at"
+        ],
+        "title": "PrefillOutcome",
+        "description": "What a pre-fill did: where, what was declined, skipped or not reached; never a value.\n\nEvery field of the snapshot is in exactly one of ``filled``, ``declined``, ``skipped`` and\n``not_attempted`` (a model invariant, by reference). The driver's free-text ``remedy`` is not\nkept: no closed code names it, and an outcome carries no free text but the page-acted notice.\n\nAttributes:\n    application_id: The Application it filled the form for.\n    package_version: The frozen version it typed from.\n    status: The driver's status; ``None`` when the operation stopped before the driver\n        (nothing to type).\n    filled: Each control set, by label and reference (an upload names its file).\n    declined: Each entry the driver left alone, with its reason.\n    skipped: Each field the plan left out, with its reason.\n    not_attempted: Each planned entry the driver never reached, because it stopped first.\n    submit_controls: The submit-like controls found, all untouched.\n    submit_controls_truncated: Whether that list was cut at its cap.\n    page_actions: What the page itself did during the fill.\n    notice: What a fill the page acted on says, plainly.\n    wall_markers: What the wall check saw.\n    refused_as: The job board a refused fill was refused as.\n    handed_over: The window was left open with Bruno (the driver ended ``ok``).\n    at: When it ended; UTC ISO-8601 with a trailing ``Z``."
+      },
+      "PrefillReadiness": {
+        "type": "string",
+        "enum": [
+          "ready",
+          "already_submitted",
+          "form_not_readable",
+          "form_not_read",
+          "not_adapted",
+          "generation_running"
+        ],
+        "title": "PrefillReadiness",
+        "description": "Whether the Brief's ``Pré-remplir le formulaire`` may run, or the closed reason not."
       },
       "ProposalDTO": {
         "properties": {
@@ -7397,6 +7881,39 @@
         "title": "SectionRegularity",
         "description": "The result of the standard structure checks on one CV.\n\nAttributes:\n    checks: How many checks ran.\n    passed: How many passed.\n    score: ``passed / checks``, between 0 and 1.\n    failed: The codes of the checks that failed, in the order they ran (labels in\n        :data:`CHECK_LABELS`)."
       },
+      "SkippedField": {
+        "properties": {
+          "label": {
+            "type": "string",
+            "maxLength": 500,
+            "title": "Label"
+          },
+          "reference": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1024,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reference"
+          },
+          "reason": {
+            "$ref": "#/components/schemas/PlanSkip"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "label",
+          "reason"
+        ],
+        "title": "SkippedField",
+        "description": "A field of the snapshot the plan left empty, and why; never its value."
+      },
       "SourceState": {
         "type": "string",
         "enum": [
@@ -7413,6 +7930,47 @@
           "adapt",
           "answers"
         ]
+      },
+      "SubmitControl": {
+        "properties": {
+          "label": {
+            "type": "string",
+            "maxLength": 500,
+            "title": "Label"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/SubmitKind"
+          },
+          "touched": {
+            "type": "boolean",
+            "const": false,
+            "title": "Touched",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "label",
+          "kind"
+        ],
+        "title": "SubmitControl",
+        "description": "A submit-like control found before anything was set; always untouched."
+      },
+      "SubmitKind": {
+        "type": "string",
+        "enum": [
+          "button",
+          "input",
+          "image",
+          "input_button",
+          "role_button",
+          "role_link",
+          "link",
+          "form_action"
+        ],
+        "title": "SubmitKind",
+        "description": "The shape of a submit-like control the driver found (and never touched)."
       },
       "TargetLanguage": {
         "type": "string",
@@ -7906,6 +8464,25 @@
         ],
         "title": "ValueSlot",
         "description": "Which CV value fills a field."
+      },
+      "WallMarker": {
+        "type": "string",
+        "enum": [
+          "challenge_frame",
+          "challenge_widget",
+          "challenge_interstitial",
+          "captcha_on_submit",
+          "password_field",
+          "new_password_field",
+          "account_control",
+          "account_words",
+          "sign_in_control",
+          "identifier_first",
+          "identity_provider",
+          "login_path"
+        ],
+        "title": "WallMarker",
+        "description": "What the wall check saw on a page: a closed name, never page text."
       },
       "WatcherRunEnvelope": {
         "properties": {

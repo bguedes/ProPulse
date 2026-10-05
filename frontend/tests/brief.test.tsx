@@ -371,7 +371,7 @@ describe("the complete Brief", () => {
     expect(footer).toHaveClass("sticky", "bottom-0");
     const link = within(footer).getByRole("link", { name: "Open the package" });
     expect(link).toHaveAttribute("href", PAGE);
-    expect(within(footer).getAllByRole("button").map((button) => button.textContent)).toEqual(["Copy Package"]);
+    expect(within(footer).getAllByRole("button").map((button) => button.textContent)).toEqual(["Copy Package", "Pré-remplir le formulaire"]);
     await userEvent.click(link);
     await waitFor(() => expect(navigate).toHaveBeenCalledWith(PAGE));
     // The panel no longer carries its own copy of the link.

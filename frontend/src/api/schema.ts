@@ -465,6 +465,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/offers/{ref}/form/prefill": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Prefill Form */
+        post: operations["prefill_form_api_offers__ref__form_prefill_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/criteria": {
         parameters: {
             query?: never;
@@ -1197,6 +1214,11 @@ export interface components {
          *         complete: Whether the package is complete (:func:`is_complete`).
          *         application: The Offer's Application and what was marked submitted (story 3.11);
          *             ``None`` for an Offer not hydrated, or when it cannot be read.
+         *         prefill_readiness: Whether ``Pré-remplir le formulaire`` may run, else the closed
+         *             reason (story 6.5); the server computes it and the frontend re-derives nothing;
+         *             ``None`` when the Brief is read without the pre-fill reader.
+         *         latest_prefill: The Application's latest pre-fill outcome (story 6.5); ``None`` before
+         *             the first, or when it cannot be read.
          */
         BriefView: {
             /** Display No */
@@ -1223,6 +1245,8 @@ export interface components {
              */
             complete: boolean;
             application?: components["schemas"]["BriefApplication"] | null;
+            prefill_readiness?: components["schemas"]["PrefillReadiness"] | null;
+            latest_prefill?: components["schemas"]["PrefillOutcome"] | null;
         };
         /**
          * BriefViewEnvelope
@@ -1607,6 +1631,23 @@ export interface components {
             };
         };
         /**
+         * DeclineReason
+         * @description Why a plan entry was left alone; nothing was called on its control.
+         * @enum {string}
+         */
+        DeclineReason: "missing" | "custom_widget" | "action_control" | "credential" | "not_fillable" | "not_plain_choice" | "page_script_attached" | "in_shadow_root" | "control_changed" | "invalid_value" | "fill_failed";
+        /**
+         * DeclinedControl
+         * @description A plan entry the driver left alone, and why.
+         */
+        DeclinedControl: {
+            /** Reference */
+            reference: string;
+            /** Label */
+            label: string;
+            reason: components["schemas"]["DeclineReason"];
+        };
+        /**
          * DigestProblem
          * @description A digest whose format changed, as a run names it: its ``Date`` header and its counts.
          *
@@ -1987,6 +2028,25 @@ export interface components {
          * @enum {string}
          */
         FieldKind: "identity" | "contact" | "link" | "file" | "open_question" | "choice" | "fact";
+        /**
+         * FilledControl
+         * @description A control the driver set: where and how, never the value (an upload names its file).
+         */
+        FilledControl: {
+            /** Reference */
+            reference: string;
+            /** Label */
+            label: string;
+            kind: components["schemas"]["FilledKind"];
+            /** File Name */
+            file_name?: string | null;
+        };
+        /**
+         * FilledKind
+         * @description How a control was set: typed, selected, uploaded, or a native radio or checkbox set.
+         * @enum {string}
+         */
+        FilledKind: "text" | "select" | "file" | "choice";
         /**
          * FirstRun
          * @description What the first-run panels need beyond the checks.
@@ -2494,6 +2554,12 @@ export interface components {
          *         insufficient_text: The Offer has no description and too little snippet text to be
          *             scored (quick fix QF-2, :mod:`propulse.domain.scorable`); computed on read, never
          *             stored; always sent. While it holds, no Score is sent, an older one included.
+         *         prefill_readiness: Whether ``Pré-remplir le formulaire`` may run, else the closed reason
+         *             (story 6.5); filled by the detail read only, ``null`` everywhere else; the list items
+         *             leave it out.
+         *         latest_prefill: The Application's latest pre-fill outcome (story 6.5); filled by the
+         *             detail read only, ``null`` without one and everywhere else; the list items leave it
+         *             out.
          */
         OfferDTO: {
             /** Source */
@@ -2558,6 +2624,8 @@ export interface components {
             posting_match?: components["schemas"]["PostingMatch"] | null;
             /** Insufficient Text */
             insufficient_text: boolean;
+            prefill_readiness?: components["schemas"]["PrefillReadiness"] | null;
+            latest_prefill?: components["schemas"]["PrefillOutcome"] | null;
         };
         /**
          * OfferEnvelope
@@ -2701,6 +2769,26 @@ export interface components {
                 [key: string]: components["schemas"]["JsonValue"];
             };
         };
+        /**
+         * PageAction
+         * @description One thing the page did during a fill: a method and a host, never a body or a query.
+         */
+        PageAction: {
+            kind: components["schemas"]["PageActionKind"];
+            /** Method */
+            method?: string | null;
+            /**
+             * Host
+             * @default
+             */
+            host: string;
+        };
+        /**
+         * PageActionKind
+         * @description What the page itself did while a form was being filled.
+         * @enum {string}
+         */
+        PageActionKind: "request" | "navigation" | "popup";
         /** @enum {string} */
         PauseReason: "cost_cap" | "max_failures" | "precondition";
         /**
@@ -2721,6 +2809,22 @@ export interface components {
              * Format: date
              */
             retry_on: string;
+        };
+        /**
+         * PlanSkip
+         * @description Why a field was left out of the plan before the driver saw it: a closed set.
+         * @enum {string}
+         */
+        PlanSkip: "not_observed" | "not_mapped" | "no_value" | "over_budget" | "multiline_value" | "unlabelled" | "not_a_cv_file" | "kind_mismatch" | "file_type_not_accepted" | "file_changed" | "plan_full";
+        /**
+         * PlannedField
+         * @description A planned entry the driver never reached (it stopped first); never its value.
+         */
+        PlannedField: {
+            /** Label */
+            label: string;
+            /** Reference */
+            reference: string;
         };
         /**
          * PostingMatch
@@ -2757,6 +2861,113 @@ export interface components {
          * @enum {string}
          */
         Precondition: "keychain" | "local_inference" | "cv_location";
+        /**
+         * PrefillEnvelope
+         * @description The envelope of ``POST /api/offers/{ref}/form/prefill``.
+         */
+        PrefillEnvelope: {
+            /** Ok */
+            ok: boolean;
+            data: components["schemas"]["PrefillOutcome"] | null;
+            error: components["schemas"]["ApiError"] | null;
+            /** Meta */
+            meta: {
+                [key: string]: components["schemas"]["JsonValue"];
+            };
+        };
+        /**
+         * PrefillOutcome
+         * @description What a pre-fill did: where, what was declined, skipped or not reached; never a value.
+         *
+         *     Every field of the snapshot is in exactly one of ``filled``, ``declined``, ``skipped`` and
+         *     ``not_attempted`` (a model invariant, by reference). The driver's free-text ``remedy`` is not
+         *     kept: no closed code names it, and an outcome carries no free text but the page-acted notice.
+         *
+         *     Attributes:
+         *         application_id: The Application it filled the form for.
+         *         package_version: The frozen version it typed from.
+         *         status: The driver's status; ``None`` when the operation stopped before the driver
+         *             (nothing to type).
+         *         filled: Each control set, by label and reference (an upload names its file).
+         *         declined: Each entry the driver left alone, with its reason.
+         *         skipped: Each field the plan left out, with its reason.
+         *         not_attempted: Each planned entry the driver never reached, because it stopped first.
+         *         submit_controls: The submit-like controls found, all untouched.
+         *         submit_controls_truncated: Whether that list was cut at its cap.
+         *         page_actions: What the page itself did during the fill.
+         *         notice: What a fill the page acted on says, plainly.
+         *         wall_markers: What the wall check saw.
+         *         refused_as: The job board a refused fill was refused as.
+         *         handed_over: The window was left open with Bruno (the driver ended ``ok``).
+         *         at: When it ended; UTC ISO-8601 with a trailing ``Z``.
+         */
+        PrefillOutcome: {
+            /**
+             * Application Id
+             * Format: uuid
+             */
+            application_id: string;
+            /** Package Version */
+            package_version: number;
+            status?: components["schemas"]["DriverStatus"] | null;
+            /**
+             * Filled
+             * @default []
+             */
+            filled: components["schemas"]["FilledControl"][];
+            /**
+             * Declined
+             * @default []
+             */
+            declined: components["schemas"]["DeclinedControl"][];
+            /**
+             * Skipped
+             * @default []
+             */
+            skipped: components["schemas"]["SkippedField"][];
+            /**
+             * Not Attempted
+             * @default []
+             */
+            not_attempted: components["schemas"]["PlannedField"][];
+            /**
+             * Submit Controls
+             * @default []
+             */
+            submit_controls: components["schemas"]["SubmitControl"][];
+            /**
+             * Submit Controls Truncated
+             * @default false
+             */
+            submit_controls_truncated: boolean;
+            /**
+             * Page Actions
+             * @default []
+             */
+            page_actions: components["schemas"]["PageAction"][];
+            /** Notice */
+            notice?: string | null;
+            /**
+             * Wall Markers
+             * @default []
+             */
+            wall_markers: components["schemas"]["WallMarker"][];
+            /** Refused As */
+            refused_as?: string | null;
+            /**
+             * Handed Over
+             * @default false
+             */
+            handed_over: boolean;
+            /** At */
+            at: string;
+        };
+        /**
+         * PrefillReadiness
+         * @description Whether the Brief's ``Pré-remplir le formulaire`` may run, or the closed reason not.
+         * @enum {string}
+         */
+        PrefillReadiness: "ready" | "already_submitted" | "form_not_readable" | "form_not_read" | "not_adapted" | "generation_running";
         /**
          * ProposalDTO
          * @description One pending proposal: the company, its board, a link to it, and what the board listed.
@@ -2858,10 +3069,42 @@ export interface components {
              */
             failed: string[];
         };
+        /**
+         * SkippedField
+         * @description A field of the snapshot the plan left empty, and why; never its value.
+         */
+        SkippedField: {
+            /** Label */
+            label: string;
+            /** Reference */
+            reference?: string | null;
+            reason: components["schemas"]["PlanSkip"];
+        };
         /** @enum {string} */
         SourceState: "never_run" | "ok" | "unconfigured" | "degraded" | "format_changed";
         /** @enum {string} */
         StageName: "adapt" | "answers";
+        /**
+         * SubmitControl
+         * @description A submit-like control found before anything was set; always untouched.
+         */
+        SubmitControl: {
+            /** Label */
+            label: string;
+            kind: components["schemas"]["SubmitKind"];
+            /**
+             * Touched
+             * @default false
+             * @constant
+             */
+            touched: false;
+        };
+        /**
+         * SubmitKind
+         * @description The shape of a submit-like control the driver found (and never touched).
+         * @enum {string}
+         */
+        SubmitKind: "button" | "input" | "image" | "input_button" | "role_button" | "role_link" | "link" | "form_action";
         /** @enum {string} */
         TargetLanguage: "en" | "fr";
         /** @enum {string} */
@@ -3049,6 +3292,12 @@ export interface components {
          * @enum {string}
          */
         ValueSlot: "first_name" | "last_name" | "full_name" | "email" | "phone" | "linkedin" | "cv_file";
+        /**
+         * WallMarker
+         * @description What the wall check saw on a page: a closed name, never page text.
+         * @enum {string}
+         */
+        WallMarker: "challenge_frame" | "challenge_widget" | "challenge_interstitial" | "captcha_on_submit" | "password_field" | "new_password_field" | "account_control" | "account_words" | "sign_in_control" | "identifier_first" | "identity_provider" | "login_path";
         /**
          * WatcherRunEnvelope
          * @description The envelope of ``POST /api/watcher/run``.
@@ -4796,6 +5045,73 @@ export interface operations {
             };
             /** @description Not Found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    prefill_form_api_offers__ref__form_prefill_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                ref: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PrefillEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

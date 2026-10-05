@@ -16,8 +16,8 @@ its label and an empty line.
 A :class:`PackageSnapshot` is the frozen package, append-only, under one ``package_version`` per
 Application counted from 1. :func:`content_equal` tells whether a copy would freeze the same
 content as the latest snapshot, which it then reuses: the CV run key, the answers' shown texts,
-the field list's values and the target language are compared, the CV file's value excepted,
-since it names the version's own folder.
+the field list's source, read, values, references and budgets and the target language are
+compared, the CV file's value excepted, since it names the version's own folder.
 """
 
 import re
@@ -89,24 +89,43 @@ class PackageContent(BaseModel):
         )
 
 
-def _values(fields: Iterable[ExpectedField]) -> tuple[tuple[str, FieldKind, str], ...]:
-    """Each field's label, kind and value; a CV file's value is left out."""
+type _FieldKey = tuple[str, FieldKind, str, str | None, int]
+
+
+def _values(fields: Iterable[ExpectedField]) -> tuple[_FieldKey, ...]:
+    """Each field's label, kind, value, reference and budget; a CV file's value is left out."""
     return tuple(
-        (field.label, field.kind, "" if is_cv_file(field) else field.value) for field in fields
+        (
+            field.label,
+            field.kind,
+            "" if is_cv_file(field) else field.value,
+            field.reference,
+            field.char_budget,
+        )
+        for field in fields
     )
+
+
+def _read_of(target: AtsTarget) -> tuple[str, str | None, str | None]:
+    """Which list a target is: its source and, for an observed one, its read's host and time."""
+    return (target.source.value, target.observed_host, target.observed_at)
 
 
 def content_equal(first: PackageContent, second: PackageContent) -> bool:
     """Whether a copy of ``first`` would freeze the same package as ``second``.
 
-    The CV run key, the answers' labels and shown texts, the field list's labels and values
-    (the CV file's excepted) and the target language are compared; nothing else.
+    The CV run key, the answers' labels and shown texts, the field list's source and read (its
+    host and time, story 6.5: a re-read of the form freezes the next version, so a pre-fill
+    always types against the read its snapshot names), its fields' labels, kinds, values (the
+    CV file's excepted), references and budgets, and the target language are compared; nothing
+    else.
     """
     return (
         first.adaptation_run_key == second.adaptation_run_key
         and first.target_language == second.target_language
         and [(a.field, a.text) for a in first.answers]
         == [(a.field, a.text) for a in second.answers]
+        and _read_of(first.field_list) == _read_of(second.field_list)
         and _values(first.field_list.fields) == _values(second.field_list.fields)
     )
 

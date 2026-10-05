@@ -3,8 +3,9 @@
 :class:`StoreObservedForms` implements
 :class:`propulse.ports.observed_forms.ObservedFormRepository`: :meth:`~StoreObservedForms.add`
 appends one row per storable read, keyed by the ATS type, the employer and the form;
-:meth:`~StoreObservedForms.latest` answers the key's highest id. A row is never changed nor
-deleted (migration ``0034``'s triggers).
+:meth:`~StoreObservedForms.latest` answers the key's highest id, and
+:meth:`~StoreObservedForms.form_of` the stored controls of one read (story 6.5). A row is never
+changed nor deleted (migration ``0034``'s triggers).
 """
 
 from typing import Final
@@ -110,6 +111,30 @@ class StoreObservedForms:
         """The latest observed list of ``key``; see the port."""
         history = self.history(key)
         return history[-1] if history else None
+
+    def form_of(self, key: FormKey, observed_at: str) -> ObservedForm | None:
+        """The stored controls of the read of ``key`` at ``observed_at``; see the port."""
+        statement = (
+            select(ObservedFormRow.controls)
+            .where(
+                ObservedFormRow.ats == key.ats.value,
+                ObservedFormRow.employer == key.employer,
+                ObservedFormRow.form == key.form,
+                ObservedFormRow.observed_at == observed_at,
+            )
+            .order_by(ObservedFormRow.id.desc())
+            .limit(1)
+        )
+        try:
+            with self._sessions.unit_of_work() as uow:
+                stored = uow.session.scalars(statement).first()
+            return None if stored is None else ObservedForm.model_validate_json(stored)
+        except ValidationError as err:
+            raise StoreError(_ROW_INVALID) from err
+        except OperationalError as err:
+            raise StoreUnavailable(_READ_FAILED) from err
+        except SQLAlchemyError as err:
+            raise StoreError(_READ_FAILED) from err
 
 
 # mypy --strict checks here that the store satisfies the port.

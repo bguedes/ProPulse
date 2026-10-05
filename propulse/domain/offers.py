@@ -33,6 +33,7 @@ from propulse.domain.cost import next_month_start
 from propulse.domain.form_keys import FormReadability, form_readability
 from propulse.domain.hashing import short_hash
 from propulse.domain.jobs import OfferJob
+from propulse.domain.prefill import PrefillOutcome, PrefillReadiness
 from propulse.domain.scorable import text_is_insufficient
 
 MANUAL_SOURCE: Final = "manual"
@@ -60,6 +61,8 @@ LIST_OMITTED: Final = frozenset(
         "job",
         "answers",
         "posting_match",
+        "prefill_readiness",
+        "latest_prefill",
     }
 )
 """The fields the list payload leaves out; ``GET /api/offers/{ref}`` still carries them."""
@@ -216,6 +219,12 @@ class OfferDTO(Offer):
         insufficient_text: The Offer has no description and too little snippet text to be
             scored (quick fix QF-2, :mod:`propulse.domain.scorable`); computed on read, never
             stored; always sent. While it holds, no Score is sent, an older one included.
+        prefill_readiness: Whether ``Pré-remplir le formulaire`` may run, else the closed reason
+            (story 6.5); filled by the detail read only, ``null`` everywhere else; the list items
+            leave it out.
+        latest_prefill: The Application's latest pre-fill outcome (story 6.5); filled by the
+            detail read only, ``null`` without one and everywhere else; the list items leave it
+            out.
     """
 
     hydration: HydrationView  # type: ignore[assignment]  # the API's wider view of the stored value
@@ -237,6 +246,8 @@ class OfferDTO(Offer):
     answers: tuple[AnswerView, ...] | None = None
     posting_match: PostingMatch | None = None
     insufficient_text: bool
+    prefill_readiness: PrefillReadiness | None = None
+    latest_prefill: PrefillOutcome | None = None
 
     @model_validator(mode="before")
     @classmethod
