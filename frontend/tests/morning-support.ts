@@ -72,6 +72,7 @@ export function offer(displayNo: number, changes: Partial<OfferDetail> = {}): Of
     is_dream: false,
     is_aging: false,
     age_label: "2h",
+    insufficient_text: false,
     field_list: unknownFieldList(),
     ...changes,
   };

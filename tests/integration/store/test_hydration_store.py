@@ -282,7 +282,7 @@ def test_the_upgrade_backfills_one_application_per_hydrated_offer(
         driven = _insert_offer(connection, 2, "driven")
         snippet = _insert_offer(connection, 3, "snippet_only")
 
-    assert run_migrations(migrated) == ("0014", "0029")
+    assert run_migrations(migrated) == ("0014", "0030")
 
     for offer_id in (pasted, driven):
         found = applications.for_offer(offer_id)
@@ -313,4 +313,4 @@ def test_the_0015_downgrade_drops_the_table_and_the_column_when_empty(
     assert "applications" not in inspect(migrated).get_table_names()
     columns = {column["name"] for column in inspect(migrated).get_columns("offers")}
     assert "apply_url" not in columns
-    assert run_migrations(migrated) == ("0014", "0029")
+    assert run_migrations(migrated) == ("0014", "0030")

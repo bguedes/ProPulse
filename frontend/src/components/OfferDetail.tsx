@@ -9,9 +9,12 @@ import {
   DREAM_ON,
   fileLine,
   HYDRATION_LABELS,
+  INSUFFICIENT_TEXT_NEXT_STEP,
+  INSUFFICIENT_TEXT_TAG,
   noOtherMatch,
   NONE_LISTED,
   relevance,
+  RELEVANCE_THIN_LABEL,
   SECTION_APPLY_URL,
   SECTION_LISTING,
   SECTION_MATCHED,
@@ -94,7 +97,9 @@ function keywords(list: readonly string[] | null | undefined): string {
  * reads it again; a failed dream save, one that toggles it again. A `fetched` Offer (story 8.4b)
  * opens its header with the found posting's confirmation strip and a disabled generation whose
  * reason is stated, and keeps the paste form; once a rejection leaves none, the paste form says
- * no other posting matched.
+ * no other posting matched. An Offer with too little text to score (quick fix QF-2) names it in
+ * its relevance fact, the French tag marked `lang="fr"`, and one line below the facts gives the
+ * next step; a `fetched` one shows its confirmation instead.
  */
 export function OfferDetail({
   offer,
@@ -134,6 +139,8 @@ export function OfferDetail({
   const scored = offer.score !== null && offer.score !== undefined;
   const hydrated = isHydrated(offer.hydration);
   const match = offer.hydration === "fetched" ? (offer.posting_match ?? null) : null;
+  // A posting to confirm is the next step: the thin-text tag gives way to it.
+  const thin = offer.insufficient_text && offer.hydration !== "fetched";
   return (
     <article aria-labelledby="offer-title" className="px-6 pt-5 pb-6">
       <header className="mb-4 border-b border-rule pb-3">
@@ -162,7 +169,16 @@ export function OfferDetail({
           data-part="facts"
           className="mt-3 flex flex-wrap items-baseline gap-5 font-mono text-masthead-meta text-text-secondary"
         >
-          <span>{relevance(offer.score, offer.paused)}</span>
+          {thin ? (
+            <span data-part="insufficient-text">
+              {RELEVANCE_THIN_LABEL}{" "}
+              <span lang="fr" className="whitespace-nowrap">
+                {INSUFFICIENT_TEXT_TAG}
+              </span>
+            </span>
+          ) : (
+            <span>{relevance(offer.score, offer.paused)}</span>
+          )}
           <span>{sourceLabel(offer.source)}</span>
           <span>{HYDRATION_LABELS[offer.hydration]}</span>
           <button
@@ -177,6 +193,15 @@ export function OfferDetail({
             {offer.is_dream ? DREAM_ON : DREAM_OFF}
           </button>
         </div>
+        {thin ? (
+          <p
+            lang="fr"
+            data-part="next-step"
+            className="mt-2 font-mono text-row-meta text-text-annotation"
+          >
+            {INSUFFICIENT_TEXT_NEXT_STEP}
+          </p>
+        ) : null}
         {dreamError === null ? null : (
           <div className="mt-3">
             <InlineErrorBanner message={dreamError} onRetry={onToggleDream} />

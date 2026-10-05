@@ -56,7 +56,7 @@ class Scorer:
         self.done.set()
         if self.error is not None:
             raise self.error
-        stored = self.scores.add(new_score(offer.id, score=40 + 10 * offer.display_no))
+        stored = self.scores.add(new_score(offer.id, score=40 + 10 * offer.display_no, text=offer))
         return StageResult(status="ok", artifact=stored)
 
 
@@ -133,7 +133,10 @@ def test_a_missing_precondition_is_skipped_and_emitted(
 
     [entry] = sink.by_event(SKIPPED_EVENT)
     assert (entry.level, entry.status) == ("warning", "skipped")
-    assert entry.payload == {"error_type": type(error).__name__}
+    assert entry.payload == {
+        "reason": "missing_precondition",  # the stage's skip says insufficient_text
+        "error_type": type(error).__name__,
+    }
 
 
 def test_any_other_error_is_emitted_and_the_worker_goes_on(sink: RecordingSink) -> None:

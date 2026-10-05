@@ -5,6 +5,7 @@ import {
   AGING_TAG,
   DREAM_TAG,
   fileNumber,
+  INSUFFICIENT_TEXT_TAG,
   PAUSED_CAPTION,
   PAUSED_MARK,
   rowName,
@@ -44,18 +45,24 @@ function metaParts(offer: OfferSummary): string[] {
  * selected (`aria-selected`, a 3px accent marker drawn by `::before`), aging (`data-aging`);
  * keyboard focus is the global outline. The row holds no control of its own. A `fetched` Offer
  * (story 8.4b) carries a mono pill, `to confirm`, at the end of its meta line: text, never colour
- * alone, and named in the row's accessible name; it goes once the posting is confirmed.
+ * alone, and named in the row's accessible name; it goes once the posting is confirmed. An Offer
+ * with too little text to score (quick fix QF-2) shows the tag `texte insuffisant` in its score
+ * cell instead of a numeral, the paused mark or `—`: bordered mono text on one line, right-aligned
+ * like the numerals, marked `lang="fr"`, never colour alone, and its accessible name says it; a
+ * stale Score is ignored here too. A `fetched` one shows `to confirm` instead of the tag.
  */
 export const OfferRow = forwardRef<HTMLDivElement, OfferRowProps>(function OfferRow(
   { offer, selected, active, onPick },
   ref,
 ) {
-  const score = offer.score ?? null;
-  const band = offer.score_band ?? null;
-  // A scored Offer is never shown as paused, whatever the payload says.
-  const paused = score === null ? (offer.paused ?? null) : null;
-  const parts = metaParts(offer);
   const toConfirm = offer.hydration === "fetched";
+  // A posting to confirm is shown as such: the thin-text tag gives way to `to confirm`.
+  const thin = offer.insufficient_text && !toConfirm;
+  const score = thin ? null : (offer.score ?? null);
+  const band = thin ? null : (offer.score_band ?? null);
+  // A scored Offer, or one too thin to score, is never shown as paused.
+  const paused = score === null && !thin ? (offer.paused ?? null) : null;
+  const parts = metaParts(offer);
   return (
     <div
       ref={ref}
@@ -72,6 +79,7 @@ export const OfferRow = forwardRef<HTMLDivElement, OfferRowProps>(function Offer
         isDream: offer.is_dream,
         isAging: offer.is_aging,
         toConfirm,
+        insufficientText: thin,
       })}
       tabIndex={active ? 0 : -1}
       data-aging={offer.is_aging ? "" : undefined}
@@ -114,14 +122,27 @@ export const OfferRow = forwardRef<HTMLDivElement, OfferRowProps>(function Offer
         data-part="score"
         data-band={band ?? undefined}
         data-paused={paused === null ? undefined : paused.reason}
+        data-insufficient-text={thin ? "" : undefined}
         className={`text-right font-serif text-score-numeric ${
           band === null ? "text-text-annotation" : BAND_CLASSES[band]
         }`}
       >
-        {score !== null ? score : paused !== null ? PAUSED_MARK : UNSCORED_MARK}
-        <span className="mt-1 block font-mono text-score-caption text-text-annotation">
-          {paused === null ? SCORE_CAPTION : PAUSED_CAPTION}
-        </span>
+        {thin ? (
+          <span
+            data-part="insufficient-text"
+            lang="fr"
+            className="inline-block border border-rule px-1 font-mono text-row-meta whitespace-nowrap text-text-primary"
+          >
+            {INSUFFICIENT_TEXT_TAG}
+          </span>
+        ) : (
+          <>
+            {score !== null ? score : paused !== null ? PAUSED_MARK : UNSCORED_MARK}
+            <span className="mt-1 block font-mono text-score-caption text-text-annotation">
+              {paused === null ? SCORE_CAPTION : PAUSED_CAPTION}
+            </span>
+          </>
+        )}
       </div>
     </div>
   );

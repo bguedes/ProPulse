@@ -163,6 +163,7 @@ function isOffer(value: unknown): value is OfferSummary {
     typeof value["age_label"] === "string" &&
     typeof value["is_dream"] === "boolean" &&
     typeof value["is_aging"] === "boolean" &&
+    typeof value["insufficient_text"] === "boolean" &&
     (SOURCES as readonly unknown[]).includes(value["source"]) &&
     member(HYDRATION_SET, value["hydration"]) &&
     optional(value["location"], (present) => typeof present === "string") &&

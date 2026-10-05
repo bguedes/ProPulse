@@ -1,6 +1,6 @@
 """Fakes for resolution's tests (8.3b, 8.4a, 8.4b, 8.5): a careers fetcher, the stores, a page."""
 
-from collections.abc import Collection, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from uuid import UUID
@@ -105,7 +105,12 @@ class MemoryResolutions:
     def exists(self, run_key: str) -> bool:
         return any(attempt.run_key == run_key for attempt in self.attempts)
 
-    def due(self, threshold: int, retry_before: str) -> list[UUID]:
+    def due(
+        self,
+        threshold: int,
+        retry_before: str,
+        declared: Callable[[str], bool] | None = None,
+    ) -> list[UUID]:
         return []
 
     def latest_for_offer(self, offer_id: UUID) -> ResolutionAttempt | None:

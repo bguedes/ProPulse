@@ -24,7 +24,7 @@ from propulse.pipeline.resolution import (
     ResolutionWorker,
     ResolveStage,
 )
-from propulse.pipeline.results import StageResult
+from propulse.pipeline.results import ScoreResult, StageResult
 from propulse.pipeline.scoring_worker import HOOK_FAILED_EVENT, ScoringWorker
 from propulse.ports.careers import CareersRun
 from tests.fixtures.cv.fakes import RecordingSink
@@ -44,6 +44,10 @@ LATER = datetime(2026, 10, 3, 6, 0, tzinfo=UTC)
 """A day after MemoryResolutions' attempts: any unreachable one is old enough to retry."""
 OFFER_ID = UUID("01920000-0000-7000-8000-0000000000aa")
 THRESHOLD = 70
+SCORABLE_SNIPPET = "Concevoir des architectures RAG et accompagner l'avant-vente. " * 4
+"""A snippet with enough text of its own to be scored (quick fix QF-2): a Score decides."""
+THIN_SNIPPET = "Architecte IA H/F · Thales · Paris"
+"""A LinkedIn digest card's snippet: too little text to score, eligible whatever its Score."""
 
 
 @pytest.fixture
@@ -59,6 +63,7 @@ def _offer(
     title: str = "Architecte IA H/F",
     location: str | None = "Paris",
     offer_id: UUID = OFFER_ID,
+    snippet: str = SCORABLE_SNIPPET,
 ) -> Offer:
     return Offer(
         id=offer_id,
@@ -69,7 +74,7 @@ def _offer(
         company=company,
         location=location,
         listing_url="https://www.linkedin.com/jobs/view/1",
-        snippet="text",
+        snippet=snippet,
         fingerprint="0" * 16,
         hydration="snippet_only",
         first_seen_at="2026-10-02T06:00:00.000Z",
@@ -251,6 +256,36 @@ def test_below_the_threshold_nothing_is_queued() -> None:
 
     assert not worker.enqueue_if_eligible(offer, _score(offer, THRESHOLD - 1))
     assert worker.pending() == 0
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        "low",
+        "skipped",
+        "failed",
+    ],
+)
+def test_a_thin_offer_of_a_registry_employer_is_queued_whatever_its_score(result: str) -> None:
+    worker = ResolutionWorker(Resolver(), REGISTRY, threshold=THRESHOLD)
+    offer = _offer(snippet=THIN_SNIPPET)
+    outcomes: dict[str, ScoreResult[OfferScore] | StageResult[OfferScore]] = {
+        "low": _score(offer, 25),  # a guess on a title, stored before quick fix QF-2
+        "skipped": ScoreResult(status="skipped", reason="insufficient_text"),
+        "failed": StageResult(status="failed", reason="x"),
+    }
+
+    assert worker.enqueue_if_eligible(offer, outcomes[result])
+    assert worker.pending() == 1
+
+
+def test_a_thin_offer_outside_the_registry_is_not_queued() -> None:
+    worker = ResolutionWorker(Resolver(), REGISTRY, threshold=THRESHOLD)
+    offer = _offer(company="Databricks", snippet=THIN_SNIPPET)
+
+    assert not worker.enqueue_if_eligible(
+        offer, ScoreResult(status="skipped", reason="insufficient_text")
+    )
 
 
 def test_a_company_outside_the_registry_is_not_queued() -> None:
@@ -497,7 +532,12 @@ class DueOffers:
             raise RuntimeError("unreadable row")
         return self.good
 
-    def due(self, threshold: int, retry_before: str) -> list[UUID]:
+    def due(
+        self,
+        threshold: int,
+        retry_before: str,
+        declared: Callable[[str], bool] | None = None,
+    ) -> list[UUID]:
         return [self.broken, self.good.id]
 
 

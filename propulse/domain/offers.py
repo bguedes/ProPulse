@@ -3,7 +3,8 @@
 A :class:`RawOffer` is what a source yields; the store turns it into an :class:`Offer` by giving
 it an id, a monotonic ``display_no`` and a fingerprint. :class:`OfferDTO` is what the API
 answers: the Offer plus the server-computed fields; the scoring fields are omitted until the
-Scorer sets them, ``is_aging``, ``age_label`` and ``is_dream`` are always present. ``paused``
+Scorer sets them, ``is_aging``, ``age_label``, ``is_dream`` and ``insufficient_text`` (quick fix
+QF-2) are always present. ``paused``
 (a :class:`Paused`) is sent only for an unscored Offer the Scorer has set aside.
 :func:`propulse.domain.scoring.describe` builds it. ``field_list`` (story 3.3) is the form the
 apply URL is expected to lead to, computed from the URL string on every read and never stored.
@@ -31,6 +32,7 @@ from propulse.domain.ats import AtsTarget, anticipate
 from propulse.domain.cost import next_month_start
 from propulse.domain.hashing import short_hash
 from propulse.domain.jobs import OfferJob
+from propulse.domain.scorable import text_is_insufficient
 
 MANUAL_SOURCE: Final = "manual"
 LINKEDIN_SOURCE: Final = "linkedin"
@@ -193,6 +195,9 @@ class OfferDTO(Offer):
             confirmation (story 8.4b).
         posting_match: That found posting; filled by the detail read only, ``null`` without
             one and everywhere else; the list items leave it out.
+        insufficient_text: The Offer has no description and too little snippet text to be
+            scored (quick fix QF-2, :mod:`propulse.domain.scorable`); computed on read, never
+            stored; always sent. While it holds, no Score is sent, an older one included.
     """
 
     hydration: HydrationView  # type: ignore[assignment]  # the API's wider view of the stored value
@@ -212,6 +217,7 @@ class OfferDTO(Offer):
     job: OfferJob | None = None
     answers: tuple[AnswerView, ...] | None = None
     posting_match: PostingMatch | None = None
+    insufficient_text: bool
 
     @model_validator(mode="before")
     @classmethod
@@ -222,6 +228,31 @@ class OfferDTO(Offer):
             return {**data, "field_list": anticipate(url if isinstance(url, str) else None)}
         return data
 
+    @model_validator(mode="before")
+    @classmethod
+    def _thin_text(cls, data: object) -> object:
+        """Compute ``insufficient_text`` from the text fields; refuse a contradicting value.
+
+        A list item carries no ``description``: one that says ``false`` is taken as described
+        (the server computed it from the full text), so only a ``true`` is checked there.
+        """
+        if not isinstance(data, Mapping):
+            return data
+        given = data.get("insufficient_text")
+        location, description = data.get("location"), data.get("description")
+        if given is False and "description" not in data:
+            return data
+        thin = text_is_insufficient(
+            title=str(data.get("title") or ""),
+            company=str(data.get("company") or ""),
+            location=location if isinstance(location, str) else None,
+            snippet=str(data.get("snippet") or ""),
+            description=description if isinstance(description, str) else None,
+        )
+        if given is not None and given != thin:
+            raise ValueError("insufficient_text contradicts the Offer's text")
+        return {**data, "insufficient_text": thin}
+
     @classmethod
     def of(
         cls,
@@ -230,6 +261,7 @@ class OfferDTO(Offer):
         is_aging: bool,
         age_label: str,
         scored: Mapping[str, object] | None = None,
+        insufficient_text: bool | None = None,
     ) -> "OfferDTO":
         """The DTO of ``offer``, with the server-computed fields given.
 
@@ -238,8 +270,12 @@ class OfferDTO(Offer):
             is_aging: Whether it is aging.
             age_label: How long ago it was first seen (``Nm``, ``Nh`` or ``Nd``).
             scored: The scoring fields (names in :data:`SERVER_FIELDS`), when it was scored.
+            insufficient_text: The thin-text flag, when the caller computed it (``describe``);
+                computed from the Offer otherwise. A value the rule contradicts is refused.
         """
-        computed = {"is_aging": is_aging, "age_label": age_label}
+        computed: dict[str, object] = {"is_aging": is_aging, "age_label": age_label}
+        if insufficient_text is not None:
+            computed["insufficient_text"] = insufficient_text
         return cls.model_validate({**offer.model_dump(), **(scored or {}), **computed})
 
     def to_json(self) -> dict[str, Any]:

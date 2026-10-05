@@ -17,21 +17,26 @@ from propulse.api.offer_cli import add_offer_parser, run_offer, score_timeout
 from propulse.api.offer_client import OfferApiError, OfferClient, score_read_timeout
 from propulse.config.models import ImportBudgetError, call_budget, load_model_config
 from propulse.domain.llm import LlmRole
-from propulse.domain.offers import Offer
+from propulse.domain.offers import LINKEDIN_SOURCE, Offer, RawOffer
 from propulse.domain.preconditions import CheckOutcome, CheckResult, GateReport, Precondition
 from propulse.domain.scoring import OfferScore
 from propulse.pipeline.manual_offer import ManualOfferService
 from propulse.pipeline.offer_scoring import OfferScoring
-from propulse.pipeline.results import StageResult
+from propulse.pipeline.resolution import ResolutionWorker
+from propulse.pipeline.results import ScoreResult, StageResult
+from propulse.pipeline.stages.score import ScoreStage
 from propulse.ports.errors import CriteriaMissing, NoCvImported, StoreUnavailable
-from tests.fixtures.cv.fakes import RecordingSink
+from tests.fixtures.cv.fakes import FakeGateway, MemoryInputs, RecordingSink
 from tests.fixtures.offers import MemoryOffers
+from tests.fixtures.resolution import REGISTRY
 from tests.fixtures.scoring import (
     CRITERIA,
     NOW,
     MemoryCriteria,
+    MemoryLedger,
     MemoryScores,
     criteria_version,
+    cv_version,
     new_score,
 )
 
@@ -65,8 +70,8 @@ class Scorer:
         if self.error is not None:
             raise self.error
         if self.status != "ok":
-            return StageResult(status=self.status, reason="the SCORER model refused")  # type: ignore[arg-type]
-        new = new_score(offer.id, score=self.by_no.get(offer.display_no, 80))
+            return ScoreResult(status=self.status, reason="the SCORER model refused")  # type: ignore[arg-type]
+        new = new_score(offer.id, score=self.by_no.get(offer.display_no, 80), text=offer)
         languages = self.languages.get(offer.display_no, new.required_languages)
         stored = self.scores.add(new.model_copy(update={"required_languages": languages}))
         return StageResult(status="ok", artifact=stored)
@@ -149,6 +154,62 @@ def test_score_now_then_the_default_queue_and_all(rig: Rig) -> None:
     assert listing["meta"] == {"hidden": 1}
     assert [item["display_no"] for item in everything] == [2, 1, 3]
     assert rig.client.get("/api/offers/2").json()["data"]["score_band"] == "high"
+
+
+def _digest_card(rig: Rig, number: int) -> Offer:
+    """A LinkedIn digest card as the watcher stores it: title, company, place, nothing else."""
+    fields = (f"Architecte IA {number}", "Thales", "Paris")
+    return rig.offers.add(
+        RawOffer(
+            source=LINKEDIN_SOURCE,
+            native_id=str(4000 + number),
+            title=fields[0],
+            company=fields[1],
+            location=fields[2],
+            listing_url=f"https://www.linkedin.com/jobs/view/{4000 + number}",
+            snippet=" · ".join(fields),
+        ),
+        hydration="snippet_only",
+        description=None,
+    ).offer
+
+
+def test_a_thin_offer_carries_the_flag_no_stale_score_and_stays_in_the_default_list(
+    rig: Rig,
+) -> None:
+    rig.add(1)
+    rig.scorer.by_no = {1: 40}
+    rig.client.post("/api/offers/1/score")  # below the threshold: hidden
+    card = _digest_card(rig, 2)
+    rig.scores.add(new_score(card.id, score=25))  # a guess on a title, from before QF-2
+
+    listing = rig.client.get("/api/offers").json()
+    detail = rig.client.get("/api/offers/2").json()["data"]
+
+    [thin] = listing["data"]
+    assert thin["display_no"] == 2
+    assert thin["insufficient_text"] is True
+    assert "score" not in thin and "score_band" not in thin and "rationale" not in thin
+    assert listing["meta"] == {"hidden": 1}  # only the scored Offer below the threshold
+    assert detail["insufficient_text"] is True and "score" not in detail
+    everything = rig.client.get("/api/offers?all=true").json()["data"]
+    assert {item["display_no"]: item["insufficient_text"] for item in everything} == {
+        1: False,
+        2: True,
+    }
+    assert [row.score for row in rig.scores.rows if row.offer_id == card.id] == [25]  # kept
+
+
+def test_scoring_a_thin_offer_now_answers_skipped(rig: Rig) -> None:
+    _digest_card(rig, 1)
+    rig.scorer.status = "skipped"
+
+    response = rig.client.post("/api/offers/1/score")
+
+    assert response.status_code == 200
+    data = response.json()["data"]
+    assert data["status"] == "skipped" and data["cache_hit"] is False
+    assert data["offer"]["insufficient_text"] is True and "score" not in data["offer"]
 
 
 @pytest.mark.parametrize(
@@ -522,3 +583,54 @@ def test_offer_score_waits_twice_the_scorer_budget_plus_a_margin() -> None:
     assert code == 1
     budget = call_budget(load_model_config(), LlmRole.SCORER)
     assert requests[0].extensions["timeout"]["read"] == 2 * budget + 60 == 1140
+
+
+@pytest.mark.parametrize("query", ["", "?force=true"])
+def test_scoring_a_thin_registry_offer_now_hands_it_to_resolution(query: str) -> None:
+    offers, scores = MemoryOffers(), MemoryScores()
+    inputs = MemoryInputs()
+    inputs.versions = [cv_version()]
+    gateway = FakeGateway()
+    stage = ScoreStage(
+        gateway,
+        criteria=MemoryCriteria(CRITERIA),
+        inputs=inputs,
+        scores=scores,
+        ledger=MemoryLedger(),
+        call_budget_s=60.0,
+        chain_version="c" * 16,
+    )
+    resolver = ResolutionWorker(lambda offer: None, REGISTRY, threshold=50)
+    scoring = OfferScoring(
+        offers,
+        scores,
+        MemoryCriteria(CRITERIA),
+        stage.run,
+        threshold=50,
+        clock=lambda: NOW,
+        on_scored=resolver.enqueue_if_eligible,
+    )
+    app = create_app(
+        lambda: GREEN, offers=ManualOfferService(offers), scoring=scoring, criteria=scoring, ttl=0
+    )
+    thales = offers.add(
+        RawOffer(
+            source=LINKEDIN_SOURCE,
+            native_id="4001",
+            title="Architecte IA",
+            company="Thales",
+            location="Paris",
+            listing_url="https://www.linkedin.com/jobs/view/4001",
+            snippet="Architecte IA · Thales · Paris",
+        ),
+        hydration="snippet_only",
+        description=None,
+    ).offer
+
+    with TestClient(app, headers=CLI) as client:
+        response = client.post(f"/api/offers/{thales.display_no}/score{query}")
+
+    assert response.status_code == 200
+    assert response.json()["data"]["status"] == "skipped"
+    assert gateway.calls == []  # the real stage called no model, forced or not
+    assert resolver.pending() == 1  # handed over, as the worker's on_scored does

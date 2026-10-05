@@ -1118,6 +1118,7 @@ def wire_services(
         threshold=settings.score_threshold,
         on_criteria=worker.enqueue_stale,
         parked=worker.parked,
+        on_scored=None if resolver is None else resolver.enqueue_if_eligible,
     )
     enabled = ensemble_on(settings, ensemble_budgets)  # read once: one warning per boot
     adapter = AdaptStage(

@@ -6,6 +6,10 @@ Criteria are validated here and stored as a new version; storing them queues eve
 is unscored or stale. Criteria identical to the current version are not stored again and queue
 nothing.
 
+Scoring now (``score``) hands an ``ok`` or ``skipped`` result to the optional ``on_scored``
+hook, as the worker does (quick fix QF-2: a thin Offer of a registry employer goes to
+resolution); what the hook raises is emitted as ``offer.score_hook_failed``, never raised.
+
 An unscored Offer the worker has parked carries ``paused`` (why, and when it is tried again),
 read through the injected ``parked`` lookup; a scored Offer never does.
 """
@@ -29,7 +33,8 @@ from propulse.domain.scoring import (
     describe,
     rank,
 )
-from propulse.pipeline.results import StageResult
+from propulse.pipeline.results import ScoreResult
+from propulse.pipeline.scoring_worker import HANDED_OVER, HOOK_FAILED_EVENT, OnScored
 from propulse.ports.errors import CriteriaInvalid, CriteriaMissing
 from propulse.ports.offers import OfferRepository
 from propulse.ports.scoring import CriteriaRepository, ScoreRepository
@@ -53,7 +58,7 @@ class CriteriaStored(NamedTuple):
     created: bool
 
 
-type Scorer = Callable[..., StageResult[OfferScore]]
+type Scorer = Callable[..., ScoreResult[OfferScore]]
 type Clock = Callable[[], datetime]
 type Parked = Callable[[], Mapping[UUID, Paused]]
 
@@ -105,6 +110,7 @@ class OfferScoring:
         clock: Clock = _system_clock,
         on_criteria: Callable[[], None] = _nothing,
         parked: Parked = _none_parked,
+        on_scored: OnScored | None = None,
     ) -> None:
         """Wire the service.
 
@@ -119,6 +125,8 @@ class OfferScoring:
                 or stale Offers.
             parked: The Offers the worker has parked, with why and when; read-only. Without a
                 worker, nothing is parked.
+            on_scored: Called with the Offer and its result after an ``ok`` or ``skipped``
+                ``score``; what it raises is emitted, never propagated.
         """
         self._offers = offers
         self._scores = scores
@@ -128,6 +136,7 @@ class OfferScoring:
         self._clock = clock
         self._on_criteria = on_criteria
         self._parked = parked
+        self._on_scored = on_scored
 
     def describe(self, offer: Offer) -> OfferDTO:
         """``offer`` with its current Score and ``is_aging``.
@@ -175,7 +184,7 @@ class OfferScoring:
 
     def score(
         self, offer: Offer, *, force: bool = False
-    ) -> tuple[StageResult[OfferScore], OfferDTO]:
+    ) -> tuple[ScoreResult[OfferScore], OfferDTO]:
         """Score ``offer`` now, then describe it.
 
         Raises:
@@ -184,6 +193,18 @@ class OfferScoring:
             StoreError: The store could not be read.
         """
         result = self._score(offer, force=force)
+        if self._on_scored is not None and result.status in HANDED_OVER:
+            try:
+                self._on_scored(offer, result)
+            except Exception as err:  # the hand-over must never affect scoring
+                observability.emit(
+                    HOOK_FAILED_EVENT,
+                    component=Component.SCORER,
+                    level="error",
+                    offer_id=offer.id,
+                    status="failed",
+                    payload=observability.describe_error(err),
+                )
         return result, self.describe(offer)
 
     def current_criteria(self) -> CriteriaVersion:

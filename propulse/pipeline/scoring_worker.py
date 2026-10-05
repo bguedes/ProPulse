@@ -31,12 +31,19 @@ this month, why, and when each will be tried again; one parked in an earlier mon
 (the next sweep releases it, so it reads as queued).
 A sweep that queues anything emits ``offer.score_requeued`` with the count and the reason.
 
-After an ``ok`` result, the optional ``on_scored`` hook receives the Offer and its result (story
-8.3b hands it to the resolution worker). It runs isolated: whatever it raises is emitted as
-``offer.score_hook_failed`` and never touches scoring, its failure counts or its parks.
+An Offer with too little text to score (quick fix QF-2) comes back ``skipped`` without a model
+call: nothing is counted or parked, and no sweep queues it again, since
+``stale_or_unscored`` leaves it out; a hydration (``enqueue``) brings it back with its text.
+
+After an ``ok`` or ``skipped`` result, the optional ``on_scored`` hook receives the Offer and its
+result (story 8.3b hands it to the resolution worker, which may resolve a thin Offer). It runs
+isolated: whatever it raises is emitted as ``offer.score_hook_failed`` and never touches
+scoring, its failure counts or its parks.
 
 Nothing the worker meets is raised to the adder: a missing precondition is emitted as
-``offer.score_skipped``, any other error as ``offer.score_worker_failed``, by type name only.
+``offer.score_skipped`` with the reason ``missing_precondition`` (the stage emits the same
+event with ``insufficient_text``; see :data:`propulse.pipeline.stages.score.SKIPPED_EVENT`),
+any other error as ``offer.score_worker_failed``, by type name only.
 The stage emits its own outcomes.
 """
 
@@ -54,26 +61,31 @@ from propulse.domain.components import Component
 from propulse.domain.cost import month_of
 from propulse.domain.offers import MAX_SCORE_FAILURES, Offer, Paused, PauseReason
 from propulse.domain.scoring import OfferScore
-from propulse.pipeline.results import StageResult, StageStatus
-from propulse.pipeline.stages.score import STORE_FAILED
+from propulse.pipeline.results import ScoreResult, ScoreStatus
+from propulse.pipeline.stages.score import (
+    SKIPPED_EVENT,
+    SKIPPED_MISSING_PRECONDITION,
+    STORE_FAILED,
+)
 from propulse.ports.errors import CriteriaMissing, NoCvImported
 from propulse.ports.offers import OfferRepository
 from propulse.ports.scoring import ScoreRepository
 
-SKIPPED_EVENT: Final = "offer.score_skipped"
 WORKER_FAILED_EVENT: Final = "offer.score_worker_failed"
 STOP_TIMEOUT_EVENT: Final = "offer.score_worker_stop_timeout"
 REQUEUED_EVENT: Final = "offer.score_requeued"
 PARKED_EVENT: Final = "offer.score_parked"
 HOOK_FAILED_EVENT: Final = "offer.score_hook_failed"
+HANDED_OVER: Final[frozenset[ScoreStatus]] = frozenset({"ok", "skipped"})
+"""The results ``on_scored`` receives: a Score, or a thin Offer the Scorer skipped (QF-2)."""
 STOP_TIMEOUT_S: Final = 5.0
 GATE_POLL_S: Final = 15.0
 QUEUE_POLL_S: Final = 0.5
 STALE_SWEEP_S: Final = 3600.0
 MAX_FAILURES: Final = MAX_SCORE_FAILURES
 
-type Scorer = Callable[[Offer], StageResult[OfferScore]]
-type OnScored = Callable[[Offer, StageResult[OfferScore]], object]
+type Scorer = Callable[[Offer], ScoreResult[OfferScore]]
+type OnScored = Callable[[Offer, ScoreResult[OfferScore]], object]
 type Ready = Callable[[], bool]
 type Monotonic = Callable[[], float]
 type WallClock = Callable[[], datetime]
@@ -114,8 +126,8 @@ class ScoringWorker:
             sweep_s: How often the loop sweeps for unscored Offers, in seconds.
             clock: A monotonic clock, in seconds; it times the sweeps.
             now: The wall clock, timezone-aware; its UTC month releases the parked Offers.
-            on_scored: Called with the Offer and its result after each ``ok`` result; what it
-                raises is emitted, never propagated.
+            on_scored: Called with the Offer and its result after each ``ok`` or ``skipped``
+                result; what it raises is emitted, never propagated.
         """
         self._score = score
         self._offers = offers
@@ -312,7 +324,7 @@ class ScoringWorker:
             if offer is not None:
                 result = self._score(offer)
                 self._settle(offer_id, result.status, result.reason)
-                if result.status == "ok":
+                if result.status in HANDED_OVER:
                     self._hand_over(offer, result)
         except (CriteriaMissing, NoCvImported) as err:
             self._report(SKIPPED_EVENT, offer_id, err, level="warning")
@@ -321,7 +333,7 @@ class ScoringWorker:
             self._report(WORKER_FAILED_EVENT, offer_id, err)
             self._settle(offer_id, "failed", None)  # a raise may follow a paid call: count it
 
-    def _hand_over(self, offer: Offer, result: StageResult[OfferScore]) -> None:
+    def _hand_over(self, offer: Offer, result: ScoreResult[OfferScore]) -> None:
         """Call ``on_scored``; whatever it raises is emitted and goes no further."""
         if self._on_scored is None:
             return
@@ -330,10 +342,10 @@ class ScoringWorker:
         except Exception as err:  # the hook must never affect scoring
             self._report(HOOK_FAILED_EVENT, offer.id, err)
 
-    def _settle(self, offer_id: UUID, status: StageStatus, reason: str | None) -> None:
+    def _settle(self, offer_id: UUID, status: ScoreStatus, reason: str | None) -> None:
         """Count a failure, park a cap refusal or an Offer failed ``MAX_FAILURES`` times."""
         match status:
-            case "ok":
+            case "ok" | "skipped":  # a skip called no model: nothing to count
                 with self._lock:
                     self._failures = {k: v for k, v in self._failures.items() if k != offer_id}
             case "degraded":
@@ -371,5 +383,9 @@ class ScoringWorker:
             level="warning" if level == "warning" else "error",
             offer_id=offer_id,
             status="skipped" if event == SKIPPED_EVENT else "failed",
-            payload=observability.describe_error(error),
+            payload=(
+                {"reason": SKIPPED_MISSING_PRECONDITION, **observability.describe_error(error)}
+                if event == SKIPPED_EVENT
+                else observability.describe_error(error)
+            ),
         )

@@ -27,6 +27,7 @@ from propulse.domain.offers import Offer, OfferDTO, Paused, ScoreBand, TargetLan
 from propulse.domain.run_keys import config_version as config_version
 from propulse.domain.run_keys import forced_run_key as forced_run_key
 from propulse.domain.run_keys import stage_run_key
+from propulse.domain.scorable import has_insufficient_text, score_matches_text
 
 STAGE: Final = "score"
 LANGUAGE_CAP: Final = 69
@@ -240,6 +241,8 @@ class NewOfferScore(BaseModel):
         prompt_version: The short hash of the prompt text.
         criteria_version: The criteria version scored against.
         cv_version: The CV input version scored against.
+        text_hash: :func:`propulse.domain.scorable.text_hash` of the Offer's text as scored
+            (quick fix QF-2); ``None`` on a row stored before it.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -256,6 +259,7 @@ class NewOfferScore(BaseModel):
     prompt_version: str
     criteria_version: int
     cv_version: int
+    text_hash: str | None = Field(default=None, pattern=r"^[0-9a-f]{16}$")
 
 
 class OfferScore(NewOfferScore):
@@ -423,24 +427,34 @@ def describe(
     """The DTO of ``offer``, with its current Score when it has one.
 
     ``paused`` is carried only while the Offer is unscored: a scored Offer is never paused.
+    Quick fix QF-2: ``insufficient_text`` is computed here, once. An Offer with too little text
+    to score (:func:`propulse.domain.scorable.has_insufficient_text`) is described unscored and
+    unpaused whatever is stored: the rule takes precedence over a numeral guessed from a title.
+    A Score that judged another text than the Offer's current one (a guess on its snippet,
+    before a hydration: :func:`propulse.domain.scorable.score_matches_text`) is not shown
+    either. Stored rows are left as they are.
     """
+    thin = has_insufficient_text(offer)
+    current = score is not None and not thin and score_matches_text(offer, score.text_hash)
+    shown = score if current else None
     scored: dict[str, object] | None
-    if score is None:
-        scored = None if paused is None else {"paused": paused}
+    if shown is None:
+        scored = None if paused is None or thin else {"paused": paused}
     else:
         scored = {
-            "score": score.score,
-            "score_band": score.band,
-            "rationale": score.rationale,
-            "matched": score.matched,
-            "missed": score.missed,
-            "target_language": score.target_language,
+            "score": shown.score,
+            "score_band": shown.band,
+            "rationale": shown.rationale,
+            "matched": shown.matched,
+            "missed": shown.missed,
+            "target_language": shown.target_language,
         }
     return OfferDTO.of(
         offer,
         is_aging=is_aging(offer.first_seen_at, now),
         age_label=age_label(offer.first_seen_at, now),
         scored=scored,
+        insufficient_text=thin,
     )
 
 
@@ -460,8 +474,9 @@ def default_queue(
 
     An Offer whose Score requires a language outside the current ``working_languages`` is left
     out whatever its Score. A dream Offer is kept whatever its Score or language, and ranked
-    where its Score puts it. Sorted by Score, highest first, unscored last; ties keep the newest
-    number first.
+    where its Score puts it. An Offer with too little text to score is kept whatever its stored
+    Score says (quick fix QF-2): it carries no Score, so it ranks with the unscored. Sorted by
+    Score, highest first, unscored last; ties keep the newest number first.
 
     Args:
         offers: Each Offer's DTO with its current Score, if any.
@@ -472,9 +487,10 @@ def default_queue(
         dto
         for dto, score in offers
         if dto.is_dream
+        or dto.insufficient_text
         or (
-            (dto.score is None or dto.score >= threshold)
-            and not is_blocked(score, working_languages)
+            dto.score is None
+            or (dto.score >= threshold and not is_blocked(score, working_languages))
         )
     ]
     return rank(kept)

@@ -5,7 +5,8 @@ the domain unit of work. Rows are append-only (migration ``0023`` triggers). An 
 candidates are written in one ``BEGIN IMMEDIATE`` unit of work; a run key already stored is
 refused by the unique index and nothing is written. An Offer's latest attempt is its highest
 id (UUIDv7, so the last written). :meth:`StoreResolutions.due` reads, for the resolution
-worker's sweep, the Offers whose latest Score reaches a threshold and that have no attempt or
+worker's sweep, the Offers whose latest Score reaches a threshold, or whose text is too thin to
+score whatever their Score (quick fix QF-2), and that have no attempt or
 an ``employer_unreachable`` one old enough to retry, or whose latest attempt found candidates
 and whose first undecided candidate has no ``ok`` read yet: never read, or last read
 ``unreachable`` long enough ago to retry (stories 8.4a, 8.4b). "Undecided" reads the match
@@ -24,7 +25,7 @@ from sqlalchemy.exc import OperationalError, SQLAlchemyError
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from propulse.adapters.store.audit_log import StoreBase
-from propulse.adapters.store.offers import OfferRow
+from propulse.adapters.store.offer_text import is_thin, text_rows
 from propulse.adapters.store.posting_matches import PostingMatchDecisionRow, to_decision
 from propulse.adapters.store.postings import CHUNK, PostingReadRow
 from propulse.adapters.store.scores import OfferScoreRow
@@ -257,8 +258,17 @@ class StoreResolutions:
         except SQLAlchemyError as err:
             raise StoreError(_READ_FAILED) from err
 
-    def due(self, threshold: int, retry_before: str) -> list[UUID]:
-        """The Offers to resolve or whose next candidate to read, in stored order (see the port)."""
+    def due(
+        self,
+        threshold: int,
+        retry_before: str,
+        declared: Callable[[str], bool] | None = None,
+    ) -> list[UUID]:
+        """The Offers to resolve or whose next candidate to read, in stored order (see the port).
+
+        No description is loaded: whether one is present is decided in SQL, and the thin rule
+        runs only on the undescribed Offers of a declared company.
+        """
         scores = select(OfferScoreRow.offer_id, OfferScoreRow.score).order_by(
             OfferScoreRow.created_at, OfferScoreRow.id
         )
@@ -289,7 +299,12 @@ class StoreResolutions:
                     decisions=_decisions_of(session),
                     reads=_Reads.of(session.execute(reads)),
                 )
-                ids = list(session.scalars(select(OfferRow.id).order_by(OfferRow.display_no)))
+                eligible = [
+                    row.id
+                    for row in text_rows(session)
+                    if (declared is None or declared(row.company))
+                    and (latest_score.get(row.id, -1) >= threshold or is_thin(row))
+                ]
         except StoreError:
             raise
         except OperationalError as err:
@@ -299,9 +314,8 @@ class StoreResolutions:
         try:
             return [
                 UUID(value)
-                for value in ids
-                if latest_score.get(value, -1) >= threshold
-                and _is_due(value, latest_attempt.get(value), sweep, retry_before)
+                for value in eligible
+                if _is_due(value, latest_attempt.get(value), sweep, retry_before)
             ]
         except ValueError as err:
             raise StoreError(_ROW_INVALID) from err

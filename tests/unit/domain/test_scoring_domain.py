@@ -165,7 +165,7 @@ def test_the_default_queue_drops_offers_below_the_threshold_and_ranks_the_rest()
 
 def test_describe_computes_every_server_field() -> None:
     item = offer(first_seen_at="2026-09-10T00:00:00.000Z")
-    stored = OfferScore(**new_score(item.id, score=72).model_dump(), created_at="x")
+    stored = OfferScore(**new_score(item.id, score=72, text=item).model_dump(), created_at="x")
     dto = describe(item, now=NOW, score=stored)
     bare = describe(offer(), now=NOW)
 
@@ -182,7 +182,9 @@ def test_describe_computes_every_server_field() -> None:
 def _stored(item_score: int, languages: tuple[str, ...]) -> tuple[OfferDTO, OfferScore]:
     item = offer(7)
     stored = OfferScore(
-        **new_score(item.id, score=item_score).model_dump(exclude={"required_languages"}),
+        **new_score(item.id, score=item_score, text=item).model_dump(
+            exclude={"required_languages"}
+        ),
         required_languages=languages,
         created_at="x",
     )

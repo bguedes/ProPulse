@@ -105,6 +105,16 @@ describe("validation", () => {
     });
   });
 
+  it.each([
+    ["without it", undefined],
+    ["as a string", "true"],
+    ["as null", null],
+  ])("refuses a row whose thin-text flag is missing or not a boolean: %s", async (_, flag) => {
+    const { insufficient_text: __, ...bare } = row;
+    const sent = flag === undefined ? bare : { ...bare, insufficient_text: flag };
+    await expect(listOffers(answer([sent]))).rejects.toMatchObject({ code: "unreadable" });
+  });
+
   it("reads a paused row with its retry date", async () => {
     const { description: __, ...unscored } = offer(2);
     const paused = [

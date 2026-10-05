@@ -5345,6 +5345,10 @@
                 "type": "null"
               }
             ]
+          },
+          "insufficient_text": {
+            "type": "boolean",
+            "title": "Insufficient Text"
           }
         },
         "additionalProperties": false,
@@ -5364,10 +5368,11 @@
           "is_dream",
           "is_aging",
           "age_label",
-          "field_list"
+          "field_list",
+          "insufficient_text"
         ],
         "title": "OfferDTO",
-        "description": "An Offer as the API answers it, with the server-computed fields.\n\nAttributes:\n    score: The Score in ``[0, 100]``, once scored.\n    score_band: ``high``, ``mid`` or ``low``, once scored.\n    rationale: Why, naming matches and misses, once scored.\n    matched: The criteria and skills the Offer matches, once scored.\n    missed: Those it misses, once scored.\n    target_language: ``en`` or ``fr``, once scored.\n    paused: Why the Scorer set it aside and when it will retry; only while unscored.\n    is_aging: More than 7 days since it was first seen; always sent.\n    age_label: How long ago it was first seen: ``Nm``, ``Nh`` or ``Nd``; always sent.\n    is_dream: Whether Bruno filed it as a dream role; always sent.\n    field_list: The fields the form behind its apply URL (else its listing URL) is expected\n        to ask for (story 3.3); computed on read, never stored; always sent, values empty\n        until the detail read fills them from the confirmed CV.\n    job: The Offer's latest generation job (story 3.7B); filled by the detail read only,\n        ``null`` everywhere else and without a job; the list items leave it out.\n    answers: Its open questions, each drafted answer merged with Bruno's edit (story 3.8);\n        filled by the detail read only, ``[]`` without an open question, ``null`` before\n        any draft or edit and everywhere else; the list items leave it out.\n    hydration: The stored hydration, or ``fetched`` while a found posting awaits Bruno's\n        confirmation (story 8.4b).\n    posting_match: That found posting; filled by the detail read only, ``null`` without\n        one and everywhere else; the list items leave it out."
+        "description": "An Offer as the API answers it, with the server-computed fields.\n\nAttributes:\n    score: The Score in ``[0, 100]``, once scored.\n    score_band: ``high``, ``mid`` or ``low``, once scored.\n    rationale: Why, naming matches and misses, once scored.\n    matched: The criteria and skills the Offer matches, once scored.\n    missed: Those it misses, once scored.\n    target_language: ``en`` or ``fr``, once scored.\n    paused: Why the Scorer set it aside and when it will retry; only while unscored.\n    is_aging: More than 7 days since it was first seen; always sent.\n    age_label: How long ago it was first seen: ``Nm``, ``Nh`` or ``Nd``; always sent.\n    is_dream: Whether Bruno filed it as a dream role; always sent.\n    field_list: The fields the form behind its apply URL (else its listing URL) is expected\n        to ask for (story 3.3); computed on read, never stored; always sent, values empty\n        until the detail read fills them from the confirmed CV.\n    job: The Offer's latest generation job (story 3.7B); filled by the detail read only,\n        ``null`` everywhere else and without a job; the list items leave it out.\n    answers: Its open questions, each drafted answer merged with Bruno's edit (story 3.8);\n        filled by the detail read only, ``[]`` without an open question, ``null`` before\n        any draft or edit and everywhere else; the list items leave it out.\n    hydration: The stored hydration, or ``fetched`` while a found posting awaits Bruno's\n        confirmation (story 8.4b).\n    posting_match: That found posting; filled by the detail read only, ``null`` without\n        one and everywhere else; the list items leave it out.\n    insufficient_text: The Offer has no description and too little snippet text to be\n        scored (quick fix QF-2, :mod:`propulse.domain.scorable`); computed on read, never\n        stored; always sent. While it holds, no Score is sent, an older one included."
       },
       "OfferEnvelope": {
         "properties": {
@@ -5660,6 +5665,10 @@
             "type": "string",
             "minLength": 2,
             "title": "Age Label"
+          },
+          "insufficient_text": {
+            "type": "boolean",
+            "title": "Insufficient Text"
           }
         },
         "type": "object",
@@ -5677,7 +5686,8 @@
           "first_seen_at",
           "is_dream",
           "is_aging",
-          "age_label"
+          "age_label",
+          "insufficient_text"
         ],
         "title": "OfferSummary",
         "description": "An Offer as ``GET /api/offers`` lists it: :class:`OfferDTO` without its text, its apply URL, its field list, its latest job and its answers (:data:`LIST_OMITTED`)."

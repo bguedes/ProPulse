@@ -356,6 +356,18 @@ def test_a_scored_aging_offer_names_its_language_and_its_age() -> None:
     assert observability.render_scored(dto, cache_hit=True).endswith("aging: yes (stored result)")
 
 
+def test_a_thin_offer_reads_texte_insuffisant_in_the_listing_and_the_score_line() -> None:
+    dto = _dto(description=None, snippet="Architect · Corp", is_aging=True)
+
+    assert dto.insufficient_text is True
+    assert observability.render_offers([dto])[0] == (
+        "#1 Architect | Corp | - | texte insuffisant | aging"
+    )
+    assert observability.render_scored(dto, cache_hit=False) == (
+        "Offer #1 not scored: texte insuffisant, aging: yes"
+    )
+
+
 def test_the_listing_and_the_add_lines() -> None:
     dto = _dto(title="Arch\nitect")
 

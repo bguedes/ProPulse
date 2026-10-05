@@ -5,7 +5,7 @@ index's cause, and its candidates, best first. Nothing is ever updated or delete
 attempt is a new row.
 """
 
-from collections.abc import Collection, Mapping
+from collections.abc import Callable, Collection, Mapping
 from typing import Protocol
 from uuid import UUID
 
@@ -34,15 +34,24 @@ class ResolutionRepository(Protocol):
         """
         ...
 
-    def due(self, threshold: int, retry_before: str) -> list[UUID]:
+    def due(
+        self,
+        threshold: int,
+        retry_before: str,
+        declared: Callable[[str], bool] | None = None,
+    ) -> list[UUID]:
         """The Offers a sweep should resolve, or whose next candidate it should read, in order.
 
-        Those whose latest Score is at or above ``threshold`` and which have no attempt, or
+        Those whose latest Score is at or above ``threshold``, or whose text is too thin to
+        score whatever their Score (quick fix QF-2,
+        :func:`propulse.domain.scorable.has_insufficient_text`), and which have no attempt, or
         whose latest attempt is ``employer_unreachable`` and was stored before
         ``retry_before`` (UTC ISO-8601 with a trailing ``Z``), or whose latest attempt is
         ``candidates_found`` and whose first undecided candidate (story 8.4b: no match decision
         bars it) has no ``ok`` posting read, and was never read or was last read
-        ``unreachable`` before ``retry_before`` (story 8.4a). Companies are not filtered.
+        ``unreachable`` before ``retry_before`` (story 8.4a). With ``declared``, only the Offers
+        whose company it accepts (a registry alias) are considered, so the sweep never reads an
+        undeclared company's Offer; without it, companies are not filtered.
 
         Raises:
             StoreError: The store could not be read.

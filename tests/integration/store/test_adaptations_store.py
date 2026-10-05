@@ -159,7 +159,7 @@ def test_the_0009_downgrade_drops_an_empty_table(migrated: Engine) -> None:
         command.downgrade(migration_config(connection), "0008")
 
     assert "adaptations" not in inspect(migrated).get_table_names()
-    assert run_migrations(migrated) == ("0008", "0029")
+    assert run_migrations(migrated) == ("0008", "0030")
 
 
 @pytest.mark.parametrize("call", ["add", "current", "cached"])
@@ -237,7 +237,7 @@ def test_a_row_stored_before_0017_reads_back_unflagged(
             {"offer": str(stored_offer.id), "cv": adapted_document().model_dump_json()},
         )
 
-    assert run_migrations(migrated) == ("0016", "0029")
+    assert run_migrations(migrated) == ("0016", "0030")
     current = StoreAdaptations(sessions).current(stored_offer.id)
     assert current is not None and current.tone_violations == ()
     with pytest.raises(AdaptationsAppendOnlyViolation), migrated.begin() as connection:
@@ -268,4 +268,4 @@ def test_the_0017_downgrade_drops_the_column_while_no_row_is_flagged(
     assert "tone_violations" not in columns
     with pytest.raises(AdaptationsAppendOnlyViolation), migrated.begin() as connection:
         connection.execute(text("DELETE FROM adaptations"))  # the triggers survived
-    assert run_migrations(migrated) == ("0016", "0029")
+    assert run_migrations(migrated) == ("0016", "0030")

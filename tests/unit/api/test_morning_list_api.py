@@ -43,7 +43,9 @@ class Scorer:
         self.by_no: dict[int, int] = {}
 
     def __call__(self, offer: Offer, *, force: bool = False) -> StageResult[OfferScore]:
-        stored = self.scores.add(new_score(offer.id, score=self.by_no.get(offer.display_no, 80)))
+        stored = self.scores.add(
+            new_score(offer.id, score=self.by_no.get(offer.display_no, 80), text=offer)
+        )
         return StageResult(status="ok", artifact=stored)
 
 

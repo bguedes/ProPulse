@@ -2119,6 +2119,9 @@ export interface components {
          *             confirmation (story 8.4b).
          *         posting_match: That found posting; filled by the detail read only, ``null`` without
          *             one and everywhere else; the list items leave it out.
+         *         insufficient_text: The Offer has no description and too little snippet text to be
+         *             scored (quick fix QF-2, :mod:`propulse.domain.scorable`); computed on read, never
+         *             stored; always sent. While it holds, no Score is sent, an older one included.
          */
         OfferDTO: {
             /** Source */
@@ -2175,6 +2178,8 @@ export interface components {
             /** Answers */
             answers?: components["schemas"]["AnswerView"][] | null;
             posting_match?: components["schemas"]["PostingMatch"] | null;
+            /** Insufficient Text */
+            insufficient_text: boolean;
         };
         /**
          * OfferEnvelope
@@ -2273,6 +2278,8 @@ export interface components {
             is_aging: boolean;
             /** Age Label */
             age_label: string;
+            /** Insufficient Text */
+            insufficient_text: boolean;
         };
         /**
          * PackageFrozen

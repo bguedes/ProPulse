@@ -62,6 +62,8 @@ from propulse.domain.watcher import CareersDegraded, WatcherRun, WatcherState
 from propulse.observability.envelope import AuditEntry, format_timestamp
 
 MISSING: Final = "-"
+INSUFFICIENT_TEXT_LABEL: Final = "texte insuffisant"
+"""How a line names an Offer with too little text to score (quick fix QF-2), as the list does."""
 COUNT_SUFFIX: Final = "entries"
 REPORT_FAILED: Final = "observability: the audit report could not be written to stdout"
 CV_REPORT_FAILED: Final = "observability: the CV report could not be written to stdout"
@@ -603,6 +605,8 @@ def _offer_line(offer: OfferDTO, today: date | None) -> str:
     if offer.score is not None:
         line += f" | {offer.score} {offer.score_band or MISSING}"
         line += f" | target language: {offer.target_language or MISSING}"
+    elif offer.insufficient_text:
+        line += f" | {INSUFFICIENT_TEXT_LABEL}"
     elif offer.paused is not None:
         line += f" | paused: {describe_pause(offer.paused, today=today)}"
     return f"{line} | aging" if offer.is_aging else line
@@ -613,8 +617,9 @@ def render_offers(
 ) -> list[str]:
     """Render one line per Offer, ``#N title | company | location``, then the count.
 
-    A scored Offer adds ``| <score> <band> | target language: <code>``, an unscored one the
-    Scorer parked ``| paused: <reason>, <when>``, an aging one ``| aging``. The count reads
+    A scored Offer adds ``| <score> <band> | target language: <code>``, one with too little
+    text to score ``| texte insuffisant`` (quick fix QF-2), an unscored one the Scorer parked
+    ``| paused: <reason>, <when>``, an aging one ``| aging``. The count reads
     ``1 offer`` or ``N offers``; when the default list left Offers out, a last line says how
     many and how to see them. ``today`` (UTC) dates a pause; the system clock's by default.
     """
@@ -638,8 +643,12 @@ def write_offer_lines(lines: Sequence[str], *, stream: TextIO | None = None) -> 
 def render_scored(offer: OfferDTO, *, cache_hit: bool) -> str:
     """``Offer #N scored 92 (high), target language: en, aging: no``.
 
-    A cache hit ends with `` (stored result)``.
+    A cache hit ends with `` (stored result)``. An Offer with too little text to score reads
+    ``Offer #N not scored: texte insuffisant, aging: no`` (quick fix QF-2).
     """
+    if offer.insufficient_text:
+        aging = "yes" if offer.is_aging else "no"
+        return f"Offer #{offer.display_no} not scored: {INSUFFICIENT_TEXT_LABEL}, aging: {aging}"
     suffix = " (stored result)" if cache_hit else ""
     band = offer.score_band or MISSING
     score = MISSING if offer.score is None else str(offer.score)

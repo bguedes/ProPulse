@@ -11,6 +11,7 @@ from propulse.domain.ids import uuid7
 from propulse.domain.inputs import InputVersion
 from propulse.domain.offers import MANUAL_SOURCE, Offer, fingerprint
 from propulse.domain.profile import derive_profile
+from propulse.domain.scorable import has_insufficient_text, score_matches_text, text_hash
 from propulse.domain.scoring import (
     Criteria,
     CriteriaVersion,
@@ -130,15 +131,23 @@ class MemoryScores:
         return {row.offer_id: row for row in self.rows if row.offer_id in wanted}
 
     def stale_or_unscored(self) -> list[UUID]:
-        """Unscored, or scored with a version other than ``criteria_version`` / ``cv_version``."""
+        """Unscored, or scored with a version other than ``criteria_version`` / ``cv_version``.
+
+        Like the store (quick fix QF-2): an Offer with too little text to score is left out, and
+        one whose latest Score judged another text is stale.
+        """
         latest = {row.offer_id: row for row in self.rows}
         ordered = sorted(self.offers, key=lambda item: item.display_no)
         return [
             item.id
             for item in ordered
-            if item.id not in latest
-            or latest[item.id].criteria_version != self.criteria_version
-            or latest[item.id].cv_version != self.cv_version
+            if not has_insufficient_text(item)
+            and (
+                item.id not in latest
+                or latest[item.id].criteria_version != self.criteria_version
+                or latest[item.id].cv_version != self.cv_version
+                or not score_matches_text(item, latest[item.id].text_hash)
+            )
         ]
 
 
@@ -161,7 +170,14 @@ class MemoryLedger:
         return ()
 
 
-def new_score(offer_id: UUID, score: int = 80, key: str | None = None) -> NewOfferScore:
+def new_score(
+    offer_id: UUID, score: int = 80, key: str | None = None, *, text: Offer | None = None
+) -> NewOfferScore:
+    """A Score row; with ``text``, stamped with that Offer's text hash as the stage does (QF-2).
+
+    Without ``text`` it is a row stored before quick fix QF-2: current only while the Offer it
+    scores has no description.
+    """
     run = key or short_hash(str(uuid7()))
     return NewOfferScore(
         run_key=run,
@@ -176,4 +192,5 @@ def new_score(offer_id: UUID, score: int = 80, key: str | None = None) -> NewOff
         prompt_version="0" * 16,
         criteria_version=1,
         cv_version=1,
+        text_hash=None if text is None else text_hash(text),
     )

@@ -51,6 +51,7 @@ from propulse.domain.resolution import (
     resolution_input_hash,
     resolution_run_key,
 )
+from propulse.domain.scorable import text_hash
 from propulse.domain.scoring import Criteria, NewOfferScore
 from tests.unit.companion.keyring_double import MemoryKeyring
 
@@ -150,7 +151,9 @@ def _score(
     required: tuple[str, ...] = ("en",),
     criteria_version: int = CURRENT_CRITERIA,
     at: datetime | None = None,
+    scored_text: Offer | None = None,
 ) -> None:
+    """Store a Score of ``offer``, stamped with the text it judged: ``scored_text`` or its own."""
     run = short_hash(str(uuid7()))
     scores = StoreScores(sessions) if at is None else StoreScores(sessions, clock=lambda: at)
     scores.add(
@@ -167,6 +170,7 @@ def _score(
             prompt_version="0" * 16,
             criteria_version=criteria_version,
             cv_version=1,
+            text_hash=text_hash(scored_text or offer),  # as the Scorer stamps it (QF-2)
         )
     )
 
@@ -205,7 +209,9 @@ def _confirmed(sessions: StoreSessions, offers: StoreOffers, number: int) -> Off
     offers.hydrate(offer.id, description=POSTING_TEXT, apply_url=None, hydration="driven")
     decision = NewMatchDecision(offer.id, URL, 1, "a" * 16, Decision.CONFIRMED, "bruno")
     StorePostingMatches(sessions, clock=lambda: CONFIRMED).add(decision)
-    return offer
+    hydrated = offers.get(offer.id)
+    assert hydrated is not None
+    return hydrated
 
 
 def _build(data_dir: Path, key: str) -> Store:
@@ -240,7 +246,8 @@ def _build(data_dir: Path, key: str) -> Store:
         driven = _confirmed(sessions, offers, 107)
         _score(sessions, driven, 40, at=AFTER)
         driven_old = _confirmed(sessions, offers, 108)
-        _score(sessions, driven_old, 95, at=BEFORE)
+        snippet_only = driven_old.model_copy(update={"description": None})  # before the read
+        _score(sessions, driven_old, 95, at=BEFORE, scored_text=snippet_only)
         stale = _offer(offers, 109)
         _score(sessions, stale, 96, criteria_version=1)
     finally:
@@ -556,7 +563,8 @@ def test_pick_takes_stale_and_unscored_text_offers_without_keywords(
     assert files[_sid(store.driven_old)]["description"] == POSTING_TEXT
     out = capsys.readouterr().out
     assert f"wrote {_sid(store.stale)}.json without keywords (stale)" in out
-    assert f"wrote {_sid(store.driven_old)}.json without keywords (unscored-text)" in out
+    # its Score predates the posting read: stale too, since QF-2 compares the text it judged
+    assert f"wrote {_sid(store.driven_old)}.json without keywords (stale, unscored-text)" in out
 
 
 def test_the_confirmed_posting_is_written_and_a_proposal_only_on_request(

@@ -6,7 +6,7 @@ UUIDv7, strictly increasing within the process; an Offer's latest row is the one
 the id breaking a tie.
 """
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from datetime import UTC, datetime
 from typing import Final
 from uuid import UUID
@@ -19,9 +19,16 @@ from sqlalchemy.orm import Mapped, mapped_column
 from propulse.adapters.store.audit_log import StoreBase
 from propulse.adapters.store.criteria import CriteriaVersionRow
 from propulse.adapters.store.inputs import InputVersionRow
-from propulse.adapters.store.offers import OfferRow
+from propulse.adapters.store.offer_text import (
+    TextRow,
+    descriptions,
+    is_thin,
+    row_text_hash,
+    text_rows,
+)
 from propulse.adapters.store.sessions import StoreSessions
 from propulse.domain.ids import uuid7
+from propulse.domain.scorable import hash_matches_text
 from propulse.domain.scoring import NewOfferScore, OfferScore
 from propulse.observability import format_timestamp
 from propulse.ports.errors import StoreError, StoreUnavailable
@@ -55,17 +62,28 @@ class OfferScoreRow(StoreBase):
     criteria_version: Mapped[int] = mapped_column(Integer)
     cv_version: Mapped[int] = mapped_column(Integer)
     created_at: Mapped[str] = mapped_column(Text)
+    text_hash: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 _OLDEST_FIRST: Final = (OfferScoreRow.created_at, OfferScoreRow.id)
 """Rows by creation time, then id: the last one per Offer is its current Score."""
 
 
-def _stale(latest: tuple[int, int] | None, criteria: int | None, cv: int | None) -> bool:
-    """Whether a latest row ``(criteria_version, cv_version)`` is missing or out of date."""
+type _Latest = tuple[int, int, str | None]
+"""A latest row's ``(criteria_version, cv_version, text_hash)``."""
+
+
+def _stale(latest: _Latest | None, criteria: int | None, cv: int | None) -> bool:
+    """Whether a latest row is missing or used an older criteria or CV version."""
     if latest is None:
         return True
     return (criteria is not None and latest[0] != criteria) or (cv is not None and latest[1] != cv)
+
+
+def _text_changed(row: TextRow, scored: str | None, described: Mapping[str, str | None]) -> bool:
+    """Whether the latest Score judged another text than ``row``'s (quick fix QF-2)."""
+    current = row_text_hash(row, described.get(row.id))
+    return not hash_matches_text(scored, current, described=row.described)
 
 
 def _system_clock() -> datetime:
@@ -97,6 +115,7 @@ def to_score(row: OfferScoreRow) -> OfferScore:
             criteria_version=row.criteria_version,
             cv_version=row.cv_version,
             created_at=row.created_at,
+            text_hash=row.text_hash,
         )
     except (ValidationError, ValueError) as err:
         raise StoreError(_ROW_INVALID) from err
@@ -138,6 +157,7 @@ class StoreScores:
             criteria_version=score.criteria_version,
             cv_version=score.cv_version,
             created_at=format_timestamp(self._clock()),
+            text_hash=score.text_hash,
         )
         try:
             with self._sessions.unit_of_work() as uow:
@@ -178,24 +198,42 @@ class StoreScores:
         """The Offers without a row, or whose latest row used an older criteria or CV version.
 
         The current versions are the highest stored ones; without any, only the unscored
-        Offers count. Ordered by ``display_no``: the order they were stored.
+        Offers count. Quick fix QF-2: an Offer with too little text to score is left out, the
+        Scorer would only skip it again; an Offer whose latest Score judged another text (a
+        guess on its snippet, before a hydration) is stale, so a lost or failed re-score is
+        tried again. No description is loaded except those of described Offers whose latest
+        Score carries a text hash. Ordered by ``display_no``: the order they were stored.
         """
+        scores = select(
+            OfferScoreRow.offer_id,
+            OfferScoreRow.criteria_version,
+            OfferScoreRow.cv_version,
+            OfferScoreRow.text_hash,
+        ).order_by(*_OLDEST_FIRST)
         try:
             with self._sessions.unit_of_work() as uow:
                 session = uow.session
                 criteria = session.scalar(select(func.max(CriteriaVersionRow.version)))
                 cv = session.scalar(select(func.max(InputVersionRow.version)))
-                latest = {
-                    row.offer_id: (row.criteria_version, row.cv_version)
-                    for row in session.scalars(select(OfferScoreRow).order_by(*_OLDEST_FIRST))
+                latest: dict[str, _Latest] = {
+                    row[0]: (row[1], row[2], row[3]) for row in session.execute(scores)
                 }
-                ids = list(session.scalars(select(OfferRow.id).order_by(OfferRow.display_no)))
+                rows = [row for row in text_rows(session) if not is_thin(row)]
+                hashed = [
+                    row.id for row in rows if row.described and latest.get(row.id, (0, 0, None))[2]
+                ]
+                described = descriptions(session, hashed)
         except OperationalError as err:
             raise StoreUnavailable(_READ_FAILED) from err
         except SQLAlchemyError as err:
             raise StoreError(_READ_FAILED) from err
         try:
-            return [UUID(value) for value in ids if _stale(latest.get(value), criteria, cv)]
+            return [
+                UUID(row.id)
+                for row in rows
+                if _stale(found := latest.get(row.id), criteria, cv)
+                or (found is not None and _text_changed(row, found[2], described))
+            ]
         except ValueError as err:
             raise StoreError(_ROW_INVALID) from err
 

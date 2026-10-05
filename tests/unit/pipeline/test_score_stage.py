@@ -2,17 +2,23 @@
 
 import json
 from collections.abc import Iterator
+from typing import get_args
 
 import pytest
+from pydantic import ValidationError
 
 from propulse import observability
 from propulse.domain.components import Component
 from propulse.domain.llm import LlmRole
+from propulse.domain.offers import Offer
+from propulse.domain.scorable import INSUFFICIENT_TEXT, MIN_SCORABLE_CHARS
 from propulse.domain.scoring import ScorerOutput
+from propulse.pipeline.results import ScoreResult, ScoreStatus, StageResult, StageStatus
 from propulse.pipeline.stages.score import (
     CACHE_HIT_UNRECORDED_EVENT,
     FAILED_EVENT,
     SCORED_EVENT,
+    SKIPPED_EVENT,
     ScoreStage,
     load_prompt,
 )
@@ -307,3 +313,119 @@ def test_a_ledger_failure_on_a_cache_hit_still_returns_the_stored_score(
     [unrecorded] = sink.by_event(CACHE_HIT_UNRECORDED_EVENT)
     assert unrecorded.payload == {"error_type": "StoreError"}
     assert [entry.status for entry in sink.by_event(SCORED_EVENT)] == ["ok", "cache_hit"]
+
+
+THIN_SNIPPET = "Solution Architect · Example Corp · Paris"
+
+
+def _thin(**changes: object) -> Offer:
+    """A LinkedIn digest card: no description, the snippet is the title, company and location."""
+    return offer().model_copy(
+        update={
+            "snippet": THIN_SNIPPET,
+            "description": None,
+            "hydration": "snippet_only",
+            **changes,
+        }
+    )
+
+
+@pytest.mark.parametrize("force", [False, True])
+def test_a_thin_offer_is_skipped_without_a_model_call(sink: RecordingSink, force: bool) -> None:
+    rig = Rig(output(score=25))
+    item = _thin()
+
+    result = rig.stage.run(item, force=force)
+
+    assert result.status == "skipped"
+    assert result.reason == INSUFFICIENT_TEXT
+    assert result.artifact is None and not result.cache_hit
+    assert rig.gateway.calls == []  # the fake gateway recorded no call
+    assert rig.scores.rows == []
+    assert rig.ledger.cache_hits == []
+    assert sink.by_event(SCORED_EVENT) == [] and sink.by_event(FAILED_EVENT) == []
+
+
+def test_a_thin_offer_leaves_one_skip_entry_with_its_reason_and_length_never_its_text(
+    sink: RecordingSink, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rig = Rig()
+    item = _thin(snippet=f"{THIN_SNIPPET} · PROPULSE-SNIPPET-TEXT")
+
+    rig.stage.run(item)
+
+    [entry] = sink.by_event(SKIPPED_EVENT)
+    assert entry.event == "offer.score_skipped"
+    assert (entry.component, entry.offer_id, entry.status) == (
+        Component.SCORER,
+        item.id,
+        "skipped",
+    )
+    assert entry.payload == {
+        "reason": INSUFFICIENT_TEXT,
+        "length": len("PROPULSE-SNIPPET-TEXT"),
+        "floor": MIN_SCORABLE_CHARS,
+    }
+    assert entry.detail is None
+    assert "PROPULSE-SNIPPET-TEXT" not in sink.dumps()
+    assert "PROPULSE-SNIPPET-TEXT" not in capsys.readouterr().out
+
+
+def test_a_thin_offer_is_skipped_before_the_preconditions(sink: RecordingSink) -> None:
+    rig = Rig()
+    rig.criteria.versions = []
+    rig.inputs.versions = []
+
+    assert rig.stage.run(_thin()).status == "skipped"
+
+
+def test_a_snippet_with_enough_text_of_its_own_is_scored(sink: RecordingSink) -> None:
+    rig = Rig(output(score=64))
+    item = _thin(snippet=f"{THIN_SNIPPET} · {'RAG platform work. ' * 12}")
+
+    result = rig.stage.run(item)
+
+    assert result.status == "ok" and len(rig.gateway.calls) == 1
+
+
+def test_a_hydrated_thin_offer_gets_a_real_score(sink: RecordingSink) -> None:
+    rig = Rig(output(score=82))
+    thin = _thin()
+    assert rig.stage.run(thin).status == "skipped"
+
+    hydrated = thin.model_copy(
+        update={"description": "We build RAG platforms.", "hydration": "pasted"}
+    )
+    result = rig.stage.run(hydrated)
+
+    assert result.status == "ok"
+    assert result.artifact is not None and result.artifact.score == 82
+    assert len(rig.gateway.calls) == 1
+
+
+def test_skipped_is_the_scorer_s_own_status_and_never_a_stage_status(sink: RecordingSink) -> None:
+    result = Rig().stage.run(_thin())
+
+    assert isinstance(result, ScoreResult) and result.status == "skipped"
+    assert "skipped" in get_args(ScoreStatus.__value__)
+    assert "skipped" not in get_args(StageStatus.__value__)  # jobs, job events, generation
+    with pytest.raises(ValidationError):
+        StageResult(status="skipped")  # type: ignore[arg-type]
+
+
+def test_a_hydrated_offer_scored_before_the_fix_is_scored_again_not_read_from_the_cache(
+    sink: RecordingSink,
+) -> None:
+    rig = Rig(output(score=40), output(score=83))
+    item = offer()
+    first = rig.stage.run(item)
+    assert first.artifact is not None
+    legacy = first.artifact.model_copy(update={"text_hash": None})  # as stored before QF-2
+    rig.scores.rows = [legacy]
+
+    again = rig.stage.run(item)
+
+    assert again.status == "ok" and not again.cache_hit
+    assert again.artifact is not None and again.artifact.score == 83
+    assert again.artifact.text_hash is not None
+    assert len(rig.gateway.calls) == 2

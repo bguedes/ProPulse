@@ -29,6 +29,15 @@ export const DREAM_TAG = "dream file";
 export const AGING_TAG = "aging";
 /** The rail's pill on an Offer whose posting was found and awaits confirmation (story 8.4b). */
 export const TO_CONFIRM_TAG = "to confirm";
+/**
+ * The score cell of an Offer with too little text to score (quick fix QF-2): a text tag in place
+ * of the numeral, never colour alone, whatever Score an older run stored.
+ */
+export const INSUFFICIENT_TEXT_TAG = "texte insuffisant";
+/** The relevance fact's label before the French tag, which carries its own `lang`. */
+export const RELEVANCE_THIN_LABEL = "Relevance:";
+/** The detail pane's next step under the tag: hydrate the Offer, by its text or its URL. */
+export const INSUFFICIENT_TEXT_NEXT_STEP = "Colle l'annonce ou son URL";
 
 /** How a source reads on screen; an unknown source reads as stored. */
 export function sourceLabel(source: string): string {
@@ -81,10 +90,16 @@ export function pauseReason(paused: Paused, today: Date = new Date()): string {
 }
 
 /**
- * The spoken score of a row: `Score 94 out of 100`, `not scored yet`, or, for an Offer the
- * Scorer set aside, `paused, <why>, <when>`.
+ * The spoken score of a row: `Score 94 out of 100`, `not scored yet`, `texte insuffisant` for an
+ * Offer with too little text to score, or, for an Offer the Scorer set aside,
+ * `paused, <why>, <when>`.
  */
-export function spokenScore(score: number | null | undefined, paused?: Paused | null): string {
+export function spokenScore(
+  score: number | null | undefined,
+  paused?: Paused | null,
+  insufficientText?: boolean,
+): string {
+  if (insufficientText === true) return INSUFFICIENT_TEXT_TAG;
   if (score !== null && score !== undefined) return `Score ${score} out of 100`;
   return paused ? `paused, ${pauseReason(paused)}` : "not scored yet";
 }
@@ -103,6 +118,7 @@ export function rowName(parts: {
   isDream: boolean;
   isAging: boolean;
   toConfirm?: boolean;
+  insufficientText?: boolean;
 }): string {
   const tags = [
     parts.isDream ? DREAM_TAG : null,
@@ -114,7 +130,7 @@ export function rowName(parts: {
     parts.company,
     parts.title,
     `seen ${parts.ageLabel}`,
-    spokenScore(parts.score, parts.paused),
+    spokenScore(parts.score, parts.paused, parts.insufficientText),
     ...tags,
   ].join(", ");
 }

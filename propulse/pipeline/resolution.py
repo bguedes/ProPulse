@@ -20,10 +20,12 @@ here; a rejection reads the next candidates through :meth:`ResolveStage.read_ran
 
 :class:`ResolutionWorker` is the FIFO thread that drains the Offers to resolve.
 :meth:`ResolutionWorker.enqueue_if_eligible` queues an Offer the Scorer hands over only when
-its Score is at or above the threshold and its company matches a registry alias, so no other
-Offer ever causes a request. That queue is only a fast path: at start and every ``sweep_s``,
-the worker sweeps the store (``ResolutionRepository.due``) for every Offer whose latest Score
-reaches the threshold and whose company matches an alias, with no attempt yet or an
+its company matches a registry alias and its Score is at or above the threshold, or it has too
+little text to score whatever its older Score (quick fix QF-2, Story 8.3 AC 1 as amended), so
+no other Offer ever causes a request. That queue is only a fast path: at start and every
+``sweep_s``, the worker sweeps the store (``ResolutionRepository.due``) for every Offer whose
+latest Score reaches the threshold or whose text is too thin to score, and whose company
+matches an alias, with no attempt yet or an
 ``employer_unreachable`` one older than :data:`~propulse.domain.resolution.RETRY_AFTER`, or
 with candidates whose top one still needs reading (story 8.4a). An
 Offer scored before the resolver existed, or still queued at a stop, is found again. The
@@ -103,8 +105,9 @@ from propulse.domain.resolution import (
     resolution_run_key,
     retry_run_key,
 )
+from propulse.domain.scorable import has_insufficient_text
 from propulse.domain.scoring import OfferScore
-from propulse.pipeline.results import StageResult
+from propulse.pipeline.results import ScoreResult
 from propulse.ports.careers import CareersFetcher, CareersRun
 from propulse.ports.careers_health import CareersHealthRepository
 from propulse.ports.errors import StoreError
@@ -515,16 +518,22 @@ class ResolutionWorker:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
-    def enqueue_if_eligible(self, offer: Offer, score: StageResult[OfferScore]) -> bool:
-        """Queue ``offer`` when its Score reaches the threshold and its company is declared.
+    def enqueue_if_eligible(self, offer: Offer, score: ScoreResult[OfferScore]) -> bool:
+        """Queue ``offer`` when its company is declared and it is worth reading.
 
-        The dream flag plays no part. An Offer already waiting is not queued twice.
+        Worth reading: its Score reaches the threshold, or it has too little text to score
+        (quick fix QF-2), whatever the result says; the re-score on hydration then scores the
+        text the read brought. The dream flag plays no part. An Offer already waiting is not
+        queued twice.
 
         Returns:
             Whether it was queued.
         """
         artifact = score.artifact
-        if score.status != "ok" or artifact is None or artifact.score < self._threshold:
+        scored_enough = (
+            score.status == "ok" and artifact is not None and artifact.score >= self._threshold
+        )
+        if not scored_enough and not has_insufficient_text(offer):
             return False
         return self._put(offer)
 
@@ -539,7 +548,7 @@ class ResolutionWorker:
             return 0
         retry_before = observability.format_timestamp(self._now() - RETRY_AFTER)
         try:
-            due = self._resolutions.due(self._threshold, retry_before)
+            due = self._resolutions.due(self._threshold, retry_before, self._declared)
         except Exception as err:  # reported by type name; the loop must go on
             self._sweep_failed(None, err)
             return 0
@@ -620,6 +629,10 @@ class ResolutionWorker:
                 return done
             self._process(offer)
             done += 1
+
+    def _declared(self, company: str) -> bool:
+        """Whether ``company`` matches a registry alias; the sweep reads no other Offer."""
+        return self._registry.employer_for(company) is not None
 
     def _put(self, offer: Offer) -> bool:
         if self._registry.employer_for(offer.company) is None:

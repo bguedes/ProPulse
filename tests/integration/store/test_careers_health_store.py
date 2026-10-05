@@ -217,7 +217,7 @@ def test_the_0026_downgrade_drops_the_empty_table_and_upgrades_again(migrated: E
         command.downgrade(migration_config(connection), "0025")
 
     assert "careers_health" not in inspect(migrated).get_table_names()
-    assert run_migrations(migrated) == ("0025", "0029")
+    assert run_migrations(migrated) == ("0025", "0030")
 
 
 def test_an_unreadable_status_is_a_store_error(

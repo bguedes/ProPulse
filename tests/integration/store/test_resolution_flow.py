@@ -9,8 +9,9 @@ Offer itself untouched.
 import threading
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from uuid import UUID
 
-from sqlalchemy import Engine, text
+from sqlalchemy import Engine, event, text
 
 from propulse.adapters.careers import index_employer, read_posting, search_workday
 from propulse.adapters.store import (
@@ -39,6 +40,10 @@ from tests.fixtures.scoring import MemoryScores, new_score
 from tests.unit.adapters.careers.readers import FakeRun, failed
 
 THRESHOLD = 70
+SCORABLE_SNIPPET = "Concevoir des architectures RAG et accompagner l'avant-vente. " * 4
+"""A snippet with enough text of its own to be scored (quick fix QF-2): its Score decides."""
+THIN_SNIPPET = "Architecte IA H/F · Thales · Paris"
+"""A digest card's snippet: too little text to score, so due whatever its Score (QF-2)."""
 
 
 def _count(engine: Engine, table: str) -> int:
@@ -108,7 +113,7 @@ AT = datetime(2026, 10, 2, 6, 0, tzinfo=UTC)
 class Rig:
     """A real store, an offer of the registry employer, and a worker factory on it."""
 
-    def __init__(self, engine: Engine, score: int = 85) -> None:
+    def __init__(self, engine: Engine, score: int = 85, snippet: str = SCORABLE_SNIPPET) -> None:
         run_migrations(engine)
         sessions = StoreSessions(engine)
         self.engine = engine
@@ -123,7 +128,7 @@ class Rig:
             company="Thales",
             location="Paris",
             listing_url="https://www.linkedin.com/jobs/view/4242",
-            snippet="snippet",
+            snippet=snippet,
         )
         self.offer = self.offers.add(raw, hydration="snippet_only", description=None).offer
         self.scores.add(new_score(self.offer.id, score=score))
@@ -171,6 +176,93 @@ def test_a_low_score_is_never_due(make_engine: Callable[..., Engine]) -> None:
 
     assert rig.worker().enqueue_due() == 0
     assert rig.fetcher.keys == []
+
+
+def test_a_thin_offer_with_a_low_snippet_score_is_due_and_resolved(
+    make_engine: Callable[..., Engine],
+) -> None:
+    rig = Rig(make_engine(), score=25, snippet=THIN_SNIPPET)  # Story 8.3 AC 1 as amended
+    worker = rig.worker()
+
+    assert worker.enqueue_due() == 1
+    assert worker.run_pending() == 1
+
+    attempt = rig.resolutions.latest_for_offer(rig.offer.id)
+    assert attempt is not None
+    assert attempt.status is ResolutionStatus.CANDIDATES_FOUND
+    assert worker.enqueue_due() == 0  # resolved: no longer due
+
+
+def test_an_unscored_thin_offer_is_due_too(make_engine: Callable[..., Engine]) -> None:
+    rig = Rig(make_engine())  # a second, never scored digest card of the same employer
+    raw = RawOffer(
+        source="linkedin",
+        native_id="4343",
+        title="Architecte Data H/F",
+        company="Thales",
+        location="Paris",
+        listing_url="https://www.linkedin.com/jobs/view/4343",
+        snippet="Architecte Data H/F · Thales · Paris",
+    )
+    unscored = rig.offers.add(raw, hydration="snippet_only", description=None).offer
+
+    assert unscored.id in rig.resolutions.due(THRESHOLD, "2026-10-02T00:00:00.000Z")
+
+
+class CountingOffers:
+    """The Offer store, counting the Offers the sweep reads one by one."""
+
+    def __init__(self, offers: StoreOffers) -> None:
+        self.offers = offers
+        self.read: list[UUID] = []
+
+    def get(self, offer_id: UUID) -> Offer | None:
+        self.read.append(offer_id)
+        return self.offers.get(offer_id)
+
+
+def test_a_thin_offer_of_an_undeclared_company_is_never_read_by_the_sweep(
+    make_engine: Callable[..., Engine],
+) -> None:
+    engine = make_engine()
+    rig = Rig(engine, score=25, snippet=THIN_SNIPPET)  # Thales: declared
+    raw = RawOffer(
+        source="linkedin",
+        native_id="4444",
+        title="Data Architect",
+        company="Databricks",
+        location="Paris",
+        listing_url="https://www.linkedin.com/jobs/view/4444",
+        snippet="Data Architect · Databricks · Paris",
+    )
+    undeclared = rig.offers.add(raw, hydration="snippet_only", description=None).offer
+    counting = CountingOffers(rig.offers)
+    statements: list[str] = []
+    event.listen(engine, "before_cursor_execute", lambda *args: statements.append(str(args[2])))
+    worker = ResolutionWorker(
+        lambda offer: None,
+        REGISTRY,
+        threshold=THRESHOLD,
+        offers=counting,  # type: ignore[arg-type]  # only get is called
+        resolutions=rig.resolutions,
+        now=lambda: AT,
+    )
+
+    assert worker.enqueue_due() == 1
+
+    assert counting.read == [rig.offer.id]  # Databricks is never read, sweep after sweep
+    statements: list[str] = []
+    event.listen(engine, "before_cursor_execute", lambda *args: statements.append(str(args[2])))
+    declared = rig.resolutions.due(
+        THRESHOLD,
+        "2026-10-02T00:00:00.000Z",
+        lambda company: REGISTRY.employer_for(company) is not None,
+    )
+    assert undeclared.id not in declared and rig.offer.id in declared
+    assert not any(
+        "offers.description" in statement.split("FROM")[0] and "CASE" not in statement
+        for statement in statements
+    )  # whether a description is present is decided in SQL; none is loaded
 
 
 def test_an_unreachable_attempt_is_retried_after_six_hours_and_not_before(

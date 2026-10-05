@@ -80,7 +80,9 @@ class Scripted:
     def __call__(self, offer: Offer, *, force: bool = False) -> StageResult[OfferScore]:
         status = self.statuses[offer.id]
         if status == "ok":
-            return StageResult(status="ok", artifact=self.scores.add(new_score(offer.id)))
+            return StageResult(
+                status="ok", artifact=self.scores.add(new_score(offer.id, text=offer))
+            )
         if status == "no-criteria":
             raise CriteriaMissing()
         return StageResult(status=status, reason=status)
@@ -228,7 +230,7 @@ def test_an_offer_waiting_its_turn_is_not_paused() -> None:
 def test_a_scored_offer_is_never_shown_as_paused() -> None:
     rig = Rig()
     [scored] = [offer for offer in rig.added if offer.display_no == 4]
-    rig.scores.add(new_score(scored.id))
+    rig.scores.add(new_score(scored.id, text=scored))
 
     def everything_parked() -> Mapping[UUID, Paused]:
         return MappingProxyType({offer.id: _pause("precondition") for offer in rig.added})
@@ -342,7 +344,7 @@ def test_every_pause_reason_has_its_wording() -> None:
 
 def test_describe_drops_the_pause_of_a_scored_offer() -> None:
     offer = _offer(MemoryOffers(), 1)
-    stored = MemoryScores([offer]).add(new_score(offer.id))
+    stored = MemoryScores([offer]).add(new_score(offer.id, text=offer))
 
     dto = describe(offer, now=NOW, score=stored, paused=_pause("precondition"))
 

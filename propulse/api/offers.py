@@ -33,7 +33,8 @@
   than ``same-origin`` (see :mod:`propulse.api.guard`); a change is recorded as
   ``offer.dream_changed``, by Bruno;
 - ``POST /api/offers/{ref}/score`` scores one Offer now; ``?force=true`` calls the model even
-  for inputs already scored. ``data`` is ``{"status", "cache_hit", "offer": OfferDTO}``;
+  for inputs already scored. ``data`` is ``{"status", "cache_hit", "offer": OfferDTO}``, ``status``
+  ``skipped`` (no model call) for an Offer with too little text to score (quick fix QF-2);
 - ``POST /api/offers/{ref}/posting-match/confirm`` and ``.../reject`` take ``{"read_id"}``, the
   found posting Bruno saw (story 8.4b), with the dream route's guard. Confirm stores the read's
   text and apply URL on the Offer as ``driven`` and answers :class:`HydratedOffer`; reject
@@ -108,7 +109,7 @@ from propulse.domain.offers import (
     PostingMatch,
 )
 from propulse.domain.scoring import OfferScore, describe
-from propulse.pipeline.results import StageResult
+from propulse.pipeline.results import ScoreResult
 from propulse.ports.errors import (
     ApplyUrlNotReadable,
     CriteriaMissing,
@@ -242,7 +243,7 @@ class OfferScoringService(Protocol):
 
     def score(
         self, offer: Offer, *, force: bool = False
-    ) -> tuple[StageResult[OfferScore], OfferDTO]:
+    ) -> tuple[ScoreResult[OfferScore], OfferDTO]:
         """Score ``offer`` now, then describe it."""
         ...
 

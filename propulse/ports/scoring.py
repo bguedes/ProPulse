@@ -61,7 +61,9 @@ class ScoreRepository(Protocol):
     def stale_or_unscored(self) -> list[UUID]:
         """The Offers without a row, or whose latest row used an older criteria or CV version.
 
-        In the order they were stored.
+        In the order they were stored. An Offer with too little text to score
+        (:func:`propulse.domain.scorable.has_insufficient_text`) is left out, so no sweep queues
+        it again (quick fix QF-2).
 
         Raises:
             StoreError: The store could not be read.
