@@ -26,6 +26,7 @@ from propulse.adapters.store.append_only import (
     COST_TRIGGER_MESSAGES,
     EMPLOYER_REGISTRY_TRIGGER_MESSAGES,
     ENSEMBLE_RUNS_TRIGGER_MESSAGES,
+    HIDDEN_OFFERS_TRIGGER_MESSAGES,
     INPUTS_TRIGGER_MESSAGES,
     JOB_EVENTS_TRIGGER_MESSAGES,
     MATCH_DECISIONS_TRIGGER_MESSAGES,
@@ -46,6 +47,7 @@ from propulse.ports.errors import (
     CostLedgerAppendOnlyViolation,
     EmployerRegistryAppendOnlyViolation,
     EnsembleRunsAppendOnlyViolation,
+    HiddenOffersAppendOnlyViolation,
     InputsAppendOnlyViolation,
     JobEventsAppendOnlyViolation,
     PackageSnapshotsAppendOnlyViolation,
@@ -265,6 +267,7 @@ def _raise_append_only_violation(context: ExceptionContext) -> None:
             trigger aborted the statement.
         EmployerRegistryAppendOnlyViolation: An ``employer_probes`` or
             ``employer_declarations`` trigger aborted the statement.
+        HiddenOffersAppendOnlyViolation: A ``hidden_offers`` trigger aborted the statement.
     """
     original = context.original_exception
     if isinstance(original, sqlcipher3.dbapi2.IntegrityError):
@@ -301,6 +304,8 @@ def _raise_append_only_violation(context: ExceptionContext) -> None:
             raise EnsembleRunsAppendOnlyViolation(message)
         if message in EMPLOYER_REGISTRY_TRIGGER_MESSAGES:
             raise EmployerRegistryAppendOnlyViolation(message)
+        if message in HIDDEN_OFFERS_TRIGGER_MESSAGES:
+            raise HiddenOffersAppendOnlyViolation(message)
 
 
 def build_engine(

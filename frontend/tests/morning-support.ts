@@ -70,6 +70,7 @@ export function offer(displayNo: number, changes: Partial<OfferDetail> = {}): Of
     description: `Description ${displayNo}.`,
     first_seen_at: "2026-09-25T04:00:00.000Z",
     is_dream: false,
+    is_hidden: false,
     is_aging: false,
     age_label: "2h",
     insufficient_text: false,
@@ -169,6 +170,8 @@ export interface FakeApp {
   matchGate: Deferred<void> | null;
   /** The careers sources `GET /api/watcher` reports as changed (story 8.5). */
   careersDegraded: CareersDegraded[];
+  /** `meta.chrome_hidden` of `GET /api/offers`: Offers hidden as digest lines (QF-1). */
+  chromeHidden: number;
 }
 
 /** A found posting on Thales' careers site, its read numbered by its rank. */
@@ -213,6 +216,7 @@ export function fakeApp(offers: OfferDetail[], { lastRun = null as string | null
     matchRefusal: null,
     matchGate: null,
     careersDegraded: [],
+    chromeHidden: 0,
   };
   app.fetcher = async (input, init) => {
     const method = init?.method ?? "GET";
@@ -270,7 +274,7 @@ export function fakeApp(offers: OfferDetail[], { lastRun = null as string | null
       const rows = app.offers.map(
         ({ description: _, apply_url: __, field_list: ___, posting_match: ____, ...row }) => row,
       );
-      return json(200, { ...OK, data: rows, meta: { hidden: 0 } });
+      return json(200, { ...OK, data: rows, meta: { hidden: 0, chrome_hidden: app.chromeHidden } });
     }
     if (method === "GET" && detail !== null) {
       await app.detailGates.get(Number(detail[1]))?.promise;

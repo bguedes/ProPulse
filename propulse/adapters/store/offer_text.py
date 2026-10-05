@@ -4,7 +4,8 @@
 description is present, decided in SQL (``description IS NULL OR trim(description) = ''``), so
 no description is loaded. Only an undescribed row can have too little text to score
 (:func:`is_thin`); the Python rule runs on those rows only. :func:`descriptions` loads the
-descriptions of the few Offers that need one, in chunks.
+descriptions of the few Offers that need one, in chunks. A hidden Offer (quick fix QF-1) is
+never a text row, so neither the scoring sweep nor resolution ever picks it.
 """
 
 from collections.abc import Collection, Mapping
@@ -15,7 +16,7 @@ from typing import Final
 from sqlalchemy import Select, case, func, or_, select
 from sqlalchemy.orm import Session
 
-from propulse.adapters.store.offers import OfferRow
+from propulse.adapters.store.offers import VISIBLE, OfferRow
 from propulse.domain.scorable import text_hash_of, text_is_insufficient
 
 CHUNK: Final = 500
@@ -49,18 +50,22 @@ class TextRow:
 
 def _statement() -> Select[tuple[str, str, str, str | None, str, bool]]:
     described = case((_BLANK, False), else_=True)
-    return select(
-        OfferRow.id,
-        OfferRow.title,
-        OfferRow.company,
-        OfferRow.location,
-        OfferRow.snippet,
-        described,
-    ).order_by(OfferRow.display_no)
+    return (
+        select(
+            OfferRow.id,
+            OfferRow.title,
+            OfferRow.company,
+            OfferRow.location,
+            OfferRow.snippet,
+            described,
+        )
+        .where(VISIBLE)
+        .order_by(OfferRow.display_no)
+    )
 
 
 def text_rows(session: Session) -> list[TextRow]:
-    """Every Offer's :class:`TextRow`, in stored order; no description is loaded."""
+    """Every visible Offer's :class:`TextRow`, in stored order; no description is loaded."""
     return [
         TextRow(row[0], row[1], row[2], row[3], row[4], bool(row[5]))
         for row in session.execute(_statement())

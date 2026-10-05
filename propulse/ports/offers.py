@@ -3,6 +3,10 @@
 :class:`OfferRepository` deduplicates on two keys: the source plus its native id, then the
 content fingerprint. A duplicate writes nothing and returns the Offer already stored, except
 that a ``snippet_only`` duplicate takes the text of a hydrated add (story 3.2).
+
+Quick fix QF-1: :meth:`OfferRepository.list` leaves hidden Offers out, while ``get`` and
+``get_by_display_no`` still find them, with ``is_hidden`` set. :class:`HiddenOfferRepository`
+lists them and shows one again.
 """
 
 from typing import Protocol
@@ -94,6 +98,37 @@ class OfferRepository(Protocol):
 
         Returns:
             What the hydration did; ``None`` when no Offer has ``offer_id``.
+
+        Raises:
+            StoreError: The store could not be read or written; nothing was.
+        """
+        ...
+
+
+class HiddenOfferRepository(Protocol):
+    """The hidden Offers (quick fix QF-1): listed apart, and shown again on Bruno's word."""
+
+    def hidden(self) -> list[Offer]:
+        """Every hidden Offer, newest ``display_no`` first.
+
+        Raises:
+            StoreError: The store could not be read.
+        """
+        ...
+
+    def chrome_hidden_count(self) -> int:
+        """How many Offers are hidden as digest chrome now.
+
+        Raises:
+            StoreError: The store could not be read.
+        """
+        ...
+
+    def unhide(self, offer_id: UUID) -> bool:
+        """Show the Offer again: an ``unhidden`` marker after its ``hidden`` one.
+
+        Returns:
+            Whether it was hidden; nothing is written when it was not.
 
         Raises:
             StoreError: The store could not be read or written; nothing was.

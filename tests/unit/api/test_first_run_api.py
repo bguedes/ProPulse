@@ -253,6 +253,7 @@ NO_MODEL_ROUTES: Final = frozenset(
         ("GET", "/api/offers/{ref}/ensemble/estimate"),  # projects a run's cost; no model (4.6)
         ("POST", "/api/offers/{ref}/ensemble/override"),  # records a choice; no model (4.5)
         ("PUT", "/api/offers/{ref}/dream"),
+        ("POST", "/api/offers/{ref}/unhide"),
         ("POST", "/api/offers/{ref}/hydrate"),  # stores pasted text; scoring is queued
         ("POST", "/api/offers/{ref}/posting-match/confirm"),  # stores the read; scoring queued
         ("POST", "/api/offers/{ref}/posting-match/reject"),  # reads a posting; no model

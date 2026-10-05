@@ -27,6 +27,11 @@ writes nothing. Without a reader, blank text stays an error; with text, nothing 
 
 :meth:`ManualOfferService.set_dream` files any Offer, manual or collected, as a dream role or
 takes it out (story 2.6); a change is recorded as ``offer.dream_changed``, by Bruno.
+
+Quick fix QF-1: an add whose title and company are both lines of a digest's layout is refused
+with :class:`~propulse.ports.errors.OfferIsDigestChrome`; one with a single such field is stored
+and warned about (``offer.chrome_suspect``, naming the field, never its text). A hidden Offer
+cannot be hydrated, by paste or URL, until it is unhidden: :class:`OfferHidden`.
 """
 
 from collections.abc import Callable
@@ -35,6 +40,7 @@ from uuid import UUID
 
 from propulse import observability
 from propulse.domain.components import Component
+from propulse.domain.digest_chrome import ChromeMatch, chrome_match, is_chrome_line
 from propulse.domain.hashing import short_hash
 from propulse.domain.offers import (
     MANUAL_SOURCE,
@@ -46,7 +52,12 @@ from propulse.domain.offers import (
     snippet,
 )
 from propulse.domain.postings import MAX_DESCRIPTION_LENGTH, PostingRead
-from propulse.ports.errors import OfferInputInvalid, OfferNotFound
+from propulse.ports.errors import (
+    OfferHidden,
+    OfferInputInvalid,
+    OfferIsDigestChrome,
+    OfferNotFound,
+)
 from propulse.ports.offers import OfferRepository
 
 MAX_URL_LENGTH: Final = 2048
@@ -60,6 +71,7 @@ DEDUPLICATED_EVENT: Final = "offer.deduplicated"
 ENQUEUE_FAILED_EVENT: Final = "offer.enqueue_failed"
 DREAM_CHANGED_EVENT: Final = "offer.dream_changed"
 HYDRATED_EVENT: Final = "offer.hydrated"
+CHROME_SUSPECT_EVENT: Final = "offer.chrome_suspect"
 PASTED: Final[Hydration] = "pasted"
 DRIVEN: Final[Hydration] = "driven"
 CAREERS_URL_SOURCE: Final = "careers_url"
@@ -178,6 +190,19 @@ def _ignore(offer: Offer) -> None:
     return None
 
 
+def _warn_chrome(offer: Offer, field: str) -> None:
+    """Warn that one of a manual Offer's two fields reads like a digest's layout (QF-1)."""
+    observability.emit(
+        CHROME_SUSPECT_EVENT,
+        component=Component.API,
+        level="warning",
+        actor="bruno",
+        offer_id=offer.id,
+        status="suspect",
+        payload={"display_no": offer.display_no, "field": field},
+    )
+
+
 def _ignore_url(offer: Offer, url: str) -> None:
     return None
 
@@ -233,6 +258,8 @@ class ManualOfferService:
 
         Raises:
             OfferInputInvalid: A field is missing, malformed or too long; nothing was stored.
+            OfferIsDigestChrome: The title and the company are both digest chrome; nothing was
+                stored.
             StoreError: The Offer could not be written.
         """
         _check_url(url)
@@ -241,6 +268,9 @@ class ManualOfferService:
         checked_company = _required("company", company)
         checked_location = _optional("location", location)
         _check_text(text)
+        match = chrome_match(checked_title, checked_company)
+        if match is ChromeMatch.FULL:
+            raise OfferIsDigestChrome
         raw = RawOffer(
             source=MANUAL_SOURCE,
             native_id=native_id,
@@ -271,6 +301,8 @@ class ManualOfferService:
             status="created" if outcome.created else "deduplicated",
             payload={"display_no": outcome.offer.display_no, "source": MANUAL_SOURCE},
         )
+        if match is ChromeMatch.PARTIAL:
+            _warn_chrome(outcome.offer, "title" if is_chrome_line(checked_title) else "company")
         if outcome.created:
             self._hand_over(outcome.offer, self._on_created)
         return outcome
@@ -302,6 +334,7 @@ class ManualOfferService:
 
         Raises:
             OfferInputInvalid: The text or the apply URL is not valid; nothing was stored.
+            OfferHidden: The Offer is hidden; nothing was stored.
             OfferNotFound: No Offer matches.
             ApplyUrlNotReadable: The text is blank and ProPulse may not read the URL's host.
             PostingUnreadable: The text is blank and the URL's posting did not read.
@@ -312,7 +345,7 @@ class ManualOfferService:
             return self._hydrate_from_url(ref, apply_url or "")
         _check_text(given)
         checked_url = _check_apply_url(apply_url)
-        found = self.get(ref)
+        found = self._visible(ref)
         if _unchanged(found, given, checked_url):
             return OfferHydration(offer=found, previous=found.hydration, application_created=False)
         outcome = self._repository.hydrate(
@@ -338,7 +371,7 @@ class ManualOfferService:
         checked_url = _check_apply_url(apply_url)
         if checked_url is None or self._read_url is None:  # the caller checked both
             raise OfferInputInvalid("text", "must not be blank")
-        found = self.get(ref)
+        found = self._visible(ref)
         read = self._read_url(found.id, checked_url)
         outcome = self.hydrate_read(found.id, read, checked_url)
         self._after_url_read(outcome.offer, checked_url)
@@ -373,7 +406,7 @@ class ManualOfferService:
         description = read.description or ""
         if not description.strip():
             raise OfferInputInvalid("text", "must not be blank")
-        found = self.get(ref)
+        found = self._visible(ref)
         outcome = self._repository.hydrate(
             found.id, description=description, apply_url=apply_url, hydration=DRIVEN
         )
@@ -447,8 +480,21 @@ class ManualOfferService:
             raise OfferNotFound(_NOT_FOUND)
         return found
 
+    def _visible(self, ref: UUID | int) -> Offer:
+        """:meth:`get`, refused while the Offer is hidden.
+
+        Raises:
+            OfferHidden: The Offer is hidden as digest chrome (quick fix QF-1).
+            OfferNotFound: No Offer matches.
+            StoreError: The store could not be read.
+        """
+        found = self.get(ref)
+        if found.is_hidden:
+            raise OfferHidden(found.display_no)
+        return found
+
     def list(self) -> list[Offer]:
-        """Every Offer, newest ``display_no`` first.
+        """Every Offer not hidden, newest ``display_no`` first.
 
         Raises:
             StoreError: The store could not be read.

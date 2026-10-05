@@ -29,7 +29,9 @@
   threshold, by Score, highest first, unscored last, leaving out any Offer that requires a
   language outside the working languages, but keeping every dream Offer whatever its Score or
   language; ``meta.hidden`` counts those left out. ``?all=true`` lists every Offer. The list
-  items are :data:`OfferSummary`: an Offer without ``description``;
+  items are :data:`OfferSummary`: an Offer without ``description``. Hidden Offers (quick fix
+  QF-1) are in no list: ``meta.chrome_hidden`` counts them, ``?hidden=true`` lists them and
+  ``POST .../unhide`` shows one again (:mod:`propulse.api.hidden_offers`);
 - ``PUT /api/offers/{ref}/dream`` takes ``{"is_dream": bool}`` and answers the Offer (story
   2.6). It requires ``X-ProPulse-Client: app`` or ``cli`` and refuses a ``Sec-Fetch-Site`` other
   than ``same-origin`` (see :mod:`propulse.api.guard`); a change is recorded as
@@ -60,9 +62,9 @@ anything unexpected, ``offer_failed`` (500) with no message leaked. A server-com
 Offer does not have yet is omitted, not null.
 """
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from datetime import UTC, datetime
-from typing import Any, Final, Protocol
+from typing import Any, Final
 from uuid import UUID
 
 from fastapi import APIRouter, Request
@@ -71,7 +73,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr, ValidationError
 
 from propulse.api import guard
-from propulse.api.answers import AnswerEdits, add_answer_routes
+from propulse.api.answers import add_answer_routes
 from propulse.api.common import (
     APP_CLIENT_VALUE,
     CLIENT_VALUE,
@@ -97,28 +99,41 @@ from propulse.api.common import (
     report_failure,
 )
 from propulse.api.envelope import Envelope
+from propulse.api.hidden_offers import (
+    CHROME_HIDDEN_META,
+    HiddenOfferService,
+    add_hidden_routes,
+    chrome_hidden,
+    hidden_listing,
+)
+from propulse.api.offer_services import (
+    AnswerViews,
+    FieldValues,
+    LatestJobs,
+    OfferScoringService,
+    OfferService,
+    PostingMatchService,
+)
 from propulse.domain.answers import AnswerView
-from propulse.domain.ats import AtsTarget
 from propulse.domain.jobs import OfferJob
 from propulse.domain.offers import (
     FETCHED,
     Hydration,
     Offer,
-    OfferAddOutcome,
     OfferDTO,
-    OfferHydration,
     OfferSummary,
     PostingMatch,
 )
-from propulse.domain.scoring import OfferScore, describe
-from propulse.pipeline.results import ScoreResult
+from propulse.domain.scoring import describe
 from propulse.ports.errors import (
     ApplyUrlNotReadable,
     ApplyUrlUndeclared,
     CriteriaMissing,
     NoCvImported,
     OfferAlreadyHydrated,
+    OfferHidden,
     OfferInputInvalid,
+    OfferIsDigestChrome,
     OfferNotFound,
     PostingMatchChanged,
     PostingUnreadable,
@@ -137,6 +152,8 @@ APPLY_URL_NOT_READABLE: Final = "apply_url_not_readable"
 APPLY_URL_UNDECLARED: Final = "apply_url_undeclared"
 POSTING_UNREADABLE: Final = "posting_unreadable"
 OFFER_ALREADY_HYDRATED: Final = "offer_already_hydrated"
+OFFER_HIDDEN: Final = "offer_hidden"
+OFFER_IS_DIGEST_CHROME: Final = "offer_is_digest_chrome"
 MATCH_CLIENTS: Final = frozenset({APP_CLIENT_VALUE, CLIENT_VALUE})
 DREAM_CLIENTS: Final = frozenset({APP_CLIENT_VALUE, CLIENT_VALUE})
 HYDRATE_CLIENTS: Final = DREAM_CLIENTS
@@ -157,99 +174,6 @@ _NOT_JSON: Final = "must be a JSON object"
 BAD_FLAG: Final = "must be true or false"
 _TRUE: Final = frozenset({"true", "1"})
 _FALSE: Final = frozenset({"false", "0"})
-
-
-class OfferService(Protocol):
-    """What the endpoints need; ``propulse.pipeline.manual_offer.ManualOfferService`` has it."""
-
-    def add(
-        self, *, url: str, title: str, company: str, location: str | None, text: str
-    ) -> OfferAddOutcome:
-        """Validate and store a manual Offer, or return the one it duplicates."""
-        ...
-
-    def get(self, ref: UUID | int) -> Offer:
-        """One Offer by id or number."""
-        ...
-
-    def list(self) -> list[Offer]:
-        """Every Offer, newest number first."""
-        ...
-
-    def set_dream(self, ref: UUID | int, is_dream: bool) -> Offer:
-        """File the Offer as a dream role, or take it out; answer it as stored."""
-        ...
-
-    def hydrate(
-        self, ref: UUID | int, *, text: str | None, apply_url: str | None
-    ) -> OfferHydration:
-        """Store the pasted text, and the apply URL when given, against the Offer.
-
-        Blank or absent text with an apply URL reads the posting at that URL (story 8.4c).
-        """
-        ...
-
-
-class FieldValues(Protocol):
-    """Fills a field list from the confirmed CV; ``pipeline.field_list.FieldListValues`` has it."""
-
-    def fill(self, offer_id: UUID, target: AtsTarget) -> AtsTarget:
-        """``target`` with each field's value from the confirmed CV; unchanged without one."""
-        ...
-
-
-class LatestJobs(Protocol):
-    """The latest generation job of an Offer; ``pipeline.generation.GenerationService`` has it."""
-
-    def latest_for_offer(self, offer_id: UUID) -> OfferJob | None:
-        """The Offer's latest job, or ``None`` without one."""
-        ...
-
-
-class AnswerViews(AnswerEdits, Protocol):
-    """The drafted answers and Bruno's edits; ``pipeline.answer_book.AnswerBook`` has them."""
-
-    def views(self, offer: Offer) -> tuple[AnswerView, ...] | None:
-        """The Offer's open questions, each draft merged with Bruno's edit."""
-        ...
-
-
-class PostingMatchService(Protocol):
-    """The found postings; ``propulse.pipeline.posting_match.PostingMatches`` has it."""
-
-    def proposal(self, offer: Offer) -> PostingMatch | None:
-        """The posting found for ``offer`` awaiting confirmation, or ``None``; never fetches."""
-        ...
-
-    def fetched_ids(self, offers: Iterable[Offer]) -> frozenset[UUID]:
-        """The ids of those Offers that are ``fetched``; never fetches."""
-        ...
-
-    def confirm(self, ref: UUID | int, read_id: UUID) -> OfferHydration:
-        """Confirm the found posting ``read_id``: the Offer becomes ``driven``."""
-        ...
-
-    def reject(self, ref: UUID | int, read_id: UUID) -> PostingMatch | None:
-        """Reject the found posting ``read_id``; answer the next proposal, or ``None``."""
-        ...
-
-
-class OfferScoringService(Protocol):
-    """What scoring offers the endpoints; ``propulse.pipeline.offer_scoring.OfferScoring``."""
-
-    def describe(self, offer: Offer) -> OfferDTO:
-        """``offer`` with its server-computed fields."""
-        ...
-
-    def queue(self, *, include_all: bool = False) -> tuple[list[OfferDTO], int]:
-        """The default queue, or every Offer, and how many the queue left out."""
-        ...
-
-    def score(
-        self, offer: Offer, *, force: bool = False
-    ) -> tuple[ScoreResult[OfferScore], OfferDTO]:
-        """Score ``offer`` now, then describe it."""
-        ...
 
 
 class ManualOfferBody(BaseModel):
@@ -343,6 +267,8 @@ HYDRATE_BODY: Final[dict[str, Any]] = {
 # The error codes, by exception type; the first match wins.
 ERRORS: Final[ErrorTable] = (
     (OfferInputInvalid, INVALID_INPUT, HTTP_INVALID),
+    (OfferIsDigestChrome, OFFER_IS_DIGEST_CHROME, HTTP_INVALID),
+    (OfferHidden, OFFER_HIDDEN, HTTP_CONFLICT),
     (ApplyUrlUndeclared, APPLY_URL_UNDECLARED, HTTP_INVALID),
     (ApplyUrlNotReadable, APPLY_URL_NOT_READABLE, HTTP_INVALID),
     (PostingUnreadable, POSTING_UNREADABLE, HTTP_INVALID),
@@ -357,8 +283,15 @@ FALLBACK: Final[Classified] = ("offer_failed", OFFER_FAILED_MESSAGE, HTTP_ERROR)
 """What an error :data:`ERRORS` does not name answers: no message leaked."""
 
 
-def _listing(data: object, hidden: int) -> JSONResponse:
-    return ok(data, meta={"hidden": hidden})
+def _listing(data: object, hidden: int, chrome: int) -> JSONResponse:
+    return ok(data, meta={"hidden": hidden, CHROME_HIDDEN_META: chrome})
+
+
+def _guarded_listing(call: Callable[[], list[dict[str, Any]]]) -> JSONResponse:
+    try:
+        return _listing(call(), 0, 0)
+    except Exception as err:  # every failure becomes an envelope; none leaks a message
+        return error_response(err)
 
 
 def error_response(err: Exception) -> JSONResponse:
@@ -464,8 +397,10 @@ def _listed(
     matches: PostingMatchService | None,
     *,
     include_all: bool,
+    hidden_offers: HiddenOfferService | None = None,
 ) -> JSONResponse:
     try:
+        chrome = chrome_hidden(hidden_offers)
         if scoring is None:
             now = clock()
             offers, hidden = [describe(offer, now=now) for offer in service.list()], 0
@@ -474,7 +409,7 @@ def _listed(
         shown = _fetched(offers, matches)
     except Exception as err:  # every failure becomes an envelope; none leaks a message
         return error_response(err)
-    return _listing([dto.to_summary_json() for dto in shown], hidden)
+    return _listing([dto.to_summary_json() for dto in shown], hidden, chrome)
 
 
 def parse_flag(value: str | None) -> bool | None:
@@ -624,6 +559,7 @@ def build_offers_router(
     jobs: LatestJobs | None = None,
     answers: AnswerViews | None = None,
     matches: PostingMatchService | None = None,
+    hidden: HiddenOfferService | None = None,
 ) -> APIRouter:
     """Build the Offer routes around ``service``.
 
@@ -641,14 +577,21 @@ def build_offers_router(
         matches: Derives the found postings and records Bruno's answer (story 8.4b); without
             it, every Offer keeps its stored hydration and the ``posting-match`` routes are
             absent.
+        hidden: The hidden Offers (quick fix QF-1); without it, ``?hidden=true`` lists none,
+            ``meta.chrome_hidden`` is 0 and the unhide route is absent.
 
     Returns:
         The router. The blocking service calls run in the thread pool.
     """
     router = APIRouter()
 
+    hidden_service = hidden
+
     def detail(offer: Offer) -> dict[str, Any]:
         return detail_json(offer, scoring, clock, field_values, jobs, answers, matches)
+
+    def describe_offer(offer: Offer) -> OfferDTO:
+        return _dto(offer, scoring, clock)
 
     @router.post(OFFERS_PATH)
     async def add(request: Request) -> JSONResponse:
@@ -665,11 +608,17 @@ def build_offers_router(
         return await run_in_threadpool(_add, service, scoring, clock, body)
 
     @router.get(OFFERS_PATH, response_model=OfferListEnvelope, responses=READ_ERRORS)
-    def list_offers(all: str | None = None) -> JSONResponse:
-        include_all = parse_flag(all)
-        if include_all is None:
-            return error_response(OfferInputInvalid("all", BAD_FLAG))
-        return _listed(service, scoring, clock, matches, include_all=include_all)
+    def list_offers(all: str | None = None, hidden: str | None = None) -> JSONResponse:
+        include_all, only_hidden = parse_flag(all), parse_flag(hidden)
+        if include_all is None or only_hidden is None:
+            return error_response(
+                OfferInputInvalid("all" if include_all is None else "hidden", BAD_FLAG)
+            )
+        if only_hidden:
+            return _guarded_listing(lambda: hidden_listing(hidden_service, describe_offer))
+        return _listed(
+            service, scoring, clock, matches, include_all=include_all, hidden_offers=hidden_service
+        )
 
     @router.get(OFFER_PATH, response_model=OfferEnvelope, responses=READ_ERRORS)
     def get_offer(ref: str) -> JSONResponse:
@@ -720,6 +669,16 @@ def build_offers_router(
 
     if answers is not None:
         add_answer_routes(router, answers, parse_ref)
+
+    if hidden_service is not None:
+        add_hidden_routes(
+            router,
+            hidden_service,
+            parse_ref=parse_ref,
+            fail=error_response,
+            describe=describe_offer,
+            envelope=OfferEnvelope,
+        )
 
     if matches is not None:
         _add_match_routes(router, matches, service, detail)

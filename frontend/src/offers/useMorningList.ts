@@ -72,8 +72,9 @@ import {
   confirmMatch,
   hydrateOffer,
   isHydrated,
-  listOffers,
+  listOffersPage,
   type OfferDetail,
+  type OfferPage,
   type OfferSummary,
   readOffer,
   rejectMatch,
@@ -110,6 +111,11 @@ export const APPLY_URL_UNDECLARED = "apply_url_undeclared";
 
 export interface MorningApi {
   list: () => Promise<OfferSummary[]>;
+  /**
+   * How many Offers the last `list` answer counted as hidden digest lines (quick fix QF-1,
+   * `meta.chrome_hidden`); a test that leaves it out shows none.
+   */
+  chromeHidden?: () => number;
   get: (ref: number) => Promise<OfferDetail>;
   setDream: (ref: number, isDream: boolean) => Promise<OfferDetail>;
   hydrate: (ref: number, text: string, applyUrl: string) => Promise<OfferDetail>;
@@ -127,8 +133,14 @@ export interface MorningApi {
 
 /** The API over `fetcher`: the only requests the morning list ever sends. */
 export function morningApi(fetcher: Fetcher): MorningApi {
+  let chromeHidden = 0;
   return {
-    list: () => listOffers(fetcher),
+    list: () =>
+      listOffersPage(fetcher).then((page: OfferPage) => {
+        chromeHidden = page.chromeHidden;
+        return page.offers;
+      }),
+    chromeHidden: () => chromeHidden,
     get: (ref) => readOffer(ref, fetcher),
     setDream: (ref, isDream) => setDream(ref, isDream, fetcher),
     hydrate: (ref, text, applyUrl) => hydrateOffer(ref, text, applyUrl, fetcher),
@@ -181,6 +193,8 @@ export type LastRun = string | null | undefined;
 
 export interface MorningState {
   offers: OfferSummary[] | null;
+  /** How many Offers are hidden as lines of a digest's layout (quick fix QF-1). */
+  chromeHidden: number;
   listError: string | null;
   selected: number | null;
   detail: OfferDetail | null;
@@ -256,6 +270,7 @@ function withDream<T extends OfferSummary>(offer: T, ref: number, isDream: boole
 
 export function useMorningList(api: MorningApi = SERVER_MORNING): MorningState {
   const [offers, setOffers] = useState<OfferSummary[] | null>(null);
+  const [chromeHidden, setChromeHidden] = useState(0);
   const [listError, setListError] = useState<string | null>(null);
   const [selected, setSelected] = useState<number | null>(null);
   const [detail, setDetail] = useState<OfferDetail | null>(null);
@@ -335,6 +350,7 @@ export function useMorningList(api: MorningApi = SERVER_MORNING): MorningState {
         .then(
           (loaded) => {
             if (!latest()) return null;
+            setChromeHidden(api.chromeHidden?.() ?? 0);
             const merged = loaded.map((offer) => withLocalDream(offer, sentAt));
             if (JSON.stringify(merged) !== JSON.stringify(shown.current)) {
               shown.current = merged;
@@ -765,6 +781,7 @@ export function useMorningList(api: MorningApi = SERVER_MORNING): MorningState {
 
   return {
     offers,
+    chromeHidden,
     listError,
     selected,
     detail,

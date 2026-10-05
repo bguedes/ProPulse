@@ -74,16 +74,17 @@ from propulse.api.ensemble import (
 )
 from propulse.api.gate import FirstRunSource, GateEnvelope, ServeMode, gate_data
 from propulse.api.gate_page import render_gate_page
+from propulse.api.hidden_offers import HiddenOfferService
 from propulse.api.jobs import JobService, build_jobs_router
-from propulse.api.offers import (
+from propulse.api.offer_services import (
     AnswerViews,
     FieldValues,
     LatestJobs,
     OfferScoringService,
     OfferService,
     PostingMatchService,
-    build_offers_router,
 )
+from propulse.api.offers import build_offers_router
 from propulse.api.package import PackageService, build_package_router
 from propulse.api.server import APP_URL
 from propulse.api.settings import build_settings_router
@@ -271,6 +272,7 @@ def create_app(
     posting_matches: PostingMatchService | None = None,
     registry_proposals: RegistryProposalService | None = None,
     url_proposals: UrlProposalService | None = None,
+    hidden_offers: HiddenOfferService | None = None,
     brief: BriefService | None = None,
     submission: SubmissionService | None = None,
     watcher: WatcherService | None = None,
@@ -315,6 +317,8 @@ def create_app(
         url_proposals: A pasted apply URL's proposal and its one-click declaration
             (story 8.6b), whose routes sit with the registry proposals': given without
             ``registry_proposals``, it raises ``ValueError``.
+        hidden_offers: The hidden Offers (quick fix QF-1): their listing, their count in the
+            default listing's meta, and the unhide route behind the guard; without it, none.
         brief: Reads an Offer's Application Brief (story 3.9A), whose route then sits behind
             the guard; none in error mode.
         submission: Marks an Offer's Application submitted (story 3.11), whose route then
@@ -390,6 +394,7 @@ def create_app(
                 jobs=latest_jobs,
                 answers=answers,
                 matches=posting_matches,
+                hidden=hidden_offers,
             )
         )
     if url_proposals is not None and registry_proposals is None:

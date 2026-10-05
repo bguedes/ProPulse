@@ -34,7 +34,9 @@ and ``ensemble_overrides`` from migration ``0029``, whose messages map onto
 :class:`propulse.ports.errors.EnsembleRunsAppendOnlyViolation`, and ``employer_probes`` and
 ``employer_declarations``, ``probe_host_backoffs`` and ``probe_runs`` from migration ``0031``,
 whose messages map onto
-:class:`propulse.ports.errors.EmployerRegistryAppendOnlyViolation`.
+:class:`propulse.ports.errors.EmployerRegistryAppendOnlyViolation`, and ``hidden_offers`` from
+migration ``0033``, whose messages map onto
+:class:`propulse.ports.errors.HiddenOffersAppendOnlyViolation`.
 """
 
 from typing import Final
@@ -374,6 +376,10 @@ ENTRY_SITEMAPS_ENTRY_REJECTED: Final = (
     "employer_entry_sitemaps: a record names an active accepted entry and its own host"
 )
 
+HIDDEN_OFFERS_UPDATE_REJECTED: Final = "hidden_offers is append-only: updates are rejected"
+HIDDEN_OFFERS_DELETE_REJECTED: Final = "hidden_offers is append-only: deletes are rejected"
+HIDDEN_OFFERS_REPLACE_REJECTED: Final = "hidden_offers is append-only: a marker is written once"
+
 NOT_FOUND_RETENTION_SQL: Final = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-30 days')"
 """Before this, a ``not_found`` probe row is past its retry window: it may be compacted."""
 UNREACHABLE_RETENTION_SQL: Final = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 days')"
@@ -412,6 +418,20 @@ EMPLOYER_REGISTRY_TRIGGER_MESSAGES: Final = frozenset(
 ``probe_runs`` messages (migration ``0031``) and the ``employer_entry_sitemaps`` ones (migration
 ``0032``), mapped onto ``EmployerRegistryAppendOnlyViolation``."""
 
+HIDDEN_OFFERS_TRIGGER_MESSAGES: Final = frozenset(
+    {
+        HIDDEN_OFFERS_UPDATE_REJECTED,
+        HIDDEN_OFFERS_DELETE_REJECTED,
+        HIDDEN_OFFERS_REPLACE_REJECTED,
+    }
+)
+"""The ``hidden_offers`` messages (migration ``0033``), mapped onto
+``HiddenOffersAppendOnlyViolation``."""
+
+HIDDEN_ACTION_CHECK: Final = "action IN ('hidden', 'unhidden')"
+"""The ``hidden_offers.action`` check (migration ``0033``), mirrored on the ORM row."""
+HIDDEN_REASON_CHECK: Final = "reason IN ('digest_chrome')"
+"""The ``hidden_offers.reason`` check (migration ``0033``), mirrored on the ORM row."""
 ADAPTATION_SOURCE_CHECK: Final = "source IN ('baseline', 'ensemble')"
 """The ``adaptations.source`` check (migration ``0028``), mirrored on the ORM row."""
 ADAPTATION_WINNER_CHECK: Final = (

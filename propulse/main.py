@@ -18,7 +18,8 @@ With no arguments, ``main`` serves. Boot runs in a fixed order:
 4. the audit sink is wired to the store, and ``store.migrated`` records the revision pair;
 5. retention: ``audit_log`` rows older than 90 days move into one ``audit_archive`` row, and
    ``store.audit_compacted`` records how many, when there were any; a failure is recorded
-   as ``store.audit_compaction_failed`` and the app still serves, the next boot retrying;
+   as ``store.audit_compaction_failed`` and the app still serves, the next boot retrying; then
+   stored digest chrome is swept once (:mod:`propulse.pipeline.digest_chrome`);
 6. the first-run gate: keychain, local inference, then the CV location, a failure blocking the
    checks after it; ``app.gate_evaluated`` records the three outcomes. Local inference probes
    every local server ``models.toml`` routes to (Ollama at ``OLLAMA_BASE_URL``, then LM Studio
@@ -105,6 +106,7 @@ from propulse.adapters.store import (
     run_migrations,
     schema_state,
     store_write_refusal,
+    sweep_digest_chrome,
     with_sqlite_code,
 )
 from propulse.adapters.tracing import Tracing
@@ -165,6 +167,7 @@ from propulse.domain.cost import MonthSpend, month_of
 from propulse.domain.preconditions import CheckOutcome, CheckResult
 from propulse.observability import AuditCriteria
 from propulse.observability.query import SINCE_BEFORE_UNTIL
+from propulse.pipeline.digest_chrome import sweep_chrome_once
 from propulse.ports.errors import (
     StoreBackupFailed,
     StoreError,
@@ -416,6 +419,7 @@ def _serve(
                 payload={"from_revision": from_revision, "to_revision": to_revision},
             )
             _compact(sessions)  # a failure is recorded, never fatal: retried at the next boot
+            sweep_chrome_once(lambda: sweep_digest_chrome(sessions))  # once; never raises
             tracing = configure_tracing(settings)  # None, importing nothing, when off
             gateway = build_gateway(
                 settings,

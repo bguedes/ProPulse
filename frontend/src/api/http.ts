@@ -154,6 +154,16 @@ export async function requestData(
   init: RequestInit,
   timeoutMs: number = REQUEST_TIMEOUT_MS,
 ): Promise<unknown> {
+  return (await requestEnvelope(fetcher, path, init, timeoutMs)).data;
+}
+
+/** Send one request; resolve with the envelope's `data` and `meta` when `ok`. */
+export async function requestEnvelope(
+  fetcher: Fetcher,
+  path: string,
+  init: RequestInit,
+  timeoutMs: number = REQUEST_TIMEOUT_MS,
+): Promise<{ data: unknown; meta: unknown }> {
   const { response, body } = await answer(fetcher, path, init, timeoutMs);
   if (!isRecord(body)) throw unreadable();
   if (!response.ok || body["ok"] !== true) {
@@ -163,7 +173,7 @@ export async function requestData(
     announceRefusal(refused);
     throw refused;
   }
-  return body["data"];
+  return { data: body["data"], meta: body["meta"] };
 }
 
 /** The displayable reason of any failure. */

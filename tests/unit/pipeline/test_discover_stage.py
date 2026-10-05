@@ -3,7 +3,7 @@
 import re
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import UTC, date, datetime, timedelta
 from email.message import EmailMessage
 from zoneinfo import ZoneInfo
@@ -18,11 +18,13 @@ from propulse.domain.watcher import (
     FORMAT_CHANGED_ZERO,
     SINCE_OUT_OF_RANGE,
     MailboxFetch,
+    ParsedDigest,
     RunSnapshot,
     WatcherRun,
 )
 from propulse.pipeline.stages.discover import (
     BUSY_MESSAGE,
+    CHROME_REFUSED_EVENT,
     ENQUEUE_FAILED_EVENT,
     FORMAT_CHANGED_EVENT,
     RUN_EVENT,
@@ -841,3 +843,99 @@ def test_a_store_that_cannot_be_read_asks_for_no_catch_up(offers: MemoryOffers) 
             raise StoreError("down")
 
     assert not _stage(FakeMailbox([]), offers, DeadRuns()).needs_catch_up()
+
+
+def _card(native_id: str, title: str, company: str) -> RawOffer:
+    return RawOffer(
+        source="linkedin",
+        native_id=native_id,
+        title=title,
+        company=company,
+        location="Paris",
+        listing_url=f"https://www.linkedin.com/jobs/view/{native_id}/",
+        snippet=f"{title} · {company} · Paris",
+    )
+
+
+def _parser_of(*cards: RawOffer) -> Callable[[bytes], ParsedDigest]:
+    """Any parser, not the LinkedIn one: discover refuses chrome whatever produced it."""
+
+    def parse(raw: bytes) -> ParsedDigest:
+        return ParsedDigest(
+            digest_hash="0123456789abcdef",
+            cards=cards,
+            sent_at=datetime(2026, 9, 25, 6, 0, tzinfo=UTC),
+        )
+
+    return parse
+
+
+def _chrome_stage(
+    parse: Callable[[bytes], ParsedDigest], offers: MemoryOffers, queued: list[Offer] | None = None
+) -> DiscoverStage:
+    return DiscoverStage(
+        FakeMailbox([b"From: x\r\n\r\nbody"]),
+        parse,
+        offers,
+        MemoryRuns(),
+        first_run_days=14,
+        on_created=(queued.append if queued is not None else lambda offer: None),
+        clock=Clock(),
+    )
+
+
+@pytest.mark.parametrize(
+    ("title", "company", "partial"),
+    [
+        ("Élargissez votre recherche", "Recommandations basées sur votre activité", False),
+        ("ELARGISSEZ VOTRE RECHERCHE", "Societe A", True),
+        ("Architecte B", "Recommandations basées sur votre activité.", True),
+    ],
+)
+def test_a_chrome_card_from_any_parser_is_refused_counted_apart_and_traced(
+    title: str, company: str, partial: bool, sink: RecordingSink, offers: MemoryOffers
+) -> None:
+    real = _card("4000000991", "Architecte A", "Societe A")
+    chrome = _card("4000000992", title, company)
+    queued: list[Offer] = []
+    run = _chrome_stage(_parser_of(real, chrome), offers, queued).run("schedule")
+
+    assert [offer.native_id for offer in offers.offers] == ["4000000991"]
+    assert [offer.native_id for offer in queued] == ["4000000991"]
+    assert (run.status, run.cards, run.created, run.unparsed) == ("ok", 1, 1, 0)
+    assert run.offending_digests == ()
+    assert sink.by_event(FORMAT_CHANGED_EVENT) == []
+    [refused] = sink.by_event(CHROME_REFUSED_EVENT)
+    assert (refused.level, refused.component.value) == ("info", "watcher")
+    assert refused.input_hash == "0123456789abcdef"
+    assert refused.payload == {"count": 1, "native_ids": ("4000000992",), "partial": (partial,)}
+    [ran] = sink.by_event(RUN_EVENT)
+    assert ran.payload["chrome_refused"] == 1
+
+
+def test_a_digest_of_chrome_only_is_not_a_changed_format(
+    sink: RecordingSink, offers: MemoryOffers
+) -> None:
+    chrome = _card("4000000993", "Élargissez votre recherche", "Recommended for you")
+
+    run = _chrome_stage(_parser_of(chrome), offers).run("schedule")
+
+    assert offers.offers == []
+    assert (run.status, run.cards, run.created, run.unparsed) == ("ok", 0, 0, 0)
+    assert sink.by_event(FORMAT_CHANGED_EVENT) == []
+    [refused] = sink.by_event(CHROME_REFUSED_EVENT)
+    assert refused.payload["native_ids"] == ("4000000993",)
+
+
+def test_a_refused_card_names_no_url_and_no_text(sink: RecordingSink, offers: MemoryOffers) -> None:
+    long_id = "https://example.test/jobs/1?token=abc"  # pragma: allowlist secret
+    chrome = _card("4000000994", "Élargissez votre recherche", "Societe A").model_copy(
+        update={"native_id": long_id}
+    )
+
+    _chrome_stage(_parser_of(chrome), offers).run("schedule")
+
+    [refused] = sink.by_event(CHROME_REFUSED_EVENT)
+    [traced] = refused.payload["native_ids"]
+    assert isinstance(traced, str) and "token" not in traced and "/" not in traced
+    assert "Élargissez" not in str(refused.payload)

@@ -109,6 +109,9 @@ class Offer(RawOffer):
         is_dream: Whether Bruno filed it as a dream role (story 2.6); persisted.
         apply_url: The apply URL Bruno pasted with its text (story 3.2), stored as given and
             never fetched; ``None`` until he gives one.
+        is_hidden: Whether it is hidden from every list (quick fix QF-1,
+            :mod:`propulse.domain.hidden`); read from its latest marker, never stored on it. The
+            detail and its deep link still serve a hidden Offer, so this flag says so.
     """
 
     id: UUID
@@ -119,6 +122,7 @@ class Offer(RawOffer):
     first_seen_at: str
     is_dream: bool = False
     apply_url: str | None = None
+    is_hidden: bool = False
 
 
 class Paused(BaseModel):

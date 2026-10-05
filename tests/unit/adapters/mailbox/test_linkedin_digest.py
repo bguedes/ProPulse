@@ -907,3 +907,37 @@ def test_a_notice_keeps_its_date() -> None:
 
     assert digest is not None
     assert (digest.kind, digest.sent_at) == ("not_digest", datetime(2026, 9, 25, 1, 30, tzinfo=UTC))
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        "ELARGISSEZ VOTRE RECHERCHE",
+        "Elargissez votre recherche",
+        "Élargissez votre recherche",
+        "Recommandations basées sur votre activité.",
+        "RECOMMANDATIONS BASEES SUR VOTRE ACTIVITE",
+        "Plus de 30 nouvelles offres d’emploi correspondent à vos préférences.",
+    ],
+)
+def test_quick_fix_qf_1_folds_accents_and_compatibility_spaces_before_matching(
+    header: str,
+) -> None:
+    body = f"{header}\nArchitecte A\nSociete A\nParis\n{_anchor(271)}\n"
+
+    digest = parse_digest(_message(body), SENDERS)
+
+    assert digest is not None
+    assert [(c.title, c.company) for c in digest.cards] == [("Architecte A", "Societe A")]
+
+
+@pytest.mark.parametrize(
+    "company", ["Jobs for Youth", "Jobs For You SAS", "Offres d'emploi chez X"]
+)
+def test_quick_fix_qf_1_a_company_starting_like_a_layout_line_stays_a_field(company: str) -> None:
+    body = f"Architecte A\n{company}\nParis\n{_anchor(281)}\n"
+
+    digest = parse_digest(_message(body), SENDERS)
+
+    assert digest is not None
+    assert [c.company for c in digest.cards] == [company]

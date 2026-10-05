@@ -16,7 +16,7 @@ import builtins
 import math
 import time
 from collections.abc import Callable, Iterable
-from typing import Any, Final, NoReturn
+from typing import Any, Final, NamedTuple, NoReturn
 from uuid import UUID
 
 import httpx
@@ -26,6 +26,7 @@ from propulse.api.common import CLIENT_HEADER, CLIENT_VALUE
 from propulse.api.criteria import CRITERIA_PATH, UNCHANGED_META
 from propulse.api.cv_client import BAD_RESPONSE, CONNECT_TIMEOUT_SECONDS, TIMED_OUT, UNREACHABLE
 from propulse.api.ensemble import ENSEMBLE_PATH, LATEST_PATH, EnsembleRunView
+from propulse.api.hidden_offers import CHROME_HIDDEN_META, UNHIDE_PATH
 from propulse.api.jobs import GENERATE_PATH, JOB_PATH, JobView
 from propulse.api.offers import HYDRATE_PATH, OFFER_PATH, OFFERS_PATH, SCORE_PATH
 from propulse.api.package import ADAPT_PATH
@@ -206,6 +207,20 @@ class OfferApiError(Exception):
         self.message = message
 
 
+class Listing(NamedTuple):
+    """A ``GET /api/offers`` answer: the Offers and the two counts of those left out.
+
+    Attributes:
+        offers: The Offers listed.
+        hidden: ``meta.hidden``: below the threshold or in a language Bruno does not work in.
+        chrome_hidden: ``meta.chrome_hidden``: hidden as digest chrome (quick fix QF-1).
+    """
+
+    offers: list[OfferDTO]
+    hidden: int
+    chrome_hidden: int
+
+
 class OfferClient:
     """Calls the Offer and criteria endpoints and returns validated DTOs."""
 
@@ -261,12 +276,24 @@ class OfferClient:
 
     def queue(self, *, include_all: bool = False) -> tuple[builtins.list[OfferDTO], int]:
         """``GET /api/offers``: the Offers, and ``meta.hidden`` (0 when absent)."""
-        path = f"{OFFERS_PATH}?all=true" if include_all else OFFERS_PATH
-        data, meta = self._envelope("GET", path)
-        hidden = meta.get("hidden", 0) if isinstance(meta, dict) else 0
-        if not isinstance(hidden, int) or isinstance(hidden, bool) or hidden < 0:
+        listed = self.listing(include_all=include_all)
+        return listed.offers, listed.hidden
+
+    def listing(self, *, include_all: bool = False, hidden: bool = False) -> Listing:
+        """``GET /api/offers`` (``?all=true``, or ``?hidden=true``), with both meta counts."""
+        query = "?hidden=true" if hidden else "?all=true" if include_all else ""
+        data, meta = self._envelope("GET", f"{OFFERS_PATH}{query}")
+        found = meta if isinstance(meta, dict) else {}
+        counts = (found.get("hidden", 0), found.get(CHROME_HIDDEN_META, 0))
+        if any(not isinstance(n, int) or isinstance(n, bool) or n < 0 for n in counts):
             raise OfferApiError(BAD_RESPONSE, _BAD_RESPONSE_MESSAGE)
-        return self._parse(lambda: _OFFERS.validate_python(data)), hidden
+        offers = self._parse(lambda: _OFFERS.validate_python(data))
+        return Listing(offers, counts[0], counts[1])
+
+    def unhide(self, ref: UUID | int) -> OfferDTO:
+        """``POST /api/offers/{ref}/unhide``: the Offer, shown again."""
+        data = self._call("POST", UNHIDE_PATH.format(ref=ref))
+        return self._parse(lambda: OfferDTO.model_validate(data))
 
     def score(
         self, ref: UUID | int, *, force: bool = False, read_timeout_s: float = READ_TIMEOUT_SECONDS

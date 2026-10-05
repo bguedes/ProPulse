@@ -10,8 +10,9 @@ Each is a client of the serving app's Offer endpoints over ``http://127.0.0.1:80
 never opens the store and never fetches a URL. Every line it prints goes through the
 observability projection; the Offer's text never reaches stdout. A refusal is named on stderr:
 exit 2 for invalid input, 1 for anything else. ``list`` shows the default queue (``--all``:
-every Offer) with each Score, its band and the aging flag, all computed by the server; the
-rationale is not printed.
+every Offer; ``--hidden``: the Offers hidden as digest chrome, quick fix QF-1) with each Score,
+its band and the aging flag, all computed by the server; the rationale is not printed.
+``unhide N|UUID`` shows a hidden Offer again.
 ``score``'s read timeout follows the ``SCORER`` row of ``models.toml``.
 
 ``adapt`` adapts the current CV to the Offer (story 3.1) as a generation job (story 3.7): it
@@ -72,6 +73,7 @@ OFFER_LIST: Final = "list"
 OFFER_SCORE: Final = "score"
 OFFER_ADAPT: Final = "adapt"
 OFFER_ENSEMBLE: Final = "ensemble"
+OFFER_UNHIDE: Final = "unhide"
 UTF8_BOM_BYTES: Final = 3
 MAX_STDIN_BYTES: Final = 4 * MAX_TEXT_LENGTH + UTF8_BOM_BYTES
 """The most UTF-8 bytes a valid text can take, plus 3 for a leading BOM (which is dropped);
@@ -109,10 +111,13 @@ def stdin_is_terminal() -> bool:
 
 
 def add_offer_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
-    """Add ``offer add``, ``hydrate``, ``show``, ``list``, ``score``, ``adapt`` and ``ensemble``."""
+    """Add ``offer add``, ``hydrate``, ``show``, ``list``, ``unhide`` and the others."""
     offer = commands.add_parser(
         OFFER_COMMAND,
-        help="add, hydrate, list, show, score, adapt or ensemble Offers, through the running app",
+        help=(
+            "add, hydrate, list, show, score, adapt, ensemble or unhide Offers, through the "
+            "running app"
+        ),
         description=(
             "Add, hydrate, list, show, score and adapt Offers, or run the Ensemble on one. The "
             "usual path: `offer list`, then `offer hydrate N` if the Offer only has a snippet, "
@@ -186,10 +191,30 @@ def add_offer_parser(commands: "argparse._SubParsersAction[argparse.ArgumentPars
             "List the Offers not yet scored and those scored at or above the threshold, with "
             "the number the other actions take."
         ),
-        epilog=examples("offer list", "offer list --all"),
+        epilog=examples("offer list", "offer list --all", "offer list --hidden"),
         formatter_class=FORMATTER,
     )
-    lister.add_argument("--all", action="store_true", help="list every Offer, below it too")
+    shown = lister.add_mutually_exclusive_group()
+    shown.add_argument("--all", action="store_true", help="list every Offer, below it too")
+    shown.add_argument(
+        "--hidden",
+        action="store_true",
+        help="list only the Offers hidden as lines of a digest's layout",
+    )
+    unhider = actions.add_parser(
+        OFFER_UNHIDE,
+        help="show again an Offer hidden as a line of a digest's layout",
+        description=(
+            "Show again an Offer ProPulse hid because its title and company read like lines of "
+            "a job-alert digest's layout. It is back in every list, and can be hydrated and "
+            "adapted again. `offer list --hidden` lists the hidden ones."
+        ),
+        epilog=examples("offer list --hidden", "offer unhide 9"),
+        formatter_class=FORMATTER,
+    )
+    unhider.add_argument(
+        "ref", type=offer_ref, help="its number, from `offer list --hidden`, or its UUID"
+    )
     scorer = actions.add_parser(
         OFFER_SCORE,
         help="score one Offer now, by number or UUID",
@@ -446,8 +471,14 @@ def run_offer(
             return _adapt(client, args, models_path, providers_path)
         if args.offer_command == OFFER_ENSEMBLE:
             return run_ensemble(client, args, models_path, providers_path)
-        offers, hidden = client.queue(include_all=args.all)
-        return _written(observability.render_offers(offers, hidden=hidden))
+        if args.offer_command == OFFER_UNHIDE:
+            return _written(observability.render_offer(client.unhide(args.ref)))
+        listed = client.listing(include_all=args.all, hidden=args.hidden)
+        return _written(
+            observability.render_offers(
+                listed.offers, hidden=listed.hidden, chrome_hidden=listed.chrome_hidden
+            )
+        )
     except OfferApiError as err:
         code = EXIT_INVALID if err.code == INVALID_INPUT else EXIT_FAILED
         return _refused(f"{err.code}: {err.message}", code)

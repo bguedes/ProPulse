@@ -21,13 +21,21 @@ Every run appends one ``watcher_runs`` row and emits ``watcher.run`` with its co
   pipeline keeps running;
 - ``format_changed``: a digest yielded no card, a card could not be read, or the parser failed
   on a message; each such digest also emits ``watcher.format_changed`` at level ``error``,
-  never a silent empty result. The cards that could be read are kept. The run names each such
-  digest by its ``Date`` header, with its counts (``offending_digests``), and so does its event;
+  never a silent empty result. The cards that could be read are kept. The
+  run names each such digest by its ``Date`` header, with its counts (``offending_digests``),
+  and so does its event;
 - ``failed``: the store failed while the run added Offers (the row records the counts so far,
   then the error is raised);
 - ``interrupted``: the stage was asked to stop (the app is stopping) before or during the run;
   it does not make the Source degraded, and the next run reads the same days again;
 - ``ok`` otherwise.
+
+Quick fix QF-1: a card whose title or company is digest chrome
+(:func:`~propulse.domain.digest_chrome.chrome_match`), whatever parser produced it, is refused
+and counted apart (``chrome_refused`` in the run event), never as unparsed: it does not make the
+digest ``format_changed``. Each digest with refusals emits ``watcher.chrome_refused`` (info) with
+the refused cards' native ids and, for each, whether only one of its two fields was chrome
+(``partial``), so a real job is never lost without a trace; never a URL nor any text.
 
 A notice from an allowed sender (no job link at all), a message Gmail does not vouch for
 (``watcher.unauthenticated``, a warning), an oversize message (or one of unknown size) and one
@@ -47,9 +55,10 @@ from typing import Final
 from propulse import observability
 from propulse.domain.careers import DegradedSource
 from propulse.domain.components import Component
+from propulse.domain.digest_chrome import ChromeMatch, chrome_match
 from propulse.domain.hashing import short_hash
 from propulse.domain.ids import uuid7
-from propulse.domain.offers import Offer
+from propulse.domain.offers import Offer, RawOffer
 from propulse.domain.watcher import (
     INTERRUPTED,
     QUIET_STATUSES,
@@ -81,6 +90,8 @@ from propulse.ports.offers import OfferRepository
 RUN_EVENT: Final = "watcher.run"
 FORMAT_CHANGED_EVENT: Final = "watcher.format_changed"
 UNAUTHENTICATED_EVENT: Final = "watcher.unauthenticated"
+CHROME_REFUSED_EVENT: Final = "watcher.chrome_refused"
+MAX_TRACED_ID: Final = 32
 ENQUEUE_FAILED_EVENT: Final = "watcher.enqueue_failed"
 HEALTH_READ_FAILED_EVENT: Final = "careers.health_read_failed"
 FORMAT_CHANGED: Final = "format_changed"
@@ -121,6 +132,7 @@ class _Tally:
         self.unparsed = 0
         self.ignored = 0
         self.beyond_cap = 0
+        self.chrome_refused = 0
         self.format_changed = False
         self.offending: list[DigestProblem] = []
         self.since: date | None = None
@@ -382,9 +394,10 @@ class DiscoverStage:
 
     def _store(self, digest: ParsedDigest, tally: _Tally) -> None:
         tally.messages += 1
-        tally.cards += len(digest.cards)
+        kept = _refuse_chrome(digest, tally)
+        tally.cards += len(kept)
         tally.unparsed += digest.unparsed
-        for raw in digest.cards:
+        for raw in kept:
             outcome = self._offers.add(raw, hydration=SNIPPET_ONLY, description=None)
             if outcome.created:
                 tally.created += 1
@@ -411,6 +424,38 @@ class DiscoverStage:
                 status="failed",
                 payload=observability.describe_error(err),
             )
+
+
+def _traceable(native_id: str) -> str:
+    """A native id as an event may carry it: a short plain id, else its hash (never a URL)."""
+    plain = native_id.isascii() and native_id.isalnum() and len(native_id) <= MAX_TRACED_ID
+    return native_id if plain else short_hash(native_id)
+
+
+def _refuse_chrome(digest: ParsedDigest, tally: _Tally) -> tuple[RawOffer, ...]:
+    """The digest's cards without the chrome ones, each refusal counted and traced (QF-1)."""
+    kept: list[RawOffer] = []
+    refused: list[tuple[str, bool]] = []
+    for card in digest.cards:
+        match = chrome_match(card.title, card.company)
+        if match is ChromeMatch.NONE:
+            kept.append(card)
+        else:
+            refused.append((_traceable(card.native_id), match is ChromeMatch.PARTIAL))
+    if refused:
+        tally.chrome_refused += len(refused)
+        observability.emit(
+            CHROME_REFUSED_EVENT,
+            component=Component.WATCHER,
+            input_hash=digest.digest_hash,
+            status="refused",
+            payload={
+                "count": len(refused),
+                "native_ids": [native_id for native_id, _ in refused],
+                "partial": [partial for _, partial in refused],
+            },
+        )
+    return tuple(kept)
 
 
 def _raw_sent_at(raw: bytes) -> datetime | None:
@@ -463,6 +508,7 @@ def _emit_run(run: WatcherRun, tally: _Tally, duration_ms: int) -> None:
             "ignored": run.ignored,
             "capped": tally.beyond_cap > 0,
             "beyond_cap": tally.beyond_cap,
+            "chrome_refused": tally.chrome_refused,
             "error_kind": run.error_kind,
             "format_changed_digests": tuple(item.label for item in run.offending_digests),
             "since": None if tally.since is None else tally.since.isoformat(),

@@ -78,6 +78,7 @@ from propulse.adapters.store import (
     StoreEnsembleFallbacks,
     StoreEnsembleOverrides,
     StoreEnsembleRuns,
+    StoreHiddenOffers,
     StoreInputs,
     StoreJobs,
     StoreOffers,
@@ -144,6 +145,7 @@ from propulse.pipeline.generation import (
     adapt_stage,
     answers_stage,
 )
+from propulse.pipeline.hidden_offers import HiddenOfferService
 from propulse.pipeline.manual_offer import ManualOfferService
 from propulse.pipeline.offer_package import OfferPackage
 from propulse.pipeline.offer_scoring import OfferScoring
@@ -591,6 +593,8 @@ class Services:
             ``None`` without careers settings.
         url_proposals: A pasted apply URL's proposal and its one-click declaration (story
             8.6b); ``None`` without careers settings.
+        hidden_offers: The Offers hidden as digest chrome, listed apart and shown again on
+            Bruno's word (quick fix QF-1); ``None`` without a store.
     """
 
     cv: CvInputsService
@@ -617,6 +621,7 @@ class Services:
     form_driving: FormDriving | None = None
     registry_proposals: RegistryProposals | None = None
     url_proposals: UrlProposals | None = None
+    hidden_offers: HiddenOfferService | None = None
 
     def start_resolver(self) -> Callable[[], None]:
         """Start the resolution worker, if any; return what stops it (a no-op without one)."""
@@ -647,6 +652,7 @@ class Services:
             posting_matches=self.posting_matches,
             registry_proposals=self.registry_proposals,
             url_proposals=self.url_proposals,
+            hidden_offers=self.hidden_offers,
             brief=self.brief,
             submission=self.submission,
             watcher=self.discover,
@@ -1444,4 +1450,5 @@ def wire_services(
         form_driving=wire_form_driving(settings),
         registry_proposals=registry_proposals,
         url_proposals=url_proposals,
+        hidden_offers=HiddenOfferService(StoreHiddenOffers(sessions), manual.get),
     )

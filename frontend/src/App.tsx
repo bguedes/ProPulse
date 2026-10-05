@@ -4,6 +4,7 @@ import { type GenerationApi, SERVER_GENERATION } from "./api/jobs";
 import { isHydrated } from "./api/offers";
 import { ApplicationBrief } from "./components/ApplicationBrief";
 import { CareersNotice } from "./components/CareersNotice";
+import { ChromeHiddenNotice } from "./components/ChromeHiddenNotice";
 import { CostCapModal } from "./components/CostCapModal";
 import { EmptyState } from "./components/EmptyState";
 import { InlineErrorBanner } from "./components/InlineErrorBanner";
@@ -106,6 +107,7 @@ function Dashboard({ theme, morning, cost, generation, welcome, gateBanners }: D
             list.watcherError === null &&
             theme.error === null &&
             list.careersDegraded.length === 0 &&
+            list.chromeHidden === 0 &&
             registry.proposals.length + registry.accepted.length + registry.shadowed.length ===
               0 ? null : (
               <div className="flex flex-col gap-3 px-6 pt-5">
@@ -117,6 +119,7 @@ function Dashboard({ theme, morning, cost, generation, welcome, gateBanners }: D
                   <InlineErrorBanner message={theme.error} onRetry={theme.retry} />
                 )}
                 <CareersNotice degraded={list.careersDegraded} />
+                <ChromeHiddenNotice count={list.chromeHidden} />
                 <RegistryProposalsNotice
                   proposals={registry.proposals}
                   accepted={registry.accepted}

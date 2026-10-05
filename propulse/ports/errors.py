@@ -180,6 +180,28 @@ class OfferNotFound(OfferError):  # noqa: N818 - name fixed by the spec
     """No Offer has this id or number."""
 
 
+class OfferHidden(OfferError):  # noqa: N818 - named like its siblings
+    """The Offer is hidden as digest chrome (QF-1): it cannot be hydrated nor generated for."""
+
+    def __init__(self, display_no: int) -> None:
+        """Build the error; the message names the Offer and the command that shows it again."""
+        super().__init__(
+            f"Offer #{display_no} is hidden as a line of a digest's layout: "
+            f"`offer unhide {display_no}` shows it again"
+        )
+
+
+class OfferIsDigestChrome(OfferError):  # noqa: N818 - named like its siblings
+    """A manual Offer's title and company are both lines of a digest's layout (QF-1)."""
+
+    def __init__(self) -> None:
+        """Build the error; the message says what to type instead."""
+        super().__init__(
+            "the title and the company are both lines of a job-alert digest's layout, not an "
+            "Offer: type the job's own title and company"
+        )
+
+
 class OfferInputInvalid(OfferError):  # noqa: N818 - named like its siblings
     """A manual Offer's field is missing, malformed or too long.
 
@@ -483,6 +505,10 @@ class EnsembleRunsAppendOnlyViolation(StoreError):  # noqa: N818 - named like it
 
 class EmployerRegistryAppendOnlyViolation(StoreError):  # noqa: N818 - named like its siblings
     """The database refused to change or delete a board probe or a declaration (story 8.6a)."""
+
+
+class HiddenOffersAppendOnlyViolation(StoreError):  # noqa: N818 - named like its siblings
+    """The database refused to change, delete or repeat an Offer's hidden marker (QF-1)."""
 
 
 class OverrideRefused(Exception):  # noqa: N818 - named like the other refusals

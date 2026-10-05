@@ -22,6 +22,7 @@ import {
   isRecord,
   readInit,
   requestData,
+  requestEnvelope,
   unreadable,
   writeInit,
 } from "./http";
@@ -236,9 +237,26 @@ function asDetail(data: unknown): OfferDetail {
 
 /** The default queue, in the server's order. */
 export async function listOffers(fetcher: Fetcher = fetch): Promise<OfferSummary[]> {
-  const data = await requestData(fetcher, OFFERS_PATH, readInit());
+  return (await listOffersPage(fetcher)).offers;
+}
+
+/**
+ * The default queue, with how many Offers are hidden as lines of a digest's layout (quick fix
+ * QF-1, `meta.chrome_hidden`, 0 when absent); they are in no list, apart from the
+ * below-threshold count (`meta.hidden`).
+ */
+export interface OfferPage {
+  offers: OfferSummary[];
+  chromeHidden: number;
+}
+
+/** `GET /api/offers` with its `meta.chrome_hidden`. */
+export async function listOffersPage(fetcher: Fetcher = fetch): Promise<OfferPage> {
+  const { data, meta } = await requestEnvelope(fetcher, OFFERS_PATH, readInit());
   if (!Array.isArray(data) || !data.every(isOffer)) throw unreadable();
-  return data;
+  const count = isRecord(meta) ? (meta["chrome_hidden"] ?? 0) : 0;
+  if (typeof count !== "number" || !Number.isInteger(count) || count < 0) throw unreadable();
+  return { offers: data, chromeHidden: count };
 }
 
 /** One Offer by its number, with its text (`null` when only a snippet is known). */

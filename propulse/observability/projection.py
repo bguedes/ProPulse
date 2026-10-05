@@ -87,6 +87,10 @@ OFFER_REPORT_FAILED: Final = "observability: the Offer report could not be writt
 HIDDEN_LINE: Final = (
     "{count} hidden (below the threshold or in a language you do not work in): offer list --all"
 )
+CHROME_HIDDEN_LINE: Final = (
+    "{count} hidden as lines of a digest's layout, not Offers: offer list --hidden, "
+    "then offer unhide N for one that is a real job"
+)
 PAUSE_REASONS: Final[Mapping[PauseReason, str]] = {
     "cost_cap": "cost cap reached, retried on {day}, or raise the cap and restart",
     "max_failures": f"scoring failed {MAX_SCORE_FAILURES} times, retried on {{day}}",
@@ -613,7 +617,11 @@ def _offer_line(offer: OfferDTO, today: date | None) -> str:
 
 
 def render_offers(
-    offers: Sequence[OfferDTO], *, hidden: int = 0, today: date | None = None
+    offers: Sequence[OfferDTO],
+    *,
+    hidden: int = 0,
+    today: date | None = None,
+    chrome_hidden: int = 0,
 ) -> list[str]:
     """Render one line per Offer, ``#N title | company | location``, then the count.
 
@@ -621,11 +629,15 @@ def render_offers(
     text to score ``| texte insuffisant`` (quick fix QF-2), an unscored one the Scorer parked
     ``| paused: <reason>, <when>``, an aging one ``| aging``. The count reads
     ``1 offer`` or ``N offers``; when the default list left Offers out, a last line says how
-    many and how to see them. ``today`` (UTC) dates a pause; the system clock's by default.
+    many and how to see them; so does one more line when Offers are hidden as digest chrome
+    (``chrome_hidden``, quick fix QF-1). ``today`` (UTC) dates a pause; the system clock's by
+    default.
     """
     lines = [_offer_line(offer, today) for offer in offers]
     noun = "offer" if len(offers) == 1 else "offers"
     tail = [HIDDEN_LINE.format(count=hidden)] if hidden > 0 else []
+    if chrome_hidden > 0:
+        tail.append(CHROME_HIDDEN_LINE.format(count=chrome_hidden))
     return [*lines, f"{len(offers)} {noun}", *tail]
 
 

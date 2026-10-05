@@ -13,6 +13,7 @@ import {
   INSUFFICIENT_TEXT_TAG,
   noOtherMatch,
   NONE_LISTED,
+  offerHiddenLine,
   relevance,
   RELEVANCE_THIN_LABEL,
   SECTION_APPLY_URL,
@@ -209,6 +210,11 @@ export function OfferDetail({
             {offer.is_dream ? DREAM_ON : DREAM_OFF}
           </button>
         </div>
+        {offer.is_hidden ? (
+          <p data-part="hidden" className="mt-2 font-mono text-row-meta text-text-annotation">
+            {offerHiddenLine(offer.display_no)}
+          </p>
+        ) : null}
         {thin ? (
           <p
             lang="fr"

@@ -151,7 +151,7 @@ def test_score_now_then_the_default_queue_and_all(rig: Rig) -> None:
     assert scored["offer"]["score"] == 92 and scored["offer"]["score_band"] == "high"
     assert scored["offer"]["rationale"].startswith("PROPULSE-RATIONALE")
     assert [(item["display_no"], item.get("score")) for item in queued] == [(2, 92), (3, None)]
-    assert listing["meta"] == {"hidden": 1}
+    assert listing["meta"] == {"hidden": 1, "chrome_hidden": 0}
     assert [item["display_no"] for item in everything] == [2, 1, 3]
     assert rig.client.get("/api/offers/2").json()["data"]["score_band"] == "high"
 
@@ -190,7 +190,8 @@ def test_a_thin_offer_carries_the_flag_no_stale_score_and_stays_in_the_default_l
     assert thin["display_no"] == 2
     assert thin["insufficient_text"] is True
     assert "score" not in thin and "score_band" not in thin and "rationale" not in thin
-    assert listing["meta"] == {"hidden": 1}  # only the scored Offer below the threshold
+    # only the scored Offer below the threshold
+    assert listing["meta"] == {"hidden": 1, "chrome_hidden": 0}
     assert detail["insufficient_text"] is True and "score" not in detail
     everything = rig.client.get("/api/offers?all=true").json()["data"]
     assert {item["display_no"]: item["insufficient_text"] for item in everything} == {
@@ -518,9 +519,9 @@ def test_a_german_offer_leaves_the_default_list_whatever_its_score(rig: Rig) -> 
     everything = rig.client.get("/api/offers?all=true").json()
 
     assert [item["display_no"] for item in listing["data"]] == [2]
-    assert listing["meta"] == {"hidden": 1}
+    assert listing["meta"] == {"hidden": 1, "chrome_hidden": 0}
     assert [item["display_no"] for item in everything["data"]] == [2, 1]
-    assert everything["meta"] == {"hidden": 0}
+    assert everything["meta"] == {"hidden": 0, "chrome_hidden": 0}
 
 
 def _scored_with_a_low_dream(rig: Rig) -> None:
@@ -544,11 +545,11 @@ def test_a_dream_stays_in_the_default_list_and_out_of_the_hidden_count(rig: Rig)
     undreamed = rig.client.get("/api/offers").json()
 
     assert [(item["display_no"], item["score"]) for item in listing["data"]] == [(4, 90), (1, 40)]
-    assert listing["meta"] == {"hidden": 2}
+    assert listing["meta"] == {"hidden": 2, "chrome_hidden": 0}
     assert [item["display_no"] for item in everything["data"]] == [4, 2, 1, 3]
-    assert everything["meta"] == {"hidden": 0}
+    assert everything["meta"] == {"hidden": 0, "chrome_hidden": 0}
     assert [item["display_no"] for item in undreamed["data"]] == [4]
-    assert undreamed["meta"] == {"hidden": 3}
+    assert undreamed["meta"] == {"hidden": 3, "chrome_hidden": 0}
 
 
 def test_offer_list_counts_only_the_offers_left_out(

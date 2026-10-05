@@ -25,12 +25,13 @@ These rules remove lines before the count:
   (``il y a 2 jours``, ``Publié il y a 3 heures``, ``2 days ago``, ``Posted 1 week ago``); and a
   salary line made only of amounts with a currency (``60 000 € - 80 000 €``, ``€60K – €80K``,
   ``$120K/yr``);
-- opening lines, after Unicode NFC normalisation, with ``’``, ``‘`` and ``ʼ`` read as ``'``,
-  casefolded: those starting with one of :data:`OPENINGS` (the digest's header such as ``Votre
+- opening lines, the digest's own chrome (:func:`propulse.domain.digest_chrome.is_chrome_line`,
+  shared with the discover stage since quick fix QF-1): the digest's header such as ``Votre
   alerte Emploi pour …`` or ``Élargissez votre recherche``, a section heading ``Offres d’emploi
-  <X>``, a ``Voir toutes les offres…`` line, the saved-job reminder lines) or matching one of
-  :data:`OPENING_PATTERNS` (a counted header such as ``Plus de 30 nouvelles offres …`` or
-  ``30 new jobs match …``; a title merely starting with ``Plus de`` is still a field);
+  <X>``, a ``Voir toutes les offres…`` line, the saved-job reminder lines, or a counted header
+  such as ``Plus de 30 nouvelles offres …`` or ``30 new jobs match …`` (a title merely starting
+  with ``Plus de`` is still a field), compared case-insensitively, accents and apostrophes
+  folded;
 - lines holding a link (:data:`URL`: ``http(s)://``, or ``www.`` or ``linkedin.com/`` starting a
   word and followed by more text);
 - in the region before the first anchor only, the leading blank-separated block when it holds
@@ -55,6 +56,7 @@ from typing import Final
 
 from pydantic import ValidationError
 
+from propulse.domain.digest_chrome import is_chrome_line
 from propulse.domain.hashing import short_hash
 from propulse.domain.offers import LINKEDIN_SOURCE, RawOffer, snippet
 from propulse.domain.watcher import ParsedDigest, date_header_utc
@@ -71,35 +73,6 @@ JOB_ID: Final = re.compile(r"/jobs/view/(?P<id>\d+)(?:[/?#]|$)")
 SEPARATOR: Final = re.compile(r"-{5,}")
 ANY_JOB_LINK: Final = re.compile(r"/jobs/view/\d+")
 URL: Final = re.compile(r"(?:https?://|\bwww\.|\blinkedin\.com/)\S", re.IGNORECASE)
-_APOSTROPHES: Final = str.maketrans({"’": "'", "‘": "'", "ʼ": "'"})
-OPENINGS: Final = (
-    "votre alerte",
-    "de nouvelles offres",
-    "élargissez votre recherche",
-    "recommandations basées",
-    "offres d'emploi",
-    "voir toutes les offres",
-    "your job alert",
-    "new jobs match",
-    "jobs similar to",
-    "jobs for you",
-    "recommended for you",
-    "recommendations based on",
-    "see all jobs",
-    "votre offre d'emploi enregistrée",
-    "vos autres offres d'emploi enregistrées",
-    "your saved job at",
-    "your other saved jobs",
-)
-"""How a digest's opening, section heading or section footer line starts, as
-:func:`_normalise` leaves it. Such a line is never a card field."""
-OPENING_PATTERNS: Final = (
-    re.compile(r"plus de \d[\d\s.,]*nouvelles offres"),
-    re.compile(r"more than \d[\d\s.,]*new jobs"),
-    re.compile(r"\d[\d\s.,]*\s+(?:nouvelles?\s+offres?|new\s+jobs?)\b"),
-)
-"""Opening lines that start with a count (``Plus de 30 nouvelles offres …``), matched on the
-casefolded line; a bare ``Plus de`` never is."""
 AUTHSERV_ID: Final = "mx.google.com"
 LINKEDIN_DOMAIN: Final = "linkedin.com"
 _DMARC_PASS: Final = re.compile(r"dmarc=pass\b.*\bheader\.from=(?P<domain>[^\s;]+)", re.IGNORECASE)
@@ -170,29 +143,13 @@ def _plain_text(message: EmailMessage) -> str | None:
     return content if isinstance(content, str) else None
 
 
-def _normalise(line: str) -> str:
-    """``line`` in NFC, every apostrophe as ``'``, casefolded: how openings are compared."""
-    return unicodedata.normalize("NFC", line).translate(_APOSTROPHES).casefold()
-
-
-_OPENING_PREFIXES: Final = tuple(_normalise(opening) for opening in OPENINGS)
-
-
-def _is_opening(line: str) -> bool:
-    """Whether ``line`` opens a digest or a section, or closes a section."""
-    folded = _normalise(line)
-    return folded.startswith(_OPENING_PREFIXES) or any(
-        pattern.match(folded) for pattern in OPENING_PATTERNS
-    )
-
-
 def _is_significant(line: str) -> bool:
     """Not blank, not a noise line, not an opening line, and no link."""
     composed = unicodedata.normalize("NFC", line)
     return (
         bool(line)
         and URL.search(line) is None
-        and not _is_opening(line)
+        and not is_chrome_line(line)
         and not any(pattern.fullmatch(composed) for pattern in NOISE)
     )
 
@@ -209,7 +166,7 @@ def _without_header_block(lines: list[str]) -> list[str]:
     end = next((i for i in range(start, len(stripped)) if not stripped[i]), None)
     if end is None or not any(stripped[i] for i in range(end, len(stripped))):
         return lines
-    if not any(_is_opening(line) for line in stripped[start:end]):
+    if not any(is_chrome_line(line) for line in stripped[start:end]):
         return lines
     return lines[end:]
 

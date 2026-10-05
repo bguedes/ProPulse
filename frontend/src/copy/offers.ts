@@ -7,6 +7,23 @@ import type { AtsType, FieldKind, Hydration, Paused, PauseReason } from "../api/
 import type { CareersSource } from "../api/watcher";
 
 export const RAIL_TITLE = "Watched offers";
+
+/** The notice of Offers hidden as lines of a digest's layout (quick fix QF-1). */
+export const CHROME_HIDDEN_LABEL = "Hidden digest lines";
+export function chromeHiddenLine(count: number): string {
+  const noun = count === 1 ? "line" : "lines";
+  return (
+    `${count} ${noun} of a job-alert digest's layout hidden, not offers. ` +
+    "List them with `offer list --hidden`; show a real one again with `offer unhide N`."
+  );
+}
+/** The detail's line on a hidden Offer, served by its deep link (quick fix QF-1). */
+export function offerHiddenLine(displayNo: number): string {
+  return (
+    "Hidden: its title and company read like lines of a digest's layout. " +
+    `Show it again with \`offer unhide ${displayNo}\`.`
+  );
+}
 export const LISTBOX_LABEL = "Offers";
 export const SEP = "·";
 

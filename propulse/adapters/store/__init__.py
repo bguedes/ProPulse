@@ -58,10 +58,11 @@ from propulse.adapters.store.ensemble_runs import (
     EnsembleRunRow,
     StoreEnsembleRuns,
 )
+from propulse.adapters.store.hidden_offers import StoreHiddenOffers, sweep_digest_chrome
 from propulse.adapters.store.inputs import ClaimRequirementRow, InputVersionRow, StoreInputs
 from propulse.adapters.store.jobs import JobEventRow, JobRow, StoreJobs
 from propulse.adapters.store.migrate import SchemaState, run_migrations, schema_state
-from propulse.adapters.store.offers import OfferRow, StoreOffers
+from propulse.adapters.store.offers import HiddenOfferRow, OfferRow, StoreOffers
 from propulse.adapters.store.ownership import (
     StoreNotWritable,
     ownership_remedy,
@@ -115,6 +116,7 @@ __all__ = [
     "EnsembleFallbackRow",
     "EnsembleOverrideRow",
     "EnsembleRunRow",
+    "HiddenOfferRow",
     "InputVersionRow",
     "JobEventRow",
     "JobRow",
@@ -146,6 +148,7 @@ __all__ = [
     "StoreEnsembleFallbacks",
     "StoreEnsembleOverrides",
     "StoreEnsembleRuns",
+    "StoreHiddenOffers",
     "StoreInputs",
     "StoreJobs",
     "StoreNotWritable",
@@ -159,6 +162,7 @@ __all__ = [
     "StoreSessions",
     "StoreSettings",
     "StoreWatcherRuns",
+    "sweep_digest_chrome",
     "unwritable_store",
     "WatcherRunRow",
     "with_sqlite_code",

@@ -88,6 +88,7 @@ from propulse.ports.errors import (
     ExportFailed,
     GenerationRunning,
     NotAdapted,
+    OfferHidden,
     OfferNotHydrated,
     PackageVersionTaken,
 )
@@ -204,12 +205,15 @@ class OfferPackage:
 
         Raises:
             OfferNotFound: No Offer matches ``ref``.
+            OfferHidden: It is hidden as digest chrome.
             OfferNotHydrated: Its full text is missing.
             OfferNotScored: It has no Score.
             NoCvImported: No CV is imported.
             StoreError: The store could not be read.
         """
         offer = self._find(ref)
+        if offer.is_hidden:  # quick fix QF-1: shown again first
+            raise OfferHidden(offer.display_no)
         return offer, self._adapt(offer, force=force)
 
     def current(self, offer: Offer) -> Adaptation | Rejection | None:

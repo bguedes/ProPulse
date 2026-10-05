@@ -65,7 +65,7 @@ from propulse.domain.jobs import (
 )
 from propulse.domain.offers import Offer
 from propulse.pipeline.results import StageResult
-from propulse.ports.errors import JobNotFound
+from propulse.ports.errors import JobNotFound, OfferHidden
 from propulse.ports.jobs import JobRepository
 
 STARTED_EVENT: Final = "job.started"
@@ -576,12 +576,15 @@ class GenerationService:
 
         Raises:
             OfferNotFound: No Offer matches ``ref``.
+            OfferHidden: It is hidden as digest chrome; no job exists.
             OfferNotHydrated: Its full text is missing; no job exists.
             OfferNotScored: It has no Score; no job exists.
             NoCvImported: No CV is imported; no job exists.
             StoreError: The store could not be read or written.
         """
         offer = self._find(ref)
+        if offer.is_hidden:  # quick fix QF-1: shown again first
+            raise OfferHidden(offer.display_no)
         self._cache_key(offer)  # the preconditions, before a job exists
         job, created = self._jobs.start(offer.id, offer.display_no, force=force)
         if created:

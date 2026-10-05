@@ -19,6 +19,11 @@ in the same unit of work (its description, its hydration, its apply URL when giv
 :meth:`StoreOffers.hydrate` sets an existing Offer's text in one ``BEGIN IMMEDIATE`` unit. An
 Offer's first hydration, and the creation of an Offer already hydrated, create its
 ``identified`` Application in that same unit of work (:func:`ensure_application`).
+
+Quick fix QF-1: :meth:`StoreOffers.list` leaves out every Offer whose latest ``hidden_offers``
+marker is ``hidden`` (:data:`VISIBLE`); :meth:`StoreOffers.get` and
+:meth:`StoreOffers.get_by_display_no` still find it, with ``is_hidden`` set, and deduplication
+still sees it.
 """
 
 import threading
@@ -28,14 +33,25 @@ from typing import Final
 from uuid import UUID
 
 from pydantic import ValidationError
-from sqlalchemy import Integer, Select, Text, func, or_, select
+from sqlalchemy import (
+    CheckConstraint,
+    ForeignKey,
+    Integer,
+    Select,
+    Text,
+    func,
+    or_,
+    select,
+)
 from sqlalchemy.exc import IntegrityError, OperationalError, SQLAlchemyError
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
+from propulse.adapters.store.append_only import HIDDEN_ACTION_CHECK, HIDDEN_REASON_CHECK
 from propulse.adapters.store.applications import ensure_application
 from propulse.adapters.store.audit_log import StoreBase
 from propulse.adapters.store.sessions import StoreSessions
 from propulse.domain.adaptation import HYDRATED
+from propulse.domain.hidden import HIDDEN, UNHIDDEN
 from propulse.domain.ids import uuid7
 from propulse.domain.offers import (
     Hydration,
@@ -82,12 +98,43 @@ class OfferRow(StoreBase):
     apply_url: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
+class HiddenOfferRow(StoreBase):
+    """One ``hidden_offers`` marker (quick fix QF-1): an Offer hidden or shown again, why, when."""
+
+    __tablename__ = "hidden_offers"
+    __table_args__ = (
+        CheckConstraint(HIDDEN_ACTION_CHECK, name="ck_hidden_offers_action"),
+        CheckConstraint(HIDDEN_REASON_CHECK, name="ck_hidden_offers_reason"),
+    )
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    offer_id: Mapped[str] = mapped_column(Text, ForeignKey("offers.id"))
+    action: Mapped[str] = mapped_column(Text)
+    reason: Mapped[str] = mapped_column(Text)
+    recorded_at: Mapped[str] = mapped_column(Text)
+
+
+LATEST_ACTION: Final = (
+    select(HiddenOfferRow.action)
+    .where(HiddenOfferRow.offer_id == OfferRow.id)
+    .order_by(HiddenOfferRow.id.desc())
+    .limit(1)
+    .correlate(OfferRow)
+    .scalar_subquery()
+)
+"""An Offer's latest marker action, ``NULL`` without one; the latest marker wins."""
+IS_HIDDEN: Final = func.coalesce(LATEST_ACTION, UNHIDDEN) == HIDDEN
+"""Whether an Offer is hidden now (quick fix QF-1)."""
+VISIBLE: Final = func.coalesce(LATEST_ACTION, UNHIDDEN) != HIDDEN
+"""The ``WHERE`` clause every list query of Offers carries: not hidden now (quick fix QF-1)."""
+
+
 def _system_clock() -> datetime:
     return datetime.now(UTC)
 
 
-def to_offer(row: OfferRow) -> Offer:
-    """Rebuild the stored Offer from ``row``.
+def to_offer(row: OfferRow, *, hidden: bool = False) -> Offer:
+    """Rebuild the stored Offer from ``row``, ``hidden`` as its latest marker says.
 
     Raises:
         StoreError: The row does not hold a valid Offer. The message names no content.
@@ -110,9 +157,25 @@ def to_offer(row: OfferRow) -> Offer:
             first_seen_at=row.first_seen_at,
             is_dream=bool(row.is_dream),
             apply_url=row.apply_url,
+            is_hidden=hidden,
         )
     except (ValidationError, ValueError) as err:
         raise StoreError(_ROW_INVALID) from err
+
+
+def _is_hidden(session: Session, offer_id: str) -> bool:
+    """Whether the Offer with ``offer_id`` is hidden now."""
+    return bool(session.scalar(select(IS_HIDDEN).where(OfferRow.id == offer_id)))
+
+
+def read_offers(session: Session, *, hidden: bool = False) -> list[Offer]:
+    """The visible Offers, or with ``hidden`` the hidden ones, newest ``display_no`` first."""
+    statement = (
+        select(OfferRow)
+        .where(IS_HIDDEN if hidden else VISIBLE)
+        .order_by(OfferRow.display_no.desc())
+    )
+    return [to_offer(row, hidden=hidden) for row in session.scalars(statement)]
 
 
 def _duplicate(raw: RawOffer, key: str) -> Select[tuple[OfferRow]]:
@@ -204,12 +267,13 @@ class StoreOffers:
             session = uow.session
             found = session.scalars(_duplicate(raw, key)).first()
             if found is not None:
+                hidden = _is_hidden(session, found.id)
                 if not _upgrades(found, hydration, description):
-                    return OfferAddOutcome(offer=to_offer(found), created=False)
+                    return OfferAddOutcome(offer=to_offer(found, hidden=hidden), created=False)
                 _hydrate_row(found, description or "", apply_url, hydration)
                 session.flush()
                 upgraded = ensure_application(session, found.id)
-                offer = to_offer(found)
+                offer = to_offer(found, hidden=hidden)
                 uow.commit()
                 return OfferAddOutcome(
                     offer=offer, created=False, hydrated=True, application_created=upgraded
@@ -250,19 +314,18 @@ class StoreOffers:
         )
 
     def get(self, offer_id: UUID) -> Offer | None:
-        """The Offer with ``offer_id``, or ``None``."""
+        """The Offer with ``offer_id``, hidden or not, or ``None``."""
         return self._read_one(select(OfferRow).where(OfferRow.id == str(offer_id)))
 
     def get_by_display_no(self, display_no: int) -> Offer | None:
-        """The Offer numbered ``display_no``, or ``None``."""
+        """The Offer numbered ``display_no``, hidden or not, or ``None``."""
         return self._read_one(select(OfferRow).where(OfferRow.display_no == display_no))
 
     def list(self) -> list[Offer]:
-        """Every Offer, newest ``display_no`` first."""
+        """Every Offer not hidden (quick fix QF-1), newest ``display_no`` first."""
         try:
             with self._sessions.unit_of_work() as uow:
-                rows = uow.session.scalars(select(OfferRow).order_by(OfferRow.display_no.desc()))
-                return [to_offer(row) for row in rows]
+                return read_offers(uow.session)
         except StoreError:
             raise
         except OperationalError as err:
@@ -291,7 +354,7 @@ class StoreOffers:
                 if changed:
                     row.is_dream = wanted
                     uow.session.flush()
-                offer = to_offer(row)
+                offer = to_offer(row, hidden=_is_hidden(uow.session, row.id))
                 uow.commit()
                 return offer, changed
         except StoreError:
@@ -331,7 +394,7 @@ class StoreOffers:
                 _hydrate_row(row, description, apply_url, hydration)
                 uow.session.flush()
                 applied = ensure_application(uow.session, row.id)
-                offer = to_offer(row)
+                offer = to_offer(row, hidden=_is_hidden(uow.session, row.id))
                 uow.commit()
                 return OfferHydration(offer=offer, previous=previous, application_created=applied)
         except StoreError:
@@ -341,11 +404,12 @@ class StoreOffers:
         except SQLAlchemyError as err:
             raise StoreError(_WRITE_FAILED) from err
 
-    def _read_one(self, statement: Select[tuple[OfferRow]]) -> Offer | None:
+    def _read_one(self, query: Select[tuple[OfferRow]]) -> Offer | None:
+        statement = query.add_columns(IS_HIDDEN).limit(1)
         try:
             with self._sessions.unit_of_work() as uow:
-                row = uow.session.scalars(statement).first()
-                return None if row is None else to_offer(row)
+                found = uow.session.execute(statement).first()
+                return None if found is None else to_offer(found[0], hidden=bool(found[1]))
         except StoreError:
             raise
         except OperationalError as err:
