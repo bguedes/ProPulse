@@ -133,4 +133,16 @@ describe("the careers notice copy", () => {
     );
     expect(careersChanged(ACCENTURE, today)).toContain("Offers still resolve through the sitemap");
   });
+
+  it("names the causes of an employer declared from a pasted URL (story 8.6b)", () => {
+    expect(careersChanged({ ...THALES, cause: "no_sitemap_in_robots" }, today)).toContain(
+      "Thales, sitemap (no sitemap listed in its robots.txt)",
+    );
+    expect(careersChanged({ ...THALES, cause: "robots_unavailable" }, today)).toContain(
+      "Thales, sitemap (its robots.txt could not be read)",
+    );
+    expect(careersChanged({ ...THALES, cause: "robots_crawl_delay_too_long" }, today)).toContain(
+      "Thales, sitemap (its robots.txt asks for too long a crawl delay)",
+    );
+  });
 });

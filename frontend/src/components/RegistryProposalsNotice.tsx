@@ -109,7 +109,7 @@ export function RegistryProposalsNotice({
         ))}
         {accepted.map((entry) => (
           <li key={entry.id} data-part="accepted" className="min-w-0 break-words">
-            <p>{declaredInApp(entry.employer, entry.kind)}</p>
+            <p>{declaredInApp(entry.employer, entry.kind, entry.host)}</p>
             <div className="mt-2">
               <GhostButton
                 label={STOP_READING}

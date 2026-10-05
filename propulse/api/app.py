@@ -61,7 +61,11 @@ from propulse.api.common import HTTP_OK, HTTP_UNAVAILABLE, NO_STORE, failure, ok
 from propulse.api.cost import CostSource, build_cost_router
 from propulse.api.criteria import CriteriaService, build_criteria_router
 from propulse.api.cv import CvService, build_cv_router
-from propulse.api.employers import RegistryProposalService, build_employers_router
+from propulse.api.employers import (
+    RegistryProposalService,
+    UrlProposalService,
+    build_employers_router,
+)
 from propulse.api.ensemble import (
     ENSEMBLE_ACTION,
     EnsembleOverrider,
@@ -266,6 +270,7 @@ def create_app(
     answers: AnswerViews | None = None,
     posting_matches: PostingMatchService | None = None,
     registry_proposals: RegistryProposalService | None = None,
+    url_proposals: UrlProposalService | None = None,
     brief: BriefService | None = None,
     submission: SubmissionService | None = None,
     watcher: WatcherService | None = None,
@@ -307,6 +312,9 @@ def create_app(
             (story 8.4b); without it, every Offer keeps its stored hydration.
         registry_proposals: The registry's proposals and Bruno's declarations (story 8.6a),
             whose routes then sit behind the guard; without it, no proposal route.
+        url_proposals: A pasted apply URL's proposal and its one-click declaration
+            (story 8.6b), whose routes sit with the registry proposals': given without
+            ``registry_proposals``, it raises ``ValueError``.
         brief: Reads an Offer's Application Brief (story 3.9A), whose route then sits behind
             the guard; none in error mode.
         submission: Marks an Offer's Application submitted (story 3.11), whose route then
@@ -384,8 +392,10 @@ def create_app(
                 matches=posting_matches,
             )
         )
+    if url_proposals is not None and registry_proposals is None:
+        raise ValueError("url_proposals needs registry_proposals: the routes share a router")
     if registry_proposals is not None:
-        app.include_router(build_employers_router(registry_proposals))
+        app.include_router(build_employers_router(registry_proposals, url_proposals))
     if brief is not None:
         app.include_router(build_brief_router(brief))
     if criteria is not None:

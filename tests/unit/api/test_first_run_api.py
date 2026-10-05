@@ -236,6 +236,8 @@ NO_MODEL_ROUTES: Final = frozenset(
         ("POST", "/api/employers/proposals/{proposal_id}/reject-match"),
         ("POST", "/api/employers/proposals/{proposal_id}/exclude"),
         ("POST", "/api/employers/entries/{entry_id}/revoke"),
+        ("POST", "/api/employers/url-proposal/preview"),
+        ("POST", "/api/employers/url-proposal/accept"),
         ("GET", "/"),
         ("GET", "/api/gate"),
         ("GET", "/api/health"),

@@ -380,6 +380,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/employers/url-proposal/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Read Url Proposal */
+        post: operations["read_url_proposal_api_employers_url_proposal_preview_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/employers/url-proposal/accept": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Accept Url */
+        post: operations["accept_url_api_employers_url_proposal_accept_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/offers/{ref}/brief": {
         parameters: {
             query?: never;
@@ -853,6 +887,8 @@ export interface components {
             kind: components["schemas"]["BoardKind"];
             /** Board */
             board: string | null;
+            /** Host */
+            host: string | null;
             /**
              * Provenance
              * @enum {string}
@@ -2602,6 +2638,11 @@ export interface components {
             matches: components["schemas"]["MatchedPostingDTO"][];
             /** Proposed At */
             proposed_at: string;
+            /**
+             * Provenance
+             * @enum {string}
+             */
+            provenance: "probe" | "url";
         };
         /**
          * Provider
@@ -2740,6 +2781,96 @@ export interface components {
             /** Ok */
             ok: boolean;
             data: components["schemas"]["UiSettings"] | null;
+            error: components["schemas"]["ApiError"] | null;
+            /** Meta */
+            meta: {
+                [key: string]: components["schemas"]["JsonValue"];
+            };
+        };
+        /**
+         * UrlAcceptedDTO
+         * @description What a URL acceptance did, and the proposals as now shown.
+         *
+         *     Attributes:
+         *         entry_id: The ``accepted`` row, the id "Ne plus lire" revokes.
+         *         queued: How many of that employer's offers were queued for resolution at once.
+         *         confirmed: Whether the pasted posting was read and stored as ``driven``.
+         *         sitemaps: How many ``Sitemap:`` lines its host's ``robots.txt`` gave on that host;
+         *             ``null`` when it was not read.
+         *         sitemaps_unknown: The posting was read, but its host's ``robots.txt`` was not.
+         *         degraded: Whether the entry's sitemap source is ``degraded``: shown on the morning
+         *             list, the paste still offered.
+         *         cause: Why it is degraded.
+         *         reverses: The decision the acceptance reversed (``excluded``, ``revoked``), if any.
+         *         state: The proposals as now shown; ``null`` when they could not be read.
+         */
+        UrlAcceptedDTO: {
+            /**
+             * Entry Id
+             * Format: uuid
+             */
+            entry_id: string;
+            /** Queued */
+            queued: number;
+            /** Confirmed */
+            confirmed: boolean;
+            /** Sitemaps */
+            sitemaps: number | null;
+            /** Sitemaps Unknown */
+            sitemaps_unknown: boolean;
+            /** Degraded */
+            degraded: boolean;
+            /** Cause */
+            cause: string | null;
+            /** Reverses */
+            reverses: ("excluded" | "revoked") | null;
+            state: components["schemas"]["RegistryProposalsDTO"] | null;
+        };
+        /**
+         * UrlAcceptedEnvelope
+         * @description The envelope of a URL acceptance.
+         */
+        UrlAcceptedEnvelope: {
+            /** Ok */
+            ok: boolean;
+            data: components["schemas"]["UrlAcceptedDTO"] | null;
+            error: components["schemas"]["ApiError"] | null;
+            /** Meta */
+            meta: {
+                [key: string]: components["schemas"]["JsonValue"];
+            };
+        };
+        /**
+         * UrlProposalDTO
+         * @description The entry a pasted apply URL proposes: nothing was sent to its host (story 8.6b).
+         */
+        UrlProposalDTO: {
+            /** Url */
+            url: string;
+            /** Employer */
+            employer: string;
+            kind: components["schemas"]["BoardKind"];
+            /** Host */
+            host: string;
+            /** Tenant */
+            tenant: string | null;
+            /** Site */
+            site: string | null;
+            /** Board */
+            board: string | null;
+            /** Reads Now */
+            reads_now: boolean;
+            /** Reverses */
+            reverses: ("excluded" | "revoked") | null;
+        };
+        /**
+         * UrlProposalEnvelope
+         * @description The envelope of a pasted URL's proposal.
+         */
+        UrlProposalEnvelope: {
+            /** Ok */
+            ok: boolean;
+            data: components["schemas"]["UrlProposalDTO"] | null;
             error: components["schemas"]["ApiError"] | null;
             /** Meta */
             meta: {
@@ -4161,6 +4292,154 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DecidedEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    read_url_proposal_api_employers_url_proposal_preview_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Offer */
+                    offer: number;
+                    /** Url */
+                    url: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UrlProposalEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    accept_url_api_employers_url_proposal_accept_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Offer */
+                    offer: number;
+                    /** Url */
+                    url: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UrlAcceptedEnvelope"];
                 };
             };
             /** @description Forbidden */

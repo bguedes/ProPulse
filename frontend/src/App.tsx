@@ -19,6 +19,7 @@ import { type CostApi, SERVER_COST, useCostMeter } from "./cost/useCostMeter";
 import { registerChord } from "./keyboard/chords";
 import { type MorningApi, SERVER_MORNING, useMorningList } from "./offers/useMorningList";
 import { useRegistryProposals } from "./offers/useRegistryProposals";
+import { UrlDeclaredNotice } from "./components/UrlDeclaredNotice";
 import {
   type OnboardingApi,
   type OnboardingState,
@@ -130,6 +131,9 @@ function Dashboard({ theme, morning, cost, generation, welcome, gateBanners }: D
               </div>
             )}
             {welcome}
+            {registry.urlNotice !== null && registry.urlNotice.displayNo === list.selected ? (
+              <UrlDeclaredNotice text={registry.urlNotice.text} onDismiss={registry.dismissUrlNotice} />
+            ) : null}
             {list.selected !== null &&
             list.detail !== null &&
             isHydrated(list.detail.hydration) ? (
@@ -166,6 +170,9 @@ function Dashboard({ theme, morning, cost, generation, welcome, gateBanners }: D
                 onConfirmMatch={list.confirmMatch}
                 onRejectMatch={list.rejectMatch}
                 registry={registry}
+                undeclaredUrl={list.undeclaredUrl}
+                onClearUndeclared={list.clearUndeclared}
+                onUrlDeclared={list.refreshDetail}
               />
             ) : empty && !list.running ? (
               <EmptyState lastRun={list.lastRun} />

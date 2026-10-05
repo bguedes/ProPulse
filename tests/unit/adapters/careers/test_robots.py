@@ -238,3 +238,28 @@ def test_only_the_first_500_kib_are_read() -> None:
     policy = parse_robots(b"User-agent: *\n" + padding + b"Disallow: /\n")
 
     assert policy.allows(f"{SITE}/jobs")
+
+
+# ------------------------------------------------------------------- sitemap lines (story 8.6b)
+
+
+def test_sitemap_lines_are_kept_in_order_whatever_the_group() -> None:
+    policy = parse_robots(
+        b"Sitemap: https://careers.example.com/sitemap.xml\n"
+        b"User-agent: *\nDisallow: /private\n"
+        b"sitemap:   https://careers.example.com/jobs.xml  # the jobs\n"
+        b"SITEMAP: https://careers.example.com/sitemap.xml\n"
+        b"User-agent: other\nDisallow: /\nSitemap: https://cdn.example.net/s.xml\n"
+    )
+
+    assert policy.sitemaps == (
+        "https://careers.example.com/sitemap.xml",
+        "https://careers.example.com/jobs.xml",
+        "https://cdn.example.net/s.xml",
+    )
+    assert not policy.allows(f"{SITE}/private/x")  # the rules are unchanged
+
+
+def test_a_robots_without_sitemap_lists_none() -> None:
+    assert parse_robots(b"User-agent: *\nAllow: /\n").sitemaps == ()
+    assert ALLOW_ALL.sitemaps == ()

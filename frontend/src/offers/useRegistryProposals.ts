@@ -17,8 +17,14 @@
  * - Every decision answers the proposals as now shown, which replace the state at once; when the
  *   server committed it but could not read them (`null`), they are read again. A failure is
  *   `error`, until the next decision.
+ * - `urls` (story 8.6b) reads the entry a pasted apply URL proposes and declares it ("Déclarer et
+ *   lire"), under the same one-decision guard; the declaration's answer replaces the state like
+ *   any decision's, and a failed one reads the state again (the server may have declared before
+ *   failing). A retry answered "already declared" counts as declared. What the outcome says (not
+ *   read, no sitemap, robots.txt unread) is `urlNotice`, kept until dismissed. `null` when the
+ *   API has no such routes.
  */
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
   type AppEntry,
@@ -26,9 +32,22 @@ import {
   type Proposal,
   type RegistryApi,
   type RegistryProposals,
+  type UrlAccepted,
+  type UrlProposal,
 } from "../api/employers";
-import { reasonOf } from "../api/http";
-import { decisionFailed, declaredNotRead } from "../copy/registry";
+import { ApiRequestError, reasonOf } from "../api/http";
+import {
+  alreadyDeclared,
+  DECISION_BUSY,
+  decisionFailed,
+  declaredDegraded,
+  declaredNotRead,
+  declaredSitemapsUnknown,
+  declaredUrlNotRead,
+} from "../copy/registry";
+
+/** The refusal of a declaration whose employer is declared already. */
+const EMPLOYER_ALREADY_DECLARED = "employer_already_declared";
 import { LIST_REFRESH_MS } from "./useMorningList";
 
 export interface RegistryProposalsState {
@@ -47,6 +66,25 @@ export interface RegistryProposalsState {
   dismissMatch: (id: string, displayNo: number) => void;
   exclude: (id: string) => void;
   revoke: (id: string) => void;
+  /** A pasted apply URL's proposal and its declaration (story 8.6b); `null` without the routes. */
+  urls: UrlProposals | null;
+  /**
+   * What the last URL declaration says against its Offer (not read, no sitemap, robots.txt
+   * unread, already declared): it stays, in the Brief or the detail, until dismissed.
+   */
+  urlNotice: { displayNo: number; text: string } | null;
+  dismissUrlNotice: () => void;
+}
+
+/** A pasted apply URL's proposal, read and declared for one Offer (story 8.6b). */
+export interface UrlProposals {
+  preview: (displayNo: number, url: string) => Promise<UrlProposal>;
+  /**
+   * Declare it and read the posting; resolves `true` once it is declared (a retry answered
+   * "already declared" included), and rejects when nothing was declared, or while another
+   * decision is in flight.
+   */
+  accept: (displayNo: number, url: string, employer: string) => Promise<boolean>;
 }
 
 function ignore(): void {
@@ -171,6 +209,46 @@ export function useRegistryProposals(
     [api, decide],
   );
 
+  const preview = api?.previewUrl;
+  const acceptUrl = api?.acceptUrl;
+  const [urlNotice, setUrlNotice] = useState<{ displayNo: number; text: string } | null>(null);
+  const dismissUrlNotice = useCallback(() => setUrlNotice(null), []);
+  const declareUrl = useCallback(
+    async (displayNo: number, url: string, employer: string): Promise<boolean> => {
+      if (acceptUrl === undefined) throw new Error(DECISION_BUSY);
+      if (deciding.current) throw new Error(DECISION_BUSY);
+      deciding.current = true;
+      epoch.current += 1; // a read in flight must not undo the declaration's answer
+      setUrlNotice(null);
+      let reread = false;
+      try {
+        const outcome = await acceptUrl(displayNo, url);
+        epoch.current += 1;
+        if (outcome.state === null) reread = true;
+        else setState(outcome.state);
+        const text = urlOutcomeNotice(employer, outcome);
+        if (text !== null) setUrlNotice({ displayNo, text });
+        return true;
+      } catch (err: unknown) {
+        reread = true; // the server may have declared it before failing: read what it holds
+        if (err instanceof ApiRequestError && err.code === EMPLOYER_ALREADY_DECLARED) {
+          setUrlNotice({ displayNo, text: alreadyDeclared(employer) });
+          return true; // a retry of a declaration that went through: it is declared
+        }
+        throw err;
+      } finally {
+        deciding.current = false;
+        if (reread) read();
+      }
+    },
+    [acceptUrl, read],
+  );
+  const urls = useMemo<UrlProposals | null>(
+    () =>
+      preview === undefined || acceptUrl === undefined ? null : { preview, accept: declareUrl },
+    [preview, acceptUrl, declareUrl],
+  );
+
   return {
     proposals: state.proposals,
     accepted: state.accepted,
@@ -184,5 +262,16 @@ export function useRegistryProposals(
     dismissMatch,
     exclude,
     revoke,
+    urls,
+    urlNotice,
+    dismissUrlNotice,
   };
+}
+
+/** What a URL declaration's outcome says against its Offer, or `null` when all went well. */
+export function urlOutcomeNotice(employer: string, outcome: UrlAccepted): string | null {
+  if (!outcome.confirmed) return declaredUrlNotRead(employer);
+  if (outcome.degraded) return declaredDegraded(employer, outcome.cause);
+  if (outcome.sitemaps_unknown) return declaredSitemapsUnknown(employer);
+  return null;
 }

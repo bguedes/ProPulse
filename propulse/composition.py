@@ -25,6 +25,7 @@ and :mod:`propulse.main` are the only importers of :mod:`propulse.ensemble` (AD-
 """
 
 import os
+import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -116,6 +117,7 @@ from propulse.domain.ensemble_record import EnsembleRecord
 from propulse.domain.jobs import StageName
 from propulse.domain.llm import LlmRole, Provider
 from propulse.domain.offers import Offer, OfferHydration
+from propulse.domain.postings import PostingRead
 from propulse.domain.preconditions import (
     CheckOutcome,
     CheckResult,
@@ -146,7 +148,7 @@ from propulse.pipeline.manual_offer import ManualOfferService
 from propulse.pipeline.offer_package import OfferPackage
 from propulse.pipeline.offer_scoring import OfferScoring
 from propulse.pipeline.posting_match import PostingMatches
-from propulse.pipeline.posting_url import PostingUrlReader
+from propulse.pipeline.posting_url import PostingUrlReader, RunHook
 from propulse.pipeline.registry import LiveRegistry
 from propulse.pipeline.registry_probe import RegistryProber
 from propulse.pipeline.registry_proposals import RegistryProposals
@@ -157,6 +159,7 @@ from propulse.pipeline.stages.answers import AnswersStage
 from propulse.pipeline.stages.discover import DiscoverStage
 from propulse.pipeline.stages.score import ScoreStage
 from propulse.pipeline.submission import Submission
+from propulse.pipeline.url_proposals import UrlProposals
 from propulse.ports.adaptation import AdaptationRepository
 from propulse.ports.careers import CareersFetcher
 from propulse.ports.cost import CostLedger, CostProjector
@@ -586,6 +589,8 @@ class Services:
             it yet (stories 6.4 and 6.5).
         registry_proposals: The registry's proposals and Bruno's declarations (story 8.6a);
             ``None`` without careers settings.
+        url_proposals: A pasted apply URL's proposal and its one-click declaration (story
+            8.6b); ``None`` without careers settings.
     """
 
     cv: CvInputsService
@@ -611,6 +616,7 @@ class Services:
     ensemble_overrides: EnsembleOverrides | None = None
     form_driving: FormDriving | None = None
     registry_proposals: RegistryProposals | None = None
+    url_proposals: UrlProposals | None = None
 
     def start_resolver(self) -> Callable[[], None]:
         """Start the resolution worker, if any; return what stops it (a no-op without one)."""
@@ -640,6 +646,7 @@ class Services:
             answers=self.answers,
             posting_matches=self.posting_matches,
             registry_proposals=self.registry_proposals,
+            url_proposals=self.url_proposals,
             brief=self.brief,
             submission=self.submission,
             watcher=self.discover,
@@ -703,6 +710,10 @@ def exported_cv(
 
 def _nothing() -> None:
     return None
+
+
+def _ignore_url(offer: Offer, url: str) -> None:
+    """No pasted URL's read is handed over."""
 
 
 def wire_watcher(
@@ -799,6 +810,8 @@ class _Careers:
     worker: ResolutionWorker
     fetcher: CareersFetcher
     secret: StoreAuditSecret
+    decisions: threading.Lock = field(default_factory=threading.Lock)
+    """The one lock every registry decision is taken under (stories 8.6a and 8.6b)."""
 
 
 def probe_limits(careers: CareersConfig) -> ProbeLimits:
@@ -938,7 +951,49 @@ def wire_registry_proposals(
         invalidate=wired.live.invalidate,
         requeue=wired.worker.enqueue_due,
         confirm=confirm,
+        lock=wired.decisions,
     )
+
+
+def wire_url_proposals(
+    sessions: StoreSessions,
+    wired: _Careers,
+    reader: PostingUrlReader,
+    get: Callable[[UUID | int], Offer],
+    hydrate: Callable[[UUID, PostingRead, str], OfferHydration],
+) -> UrlProposals:
+    """Build a pasted apply URL's proposals (story 8.6b).
+
+    An acceptance runs the resolution sweep at once, then reads the pasted posting with the new
+    entry's reader, its host's ``robots.txt`` sitemaps recorded first in the same run.
+    """
+
+    def read(offer_id: UUID, entry: Employer, url: str, before: RunHook) -> PostingRead:
+        return reader.read_entry(offer_id, entry, url, before=before)
+
+    return UrlProposals(
+        wired.store,
+        wired.live.merged,
+        wired.live.strict,
+        get,
+        secret=wired.secret,
+        health=StoreCareersHealth(sessions),
+        read=read,
+        hydrate=hydrate,
+        observe=reader.observe,
+        invalidate=wired.live.invalidate,
+        requeue=wired.worker.enqueue_due,
+        lock=wired.decisions,
+    )
+
+
+def _url_read(reader: PostingUrlReader, urls: UrlProposals) -> Callable[[UUID, str], PostingRead]:
+    """A pasted URL's read, recording a ``generic`` entry's sitemaps on its host's contact."""
+
+    def read(offer_id: UUID, url: str) -> PostingRead:
+        return reader.read(offer_id, url, before=urls.observer_for(url))
+
+    return read
 
 
 def wire_ensemble(
@@ -1238,11 +1293,27 @@ def wire_services(
         page_url=page_url,
         reuse_adopted=enabled,
     )
+    url_proposals = (
+        None
+        if wired is None or url_reader is None
+        else wire_url_proposals(
+            sessions,
+            wired,
+            url_reader,
+            lambda ref: manual.get(ref),
+            lambda offer_id, read, url: manual.hydrate_read(offer_id, read, url),
+        )
+    )
     manual = ManualOfferService(
         offers,
         on_created=worker.enqueue,
         on_hydrated=worker.enqueue,
-        read_url=None if url_reader is None else url_reader.read,
+        read_url=(
+            None
+            if url_reader is None or url_proposals is None
+            else _url_read(url_reader, url_proposals)
+        ),
+        on_url_read=_ignore_url if url_proposals is None else url_proposals.propose_board,
     )
     posting_matches = (
         None
@@ -1372,4 +1443,5 @@ def wire_services(
         ensemble_overrides=overrides,
         form_driving=wire_form_driving(settings),
         registry_proposals=registry_proposals,
+        url_proposals=url_proposals,
     )

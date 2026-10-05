@@ -16,8 +16,8 @@ A :class:`Declaration` is one append-only row of Bruno's: ``accepted`` (an entry
 app, with its provenance and evidence), ``rejected`` (a proposed board set aside), ``revoked``
 (an accepted entry no longer read) or ``excluded`` (a company never searched again; a revoked
 entry's company counts as excluded too, :func:`excluded_companies`). :func:`merge_registry`
-merges the active accepted entries over the file's: on a name, alias or board collision the file
-wins and the accepted entry is ``shadowed``.
+merges the active accepted entries over the file's: on a name, alias, board or host collision
+the file wins and the accepted entry is ``shadowed``.
 
 A company on the configured denylist (:class:`Denylist`: aggregators, staffing firms and the job
 boards themselves) or whose name normalises to fewer than three characters is never probed.
@@ -580,12 +580,13 @@ def on_a_job_board(entry: Employer) -> str | None:
 def merge_registry(file: EmployerRegistry, accepted: Iterable[Declaration]) -> MergedRegistry:
     """The file's entries, then each active accepted one that collides with nothing before it.
 
-    An accepted entry sharing a name, an alias or its board with a file entry, or with an
-    accepted entry merged before it, is ``shadowed``: the file wins, and boot never fails on a
-    click. An accepted entry on a job board is left out.
+    An accepted entry sharing a name, an alias, its board or one of its hosts with a file
+    entry, or with an accepted entry merged before it, is ``shadowed``: the file wins, and boot
+    never fails on a click. An accepted entry on a job board is left out.
     """
     taken = registry_keys(file)
     boards = registry_boards(file)
+    hosts = frozenset(host for entry in file.employers for host in employer_hosts(entry))
     kept: list[Declaration] = []
     shadowed: list[Declaration] = []
     for declaration in accepted:
@@ -594,11 +595,13 @@ def merge_registry(file: EmployerRegistry, accepted: Iterable[Declaration]) -> M
             continue
         keys = entry_keys(entry)
         board = entry_board(entry)
-        if keys & taken or (board is not None and board in boards):
+        own = employer_hosts(entry)
+        if keys & taken or (board is not None and board in boards) or own & hosts:
             shadowed.append(declaration)
             continue
         taken = taken | keys
         boards = boards if board is None else boards | {board}
+        hosts = hosts | own
         kept.append(declaration)
     merged = EmployerRegistry((*file.employers, *(d.entry for d in kept if d.entry is not None)))
     return MergedRegistry(merged, tuple(kept), tuple(shadowed))

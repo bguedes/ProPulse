@@ -31,6 +31,7 @@ import { InlineErrorBanner } from "./InlineErrorBanner";
 import { OpenAnswersGrid } from "./OpenAnswersGrid";
 import { PostingMatchStrip } from "./PostingMatchStrip";
 import { ProposalStrip } from "./ProposalStrip";
+import { UrlProposalStrip } from "./UrlProposalStrip";
 import type { RegistryProposalsState } from "../offers/useRegistryProposals";
 
 interface OfferDetailProps {
@@ -69,6 +70,12 @@ interface OfferDetailProps {
   onRejectMatch?: () => void;
   /** The registry proposals (story 8.6a): this Offer's proposal strip, above the paste form. */
   registry?: RegistryProposalsState | undefined;
+  /** The URL pasted alone on an undeclared host (story 8.6b): its employer is proposed. */
+  undeclaredUrl?: string | null;
+  /** Sets the undeclared URL aside: "Annuler". */
+  onClearUndeclared?: () => void;
+  /** The posting of a URL just declared was read: the Offer is read again. */
+  onUrlDeclared?: () => void;
 }
 
 function ignore(): void {
@@ -103,7 +110,8 @@ function keywords(list: readonly string[] | null | undefined): string {
  * reason is stated, and keeps the paste form; once a rejection leaves none, the paste form says
  * no other posting matched. An Offer with too little text to score (quick fix QF-2) names it in
  * its relevance fact, the French tag marked `lang="fr"`, and one line below the facts gives the
- * next step; a `fetched` one shows its confirmation instead.
+ * next step; a `fetched` one shows its confirmation instead. A URL pasted alone on an undeclared
+ * host proposes declaring its employer where the refusal used to be (story 8.6b).
  */
 export function OfferDetail({
   offer,
@@ -126,6 +134,9 @@ export function OfferDetail({
   onConfirmMatch = ignore,
   onRejectMatch = ignore,
   registry,
+  undeclaredUrl = null,
+  onClearUndeclared = ignore,
+  onUrlDeclared = ignore,
 }: OfferDetailProps) {
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
@@ -279,6 +290,20 @@ export function OfferDetail({
           error={hydrateError}
           onHydrate={onHydrate}
           reason={match === null && noMatchHost !== null ? noOtherMatch(noMatchHost) : null}
+          proposal={
+            undeclaredUrl === null || registry?.urls == null ? null : (
+              <UrlProposalStrip
+                displayNo={offer.display_no}
+                url={undeclaredUrl}
+                urls={registry.urls}
+                onDeclared={() => {
+                  onClearUndeclared();
+                  onUrlDeclared();
+                }}
+                onCancel={onClearUndeclared}
+              />
+            )
+          }
         />
       )}
     </article>

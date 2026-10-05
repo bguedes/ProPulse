@@ -11,7 +11,7 @@ from collections.abc import Mapping
 from contextlib import AbstractContextManager
 from typing import Protocol
 
-from propulse.domain.careers import FetchResult, HostTally
+from propulse.domain.careers import FetchResult, HostTally, RobotsSitemaps
 
 
 class CareersRun(Protocol):
@@ -49,6 +49,22 @@ class CareersRun(Protocol):
 
         Returns:
             As :meth:`get`, with ``from_cache`` set when the body came from the cache.
+        """
+        ...
+
+    def robots_sitemaps(self, host: str) -> RobotsSitemaps:
+        """The ``Sitemap:`` URLs ``host``'s ``robots.txt`` lists (story 8.6b), unchecked.
+
+        The ``robots.txt`` is read on the host's first contact in this run, as before any read,
+        and counts toward the cap; a later read reuses it.
+
+        Args:
+            host: A permitted host.
+
+        Returns:
+            The URLs, in order (empty when it lists none, or answered a 4xx), or why the
+            ``robots.txt`` was not read: the host not permitted, unavailable, a ``Crawl-delay``
+            too long, the cap reached.
         """
         ...
 

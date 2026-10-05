@@ -546,6 +546,9 @@ export const CAREERS_CAUSE_WORDS: Readonly<Record<string, string>> = {
   invalid_xml: "sitemap no longer valid XML",
   not_a_sitemap: "no longer a sitemap",
   invalid_json: "answer no longer valid JSON",
+  no_sitemap_in_robots: "no sitemap listed in its robots.txt",
+  robots_unavailable: "its robots.txt could not be read",
+  robots_crawl_delay_too_long: "its robots.txt asks for too long a crawl delay",
 };
 const UNKNOWN_CAUSE = "an unexpected answer";
 

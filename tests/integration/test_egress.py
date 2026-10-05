@@ -31,7 +31,9 @@ are computed when it opens, from the file's entries and the active entries accep
 (a revoked one is gone from the next run, a board entry adds no host, a shadowed or job-board
 entry adds nothing); the board probe sends only GETs to the three public ATS API hosts, on their
 documented list paths alone; a pending proposal never adds a host; and an accepted entry never
-widens the form driver's allowlist.
+widens the form driver's allowlist. A pasted apply URL on an undeclared host (story 8.6b) sends
+zero requests until it is accepted; the declaration row then puts its host in the set for the
+acceptance's own read, which sends only GETs to that host: its ``robots.txt``, then the posting.
 
 The form driver's client (story 6.1, AD-29; the container-to-companion link named under AD-5's
 form-driver row): its only destination is ``PROPULSE_COMPANION_URL``, every request is a ``POST``
@@ -880,3 +882,93 @@ def test_accepted_entries_never_widen_the_form_drivers_allowlist(tmp_path: Path)
     )
     for name in ("registry_proposals", "employer_registry", "employer_declarations"):
         assert name not in companion_source  # the driver's policy never reads them
+
+
+# --------------------------------------------- a pasted apply URL proposes its employer (8.6b)
+
+PASTED_HOST = "fabrikam.wd3.myworkdayjobs.com"
+PASTED_URL = f"https://{PASTED_HOST}/en-US/Fabrikam_Careers/job/Paris/AI-Architect_R42"
+PASTED_JSON = f"https://{PASTED_HOST}/wday/cxs/fabrikam/Fabrikam_Careers/job/Paris/AI-Architect_R42"
+
+
+def test_a_pasted_undeclared_url_reaches_its_host_only_after_acceptance(tmp_path: Path) -> None:
+    from propulse.domain.offers import LINKEDIN_SOURCE, RawOffer  # noqa: PLC0415
+    from propulse.pipeline.manual_offer import ManualOfferService  # noqa: PLC0415
+    from propulse.pipeline.posting_url import PostingUrlReader  # noqa: PLC0415
+    from propulse.pipeline.url_proposals import UrlProposals  # noqa: PLC0415
+    from propulse.ports.errors import ApplyUrlUndeclared  # noqa: PLC0415
+    from tests.fixtures.offers import MemoryOffers  # noqa: PLC0415
+    from tests.fixtures.resolution import MemoryCareersHealth  # noqa: PLC0415
+
+    seen: list[httpx.Request] = []
+
+    def site(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.url.path == "/robots.txt":
+            return httpx.Response(200, text="User-agent: *\nAllow: /\n")
+        detail = {"jobPostingInfo": {"jobDescription": "<p>Design AI platforms.</p>"}}
+        return httpx.Response(200, json=detail)
+
+    file = _example_registry(tmp_path)
+    store = MemoryEmployerRegistry()
+    live = LiveRegistry(file, store, lambda: SECRET)
+    careers = HttpCareersFetcher(
+        live.current,
+        load_careers_config(),
+        careers_cache_dir(tmp_path / "data"),
+        version="0.1.0",
+        transport=httpx.MockTransport(site),
+        pause=lambda seconds: None,
+    )
+    reader = PostingUrlReader(live.current, careers, read_posting)
+    offers = MemoryOffers()
+    offer = offers.add(
+        RawOffer(
+            source=LINKEDIN_SOURCE,
+            native_id="42",
+            title="AI Architect",
+            company="Fabrikam",
+            location="Paris",
+            listing_url="https://www.linkedin.com/jobs/view/42",
+            snippet="AI Architect · Paris",
+        ),
+        hydration="snippet_only",
+        description=None,
+    ).offer
+    manual = ManualOfferService(offers, read_url=reader.read)
+    urls = UrlProposals(
+        store,
+        live.merged,
+        live.strict,
+        manual.get,
+        secret=lambda: SECRET,
+        health=MemoryCareersHealth(),
+        read=lambda offer_id, entry, url, hook: reader.read_entry(
+            offer_id, entry, url, before=hook
+        ),
+        hydrate=manual.hydrate_read,
+        invalidate=live.invalidate,
+    )
+
+    # Pasted, proposed, previewed: zero requests to anything, the host not in the set.
+    with pytest.raises(ApplyUrlUndeclared):
+        manual.hydrate(offer.id, text="", apply_url=PASTED_URL)
+    view = urls.preview(offer.id, PASTED_URL)
+    assert (view.host, view.tenant, view.site) == (PASTED_HOST, "fabrikam", "Fabrikam_Careers")
+    assert seen == []
+    assert PASTED_HOST not in careers.permitted_hosts()
+
+    # Accepted: the declaration row exists, the host joins the set for its own read.
+    done = urls.accept(offer.id, PASTED_URL)
+
+    assert done.confirmed is not None
+    assert PASTED_HOST in careers.permitted_hosts()
+    assert careers.permitted_hosts() == file.permitted_hosts | {PASTED_HOST}
+    assert [(r.method, r.url.host, r.url.path) for r in seen] == [
+        ("GET", PASTED_HOST, "/robots.txt"),
+        ("GET", PASTED_HOST, urlsplit(PASTED_JSON).path),
+    ]
+    for request in seen:
+        assert request.url.scheme == "https"
+        assert "Cookie" not in request.headers
+        assert "Authorization" not in request.headers

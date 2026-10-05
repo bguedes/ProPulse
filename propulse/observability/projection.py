@@ -770,6 +770,9 @@ CAREERS_CAUSE_WORDS: Final = MappingProxyType(
         "invalid_xml": "sitemap no longer valid XML",
         "not_a_sitemap": "no longer a sitemap",
         "invalid_json": "answer no longer valid JSON",
+        "no_sitemap_in_robots": "no sitemap listed in its robots.txt",
+        "robots_unavailable": "its robots.txt could not be read",
+        "robots_crawl_delay_too_long": "its robots.txt asks for too long a crawl delay",
     }
 )
 """Each named cause in plain words; another reads as ``an unexpected answer``."""

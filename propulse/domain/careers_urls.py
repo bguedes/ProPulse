@@ -19,6 +19,8 @@ from types import MappingProxyType
 from typing import Final
 from uuid import UUID
 
+import idna
+
 from propulse.domain.employers import AtsKind, Employer, EmployerRegistry, employer_hosts
 from propulse.domain.hashing import short_hash
 from propulse.domain.job_boards import job_board_of
@@ -59,9 +61,13 @@ def url_read_run_key(offer_id: UUID, url: str, nonce: UUID) -> str:
 def url_host(url: str) -> str | None:
     """The host of an ``https`` URL on port 443, lower-cased, a trailing dot dropped.
 
+    A non-ASCII host is encoded with IDNA 2008 (UTS 46), as httpx sends it, so every
+    comparison is between ASCII forms.
+
     Returns:
         The host, or ``None`` when ``url`` is not ``https``, names another port, carries
-        credentials, whitespace or a backslash, percent-encodes its authority, or has no host.
+        credentials, whitespace or a backslash, percent-encodes its authority, has no host, or
+        a host IDNA refuses.
     """
     text = url.strip()
     if "\\" in text or any(char.isspace() or not char.isprintable() for char in text):
@@ -74,8 +80,27 @@ def url_host(url: str) -> str | None:
     host, _, port = authority.partition(":")
     if port and port != HTTPS_PORT:
         return None
-    host = host.rstrip(".").casefold()
-    return host or None
+    host = host.rstrip(".")
+    if host.isascii():
+        return host.casefold() or None
+    try:  # IDNA 2008 with the UTS 46 mapping (``ß`` kept), as httpx sends it
+        return idna.encode(host, uts46=True).decode("ascii") or None
+    except (idna.IDNAError, UnicodeError):
+        return None
+
+
+def ascii_url(url: str) -> str | None:
+    """``url`` with its host in IDNA ASCII and no ``:443``: what is stored, read and compared.
+
+    Returns:
+        The URL, or ``None`` when :func:`url_host` refuses it.
+    """
+    host = url_host(url)
+    if host is None:
+        return None
+    rest = url.strip()[len(HTTPS_SCHEME) :]
+    tail = _AUTHORITY_END.split(rest, maxsplit=1)
+    return f"{HTTPS_SCHEME}{host}{rest[len(tail[0]) :]}"
 
 
 def _path_segments(url: str) -> tuple[str, ...]:
@@ -135,6 +160,10 @@ def readable_target(url: str, registry: EmployerRegistry) -> tuple[Employer, Can
     if employer is None:
         return None
     candidate = Candidate(
-        rank=URL_RANK, title="", location=None, url=url.strip(), similarity=URL_SIMILARITY
+        rank=URL_RANK,
+        title="",
+        location=None,
+        url=ascii_url(url) or url.strip(),
+        similarity=URL_SIMILARITY,
     )
     return employer, candidate

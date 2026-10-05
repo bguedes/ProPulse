@@ -178,6 +178,10 @@ def _ignore(offer: Offer) -> None:
     return None
 
 
+def _ignore_url(offer: Offer, url: str) -> None:
+    return None
+
+
 type UrlReader = Callable[[UUID, str], PostingRead]
 """Reads the posting behind a pasted apply URL for an Offer; raises when it may not or fails."""
 
@@ -192,6 +196,7 @@ class ManualOfferService:
         on_created: Callable[[Offer], None] = _ignore,
         on_hydrated: Callable[[Offer], None] = _ignore,
         read_url: UrlReader | None = None,
+        on_url_read: Callable[[Offer, str], object] = _ignore_url,
     ) -> None:
         """Wire the service to the Offer store.
 
@@ -201,11 +206,14 @@ class ManualOfferService:
             on_hydrated: Called with each Offer hydrated, after it is stored, to score it again.
             read_url: Reads the posting behind a pasted apply URL (story 8.4c); without it, a
                 hydration needs its text.
+            on_url_read: Called with an Offer hydrated from a pasted URL's read and that URL,
+                after it is stored (story 8.6b: a public board URL proposes its board).
         """
         self._repository = repository
         self._on_created = on_created
         self._on_hydrated = on_hydrated
         self._read_url = read_url
+        self._on_url_read = on_url_read
 
     def add(
         self, *, url: str, title: str, company: str, location: str | None, text: str
@@ -332,7 +340,23 @@ class ManualOfferService:
             raise OfferInputInvalid("text", "must not be blank")
         found = self.get(ref)
         read = self._read_url(found.id, checked_url)
-        return self.hydrate_read(found.id, read, checked_url)
+        outcome = self.hydrate_read(found.id, read, checked_url)
+        self._after_url_read(outcome.offer, checked_url)
+        return outcome
+
+    def _after_url_read(self, offer: Offer, url: str) -> None:
+        """Hand the read Offer and its URL over (story 8.6b); a failure is emitted."""
+        try:
+            self._on_url_read(offer, url)
+        except Exception as err:  # the Offer is stored: the paster must not see this
+            observability.emit(
+                ENQUEUE_FAILED_EVENT,
+                component=Component.API,
+                level="error",
+                offer_id=offer.id,
+                status="failed",
+                payload=observability.describe_error(err),
+            )
 
     def hydrate_read(self, ref: UUID | int, read: PostingRead, apply_url: str) -> OfferHydration:
         """Store a posting read for the Offer ``ref`` as ``driven``: Bruno chose it.

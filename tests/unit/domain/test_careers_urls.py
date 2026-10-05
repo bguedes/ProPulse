@@ -5,6 +5,7 @@ from uuid import UUID
 import pytest
 
 from propulse.domain.careers_urls import (
+    ascii_url,
     board_employer,
     employer_for_host,
     readable_target,
@@ -70,7 +71,7 @@ def test_a_readable_url_names_its_entry_and_is_its_own_candidate(
     assert target is not None
     employer, candidate = target
     assert (employer.name, employer.kind, employer.board) == (name, kind, board)
-    assert (candidate.rank, candidate.url) == (1, url)
+    assert (candidate.rank, candidate.url) == (1, ascii_url(url))  # the host in IDNA ASCII
 
 
 @pytest.mark.parametrize(
@@ -136,3 +137,13 @@ def test_the_run_key_is_16_hex_and_fresh_per_nonce() -> None:
     assert first == url_read_run_key(offer, THALES_URL, UUID(int=1))
     assert first != url_read_run_key(offer, THALES_URL, UUID(int=2))
     assert first != url_read_run_key(UUID(int=8), THALES_URL, UUID(int=1))
+
+
+def test_a_unicode_host_is_compared_and_read_in_idna_ascii() -> None:
+    url = "https://Société-Générale.fr:443/offres/42?x=1"
+
+    assert url_host(url) == "xn--socit-gnrale-eebbcb.fr"
+    assert ascii_url(url) == "https://xn--socit-gnrale-eebbcb.fr/offres/42?x=1"
+    assert url_host("https://faß.de/") == "xn--fa-hia.de"  # IDNA 2008: no ss mapping
+    assert url_host("https://société-.fr/") is None
+    assert ascii_url("http://x.com/") is None

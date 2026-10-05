@@ -361,6 +361,18 @@ PROBE_BACKOFFS_REPLACE_REJECTED: Final = (
 PROBE_RUNS_UPDATE_REJECTED: Final = "probe_runs is append-only: updates are rejected"
 PROBE_RUNS_DELETE_REJECTED: Final = "probe_runs is append-only: deletes are rejected"
 PROBE_RUNS_REPLACE_REJECTED: Final = "probe_runs is append-only: a run is written once"
+ENTRY_SITEMAPS_UPDATE_REJECTED: Final = (
+    "employer_entry_sitemaps is append-only: updates are rejected"
+)
+ENTRY_SITEMAPS_DELETE_REJECTED: Final = (
+    "employer_entry_sitemaps is append-only: deletes are rejected"
+)
+ENTRY_SITEMAPS_REPLACE_REJECTED: Final = (
+    "employer_entry_sitemaps is append-only: a record is written once"
+)
+ENTRY_SITEMAPS_ENTRY_REJECTED: Final = (
+    "employer_entry_sitemaps: a record names an active accepted entry and its own host"
+)
 
 NOT_FOUND_RETENTION_SQL: Final = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-30 days')"
 """Before this, a ``not_found`` probe row is past its retry window: it may be compacted."""
@@ -390,11 +402,15 @@ EMPLOYER_REGISTRY_TRIGGER_MESSAGES: Final = frozenset(
         PROBE_RUNS_UPDATE_REJECTED,
         PROBE_RUNS_DELETE_REJECTED,
         PROBE_RUNS_REPLACE_REJECTED,
+        ENTRY_SITEMAPS_UPDATE_REJECTED,
+        ENTRY_SITEMAPS_DELETE_REJECTED,
+        ENTRY_SITEMAPS_REPLACE_REJECTED,
+        ENTRY_SITEMAPS_ENTRY_REJECTED,
     }
 )
 """The ``employer_probes``, ``employer_declarations``, ``probe_host_backoffs`` and
-``probe_runs`` messages (migration ``0031``), mapped onto
-``EmployerRegistryAppendOnlyViolation``."""
+``probe_runs`` messages (migration ``0031``) and the ``employer_entry_sitemaps`` ones (migration
+``0032``), mapped onto ``EmployerRegistryAppendOnlyViolation``."""
 
 ADAPTATION_SOURCE_CHECK: Final = "source IN ('baseline', 'ensemble')"
 """The ``adaptations.source`` check (migration ``0028``), mirrored on the ORM row."""

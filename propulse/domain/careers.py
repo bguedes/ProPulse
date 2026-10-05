@@ -35,6 +35,33 @@ class FetchStatus(StrEnum):
     TOO_LARGE = "too_large"
 
 
+ROBOTS_HOST_REFUSED: Final = "host_refused"
+ROBOTS_UNAVAILABLE: Final = "robots_unavailable"
+ROBOTS_CRAWL_DELAY_TOO_LONG: Final = "robots_crawl_delay_too_long"
+ROBOTS_CAP_REACHED: Final = "cap_reached"
+
+
+@dataclass(frozen=True)
+class RobotsSitemaps:
+    """What a host's ``robots.txt`` lists as sitemaps, read in a run (story 8.6b).
+
+    Attributes:
+        sitemaps: The ``Sitemap:`` URLs, in order, unchecked; empty when it lists none, when it
+            answered a 4xx, or when it could not be read.
+        cause: ``None`` when it was read; otherwise why not: ``host_refused`` (the host is not
+            permitted), ``robots_unavailable`` (a 5xx, a 429, no answer),
+            ``robots_crawl_delay_too_long`` or ``cap_reached``.
+    """
+
+    sitemaps: tuple[str, ...] = ()
+    cause: str | None = None
+
+    @property
+    def read(self) -> bool:
+        """Whether the ``robots.txt`` was read."""
+        return self.cause is None
+
+
 _NO_OUTCOMES: Final[Mapping[FetchStatus, int]] = MappingProxyType({})
 
 

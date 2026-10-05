@@ -38,6 +38,10 @@
  *   is read quietly, and `hydratedTick` moves so the pane can take focus back. A failure is kept
  *   against its Offer, shown in its paste form whenever it is selected, until its next store.
  *   Nothing is generated: the server only stores the text and re-queues the Offer for scoring.
+ *   A URL pasted alone on a host the server refuses as `apply_url_undeclared` (story 8.6b) is no
+ *   failure: it is kept against its Offer as `undeclaredUrl`, and the pane proposes declaring
+ *   its employer in place of the refusal, until `clearUndeclared` or the Offer's next store.
+ *   Without the URL proposal routes, it is shown like any refusal, with the server's reason.
  * - A hydrated Offer's pane is its Application Brief (story 3.9B): once its detail is read, its
  *   Brief is read too (`GET /api/offers/{ref}/brief`), with the same rules (only the latest read
  *   for the Offer still picked is applied); a snippet-only Offer has none. Every detail read
@@ -63,7 +67,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { type BriefView, readBrief } from "../api/brief";
 import { type RegistryApi, registryApi } from "../api/employers";
-import { type Fetcher, reasonOf } from "../api/http";
+import { ApiRequestError, type Fetcher, reasonOf } from "../api/http";
 import {
   confirmMatch,
   hydrateOffer,
@@ -76,6 +80,7 @@ import {
   setDream,
 } from "../api/offers";
 import { briefNotLoaded } from "../copy/brief";
+
 import {
   type CareersDegraded,
   readWatcher,
@@ -99,6 +104,9 @@ import {
   watcherNotRun,
   watcherRemedy,
 } from "../copy/offers";
+
+/** The refusal of a pasted URL whose host is undeclared and could be (story 8.6b). */
+export const APPLY_URL_UNDECLARED = "apply_url_undeclared";
 
 export interface MorningApi {
   list: () => Promise<OfferSummary[]>;
@@ -194,6 +202,14 @@ export interface MorningState {
   hydrateError: string | null;
   /** Moves once per stored paste of the selected Offer, after its detail is read again; 0 on each new pick. */
   hydratedTick: number;
+  /**
+   * The apply URL pasted alone for the selected Offer whose host is not declared (story 8.6b):
+   * the server refused it with `apply_url_undeclared`, and the Brief proposes its entry in place
+   * of the refusal; `null` otherwise.
+   */
+  undeclaredUrl: string | null;
+  /** Sets the selected Offer's undeclared URL aside ("Annuler", or once declared). */
+  clearUndeclared: () => void;
   select: (ref: number) => void;
   toggleDream: () => void;
   runNow: () => void;
@@ -256,6 +272,7 @@ export function useMorningList(api: MorningApi = SERVER_MORNING): MorningState {
   const [hydratingRefs, setHydratingRefs] = useState<ReadonlySet<number>>(new Set());
   const [hydrateErrors, setHydrateErrors] = useState<ReadonlyMap<number, string>>(new Map());
   const [hydratedTick, setHydratedTick] = useState(0);
+  const [undeclaredUrls, setUndeclaredUrls] = useState<ReadonlyMap<number, string>>(new Map());
   const hydrateInFlight = useRef(new Set<number>());
   const [matchingRefs, setMatchingRefs] = useState<ReadonlySet<number>>(new Set());
   const [matchErrors, setMatchErrors] = useState<ReadonlyMap<number, string>>(new Map());
@@ -661,6 +678,7 @@ export function useMorningList(api: MorningApi = SERVER_MORNING): MorningState {
       hydrateInFlight.current.add(ref);
       setHydratingRefs(new Set(hydrateInFlight.current));
       settle(null);
+      setUndeclaredUrls((current) => withEntry(current, ref, null));
       Promise.resolve()
         .then(() => api.hydrate(ref, text, applyUrl))
         .then(
@@ -673,7 +691,15 @@ export function useMorningList(api: MorningApi = SERVER_MORNING): MorningState {
             if (live.current && picked.current === ref) setHydratedTick((tick) => tick + 1);
           },
           (err: unknown) => {
-            if (live.current) settle(hydrateNotSaved(reasonOf(err)));
+            if (!live.current) return;
+            const proposes =
+              api.registry?.previewUrl !== undefined && api.registry.acceptUrl !== undefined;
+            if (proposes && err instanceof ApiRequestError && err.code === APPLY_URL_UNDECLARED) {
+              // Nothing reached the host: the Brief proposes its entry instead of a refusal.
+              setUndeclaredUrls((current) => withEntry(current, ref, applyUrl.trim()));
+              return;
+            }
+            settle(hydrateNotSaved(reasonOf(err)));
           },
         )
         .finally(() => {
@@ -729,6 +755,11 @@ export function useMorningList(api: MorningApi = SERVER_MORNING): MorningState {
     [api, loadList, readDetail],
   );
 
+  const clearUndeclared = useCallback(() => {
+    const ref = picked.current;
+    if (ref !== null) setUndeclaredUrls((current) => withEntry(current, ref, null));
+  }, []);
+
   const confirmPostingMatch = useCallback(() => decideMatch("confirm"), [decideMatch]);
   const rejectPostingMatch = useCallback(() => decideMatch("reject"), [decideMatch]);
 
@@ -749,6 +780,8 @@ export function useMorningList(api: MorningApi = SERVER_MORNING): MorningState {
     hydrating: selected !== null && hydratingRefs.has(selected),
     hydrateError: selected === null ? null : (hydrateErrors.get(selected) ?? null),
     hydratedTick,
+    undeclaredUrl: selected === null ? null : (undeclaredUrls.get(selected) ?? null),
+    clearUndeclared,
     select,
     toggleDream,
     runNow,

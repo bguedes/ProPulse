@@ -9,9 +9,10 @@ offers they declare; and the accepted entries the file shadows. Reading it never
 Every decision is one appended row, never an update, under one lock, and invalidates the live
 registry's cache:
 
-- :meth:`~RegistryProposals.accept` declares the proposed entry (provenance ``probe``, the
-  matched postings as evidence). It reads the registry from the store and raises when it cannot
-  (a decision is never taken against the file alone), and refuses a proposal no longer pending
+- :meth:`~RegistryProposals.accept` declares the proposed entry (provenance ``probe``, or
+  ``url`` for a board proposed from a pasted URL, story 8.6b; the matched postings as
+  evidence). It reads the registry from the store and raises when it cannot (a decision is
+  never taken against the file alone), and refuses a proposal no longer pending
   (:class:`~propulse.ports.errors.ProposalNotPending`), an entry whose name, an alias or whose
   board is already declared (:class:`~propulse.ports.errors.EmployerAlreadyDeclared`) or on a
   job board (:class:`~propulse.ports.errors.EntryRefusedJobBoard`). That employer's offers are
@@ -74,6 +75,7 @@ from propulse.domain.registry_proposals import (
     registry_boards,
     registry_keys,
 )
+from propulse.domain.url_proposals import PASTED_URL
 from propulse.ports.employer_registry import EmployerRegistryRepository
 from propulse.ports.errors import (
     EmployerAlreadyDeclared,
@@ -137,6 +139,8 @@ class ProposalView:
         match: The best matched posting still standing.
         matches: Every matched offer still standing and its posting, best first.
         proposed_at: When the probe found it.
+        provenance: ``probe`` (the overnight probe found it) or ``url`` (a board URL Bruno
+            pasted for one of the company's offers, story 8.6b).
     """
 
     id: UUID
@@ -148,6 +152,7 @@ class ProposalView:
     match: MatchedPosting
     matches: tuple[MatchedPosting, ...]
     proposed_at: str
+    provenance: Provenance = Provenance.PROBE
 
 
 @dataclass(frozen=True)
@@ -159,6 +164,7 @@ class AppEntryView:
         employer: The entry's name.
         kind: Its ATS kind.
         board: Its board as Bruno would find it, when it has one.
+        host: The host it declares (a Workday tenant or a careers site), when it has one.
         provenance: ``probe`` or ``url``.
         accepted_at: When Bruno accepted it.
         offer_ids: The stored offers whose company it declares.
@@ -171,6 +177,7 @@ class AppEntryView:
     provenance: Provenance
     accepted_at: str
     offer_ids: tuple[UUID, ...]
+    host: str | None = None
 
 
 @dataclass(frozen=True)
@@ -197,6 +204,11 @@ class Acceptance:
     confirmed: OfferHydration | None
 
 
+def _provenance(probe: StoredProbe) -> Provenance:
+    """``url`` for a board proposed from a pasted URL (story 8.6b), ``probe`` otherwise."""
+    return Provenance.URL if probe.cause == PASTED_URL else Provenance.PROBE
+
+
 def _entry_view(declaration: Declaration, companies: list[tuple[UUID, str]]) -> AppEntryView:
     entry = declaration.entry
     if entry is None:  # an active entry always holds one
@@ -209,6 +221,7 @@ def _entry_view(declaration: Declaration, companies: list[tuple[UUID, str]]) -> 
         provenance=declaration.provenance,
         accepted_at=declaration.decided_at,
         offer_ids=offers_of(entry, companies),
+        host=entry.host,
     )
 
 
@@ -228,6 +241,7 @@ class RegistryProposals:
         invalidate: Callable[[], None] = _nothing,
         requeue: Requeue = _no_requeue,
         confirm: Confirm | None = None,
+        lock: threading.Lock | None = None,
     ) -> None:
         """Wire the service.
 
@@ -243,6 +257,8 @@ class RegistryProposals:
             requeue: Runs the resolution sweep now for the companies given.
             confirm: Reads a posting with an entry's reader and stores it as ``driven``;
                 without it, an acceptance from the Brief confirms nothing.
+            lock: The decision lock shared with the pasted URLs' proposals (story 8.6b), so
+                one company is never declared twice; a lock of its own by default.
         """
         self._store = store
         self._merged = merged
@@ -254,7 +270,7 @@ class RegistryProposals:
         self._invalidate = invalidate
         self._requeue = requeue
         self._confirm = confirm
-        self._lock = threading.Lock()
+        self._lock = lock or threading.Lock()
 
     # ------------------------------------------------------------------------------ reading
     def state(self) -> RegistryState:
@@ -289,6 +305,7 @@ class RegistryProposals:
                     match=standing[0],
                     matches=standing,
                     proposed_at=probe.probed_at,
+                    provenance=_provenance(probe),
                 )
             )
         companies = [(offer.id, offer.company) for offer in self._offers()]
@@ -375,7 +392,7 @@ class RegistryProposals:
             declaration = self._store.add_declaration(
                 NewDeclaration(
                     action=DeclarationAction.ACCEPTED,
-                    provenance=Provenance.PROBE,
+                    provenance=_provenance(probe),
                     company=probe.company,
                     entry=entry,
                     evidence=probe.matches,
@@ -434,7 +451,7 @@ class RegistryProposals:
             declaration = self._store.add_declaration(
                 NewDeclaration(
                     action=DeclarationAction.REJECTED,
-                    provenance=Provenance.PROBE,
+                    provenance=_provenance(probe),
                     company=probe.company,
                     entry=proposed_entry(probe),
                     evidence=probe.matches,

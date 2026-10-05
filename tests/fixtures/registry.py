@@ -10,11 +10,13 @@ from propulse.domain.ids import uuid7
 from propulse.domain.offers import Offer
 from propulse.domain.registry_proposals import (
     Declaration,
+    DeclarationAction,
     HostBackoff,
     NewDeclaration,
     NewProbe,
     StoredProbe,
 )
+from propulse.ports.errors import StoreError
 from tests.unit.adapters.careers.readers import FakeRun
 
 NOW = datetime(2026, 10, 5, 3, 0, tzinfo=UTC)
@@ -34,6 +36,7 @@ class MemoryEmployerRegistry:
     stored_declarations: list[Declaration] = field(default_factory=list)
     stored_backoffs: list[HostBackoff] = field(default_factory=list)
     runs: list[tuple[str, str]] = field(default_factory=list)
+    recorded_sitemaps: list[tuple[UUID, str, tuple[str, ...]]] = field(default_factory=list)
     compactions: int = 0
     at: datetime = NOW
     fail: Exception | None = None
@@ -96,6 +99,37 @@ class MemoryEmployerRegistry:
 
     def last_run_at(self) -> str | None:
         return max((started for _, started in self.runs), default=None)
+
+    def add_entry_sitemaps(self, entry_id: UUID, host: str, sitemaps: tuple[str, ...]) -> None:
+        """Refused as the real trigger refuses: an active accepted entry, its own host."""
+        entry = self._active_host(entry_id)
+        if entry is None or entry != host.casefold():
+            raise StoreError("a record names an active accepted entry and its own host")
+        self.recorded_sitemaps.append((entry_id, host, sitemaps))
+
+    def _active_host(self, entry_id: UUID) -> str | None:
+        rows = self.stored_declarations
+        if any(d.action is DeclarationAction.REVOKED and d.entry_id == entry_id for d in rows):
+            return None
+        accepted = next(
+            (d for d in rows if d.id == entry_id and d.action is DeclarationAction.ACCEPTED),
+            None,
+        )
+        if accepted is None or accepted.entry is None:
+            return None
+        return (accepted.entry.host or "").casefold()
+
+    def entry_sitemaps(self) -> dict[UUID, tuple[str, ...]]:
+        if self.fail is not None:
+            raise self.fail
+        return {
+            entry_id: sitemaps
+            for entry_id, host, sitemaps in self.recorded_sitemaps
+            if self._active_host(entry_id) == host.casefold()
+        }
+
+    def registry_state(self) -> tuple[list[Declaration], dict[UUID, tuple[str, ...]]]:
+        return self.declarations(), self.entry_sitemaps()
 
     def compact_negative_probes(self) -> int:
         self.compactions += 1

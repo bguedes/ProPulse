@@ -8,7 +8,9 @@
   :class:`HydratedOffer`. It calls no model and, with text, fetches nothing; the Offer is
   queued to be scored again. With blank or absent text and an apply URL, the posting is read
   from that URL through the careers readers and stored as ``driven`` (story 8.4c); a URL
-  ProPulse may not read answers 422 ``apply_url_not_readable``, a read that fails 422
+  ProPulse may not read answers 422 ``apply_url_not_readable``, one on an undeclared
+  host it could declare 422 ``apply_url_undeclared`` (story 8.6b: the Brief then asks
+  for the entry it proposes, and nothing was sent to that host), a read that fails 422
   ``posting_unreadable``, and nothing is written. It requires ``X-ProPulse-Client: app`` or
   ``cli`` and a same-origin request;
 - ``GET /api/offers/{ref}`` reads one Offer by its UUID or its number, its full text included,
@@ -112,6 +114,7 @@ from propulse.domain.scoring import OfferScore, describe
 from propulse.pipeline.results import ScoreResult
 from propulse.ports.errors import (
     ApplyUrlNotReadable,
+    ApplyUrlUndeclared,
     CriteriaMissing,
     NoCvImported,
     OfferAlreadyHydrated,
@@ -131,6 +134,7 @@ CONFIRM_MATCH_PATH: Final = "/api/offers/{ref}/posting-match/confirm"
 REJECT_MATCH_PATH: Final = "/api/offers/{ref}/posting-match/reject"
 POSTING_MATCH_CHANGED: Final = "posting_match_changed"
 APPLY_URL_NOT_READABLE: Final = "apply_url_not_readable"
+APPLY_URL_UNDECLARED: Final = "apply_url_undeclared"
 POSTING_UNREADABLE: Final = "posting_unreadable"
 OFFER_ALREADY_HYDRATED: Final = "offer_already_hydrated"
 MATCH_CLIENTS: Final = frozenset({APP_CLIENT_VALUE, CLIENT_VALUE})
@@ -339,6 +343,7 @@ HYDRATE_BODY: Final[dict[str, Any]] = {
 # The error codes, by exception type; the first match wins.
 ERRORS: Final[ErrorTable] = (
     (OfferInputInvalid, INVALID_INPUT, HTTP_INVALID),
+    (ApplyUrlUndeclared, APPLY_URL_UNDECLARED, HTTP_INVALID),
     (ApplyUrlNotReadable, APPLY_URL_NOT_READABLE, HTTP_INVALID),
     (PostingUnreadable, POSTING_UNREADABLE, HTTP_INVALID),
     (OfferNotFound, OFFER_NOT_FOUND, HTTP_NOT_FOUND),

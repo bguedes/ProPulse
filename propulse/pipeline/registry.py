@@ -4,9 +4,10 @@
 active accepted entries read from the store. The merge is cached until a declaration is written
 (:meth:`LiveRegistry.invalidate`, called by every writer), so an acceptance takes effect without
 a restart and a revocation at the next read: a careers run, a pasted URL's read, the resolution
-sweep. The file wins a collision: an accepted entry sharing a name, an alias or its board with a
-file entry is ``shadowed``, reported once per entry and per process as
-``employers.entry_shadowed``, and never fails anything.
+sweep. A ``generic`` entry accepted from a pasted URL is read through the sitemaps its host's
+``robots.txt`` listed, recorded since (story 8.6b). The file wins a collision: an accepted
+entry sharing a name, an alias, its board or a host with a file entry is ``shadowed``, reported
+once per entry and per process as ``employers.entry_shadowed``, and never fails anything.
 
 :meth:`LiveRegistry.current` never raises: a store that cannot be read answers the file's
 entries alone (narrower, never wider), emitted as ``employers.registry_read_failed`` by type
@@ -28,6 +29,7 @@ from propulse.domain.registry_proposals import (
     company_hash,
     merge_registry,
 )
+from propulse.domain.url_proposals import with_recorded_sitemaps
 from propulse.ports.employer_registry import EmployerRegistryRepository
 
 SHADOWED_EVENT: Final = "employers.entry_shadowed"
@@ -72,7 +74,10 @@ class LiveRegistry:
         Raises:
             StoreError: The store could not be read; nothing is cached.
         """
-        merged = merge_registry(self._file, active_entries(self._store.declarations()))
+        declarations, recorded = self._store.registry_state()  # one consistent read
+        merged = merge_registry(
+            self._file, with_recorded_sitemaps(active_entries(declarations), recorded)
+        )
         with self._lock:
             self._cached = merged
         self._report(merged)

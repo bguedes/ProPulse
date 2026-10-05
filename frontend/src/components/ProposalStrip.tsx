@@ -89,7 +89,7 @@ export function ProposalStrip({
       {entry === null ? null : (
         <div className="mt-3 flex flex-wrap items-center gap-3">
           <p data-part="declared-in-app" className="font-serif text-body-prose text-text-secondary">
-            {declaredInApp(entry.employer, entry.kind)}
+            {declaredInApp(entry.employer, entry.kind, entry.host)}
           </p>
           <GhostButton
             label={STOP_READING}

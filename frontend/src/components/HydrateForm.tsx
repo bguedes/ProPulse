@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 
 import { MAX_POSTING_LENGTH } from "../api/offers";
 import {
@@ -22,6 +22,8 @@ interface HydrateFormProps {
   onHydrate: (text: string, applyUrl: string) => void;
   /** Why the text is asked for, in place of the default (story 8.4b: no other posting matched). */
   reason?: string | null;
+  /** Shown where the refusal would be: a pasted URL's employer, proposed (story 8.6b). */
+  proposal?: ReactNode;
 }
 
 /**
@@ -33,8 +35,17 @@ interface HydrateFormProps {
  * typed URL stays. The retry obeys the button's guard: none while a store is in flight or both
  * fields are blank. The text is capped at the server's limit, and counted.
  * A `reason` given replaces the default one (a rejected found posting left none, story 8.4b).
+ * A `proposal` given takes the refusal's place: a URL on an undeclared host proposes declaring
+ * its employer (story 8.6b), and the typed URL stays.
  */
-export function HydrateForm({ displayNo, hydrating, error, onHydrate, reason = null }: HydrateFormProps) {
+export function HydrateForm({
+  displayNo,
+  hydrating,
+  error,
+  onHydrate,
+  reason = null,
+  proposal = null,
+}: HydrateFormProps) {
   const [text, setText] = useState("");
   const [applyUrl, setApplyUrl] = useState("");
   // The text, or a URL alone: the server reads a link on a careers site it can read (story 8.4c).
@@ -52,6 +63,7 @@ export function HydrateForm({ displayNo, hydrating, error, onHydrate, reason = n
         {SECTION_FULL_TEXT}
       </h3>
       <p className="mt-2 font-serif text-body-prose text-text-primary">{reason ?? hydrateReason(displayNo)}</p>
+      {proposal}
       {error === null ? null : (
         <div className="mt-3">
           {ready ? (

@@ -1651,6 +1651,204 @@
         }
       }
     },
+    "/api/employers/url-proposal/preview": {
+      "post": {
+        "summary": "Read Url Proposal",
+        "operationId": "read_url_proposal_api_employers_url_proposal_preview_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "offer": {
+                    "type": "integer",
+                    "maximum": 9.223372036854776e+18,
+                    "exclusiveMinimum": 0.0,
+                    "title": "Offer"
+                  },
+                  "url": {
+                    "type": "string",
+                    "maxLength": 2048,
+                    "minLength": 1,
+                    "title": "Url"
+                  }
+                },
+                "additionalProperties": false,
+                "type": "object",
+                "required": [
+                  "offer",
+                  "url"
+                ],
+                "title": "UrlBody",
+                "description": "The body of a URL acceptance: the Offer number and the URL pasted for it."
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UrlProposalEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Content",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/employers/url-proposal/accept": {
+      "post": {
+        "summary": "Accept Url",
+        "operationId": "accept_url_api_employers_url_proposal_accept_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "offer": {
+                    "type": "integer",
+                    "maximum": 9.223372036854776e+18,
+                    "exclusiveMinimum": 0.0,
+                    "title": "Offer"
+                  },
+                  "url": {
+                    "type": "string",
+                    "maxLength": 2048,
+                    "minLength": 1,
+                    "title": "Url"
+                  }
+                },
+                "additionalProperties": false,
+                "type": "object",
+                "required": [
+                  "offer",
+                  "url"
+                ],
+                "title": "UrlBody",
+                "description": "The body of a URL acceptance: the Offer number and the URL pasted for it."
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UrlAcceptedEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Content",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/offers/{ref}/brief": {
       "get": {
         "summary": "Get Brief",
@@ -3101,6 +3299,17 @@
             ],
             "title": "Board"
           },
+          "host": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Host"
+          },
           "provenance": {
             "type": "string",
             "enum": [
@@ -3128,6 +3337,7 @@
           "employer",
           "kind",
           "board",
+          "host",
           "provenance",
           "accepted_at",
           "offer_ids"
@@ -6629,6 +6839,14 @@
           "proposed_at": {
             "type": "string",
             "title": "Proposed At"
+          },
+          "provenance": {
+            "type": "string",
+            "enum": [
+              "probe",
+              "url"
+            ],
+            "title": "Provenance"
           }
         },
         "type": "object",
@@ -6640,7 +6858,8 @@
           "board_url",
           "match",
           "matches",
-          "proposed_at"
+          "proposed_at",
+          "provenance"
         ],
         "title": "ProposalDTO",
         "description": "One pending proposal: the company, its board, a link to it, and what the board listed."
@@ -6971,6 +7190,265 @@
         ],
         "title": "UiSettingsEnvelope",
         "description": "The envelope of ``GET /api/settings/ui``."
+      },
+      "UrlAcceptedDTO": {
+        "properties": {
+          "entry_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Entry Id"
+          },
+          "queued": {
+            "type": "integer",
+            "title": "Queued"
+          },
+          "confirmed": {
+            "type": "boolean",
+            "title": "Confirmed"
+          },
+          "sitemaps": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sitemaps"
+          },
+          "sitemaps_unknown": {
+            "type": "boolean",
+            "title": "Sitemaps Unknown"
+          },
+          "degraded": {
+            "type": "boolean",
+            "title": "Degraded"
+          },
+          "cause": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cause"
+          },
+          "reverses": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "excluded",
+                  "revoked"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reverses"
+          },
+          "state": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RegistryProposalsDTO"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "entry_id",
+          "queued",
+          "confirmed",
+          "sitemaps",
+          "sitemaps_unknown",
+          "degraded",
+          "cause",
+          "reverses",
+          "state"
+        ],
+        "title": "UrlAcceptedDTO",
+        "description": "What a URL acceptance did, and the proposals as now shown.\n\nAttributes:\n    entry_id: The ``accepted`` row, the id \"Ne plus lire\" revokes.\n    queued: How many of that employer's offers were queued for resolution at once.\n    confirmed: Whether the pasted posting was read and stored as ``driven``.\n    sitemaps: How many ``Sitemap:`` lines its host's ``robots.txt`` gave on that host;\n        ``null`` when it was not read.\n    sitemaps_unknown: The posting was read, but its host's ``robots.txt`` was not.\n    degraded: Whether the entry's sitemap source is ``degraded``: shown on the morning\n        list, the paste still offered.\n    cause: Why it is degraded.\n    reverses: The decision the acceptance reversed (``excluded``, ``revoked``), if any.\n    state: The proposals as now shown; ``null`` when they could not be read."
+      },
+      "UrlAcceptedEnvelope": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "title": "Ok"
+          },
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UrlAcceptedDTO"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "error": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ApiError"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "meta": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ok",
+          "data",
+          "error",
+          "meta"
+        ],
+        "title": "UrlAcceptedEnvelope",
+        "description": "The envelope of a URL acceptance."
+      },
+      "UrlProposalDTO": {
+        "properties": {
+          "url": {
+            "type": "string",
+            "title": "Url"
+          },
+          "employer": {
+            "type": "string",
+            "title": "Employer"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/BoardKind"
+          },
+          "host": {
+            "type": "string",
+            "title": "Host"
+          },
+          "tenant": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tenant"
+          },
+          "site": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Site"
+          },
+          "board": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Board"
+          },
+          "reads_now": {
+            "type": "boolean",
+            "title": "Reads Now"
+          },
+          "reverses": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "excluded",
+                  "revoked"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reverses"
+          }
+        },
+        "type": "object",
+        "required": [
+          "url",
+          "employer",
+          "kind",
+          "host",
+          "tenant",
+          "site",
+          "board",
+          "reads_now",
+          "reverses"
+        ],
+        "title": "UrlProposalDTO",
+        "description": "The entry a pasted apply URL proposes: nothing was sent to its host (story 8.6b)."
+      },
+      "UrlProposalEnvelope": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "title": "Ok"
+          },
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UrlProposalDTO"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "error": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ApiError"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "meta": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ok",
+          "data",
+          "error",
+          "meta"
+        ],
+        "title": "UrlProposalEnvelope",
+        "description": "The envelope of a pasted URL's proposal."
       },
       "ValidationError": {
         "properties": {

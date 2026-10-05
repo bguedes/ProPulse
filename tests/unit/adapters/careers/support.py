@@ -1,6 +1,6 @@
 """Fakes for the careers fetcher's tests: a scripted site, a fake clock, a small registry."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -114,6 +114,7 @@ def fetcher(
     *,
     registry: EmployerRegistry = REGISTRY,
     settings: CareersConfig | None = None,
+    resolve: Callable[[str], Iterable[str]] | None = None,
 ) -> HttpCareersFetcher:
     return HttpCareersFetcher(
         registry,
@@ -124,4 +125,5 @@ def fetcher(
         clock=site.time.clock,
         pause=site.time.pause,
         now=site.time.wall_clock,
+        resolve=resolve,
     )

@@ -23,6 +23,7 @@ from propulse.pipeline.posting_match import PostingMatches
 from propulse.pipeline.posting_url import URL_READ_EVENT, PostingUrlReader
 from propulse.ports.errors import (
     ApplyUrlNotReadable,
+    ApplyUrlUndeclared,
     OfferInputInvalid,
     OfferNotFound,
     PostingUnreadable,
@@ -213,9 +214,9 @@ def test_text_given_is_todays_paste_with_zero_requests(sink: RecordingSink) -> N
 @pytest.mark.parametrize(
     "url",
     [
-        "https://careers.unknown.com/job/1",
         "https://www.linkedin.com/jobs/view/4012345678",
         "http://careers.thalesgroup.com/fr/fr/job/R1",
+        "https://192.168.1.20/job/1",
     ],
 )
 def test_an_unreadable_url_writes_nothing_and_requests_nothing(url: str) -> None:
@@ -225,10 +226,33 @@ def test_an_unreadable_url_writes_nothing_and_requests_nothing(url: str) -> None
         rig.service.hydrate(rig.offer.id, text="", apply_url=url)
 
     host = url.split("/")[2]
+    assert not isinstance(raised.value, ApplyUrlUndeclared)  # refused, nothing proposed
     assert str(raised.value) == f"ProPulse can't read {host}: paste the posting text too."
     assert rig.current() == rig.offer
     assert rig.fetcher.keys == []
     assert rig.queued == []
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://careers.unknown.com/job/1",
+        "https://hermes.wd3.myworkdayjobs.com/fr-FR/Hermes_Careers/job/Paris/Architecte_R1",
+    ],
+)
+def test_an_undeclared_host_is_proposed_and_requested_nothing(url: str) -> None:
+    rig = Rig()
+
+    with pytest.raises(ApplyUrlUndeclared) as raised:
+        rig.service.hydrate(rig.offer.id, text="", apply_url=url)
+
+    host = url.split("/")[2]
+    assert str(raised.value) == (
+        f"{host} is not declared: declare it to read this posting, or paste its text."
+    )
+    assert rig.current() == rig.offer
+    assert rig.fetcher.keys == []  # no run opened: nothing reached the host
+    assert rig.run.reads == []
 
 
 @pytest.mark.parametrize(

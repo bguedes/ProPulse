@@ -2,8 +2,9 @@
 
 :class:`StoreEmployerRegistry` implements
 :class:`propulse.ports.employer_registry.EmployerRegistryRepository` on the domain unit of work,
-over ``employer_probes``, ``employer_declarations``, ``probe_host_backoffs`` and ``probe_runs``.
-Rows are append-only (migration ``0031`` triggers) and come back oldest first, by id (UUIDv7, so
+over ``employer_probes``, ``employer_declarations``, ``probe_host_backoffs`` and ``probe_runs``,
+and ``employer_entry_sitemaps`` (story 8.6b). Rows are append-only (migration ``0031`` and
+``0032`` triggers) and come back oldest first, by id (UUIDv7, so
 in the order written). A probe's matches and a declaration's entry and evidence are JSON.
 
 The one deletion is :meth:`StoreEmployerRegistry.compact_negative_probes`, the documented
@@ -27,9 +28,11 @@ from sqlalchemy import ForeignKey, Integer, String, Text, delete, func, literal_
 from sqlalchemy.exc import OperationalError, SQLAlchemyError
 from sqlalchemy.orm import Mapped, mapped_column
 
+from propulse import observability
 from propulse.adapters.store.append_only import PROBE_RETENTION_SQL
 from propulse.adapters.store.audit_log import StoreBase
 from propulse.adapters.store.sessions import StoreSessions
+from propulse.domain.components import Component
 from propulse.domain.employers import AtsKind, Employer
 from propulse.domain.ids import uuid7
 from propulse.domain.registry_proposals import (
@@ -54,6 +57,7 @@ _READ_FAILED: Final = "the store failed to read the employer registry proposals"
 _WRITE_FAILED: Final = "the store failed to record the employer registry decision"
 _ROW_INVALID: Final = "an employer registry row could not be read back"
 _ROW_ERRORS: Final = (ValueError, TypeError, KeyError, json.JSONDecodeError)
+UNREADABLE_SITEMAPS_EVENT: Final = "store.entry_sitemaps_unreadable"
 SECRET_KEY: Final = "registry_audit"
 SECRET_FIELD: Final = "hash_secret"
 SECRET_BYTES: Final = 32
@@ -120,7 +124,21 @@ class ProbeRunRow(StoreBase):
     started_at: Mapped[str] = mapped_column(Text)
 
 
-type _Row = EmployerProbeRow | EmployerDeclarationRow | ProbeHostBackoffRow | ProbeRunRow
+class EntrySitemapsRow(StoreBase):
+    """One ``employer_entry_sitemaps`` row."""
+
+    __tablename__ = "employer_entry_sitemaps"
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    entry_id: Mapped[str] = mapped_column(Text, ForeignKey("employer_declarations.id"))
+    host: Mapped[str] = mapped_column(Text)
+    sitemaps: Mapped[str] = mapped_column(Text)
+    found_at: Mapped[str] = mapped_column(Text)
+
+
+type _Row = (
+    EmployerProbeRow | EmployerDeclarationRow | ProbeHostBackoffRow | ProbeRunRow | EntrySitemapsRow
+)
 
 
 def _system_clock() -> datetime:
@@ -244,6 +262,38 @@ def to_declaration(row: EmployerDeclarationRow) -> Declaration:
         )
     except _ROW_ERRORS as err:
         raise StoreError(_ROW_INVALID) from err
+
+
+def _latest_sitemaps(
+    declarations: Sequence[Declaration], records: Sequence[tuple[str, str, str, str]]
+) -> dict[UUID, tuple[str, ...]]:
+    """Each active accepted entry's latest sitemaps naming its own host; bad rows skipped."""
+    revoked = {d.entry_id for d in declarations if d.action is DeclarationAction.REVOKED}
+    hosts = {
+        d.id: (d.entry.host or "").casefold()
+        for d in declarations
+        if d.action is DeclarationAction.ACCEPTED and d.entry is not None and d.id not in revoked
+    }
+    latest: dict[UUID, tuple[str, ...]] = {}
+    for record_id, entry_id, host, text in records:
+        try:
+            owner = UUID(entry_id)
+            items: Any = json.loads(text)
+            if not isinstance(items, list):
+                raise TypeError("sitemaps")
+            sitemaps = tuple(str(item) for item in items)
+        except _ROW_ERRORS as err:
+            observability.emit(
+                UNREADABLE_SITEMAPS_EVENT,
+                component=Component.STORE,
+                level="error",
+                status="skipped",
+                payload={"row_id": record_id, **observability.describe_error(err)},
+            )
+            continue
+        if hosts.get(owner) == host.casefold():
+            latest[owner] = sitemaps
+    return latest
 
 
 class StoreEmployerRegistry:
@@ -397,6 +447,66 @@ class StoreEmployerRegistry:
         except SQLAlchemyError as err:
             raise StoreError(_READ_FAILED) from err
 
+    def add_entry_sitemaps(self, entry_id: UUID, host: str, sitemaps: tuple[str, ...]) -> None:
+        """Record the sitemaps the accepted entry ``entry_id`` found on ``host`` (see the port).
+
+        Raises:
+            StoreUnavailable: The database could not be written.
+            StoreError: Any other failure (an ``entry_id`` naming no accepted entry); nothing
+                was written.
+        """
+        self._write(
+            EntrySitemapsRow(
+                id=str(uuid7()),
+                entry_id=str(entry_id),
+                host=host,
+                sitemaps=json.dumps(list(sitemaps), ensure_ascii=False),
+                found_at=format_timestamp(self._clock()),
+            )
+        )
+
+    def entry_sitemaps(self) -> dict[UUID, tuple[str, ...]]:
+        """Each active accepted entry's latest recorded sitemaps (see the port).
+
+        Raises:
+            StoreUnavailable: The database could not be read.
+            StoreError: Any other failure, or a declaration that does not read back.
+        """
+        return self.registry_state()[1]
+
+    def registry_state(self) -> tuple[list[Declaration], dict[UUID, tuple[str, ...]]]:
+        """Every declaration and each entry's latest sitemaps, read in one session (see the port).
+
+        A sitemaps row is kept only for an active accepted entry whose host it names; a row
+        that does not read back is skipped and emitted as ``store.entry_sitemaps_unreadable``,
+        never failing the read.
+
+        Raises:
+            StoreUnavailable: The database could not be read.
+            StoreError: Any other failure, or a declaration that does not read back.
+        """
+        try:
+            with self._sessions.unit_of_work() as uow:
+                rows = list(
+                    uow.session.scalars(
+                        select(EmployerDeclarationRow).order_by(EmployerDeclarationRow.id)
+                    )
+                )
+                records = list(
+                    uow.session.scalars(select(EntrySitemapsRow).order_by(EntrySitemapsRow.id))
+                )
+                declarations = [to_declaration(row) for row in rows]
+                pairs = [
+                    (record.id, record.entry_id, record.host, record.sitemaps) for record in records
+                ]
+        except StoreError:
+            raise
+        except OperationalError as err:
+            raise StoreUnavailable(_READ_FAILED) from err
+        except SQLAlchemyError as err:
+            raise StoreError(_READ_FAILED) from err
+        return declarations, _latest_sitemaps(declarations, pairs)
+
     def compact_negative_probes(self) -> int:
         """Delete the ``not_found`` and ``unreachable`` rows past their retry window.
 
@@ -439,6 +549,7 @@ class StoreEmployerRegistry:
             EmployerProbeRow,
             EmployerDeclarationRow,
             ProbeHostBackoffRow,
+            EntrySitemapsRow,
         )
     ](self, table: type[Row]) -> list[Row]:
         try:

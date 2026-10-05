@@ -22,7 +22,7 @@ Run it at least once a month, on the day a `Careers site changed` notice appears
 | `api.lever.co` | Lever Postings API, list and posting | <https://api.lever.co/robots.txt> | <https://www.lever.co/terms/> |
 | `api.ashbyhq.com` | Ashby Posting API, job board | <https://api.ashbyhq.com/robots.txt> | <https://www.ashbyhq.com/terms> |
 
-A registry entry added to `config/employers.toml` adds a row here in the same change. An entry accepted in the app with a host of its own (a Workday tenant or a sitemap host, story 8.6b) adds its row at the next run: list the hosts accepted since the last logged run (`GET /api/employers/proposals`, its `accepted` entries) and check each like the others. A Greenhouse, Lever or Ashby entry adds no host. An entry revoked in the app ("Ne plus lire") leaves the fetcher's hosts at the next read; remove its row.
+A registry entry added to `config/employers.toml` adds a row here in the same change. An entry accepted in the app with a host of its own (a Workday tenant or a careers site, declared from a pasted apply URL, story 8.6b) adds its row at the next run: list the hosts accepted since the last logged run with `uv run python scripts/accepted_hosts.py` (ProPulse stopped; it reads the store read-only and sends no request; `--since YYYY-MM-DD` or `--all` to widen the window), and check each like the others. Nothing is ever sent to a pasted URL's host before its entry is accepted; after that, its first contact reads its `robots.txt` and records the `Sitemap:` lines on that host. A Greenhouse, Lever or Ashby entry adds no host. An entry revoked in the app ("Ne plus lire") leaves the fetcher's hosts at the next read; remove its row.
 
 ## The board probe (story 8.6a)
 

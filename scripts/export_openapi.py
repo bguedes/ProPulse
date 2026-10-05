@@ -50,6 +50,7 @@ def build_schema() -> dict[str, Any]:
         answers=unused,
         posting_matches=unused,
         registry_proposals=unused,
+        url_proposals=unused,
         brief=unused,
         submission=unused,
         watcher=unused,

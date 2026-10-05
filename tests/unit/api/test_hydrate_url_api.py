@@ -124,8 +124,9 @@ def test_text_given_is_a_paste_with_zero_requests() -> None:
         (
             "https://careers.unknown.com/job/1",
             {},
-            "apply_url_not_readable",
-            "ProPulse can't read careers.unknown.com: paste the posting text too.",
+            "apply_url_undeclared",
+            "careers.unknown.com is not declared: declare it to read this posting, or paste its "
+            "text.",
             0,
         ),
         (
@@ -215,7 +216,7 @@ def test_the_cli_names_an_unreadable_url(
 
     assert _cli(rig, argv, monkeypatch) == 1
     assert capsys.readouterr().err.startswith(
-        "apply_url_not_readable: ProPulse can't read careers.unknown.com"
+        "apply_url_undeclared: careers.unknown.com is not declared"
     )
 
 

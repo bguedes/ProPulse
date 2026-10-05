@@ -57,12 +57,14 @@ const PROPOSAL: Proposal = {
   match: MATCH,
   matches: [MATCH],
   proposed_at: "2026-10-05T03:00:00.000Z",
+  provenance: "probe",
 };
 const ENTRY: AppEntry = {
   id: "01920000-0000-7000-8000-00000000e001",
   employer: "Mistral AI",
   kind: "lever",
   board: "jobs.lever.co/mistral",
+  host: null,
   provenance: "probe",
   accepted_at: "2026-10-05T07:00:00.000Z",
   offer_ids: [MISTRAL_OFFER.id],

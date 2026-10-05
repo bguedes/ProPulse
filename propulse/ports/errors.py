@@ -568,6 +568,20 @@ class ApplyUrlNotReadable(PostingUrlRefused):
         super().__init__(f"ProPulse can't read {host}: paste the posting text too.")
 
 
+class ApplyUrlUndeclared(ApplyUrlNotReadable):
+    """The pasted apply URL is on a host no registry entry declares, and could be (story 8.6b).
+
+    Nothing was sent to it: ProPulse proposes an entry derived from the URL, read once Bruno
+    declares it.
+    """
+
+    def __init__(self, host: str) -> None:
+        """Build the error; the message names the host."""
+        PostingUrlRefused.__init__(
+            self, f"{host} is not declared: declare it to read this posting, or paste its text."
+        )
+
+
 class PostingUnreadable(PostingUrlRefused):
     """The pasted apply URL's posting was read and did not come back ``ok``."""
 
@@ -610,6 +624,14 @@ class EntryNotActive(EmployerProposalRefused):
     def __init__(self) -> None:
         """Build the error; the message says to read the proposals again."""
         super().__init__("this entry is not declared in the app: read the proposals again")
+
+
+class UrlNotProposable(EmployerProposalRefused):
+    """A pasted apply URL proposes no entry (story 8.6b); nothing was written or sent."""
+
+    def __init__(self, message: str) -> None:
+        """Build the error from the reason, named for Bruno."""
+        super().__init__(message)
 
 
 class OfferNotInEvidence(EmployerProposalRefused):

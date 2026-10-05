@@ -3,11 +3,15 @@
 :class:`HttpCareersFetcher` opens one :class:`HttpCareersRun` per run. A run:
 
 - refuses, without sending anything, a URL that is not ``https://`` on a permitted host (the
-  registry's hosts plus the public ATS API hosts), and any job board by name (``job_board_of``);
+  registry's hosts plus the public ATS API hosts), any job board by name (``job_board_of``), any
+  reserved or private-use name (``.local``, ``.lan``, ``.corp``, ``.test``...), and, before each
+  request and each redirect hop, a host whose DNS answers include an address that is not global
+  (loopback, private, link-local, CGNAT, unique-local, multicast), story 8.6b;
   the registry is read when the run opens (story 8.6a: the file merged with the entries Bruno
   accepted in the app), so an acceptance is in the next run's set without a restart and a
   revocation is out of it;
-- reads each host's ``robots.txt`` on first contact and obeys it (:mod:`.robots`);
+- reads each host's ``robots.txt`` on first contact and obeys it (:mod:`.robots`), and answers
+  the ``Sitemap:`` lines it lists (:meth:`HttpCareersRun.robots_sitemaps`, story 8.6b);
 - spaces two requests to one host by ``min_interval_seconds``, or by a larger ``Crawl-delay``,
   and caps them at ``max_requests_per_host``, ``robots.txt`` included; two hosts never wait on
   each other;
@@ -35,11 +39,13 @@ response. No ``Authorization`` or ``Cookie`` header is ever set. Bodies are retu
 never logged; nothing is parsed here.
 """
 
+import ipaddress
 import json
 import re
+import socket
 import threading
 import time
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -52,15 +58,33 @@ import httpx
 
 from propulse import observability
 from propulse.adapters.careers.cache import CachedSitemap, SitemapCache, validator_or_none
-from propulse.adapters.careers.robots import ROBOTS_PATH, UNAVAILABLE, RobotsPolicy, policy_for
+from propulse.adapters.careers.robots import (
+    ROBOTS_PATH,
+    UNAVAILABLE,
+    RobotsPolicy,
+    RobotsState,
+    policy_for,
+)
 from propulse.config.careers import CareersConfig
-from propulse.domain.careers import FetchResult, FetchStatus, HostTally
+from propulse.domain.careers import (
+    ROBOTS_CAP_REACHED,
+    ROBOTS_CRAWL_DELAY_TOO_LONG,
+    ROBOTS_HOST_REFUSED,
+    ROBOTS_UNAVAILABLE,
+    FetchResult,
+    FetchStatus,
+    HostTally,
+    RobotsSitemaps,
+)
 from propulse.domain.components import Component
 from propulse.domain.employers import AtsKind, EmployerRegistry, RegistryLike, registry_now
 from propulse.domain.job_boards import job_board_of
+from propulse.domain.url_targets import REFUSED_SUFFIXES
 from propulse.ports.careers import CareersFetcher, CareersRun
 
 type Clock = Callable[[], float]
+type Resolve = Callable[[str], Iterable[str]]
+"""A host's addresses, as DNS answers them; raises ``OSError`` when it cannot."""
 type Pause = Callable[[float], None]
 type WallClock = Callable[[], datetime]
 
@@ -96,6 +120,27 @@ _NO_HEADERS: Final[Mapping[str, str]] = MappingProxyType({})
 
 type WorkdaySite = tuple[str, str, str]
 """A registry Workday ``(host, tenant, site)``, the host casefolded."""
+
+
+def system_resolve(host: str) -> tuple[str, ...]:
+    """The addresses DNS answers for ``host``, every family, on port 443."""
+    answers = socket.getaddrinfo(host, HTTPS_PORT, type=socket.SOCK_STREAM)
+    return tuple(str(answer[4][0]) for answer in answers)
+
+
+def is_public_address(address: str) -> bool:
+    """Whether ``address`` is a global unicast address.
+
+    No loopback, private, link-local, CGNAT, unique-local, reserved or multicast address, an
+    IPv4-mapped IPv6 address included.
+    """
+    try:
+        ip = ipaddress.ip_address(address.split("%", 1)[0])
+    except ValueError:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return ip.is_global and not ip.is_multicast
 
 
 def user_agent(version: str) -> str:
@@ -179,6 +224,7 @@ class HttpCareersFetcher:
         clock: Clock = time.monotonic,
         pause: Pause = time.sleep,
         now: WallClock = _utc_now,
+        resolve: Resolve | None = None,
     ) -> None:
         """Bind the fetcher.
 
@@ -193,7 +239,11 @@ class HttpCareersFetcher:
             clock: A monotonic clock, in seconds, for the spacing.
             pause: Waits, in seconds, between two requests to one host.
             now: The timezone-aware wall clock, for the cache's freshness.
+            resolve: Answers a host's addresses, checked before every request and redirect
+                hop: a host with any address that is not global is refused. DNS by default
+                on the network; with an injected ``transport`` and no ``resolve``, no check.
         """
+        self._resolve = resolve if resolve is not None or transport is not None else system_resolve
         self._registry = registry
         self._config = config
         self._cache = SitemapCache(cache_dir)
@@ -237,6 +287,7 @@ class HttpCareersFetcher:
             now=self._now,
             last_sent=self._last_sent,
             spacing=self._spacing,
+            resolve=self._resolve,
         )
         started = self._clock()
         raised: BaseException | None = None
@@ -297,6 +348,7 @@ class HttpCareersRun:
         now: WallClock,
         last_sent: dict[str, float] | None = None,
         spacing: threading.Lock | None = None,
+        resolve: Resolve | None = None,
     ) -> None:
         """Bind the run; the fetcher builds it.
 
@@ -320,6 +372,9 @@ class HttpCareersRun:
         self._spacing = threading.Lock() if spacing is None else spacing
         self._cache_write_errors = 0
         self._closed = False
+        self._resolve = resolve
+        self._addresses: dict[str, FetchStatus | None] = {}
+        """Each host's address check this run: ``None`` when every address is global."""
 
     @property
     def tallies(self) -> Mapping[str, HostTally]:
@@ -384,6 +439,21 @@ class HttpCareersRun:
             self._store(fresh)
         return self._finish(url, outcome.result)
 
+    def robots_sitemaps(self, host: str) -> RobotsSitemaps:
+        """The ``Sitemap:`` URLs ``host``'s ``robots.txt`` lists; see the port."""
+        self._require_open()
+        named = host.casefold().rstrip(".")
+        if self._permitted_host(f"https://{named}{ROBOTS_PATH}") is None:
+            return RobotsSitemaps(cause=ROBOTS_HOST_REFUSED)
+        policy = self._robots_for(named)
+        if isinstance(policy, FetchStatus):
+            return RobotsSitemaps(cause=ROBOTS_CAP_REACHED)
+        if policy.state is RobotsState.CRAWL_DELAY_TOO_LONG:
+            return RobotsSitemaps(cause=ROBOTS_CRAWL_DELAY_TOO_LONG)
+        if not policy.available:
+            return RobotsSitemaps(cause=ROBOTS_UNAVAILABLE)
+        return RobotsSitemaps(policy.sitemaps)
+
     def post_workday_search(
         self, host: str, tenant: str, site: str, text: str, offset: int
     ) -> FetchResult:
@@ -432,6 +502,8 @@ class HttpCareersRun:
         if parts.username is not None or parts.password is not None:
             return None
         if host not in self._hosts or job_board_of(host) is not None:
+            return None
+        if host.endswith(REFUSED_SUFFIXES):
             return None
         return host
 
@@ -572,7 +644,11 @@ class HttpCareersRun:
         """One request, spaced and counted; a fresh client, so no cookie survives it.
 
         ``method`` is GET, or POST for the Workday search alone (:meth:`post_workday_search`).
+        A host whose addresses are not all global is refused before anything is sent.
         """
+        refused = self._address_refusal(host)
+        if refused is not None:
+            return refused
         self._space(host)
         tally = self._tallies.get(host, HostTally(host))
         self._tallies[host] = tally.with_request()
@@ -591,6 +667,26 @@ class HttpCareersRun:
                 return self._read(url, response, started)
         except SEND_ERRORS:
             return FetchStatus.NETWORK_ERROR
+
+    def _address_refusal(self, host: str) -> FetchStatus | None:
+        """Why ``host``'s addresses refuse it, or ``None``.
+
+        ``host_refused`` when an address is not global, ``network_error`` when it does not
+        resolve; ``None`` when every address is global, or without a resolver.
+        """
+        if self._resolve is None:
+            return None
+        if host in self._addresses:
+            return self._addresses[host]
+        try:
+            addresses = tuple(self._resolve(host))
+        except (OSError, UnicodeError):
+            verdict: FetchStatus | None = FetchStatus.NETWORK_ERROR
+        else:
+            public = bool(addresses) and all(is_public_address(a) for a in addresses)
+            verdict = None if public else FetchStatus.HOST_REFUSED
+        self._addresses[host] = verdict
+        return verdict
 
     def _read(self, url: str, response: httpx.Response, started: float) -> _Response | FetchStatus:
         """The response, its body read for a 2xx only, within ``max_body_bytes``.

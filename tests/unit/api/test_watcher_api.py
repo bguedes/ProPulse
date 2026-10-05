@@ -676,3 +676,24 @@ def test_an_unknown_cause_reads_as_an_unexpected_answer() -> None:
         "careers site changed: BCG, job board API (an unexpected answer) since 2026-10-02: its "
         "offers need a paste until the reader is fixed"
     )
+
+
+@pytest.mark.parametrize(
+    ("cause", "words"),
+    [
+        ("no_sitemap_in_robots", "no sitemap listed in its robots.txt"),
+        ("robots_unavailable", "its robots.txt could not be read"),
+        ("robots_crawl_delay_too_long", "its robots.txt asks for too long a crawl delay"),
+    ],
+)
+def test_the_causes_of_an_entry_declared_from_a_pasted_url_are_named(
+    cause: str, words: str
+) -> None:
+    entry = careers_degraded(
+        (DegradedSource("TotalEnergies", HealthSource.SITEMAP, cause, "2026-10-05T09:00:00.000Z"),)
+    )[0]
+
+    assert careers_line(entry) == (
+        f"careers site changed: TotalEnergies, sitemap ({words}) since 2026-10-05: its offers "
+        "need a paste until the reader is fixed"
+    )

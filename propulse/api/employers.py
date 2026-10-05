@@ -16,7 +16,20 @@
   stays proposable;
 - ``POST /api/employers/proposals/{id}/exclude`` never searches the proposal's company again
   ("Ne plus chercher cette entreprise");
-- ``POST /api/employers/entries/{id}/revoke`` ends an accepted entry ("Ne plus lire").
+- ``POST /api/employers/entries/{id}/revoke`` ends an accepted entry ("Ne plus lire");
+- ``POST /api/employers/url-proposal/preview`` with ``{"offer": n, "url": U}`` (story 8.6b;
+  a POST, so the URL stays out of access logs) answers :class:`UrlProposalDTO`: the entry an
+  apply URL pasted for Offer ``n`` proposes, derived from the URL alone and the Offer's company
+  (``workday`` with host, tenant and site, or ``generic`` with the host), and the decision
+  declaring it would reverse (``reverses``: ``excluded`` or ``revoked``). It writes and fetches
+  nothing, and nothing is sent to that host;
+- ``POST /api/employers/url-proposal/accept`` with ``{"offer": n, "url": U}`` ("Déclarer et
+  lire") declares that entry (provenance ``url``), reads the pasted posting at once and stores
+  it as ``driven``; ``data`` is :class:`UrlAcceptedDTO`: ``confirmed`` says whether it was read,
+  ``sitemaps`` how many ``Sitemap:`` lines its host's ``robots.txt`` gave (``null`` when it was
+  not read, ``sitemaps_unknown``), ``degraded`` and ``cause`` whether and why the entry's
+  sitemap source is degraded (``no_sitemap_in_robots``, ``robots_unavailable``,
+  ``robots_crawl_delay_too_long``).
 
 A decision is committed first; the proposals as now shown are then built for the answer
 (``state``), and are ``null`` when that read fails: the decision stands and the client reads
@@ -24,7 +37,8 @@ them again. Every state-changing route requires ``X-ProPulse-Client: app`` or ``
 same-origin request (:mod:`propulse.api.guard`). Errors use the ``{ok, data, error, meta}``
 envelope: ``invalid_input`` (422, a malformed request or an Offer outside the proposal's
 evidence), ``offer_not_found`` (404), ``proposal_not_pending``, ``employer_already_declared``
-and ``entry_not_active`` (409), ``entry_on_a_job_board`` (422), ``store_unavailable`` (500)
+and ``entry_not_active`` (409), ``entry_on_a_job_board`` and ``url_not_proposable`` (422, a
+pasted URL on LinkedIn or a job board, named, or on no public host), ``store_unavailable`` (500)
 and, for anything unexpected, ``employers_failed`` (500) with no message leaked. The work is
 done by a :class:`RegistryProposalService` the composition root injects, so this ring never
 imports an adapter.
@@ -37,7 +51,7 @@ from uuid import UUID
 from fastapi import APIRouter, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, ValidationError
 
 from propulse.api import guard
 from propulse.api.common import (
@@ -61,6 +75,7 @@ from propulse.api.common import (
 from propulse.api.envelope import Envelope
 from propulse.domain.registry_proposals import MatchedPosting
 from propulse.pipeline.registry_proposals import Acceptance, AppEntryView, RegistryState
+from propulse.pipeline.url_proposals import UrlAcceptance, UrlProposalView
 from propulse.ports.errors import (
     EmployerAlreadyDeclared,
     EntryNotActive,
@@ -69,6 +84,7 @@ from propulse.ports.errors import (
     OfferNotInEvidence,
     ProposalNotPending,
     StoreError,
+    UrlNotProposable,
 )
 
 PROPOSALS_PATH: Final = "/api/employers/proposals"
@@ -77,6 +93,13 @@ REJECT_PATH: Final = "/api/employers/proposals/{proposal_id}/reject"
 REJECT_MATCH_PATH: Final = "/api/employers/proposals/{proposal_id}/reject-match"
 EXCLUDE_PATH: Final = "/api/employers/proposals/{proposal_id}/exclude"
 REVOKE_PATH: Final = "/api/employers/entries/{entry_id}/revoke"
+URL_PROPOSAL_PATH: Final = "/api/employers/url-proposal/preview"
+URL_ACCEPT_PATH: Final = "/api/employers/url-proposal/accept"
+MAX_URL_BODY_BYTES: Final = 5_000
+URL_BODY_MESSAGE: Final = 'the body must be exactly {"offer": <Offer number>, "url": "<apply URL>"}'
+MAX_URL_LENGTH: Final = 2048
+MAX_OFFER_NUMBER: Final = 2**63 - 1
+URL_NOT_PROPOSABLE: Final = "url_not_proposable"
 CLIENTS: Final = frozenset({APP_CLIENT_VALUE, CLIENT_VALUE})
 MAX_BODY_BYTES: Final = 1_000
 BAD_ID: Final = "must be a UUID"
@@ -116,6 +139,7 @@ class ProposalDTO(BaseModel):
     match: MatchedPostingDTO
     matches: list[MatchedPostingDTO]
     proposed_at: str
+    provenance: Literal["probe", "url"]
 
 
 class AppEntryDTO(BaseModel):
@@ -125,6 +149,7 @@ class AppEntryDTO(BaseModel):
     employer: str
     kind: BoardKind
     board: str | None
+    host: str | None
     provenance: Literal["probe", "url"]
     accepted_at: str
     offer_ids: list[UUID]
@@ -136,6 +161,57 @@ class RegistryProposalsDTO(BaseModel):
     proposals: list[ProposalDTO]
     accepted: list[AppEntryDTO]
     shadowed: list[AppEntryDTO]
+
+
+class UrlProposalDTO(BaseModel):
+    """The entry a pasted apply URL proposes: nothing was sent to its host (story 8.6b)."""
+
+    url: str
+    employer: str
+    kind: BoardKind
+    host: str
+    tenant: str | None
+    site: str | None
+    board: str | None
+    reads_now: bool
+    reverses: Literal["excluded", "revoked"] | None
+
+
+class UrlAcceptedDTO(BaseModel):
+    """What a URL acceptance did, and the proposals as now shown.
+
+    Attributes:
+        entry_id: The ``accepted`` row, the id "Ne plus lire" revokes.
+        queued: How many of that employer's offers were queued for resolution at once.
+        confirmed: Whether the pasted posting was read and stored as ``driven``.
+        sitemaps: How many ``Sitemap:`` lines its host's ``robots.txt`` gave on that host;
+            ``null`` when it was not read.
+        sitemaps_unknown: The posting was read, but its host's ``robots.txt`` was not.
+        degraded: Whether the entry's sitemap source is ``degraded``: shown on the morning
+            list, the paste still offered.
+        cause: Why it is degraded.
+        reverses: The decision the acceptance reversed (``excluded``, ``revoked``), if any.
+        state: The proposals as now shown; ``null`` when they could not be read.
+    """
+
+    entry_id: UUID
+    queued: int
+    confirmed: bool
+    sitemaps: int | None
+    sitemaps_unknown: bool
+    degraded: bool
+    cause: str | None
+    reverses: Literal["excluded", "revoked"] | None
+    state: RegistryProposalsDTO | None
+
+
+class UrlBody(BaseModel):
+    """The body of a URL acceptance: the Offer number and the URL pasted for it."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    offer: StrictInt = Field(gt=0, le=MAX_OFFER_NUMBER)
+    url: StrictStr = Field(min_length=1, max_length=MAX_URL_LENGTH)
 
 
 class AcceptedDTO(BaseModel):
@@ -189,6 +265,26 @@ class DecidedEnvelope(Envelope[DecidedDTO]):
     """The envelope of a rejection, a match rejection, an exclusion and a revocation."""
 
 
+class UrlProposalEnvelope(Envelope[UrlProposalDTO]):
+    """The envelope of a pasted URL's proposal."""
+
+
+class UrlAcceptedEnvelope(Envelope[UrlAcceptedDTO]):
+    """The envelope of a URL acceptance."""
+
+
+class UrlProposalService(Protocol):
+    """A pasted URL's proposal; ``propulse.pipeline.url_proposals.UrlProposals`` has it."""
+
+    def preview(self, ref: UUID | int, url: str) -> UrlProposalView:
+        """What the URL pasted for the Offer proposes; nothing is fetched."""
+        ...
+
+    def accept(self, ref: UUID | int, url: str) -> UrlAcceptance:
+        """Declare it and read the pasted posting at once."""
+        ...
+
+
 class RegistryProposalService(Protocol):
     """The proposals; ``propulse.pipeline.registry_proposals.RegistryProposals`` has it."""
 
@@ -218,6 +314,9 @@ class RegistryProposalService(Protocol):
 
 
 READ_ERRORS: Final = error_responses(HTTP_ERROR)
+URL_READ_ERRORS: Final = error_responses(
+    HTTP_FORBIDDEN, HTTP_NOT_FOUND, HTTP_CONFLICT, HTTP_INVALID, HTTP_ERROR
+)
 WRITE_ERRORS: Final = error_responses(
     HTTP_FORBIDDEN, HTTP_NOT_FOUND, HTTP_CONFLICT, HTTP_INVALID, HTTP_ERROR
 )
@@ -233,6 +332,12 @@ OFFER_BODY: Final[dict[str, Any]] = {
         "content": {"application/json": {"schema": OfferBody.model_json_schema()}},
     }
 }
+URL_BODY: Final[dict[str, Any]] = {
+    "requestBody": {
+        "required": True,
+        "content": {"application/json": {"schema": UrlBody.model_json_schema()}},
+    }
+}
 ERRORS: Final[ErrorTable] = (
     (OfferNotFound, OFFER_NOT_FOUND, HTTP_NOT_FOUND),
     (OfferNotInEvidence, INVALID_INPUT, HTTP_INVALID),
@@ -240,6 +345,7 @@ ERRORS: Final[ErrorTable] = (
     (EmployerAlreadyDeclared, EMPLOYER_ALREADY_DECLARED, HTTP_CONFLICT),
     (EntryNotActive, ENTRY_NOT_ACTIVE, HTTP_CONFLICT),
     (EntryRefusedJobBoard, ENTRY_ON_A_JOB_BOARD, HTTP_INVALID),
+    (UrlNotProposable, URL_NOT_PROPOSABLE, HTTP_INVALID),
     (StoreError, STORE_UNAVAILABLE, HTTP_ERROR),
 )
 FALLBACK: Final[Classified] = ("employers_failed", FAILED_MESSAGE, HTTP_ERROR)
@@ -261,6 +367,7 @@ def _entry(entry: AppEntryView) -> AppEntryDTO:
         employer=entry.employer,
         kind=entry.kind.value,
         board=entry.board,
+        host=entry.host,
         provenance=entry.provenance.value,
         accepted_at=entry.accepted_at,
         offer_ids=list(entry.offer_ids),
@@ -280,6 +387,7 @@ def state_dto(state: RegistryState) -> RegistryProposalsDTO:
                 match=_match(p.match),
                 matches=[_match(m) for m in p.matches],
                 proposed_at=p.proposed_at,
+                provenance=p.provenance.value,
             )
             for p in state.proposals
         ],
@@ -323,8 +431,44 @@ def _offer_body(raw: bytes) -> OfferBody | None:
         return None
 
 
-def build_employers_router(service: RegistryProposalService) -> APIRouter:
+def url_proposal_dto(view: UrlProposalView) -> UrlProposalDTO:
+    """The API form of a pasted URL's proposal."""
+    return UrlProposalDTO(
+        url=view.url,
+        employer=view.employer,
+        kind=view.kind.value,
+        host=view.host,
+        tenant=view.tenant,
+        site=view.site,
+        board=view.board,
+        reads_now=view.reads_now,
+        reverses=_reverses(view.reverses),
+    )
+
+
+def _reverses(value: str | None) -> Literal["excluded", "revoked"] | None:
+    if value == "excluded":
+        return "excluded"
+    return "revoked" if value == "revoked" else None
+
+
+def _url_body(raw: bytes) -> UrlBody | None:
+    if len(raw) > MAX_URL_BODY_BYTES:
+        return None
+    try:
+        return UrlBody.model_validate_json(raw)
+    except ValidationError:  # the body is never echoed back
+        return None
+
+
+def build_employers_router(
+    service: RegistryProposalService, urls: UrlProposalService | None = None
+) -> APIRouter:
     """Build the registry proposals' routes around ``service``.
+
+    Args:
+        service: The probed proposals and the declarations (story 8.6a).
+        urls: A pasted URL's proposal (story 8.6b); without it, its two routes are absent.
 
     Returns:
         The router. The blocking service calls run in the thread pool.
@@ -418,4 +562,63 @@ def build_employers_router(service: RegistryProposalService) -> APIRouter:
     async def revoke(request: Request, entry_id: str) -> JSONResponse:
         return await _decide(request, entry_id, service.revoke)
 
+    if urls is not None:
+        _add_url_routes(router, urls, shown)
     return router
+
+
+def _add_url_routes(
+    router: APIRouter,
+    urls: UrlProposalService,
+    shown: Callable[[], RegistryProposalsDTO | None],
+) -> None:
+    """Add a pasted URL's proposal and its acceptance (story 8.6b)."""
+
+    def accepted(offer: int, url: str) -> UrlAcceptedDTO:
+        outcome = urls.accept(offer, url)
+        found = outcome.found
+        confirmed = outcome.confirmed is not None
+        unknown = found is None or found.sitemaps is None
+        return UrlAcceptedDTO(
+            entry_id=outcome.entry.id,
+            queued=outcome.queued,
+            confirmed=confirmed,
+            sitemaps=None if found is None or found.sitemaps is None else len(found.sitemaps),
+            sitemaps_unknown=confirmed and unknown,
+            degraded=found is not None and found.degraded,
+            cause=None if found is None or not found.degraded else found.cause,
+            reverses=_reverses(outcome.reverses),
+            state=shown(),
+        )
+
+    @router.post(
+        URL_PROPOSAL_PATH,
+        response_model=UrlProposalEnvelope,
+        responses=URL_READ_ERRORS,
+        openapi_extra=URL_BODY,
+    )
+    async def read_url_proposal(request: Request) -> JSONResponse:
+        refusal = guard.refused(request, CLIENTS)
+        if refusal is not None:
+            return refusal
+        body = _url_body(await request.body())
+        if body is None:
+            return failure(INVALID_INPUT, URL_BODY_MESSAGE, HTTP_INVALID)
+        return await run_in_threadpool(
+            _answer, lambda: url_proposal_dto(urls.preview(body.offer, body.url))
+        )
+
+    @router.post(
+        URL_ACCEPT_PATH,
+        response_model=UrlAcceptedEnvelope,
+        responses=WRITE_ERRORS,
+        openapi_extra=URL_BODY,
+    )
+    async def accept_url(request: Request) -> JSONResponse:
+        refusal = guard.refused(request, CLIENTS)
+        if refusal is not None:
+            return refusal
+        body = _url_body(await request.body())
+        if body is None:
+            return failure(INVALID_INPUT, URL_BODY_MESSAGE, HTTP_INVALID)
+        return await run_in_threadpool(_answer, lambda: accepted(body.offer, body.url))

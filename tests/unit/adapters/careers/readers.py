@@ -4,7 +4,13 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from propulse.domain.careers import FetchResult, FetchStatus, HostTally
+from propulse.domain.careers import (
+    ROBOTS_UNAVAILABLE,
+    FetchResult,
+    FetchStatus,
+    HostTally,
+    RobotsSitemaps,
+)
 from propulse.domain.employers import AtsKind, Employer
 
 FIXTURES = Path(__file__).resolve().parents[3] / "fixtures" / "careers"
@@ -62,6 +68,9 @@ class FakeRun:
     reads: list[str] = field(default_factory=list)
     searches: list[SearchCall] = field(default_factory=list)
     accepts: list[str | None] = field(default_factory=list)
+    sitemaps: dict[str, tuple[str, ...] | str | None] = field(default_factory=dict)
+    """Each host's ``Sitemap:`` lines, as ``robots_sitemaps`` answers them (story 8.6b)."""
+    robots_asked: list[str] = field(default_factory=list)
 
     def _answer(self, url: str) -> FetchResult:
         self.reads.append(url)
@@ -85,6 +94,17 @@ class FakeRun:
 
     def get_sitemap(self, url: str) -> FetchResult:
         return self._answer(url)
+
+    def robots_sitemaps(self, host: str) -> RobotsSitemaps:
+        """The scripted ``Sitemap:`` lines of ``host``: a tuple, ``None`` (unavailable), or a
+        cause string."""
+        self.robots_asked.append(host)
+        found = self.sitemaps.get(host)
+        if found is None:
+            return RobotsSitemaps(cause=ROBOTS_UNAVAILABLE)
+        if isinstance(found, str):
+            return RobotsSitemaps(cause=found)
+        return RobotsSitemaps(found)
 
     def post_workday_search(
         self, host: str, tenant: str, site: str, text: str, offset: int

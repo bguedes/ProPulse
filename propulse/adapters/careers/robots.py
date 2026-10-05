@@ -10,6 +10,9 @@ neither ``*`` nor ``$``. Per RFC 9309:
 - paths and patterns are compared percent-encoding-normalised: an encoded unreserved character
   is decoded, any other escape is upper-cased, and non-ASCII is UTF-8 percent-encoded.
 
+Its ``Sitemap:`` lines, which belong to no group, are kept in order (story 8.6b: an entry
+accepted from a pasted URL records them on first contact).
+
 What a response means: a 2xx body is parsed, a 4xx answer allows everything, and a 5xx, a 429
 or no answer at all disallows everything for the run. A ``Crawl-delay`` (fractional allowed)
 above :data:`MAX_CRAWL_DELAY_SECONDS` closes the host too: ProPulse never reads faster than
@@ -28,6 +31,8 @@ PRODUCT_TOKEN: Final = "propulse"
 ANY_AGENT: Final = "*"
 TOO_MANY_REQUESTS: Final = 429
 MAX_CRAWL_DELAY_SECONDS: Final = 60.0
+MAX_SITEMAP_LINES: Final = 50
+"""The most ``Sitemap:`` lines kept from one ``robots.txt``."""
 MAX_ROBOTS_BYTES: Final = 500 * 1024
 """RFC 9309 asks crawlers to parse at least 500 KiB; the rest is ignored."""
 _UNRESERVED: Final = frozenset(string.ascii_letters + string.digits + "-._~")
@@ -69,11 +74,13 @@ class RobotsPolicy:
             ``Crawl-delay`` too long to wait.
         rules: The rules of ProPulse's group when ``state`` is ``parsed``.
         crawl_delay: That group's ``Crawl-delay``, in seconds, if any.
+        sitemaps: The ``Sitemap:`` URLs listed, in order, whatever the group; unchecked.
     """
 
     state: RobotsState
     rules: tuple[Rule, ...] = ()
     crawl_delay: float | None = None
+    sitemaps: tuple[str, ...] = ()
 
     @property
     def available(self) -> bool:
@@ -169,6 +176,22 @@ def _groups(text: str) -> tuple[_Group, ...]:
     return tuple(groups)
 
 
+def _sitemaps(text: str) -> tuple[str, ...]:
+    """The ``Sitemap:`` values of ``text`` in order, each once, at most ``MAX_SITEMAP_LINES``."""
+    found: list[str] = []
+    for raw in text.splitlines():
+        line = raw.split("#", 1)[0].strip()
+        key, colon, value = line.partition(":")
+        if not colon or key.strip().casefold() != "sitemap":
+            continue
+        url = value.strip()
+        if url and url not in found:
+            found.append(url)
+        if len(found) == MAX_SITEMAP_LINES:
+            break
+    return tuple(found)
+
+
 def parse_robots(body: bytes, product: str = PRODUCT_TOKEN) -> RobotsPolicy:
     """Parse a 2xx ``robots.txt`` body for ``product``; undecodable bytes are replaced.
 
@@ -185,9 +208,10 @@ def parse_robots(body: bytes, product: str = PRODUCT_TOKEN) -> RobotsPolicy:
     rules = tuple(rule for group in chosen for rule in group.rules)
     delays = [delay for group in chosen for delay in group.delays]
     delay = max(delays) if delays else None
+    sitemaps = _sitemaps(text)
     if delay is not None and delay > MAX_CRAWL_DELAY_SECONDS:
-        return RobotsPolicy(RobotsState.CRAWL_DELAY_TOO_LONG, crawl_delay=delay)
-    return RobotsPolicy(RobotsState.PARSED, rules, delay)
+        return RobotsPolicy(RobotsState.CRAWL_DELAY_TOO_LONG, crawl_delay=delay, sitemaps=sitemaps)
+    return RobotsPolicy(RobotsState.PARSED, rules, delay, sitemaps)
 
 
 def policy_for(http_status: int | None, body: bytes | None) -> RobotsPolicy:

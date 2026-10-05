@@ -6,7 +6,7 @@ clock whose pauses are recorded. No network is used.
 
 import threading
 import time as time_module
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import httpx
@@ -14,7 +14,7 @@ import pytest
 
 from propulse.adapters.careers import HttpCareersFetcher, careers_cache_dir, user_agent
 from propulse.adapters.careers.fetcher import RUN_EVENT, as_careers_fetcher, as_careers_run
-from propulse.domain.careers import FetchStatus
+from propulse.domain.careers import FetchStatus, RobotsSitemaps
 from propulse.domain.components import Component
 from propulse.domain.employers import ATS_API_HOSTS, AtsKind, Employer, EmployerRegistry
 from propulse.ports.careers import CareersFetcher
@@ -897,3 +897,169 @@ def test_spacing_holds_between_two_runs_open_at_once_on_two_threads(
     ordered = sorted(sent)
     assert len(ordered) == 4  # robots and the page, per run
     assert all(later - earlier >= 1.0 for earlier, later in zip(ordered, ordered[1:], strict=False))
+
+
+# ------------------------------------------------------------- robots sitemaps (story 8.6b)
+
+
+def test_robots_sitemaps_are_read_on_first_contact_and_reused_by_the_read(
+    site: Site, tmp_path: Path, sink: RecordingSink
+) -> None:
+    site.robots(HOST, b"User-agent: *\nAllow: /\nSitemap: " + SITEMAP.encode() + b"\n")
+    site.reply(PAGE, 200, BODY)
+
+    with fetcher(site, tmp_path).run(RUN_KEY) as run:
+        listed = run.robots_sitemaps(HOST.upper() + ".")
+        result = run.get(PAGE)
+
+    assert listed == RobotsSitemaps((SITEMAP,))
+    assert result.ok
+    assert site.urls() == [f"https://{HOST}/robots.txt", PAGE]  # robots.txt once
+
+
+def test_robots_sitemaps_of_a_host_not_permitted_send_nothing(
+    site: Site, tmp_path: Path, sink: RecordingSink
+) -> None:
+    with fetcher(site, tmp_path).run(RUN_KEY) as run:
+        assert run.robots_sitemaps("careers.undeclared.com").cause == "host_refused"
+        assert run.robots_sitemaps("www.linkedin.com").cause == "host_refused"
+
+    assert site.requests == []
+
+
+@pytest.mark.parametrize(
+    ("status", "expected"),
+    [(503, RobotsSitemaps(cause="robots_unavailable")), (404, RobotsSitemaps())],
+)
+def test_robots_sitemaps_name_why_unread_and_are_empty_on_a_4xx(
+    status: int, expected: RobotsSitemaps, site: Site, tmp_path: Path, sink: RecordingSink
+) -> None:
+    site.robots(HOST, b"", status=status)
+
+    with fetcher(site, tmp_path).run(RUN_KEY) as run:
+        assert run.robots_sitemaps(HOST) == expected
+
+
+# ------------------------------------------------------ resolved addresses (story 8.6b)
+
+PUBLIC_IP = "93.184.215.14"
+
+
+def _resolver(answers: dict[str, tuple[str, ...]]) -> Callable[[str], tuple[str, ...]]:
+    def resolve(host: str) -> tuple[str, ...]:
+        if host not in answers:
+            raise OSError("no such host")
+        return answers[host]
+
+    return resolve
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "127.0.0.1",
+        "10.1.2.3",
+        "192.168.1.20",
+        "172.16.0.9",
+        "169.254.169.254",
+        "100.64.0.1",
+        "::1",
+        "fd12:3456::1",
+        "fe80::1",
+        "224.0.0.1",
+        "::ffff:10.0.0.1",
+    ],
+)
+def test_a_host_resolving_to_a_non_global_address_is_refused_before_any_request(
+    address: str, site: Site, tmp_path: Path, sink: RecordingSink
+) -> None:
+    _ready(site)
+    site.reply(PAGE, 200, BODY)
+    resolve = _resolver({HOST: (PUBLIC_IP, address)})
+
+    with fetcher(site, tmp_path, resolve=resolve).run(RUN_KEY) as run:
+        result = run.get(PAGE)
+        robots = run.robots_sitemaps(HOST)
+
+    assert result.status is FetchStatus.ROBOTS_UNAVAILABLE
+    assert robots.cause == "robots_unavailable"
+    assert site.requests == []
+
+
+def test_a_redirect_hop_to_a_host_resolving_privately_is_not_followed(
+    site: Site, tmp_path: Path, sink: RecordingSink
+) -> None:
+    _ready(site, HOST, OTHER)
+    site.reply(PAGE, 301, Location=OTHER_PAGE)
+    site.reply(OTHER_PAGE, 200, BODY)
+    resolve = _resolver({HOST: (PUBLIC_IP,), OTHER: ("10.0.0.7",)})
+
+    with fetcher(site, tmp_path, resolve=resolve).run(RUN_KEY) as run:
+        result = run.get(PAGE)
+
+    assert result.status is not FetchStatus.OK
+    assert not any(OTHER in url for url in site.urls())
+
+
+def test_a_host_that_does_not_resolve_is_a_network_error(
+    site: Site, tmp_path: Path, sink: RecordingSink
+) -> None:
+    with fetcher(site, tmp_path, resolve=_resolver({})).run(RUN_KEY) as run:
+        assert run.get(PAGE).status is FetchStatus.ROBOTS_UNAVAILABLE
+
+    assert site.requests == []
+
+
+def test_a_host_resolving_to_global_addresses_only_is_read(
+    site: Site, tmp_path: Path, sink: RecordingSink
+) -> None:
+    _ready(site)
+    site.reply(PAGE, 200, BODY)
+    resolve = _resolver({HOST: (PUBLIC_IP, "2606:2800:21f:cb07:6820:80da:af6b:8b2c")})
+
+    with fetcher(site, tmp_path, resolve=resolve).run(RUN_KEY) as run:
+        assert run.get(PAGE).ok
+
+
+@pytest.mark.parametrize(
+    "host",
+    ["jobs.corp", "careers.lan", "jobs.home", "hr.intranet", "nas.box", "a.test", "b.example"],
+)
+def test_a_reserved_or_private_use_name_is_refused_even_when_declared(
+    host: str, site: Site, tmp_path: Path, sink: RecordingSink
+) -> None:
+    registry = EmployerRegistry(
+        (
+            Employer(
+                name="Local",
+                aliases=("Local",),
+                kind=AtsKind.GENERIC,
+                sitemaps=(f"https://{host}/sitemap.xml",),
+            ),
+        )
+    )
+
+    with fetcher(site, tmp_path, registry=registry).run(RUN_KEY) as run:
+        assert run.get(f"https://{host}/job").status is FetchStatus.HOST_REFUSED
+
+    assert site.requests == []
+
+
+def test_the_default_resolver_answers_dns_and_is_skipped_with_an_injected_transport(
+    site: Site, tmp_path: Path
+) -> None:
+    from propulse.adapters.careers.fetcher import is_public_address, system_resolve
+
+    assert system_resolve.__name__ == "system_resolve"
+    assert is_public_address(PUBLIC_IP)
+    assert not is_public_address("not an address")
+    assert fetcher(site, tmp_path)._resolve is None  # tests stay offline
+
+
+def test_robots_sitemaps_name_a_crawl_delay_too_long(
+    site: Site, tmp_path: Path, sink: RecordingSink
+) -> None:
+    site.robots(HOST, b"User-agent: *\nCrawl-delay: 120\nSitemap: " + SITEMAP.encode() + b"\n")
+
+    with fetcher(site, tmp_path).run(RUN_KEY) as run:
+        assert run.robots_sitemaps(HOST) == RobotsSitemaps(cause="robots_crawl_delay_too_long")

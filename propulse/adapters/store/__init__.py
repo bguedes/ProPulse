@@ -38,6 +38,7 @@ from propulse.adapters.store.criteria import CriteriaVersionRow, StoreCriteria
 from propulse.adapters.store.employer_registry import (
     EmployerDeclarationRow,
     EmployerProbeRow,
+    EntrySitemapsRow,
     ProbeHostBackoffRow,
     ProbeRunRow,
     StoreAuditSecret,
@@ -100,6 +101,7 @@ __all__ = [
     "CareersHealthRow",
     "EmployerDeclarationRow",
     "EmployerProbeRow",
+    "EntrySitemapsRow",
     "ProbeHostBackoffRow",
     "ProbeRunRow",
     "StoreAuditSecret",
