@@ -327,7 +327,7 @@ def test_a_draft_for_another_language_is_stale(rig: Rig) -> None:
     rig.add()
     _generate(rig)
     [offer] = rig.offers.offers
-    rig.scores.add(score_in(offer.id, "en"))
+    rig.scores.add(score_in(offer, "en"))
 
     assert {item["stale"] for item in _answers(rig)} == {True}
 

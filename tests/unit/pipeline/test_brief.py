@@ -149,7 +149,7 @@ class Rig:
         return target
 
     def score(self) -> str:
-        return self.scores.add(score_in(self.offer.id)).run_key
+        return self.scores.add(score_in(self.offer)).run_key
 
     def adapt(self) -> str:
         _, result = self.package.adapt(self.offer.id)

@@ -19,6 +19,7 @@ from propulse.domain.claims import required_fingerprints
 from propulse.domain.inputs import InputVersion
 from propulse.domain.keywords import required_keywords
 from propulse.domain.offers import Offer
+from propulse.domain.scoring import current_score
 from propulse.ports.adaptation import AdaptationRepository, RejectionRepository
 from propulse.ports.errors import NoCvImported, OfferNotHydrated, OfferNotScored
 from propulse.ports.inputs import InputsRepository
@@ -65,13 +66,15 @@ def read_inputs(offer: Offer, scores: ScoreRepository, inputs: InputsRepository)
 
     Raises:
         OfferNotHydrated: The Offer's full text is missing.
-        OfferNotScored: The Offer has no Score.
+        OfferNotScored: The Offer has no Score current for its text.
         NoCvImported: No CV is imported.
         StoreError: The Score, the CV or the claims' flags could not be read.
     """
     if not is_hydrated(offer):
         raise OfferNotHydrated(offer.display_no)
-    score = scores.current([offer.id]).get(offer.id)
+    # Story 9.1: a Score that judged another text (before a hydration) is not current, by the
+    # same rule the detail and its generation readiness use.
+    score = current_score(offer, scores.current([offer.id]).get(offer.id))
     if score is None:
         raise OfferNotScored(offer.display_no)
     cv: InputVersion | None = inputs.current()

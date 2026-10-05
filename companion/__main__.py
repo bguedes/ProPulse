@@ -18,6 +18,7 @@ from collections.abc import Sequence
 from typing import Final
 
 from companion import help_command, key_command, launcher
+from companion.app_opener import NO_BROWSER_FLAG, NO_BROWSER_VAR
 from propulse.api.cli_help import FORMATTER, examples
 
 AUDIT: Final = launcher.AUDIT_COMMAND
@@ -34,8 +35,9 @@ START: Final = "start"
 
 GETTING_STARTED: Final = """getting started:
   uv run python -m companion start              start the app (it keeps this terminal until
-                                                Ctrl+C: run the next lines in another one),
-                                                then open http://127.0.0.1:8000
+                                                Ctrl+C: run the next lines in another one); it
+                                                opens http://127.0.0.1:8000 in your browser
+                                                once the app answers (--no-browser: it does not)
   uv run python -m companion gate               check the keychain, the local model and the CV
   uv run python -m companion cv import          import your CV from the inbox
   uv run python -m companion criteria set < criteria.toml
@@ -60,17 +62,27 @@ def _parser() -> argparse.ArgumentParser:
         formatter_class=FORMATTER,
     )
     commands = parser.add_subparsers(dest="command", metavar="COMMAND")
-    commands.add_parser(
+    start = commands.add_parser(
         START,
-        help="fetch the key, start the protocol, run Docker Compose",
+        help="fetch the key, start the protocol, run Docker Compose, open the app",
         description=(
             "Fetch the store key from the OS keychain, start the host protocol, then run the app "
             "with Docker Compose. Docker Desktop must be running. Stop it with Ctrl+C. "
+            f"Once the app answers, {launcher.APP_URL} opens in your default browser, once; "
+            f"{NO_BROWSER_FLAG}, or {NO_BROWSER_VAR}=1 in the shell or in .env, skips that; a "
+            "browser that cannot open, a text-mode one or a server already on that address "
+            "prints the address instead. "
             "The form driver it serves opens a visible browser window and fills a form only; "
             "it has no submit operation."
         ),
-        epilog=examples(START),
+        epilog=examples(START, f"{START} {NO_BROWSER_FLAG}"),
         formatter_class=FORMATTER,
+    )
+    start.add_argument(
+        NO_BROWSER_FLAG,
+        dest="no_browser",
+        action="store_true",
+        help="do not open the app in the browser once it answers",
     )
     commands.add_parser(
         help_command.HELP_COMMAND,
@@ -173,7 +185,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
     if extras:
         parser.error(f"unrecognized arguments: {' '.join(extras)}")
-    return launcher.start()
+    return launcher.start(open_browser=not parsed.no_browser)
 
 
 if __name__ == "__main__":

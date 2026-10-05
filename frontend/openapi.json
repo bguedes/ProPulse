@@ -6059,6 +6059,42 @@
         "title": "GateFailure",
         "description": "One reason a candidate was discarded.\n\nAttributes:\n    gate: The gate it failed, or ``timeout`` or ``error`` when its gate could not run.\n    codes: The rule codes: ``fabricated:<reason>:<item hash>`` and ``dropped:<claim\n        fingerprint>`` for the claim gate, ``detected:<language>`` for the language gate,\n        ``banned_phrase:<denylist term>``, ``sentence_length:<mean>`` and ``em_dash`` for\n        the tone gate, the error's type for ``error``; never a word of the CV."
       },
+      "GenerationReadiness": {
+        "properties": {
+          "state": {
+            "$ref": "#/components/schemas/ReadinessState"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PauseReason"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "retry_on": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Retry On"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "state"
+        ],
+        "title": "GenerationReadiness",
+        "description": "Whether a generation may start for an Offer, as one closed value derived on the server.\n\nThe same rule as the server's: ``ready`` exactly when the Offer is hydrated, a CV is\nimported and its Score is current for its text\n(:func:`propulse.domain.scoring.current_score`), which ``POST /api/offers/{ref}/generate``\nalso requires (``409 offer_not_scored`` otherwise). ``scoring``: the Scorer has the Offer\nqueued or running; ``scoring_failed``: its last scoring failed and it is not parked (the\nnext sweep tries again); ``score_parked``: the Scorer set it aside, ``reason`` saying why\nand ``retry_on`` when it tries again; ``needs_posting``: too little text to score, its\nposting or URL is needed; ``hidden``: hidden as a digest's layout line.\n\nAttributes:\n    state: One of :data:`ReadinessState`.\n    reason: Why the Score is parked; only with ``score_parked``.\n    retry_on: When a parked Score is tried again; only with ``score_parked``."
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -7037,6 +7073,16 @@
                 "type": "null"
               }
             ]
+          },
+          "generation_readiness": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GenerationReadiness"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false,
@@ -7061,7 +7107,7 @@
           "insufficient_text"
         ],
         "title": "OfferDTO",
-        "description": "An Offer as the API answers it, with the server-computed fields.\n\nAttributes:\n    score: The Score in ``[0, 100]``, once scored.\n    score_band: ``high``, ``mid`` or ``low``, once scored.\n    rationale: Why, naming matches and misses, once scored.\n    matched: The criteria and skills the Offer matches, once scored.\n    missed: Those it misses, once scored.\n    target_language: ``en`` or ``fr``, once scored.\n    paused: Why the Scorer set it aside and when it will retry; only while unscored.\n    is_aging: More than 7 days since it was first seen; always sent.\n    age_label: How long ago it was first seen: ``Nm``, ``Nh`` or ``Nd``; always sent.\n    is_dream: Whether Bruno filed it as a dream role; always sent.\n    field_list: The fields the form behind its apply URL (else its listing URL) is expected\n        to ask for (story 3.3); computed on read, never stored; always sent, values empty\n        until the detail read fills them from the confirmed CV. The detail read passes the\n        resolver's list (story 6.4: observed when a read of the form is stored); the list\n        items leave it out.\n    form_readability: Whether the form behind the apply URL may be read on request, else\n        the closed reason (story 6.4); computed on read from the URL string; the list items\n        leave it out.\n    job: The Offer's latest generation job (story 3.7B); filled by the detail read only,\n        ``null`` everywhere else and without a job; the list items leave it out.\n    answers: Its open questions, each drafted answer merged with Bruno's edit (story 3.8);\n        filled by the detail read only, ``[]`` without an open question, ``null`` before\n        any draft or edit and everywhere else; the list items leave it out.\n    hydration: The stored hydration, or ``fetched`` while a found posting awaits Bruno's\n        confirmation (story 8.4b).\n    posting_match: That found posting; filled by the detail read only, ``null`` without\n        one and everywhere else; the list items leave it out.\n    insufficient_text: The Offer has no description and too little snippet text to be\n        scored (quick fix QF-2, :mod:`propulse.domain.scorable`); computed on read, never\n        stored; always sent. While it holds, no Score is sent, an older one included.\n    prefill_readiness: Whether ``Pré-remplir le formulaire`` may run, else the closed reason\n        (story 6.5); filled by the detail read only, ``null`` everywhere else; the list items\n        leave it out.\n    latest_prefill: The Application's latest pre-fill outcome (story 6.5); filled by the\n        detail read only, ``null`` without one and everywhere else; the list items leave it\n        out."
+        "description": "An Offer as the API answers it, with the server-computed fields.\n\nAttributes:\n    score: The Score in ``[0, 100]``, once scored.\n    score_band: ``high``, ``mid`` or ``low``, once scored.\n    rationale: Why, naming matches and misses, once scored.\n    matched: The criteria and skills the Offer matches, once scored.\n    missed: Those it misses, once scored.\n    target_language: ``en`` or ``fr``, once scored.\n    paused: Why the Scorer set it aside and when it will retry; only while unscored.\n    is_aging: More than 7 days since it was first seen; always sent.\n    age_label: How long ago it was first seen: ``Nm``, ``Nh`` or ``Nd``; always sent.\n    is_dream: Whether Bruno filed it as a dream role; always sent.\n    field_list: The fields the form behind its apply URL (else its listing URL) is expected\n        to ask for (story 3.3); computed on read, never stored; always sent, values empty\n        until the detail read fills them from the confirmed CV. The detail read passes the\n        resolver's list (story 6.4: observed when a read of the form is stored); the list\n        items leave it out.\n    form_readability: Whether the form behind the apply URL may be read on request, else\n        the closed reason (story 6.4); computed on read from the URL string; the list items\n        leave it out.\n    job: The Offer's latest generation job (story 3.7B); filled by the detail read only,\n        ``null`` everywhere else and without a job; the list items leave it out.\n    answers: Its open questions, each drafted answer merged with Bruno's edit (story 3.8);\n        filled by the detail read only, ``[]`` without an open question, ``null`` before\n        any draft or edit and everywhere else; the list items leave it out.\n    hydration: The stored hydration, or ``fetched`` while a found posting awaits Bruno's\n        confirmation (story 8.4b).\n    posting_match: That found posting; filled by the detail read only, ``null`` without\n        one and everywhere else; the list items leave it out.\n    insufficient_text: The Offer has no description and too little snippet text to be\n        scored (quick fix QF-2, :mod:`propulse.domain.scorable`); computed on read, never\n        stored; always sent. While it holds, no Score is sent, an older one included.\n    prefill_readiness: Whether ``Pré-remplir le formulaire`` may run, else the closed reason\n        (story 6.5); filled by the detail read only, ``null`` everywhere else; the list items\n        leave it out.\n    latest_prefill: The Application's latest pre-fill outcome (story 6.5); filled by the\n        detail read only, ``null`` without one and everywhere else; the list items leave it\n        out.\n    generation_readiness: Whether ``Generate package`` may be pressed, else why not\n        (story 9.1); filled by the detail read only, ``null`` everywhere else; the list\n        items leave it out."
       },
       "OfferEnvelope": {
         "properties": {
@@ -7940,6 +7986,19 @@
         ],
         "title": "ReadNote",
         "description": "What an ``ok`` read's outcome adds: why nothing was stored, or what changed."
+      },
+      "ReadinessState": {
+        "type": "string",
+        "enum": [
+          "ready",
+          "scoring",
+          "scoring_failed",
+          "score_parked",
+          "not_hydrated",
+          "needs_posting",
+          "hidden",
+          "no_cv"
+        ]
       },
       "RegistryProposalsDTO": {
         "properties": {

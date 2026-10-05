@@ -97,6 +97,7 @@ from propulse.adapters.store import (
 from propulse.api import app as api_app
 from propulse.api.cost import CostSource, RefusalRecord
 from propulse.api.gate import FirstRunSource, ServeMode
+from propulse.api.offer_readiness import ReadinessSources
 from propulse.api.package import page_url
 from propulse.config.careers import CareersConfig
 from propulse.config.hosted import HasKey, hosted_routes, key_presence, missing_keys
@@ -662,6 +663,9 @@ class Services:
             form_reader=self.form_reader,
             prefill=self.prefill,
             prefill_states=self.prefill_states,
+            readiness=ReadinessSources(
+                cv_present=lambda: self.cv_version() is not None, score_failed=self.worker.failed
+            ),
             criteria=self.scoring,
             package=self.package,
             ensemble=self.ensemble,

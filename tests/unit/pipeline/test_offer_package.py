@@ -90,7 +90,7 @@ class Rig:
         self.rejections = MemoryRejections()
         self.exporter = FakeExporter(fail=fail_export)
         self.scores = MemoryScores()
-        self.scores.add(score_in(self.offer.id))
+        self.scores.add(score_in(self.offer))
         self.inputs = MemoryInputs()
         self.inputs.versions = [cv_version()]
         self.application = application_of(self.offer)
@@ -249,7 +249,7 @@ def test_an_adaptation_of_an_older_cv_is_stale(sink: RecordingSink) -> None:
 def test_an_adaptation_in_another_language_is_stale(sink: RecordingSink) -> None:
     rig = Rig()
     rig.service.adapt(1)
-    rig.scores.add(score_in(rig.offer.id, "fr"))  # rescored: now a French Offer
+    rig.scores.add(score_in(rig.offer, "fr"))  # rescored: now a French Offer
 
     with pytest.raises(AdaptationStale):
         rig.service.preview(1)
@@ -264,6 +264,7 @@ def test_an_adaptation_of_text_pasted_since_is_stale(sink: RecordingSink) -> Non
     rig = Rig()
     rig.service.adapt(1)
     rig.offer = rig.offer.model_copy(update={"description": "We now build agent platforms."})
+    rig.scores.add(score_in(rig.offer))  # re-scored for the new text (story 9.1)
 
     with pytest.raises(AdaptationStale, match="offer adapt 1"):
         rig.service.package(1)
@@ -300,13 +301,25 @@ def test_an_adaptation_found_again_under_the_current_key_is_current(sink: Record
     first = rig.service.adapt(1)[1]
     original = rig.offer
     rig.offer = original.model_copy(update={"description": "Another text."})
+    rig.scores.add(score_in(rig.offer))  # each text is re-scored (story 9.1)
     rig.service.adapt(1)
     rig.offer = original  # the first text is pasted back: its adaptation is current again
+    rig.scores.add(score_in(rig.offer))
 
     package = rig.service.package(1)
 
     assert package.adaptation == first.artifact
     assert rig.adapter_calls() == 2
+
+
+def test_a_score_of_another_text_is_no_score(sink: RecordingSink) -> None:
+    rig = Rig()
+    rig.offer = rig.offer.model_copy(update={"description": "Pasted since the Score."})
+
+    with pytest.raises(OfferNotScored):  # story 9.1: the Score judged the text before
+        rig.service.adapt(1)
+    rig.scores.add(score_in(rig.offer))
+    assert rig.service.adapt(1)[1].status == "ok"
 
 
 def test_the_package_needs_a_score_and_a_cv(sink: RecordingSink) -> None:
@@ -421,7 +434,7 @@ def test_a_rejection_under_another_key_is_not_shown(sink: RecordingSink) -> None
     rig = Rig()
     rig.gateway.replies = {LlmRole.CV_ADAPTER: [], LlmRole.CLAIM_EXTRACTOR: []}
     _rejected(rig)
-    rig.scores.add(score_in(rig.offer.id, "fr"))
+    rig.scores.add(score_in(rig.offer, "fr"))
 
     with pytest.raises(NotAdapted):
         rig.service.preview(1)

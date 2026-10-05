@@ -61,19 +61,21 @@ describe("the paste form", () => {
     expect(within(form).getByRole("textbox", { name: /Full posting/ })).toHaveValue("");
     expect(within(form).getByRole("textbox", { name: /Apply URL, optional/ })).toHaveValue("");
     expect(within(form).getByRole("button", { name: "Store the text" })).toBeDisabled();
-    expect(main.querySelector("a")).toBeNull();
+    // The one link is the listing URL, to a new tab (story 9.1); selecting opened nothing.
+    expect([...main.querySelectorAll("a")].map((link) => link.getAttribute("target"))).toEqual(["_blank"]);
   });
 
-  it("is absent from a hydrated Offer, which shows its apply URL as plain text", async () => {
+  it("is absent from a hydrated Offer, which shows its apply URL as a link to a new tab", async () => {
     const app = fakeApp([offer(8, { hydration: "pasted", apply_url: APPLY_URL })]);
     renderApp(app);
 
     const main = await pick(app);
 
     expect(within(main).queryByRole("region", { name: "Full text" })).toBeNull();
-    const url = within(main).getByText(APPLY_URL);
-    expect(url.tagName).toBe("P");
-    expect(main.querySelector("a")).toBeNull();
+    const url = within(main).getByRole("link", { name: APPLY_URL });
+    expect(url).toHaveAttribute("href", APPLY_URL);
+    expect(url).toHaveAttribute("target", "_blank");
+    expect(url).toHaveAttribute("rel", "noopener noreferrer");
   });
 
   it("stores the text and the URL, reads the detail again, announces it and focuses the heading", async () => {

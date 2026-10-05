@@ -195,7 +195,7 @@ def test_the_cv_sent_is_prepared_and_the_stored_cv_is_not(sink: RecordingSink) -
 def test_the_keywords_follow_the_run_key(sink: RecordingSink) -> None:
     rig = Rig(surfaced_document(), surfaced_document(), matched=(FIRST,))
     first = rig.stage.run(rig.offer)
-    rig.scores.add(score_in(rig.offer.id).model_copy(update={"matched": (DEEP,)}))
+    rig.scores.add(score_in(rig.offer).model_copy(update={"matched": (DEEP,)}))
 
     second = rig.stage.run(rig.offer)
 

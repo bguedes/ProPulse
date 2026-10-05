@@ -179,9 +179,10 @@ describe("selection", () => {
     expect(within(main).getByText("LinkedIn")).toBeInTheDocument();
     expect(within(main).getByText("snippet only")).toBeInTheDocument();
     expect(within(main).getByText("Snippet 41.")).toBeInTheDocument();
-    const url = within(main).getByText("https://www.linkedin.com/jobs/view/41");
-    expect(url.tagName).toBe("P");
-    expect(main.querySelector("a")).toBeNull();
+    const url = within(main).getByRole("link", { name: "https://www.linkedin.com/jobs/view/41" });
+    expect(url).toHaveAttribute("target", "_blank");
+    expect(url).toHaveAttribute("rel", "noopener noreferrer");
+    expect(main.querySelectorAll("a")).toHaveLength(1); // the listing URL only (story 9.1)
     expect(within(main).getByRole("button", { name: "Dream file" })).toHaveAttribute(
       "aria-pressed",
       "true",

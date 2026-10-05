@@ -145,6 +145,7 @@ def test_the_list_omits_the_text_and_the_detail_keeps_it(rig: Rig) -> None:
         "posting_match",
         "prefill_readiness",
         "latest_prefill",
+        "generation_readiness",
     }
     assert {key: value for key, value in detail.items() if key not in detail_only} == listed
 

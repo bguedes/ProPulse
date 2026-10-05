@@ -54,7 +54,7 @@ class Rig:
         self.rejections = MemoryRejections()
         self.ledger = MemoryLedger()
         self.offer = offer(description=OFFER_TEXT)
-        score = score_in(self.offer.id, language)
+        score = score_in(self.offer, language)
         if matched is not None:
             score = score.model_copy(update={"matched": matched})
         self.scores.add(score)

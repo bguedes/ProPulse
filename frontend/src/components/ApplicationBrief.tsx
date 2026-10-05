@@ -408,6 +408,7 @@ export function ApplicationBrief({
             displayNo={offer.display_no}
             job={offer.job}
             api={generation}
+            readiness={offer.generation_readiness}
             navigate={navigate}
             showPackageLink={!showFooter}
             onRunningChange={onRunningChange}

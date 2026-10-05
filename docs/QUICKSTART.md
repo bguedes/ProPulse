@@ -133,8 +133,12 @@ until you stop it with Ctrl+C; run every other command in a second terminal.
 
 ### 6. Open the app
 
-Open <http://127.0.0.1:8000>, the address `uv run python -m companion help` names. The app listens
-on loopback only, which is why it has no login.
+Once the app answers, the companion opens <http://127.0.0.1:8000> in your default browser, once.
+To start without it, run `uv run python -m companion start --no-browser`, or set
+`PROPULSE_NO_BROWSER=1` in `.env` or in the shell that runs `companion start`. If no browser can
+be opened (a text-mode browser is never used), the companion prints the address: open it
+yourself. If another server already answers on that address, the companion says so and opens
+nothing. The app listens on loopback only, which is why it has no login.
 
 ### 7. Go through the first-run checks
 

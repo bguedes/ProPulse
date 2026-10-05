@@ -3,7 +3,14 @@
  * exclamation, no progress theatre.
  */
 import type { AnswerLanguage, InventedClaim, ToneViolation } from "../api/answers";
-import type { AtsType, FieldKind, Hydration, Paused, PauseReason } from "../api/offers";
+import type {
+  AtsType,
+  FieldKind,
+  GenerationReadiness,
+  Hydration,
+  Paused,
+  PauseReason,
+} from "../api/offers";
 import type { CareersSource } from "../api/watcher";
 
 export const RAIL_TITLE = "Watched offers";
@@ -173,6 +180,15 @@ export const SECTION_MISSED = "Missed";
 export const SECTION_SNIPPET = "Snippet";
 export const SECTION_LISTING = "Listing URL";
 export const SECTION_APPLY_URL = "Apply URL";
+/** The small button beside a listing or apply link (story 9.1), and its one-word answers. */
+export const COPY_URL = "copier";
+export const URL_COPIED = "copié";
+export const URL_NOT_COPIED = "échec";
+
+/** The copy button's accessible name: `Copier https://…`. */
+export function copyUrlName(url: string): string {
+  return `Copier ${url}`;
+}
 export const NONE_LISTED = "none";
 
 // ------------------------------------------------------------------ hydration (story 3.2)
@@ -239,6 +255,34 @@ export const HYDRATE_URL_LABEL = "Apply URL, optional";
 export const HYDRATE_URL_HINT =
   "Stored as given. A link on a careers site ProPulse reads is enough: leave the posting blank and it is read for you.";
 export const HYDRATE_SUBMIT = "Store the text";
+/** Reads the clipboard into the form, on that click only (story 9.1); nothing is stored. */
+export const PASTE_POSTING = "Coller l'annonce";
+/** The inline line when the clipboard cannot be read: refused, empty, or not text. */
+export const CLIPBOARD_UNREADABLE = "Le presse-papiers n'a pas pu être lu : collez avec Ctrl+V.";
+/** The polite line once the clipboard filled the posting field. */
+export const POSTING_PASTED = "Annonce collée.";
+/** The polite line once the clipboard filled the apply URL field. */
+export const URL_PASTED = "URL collée dans Apply URL.";
+/** Asked before a paste replaces what is already typed. */
+export const REPLACE_TYPED = "Remplacer le texte saisi ?";
+export const REPLACE_YES = "Oui";
+export const REPLACE_NO = "Non";
+
+/** How a job board reads in the paste notice: `LinkedIn` for `linkedin.com`. */
+function boardName(board: string): string {
+  return board === "linkedin.com" || board === "lnkd.in" ? "LinkedIn" : board;
+}
+
+/** A lone job-board link pasted: never an apply URL; the posting's text is what is needed. */
+export function boardLinkPasted(board: string): string {
+  return `Lien ${boardName(board)} : ouvre l'annonce, copie son texte, puis Coller l'annonce.`;
+}
+
+/** A clipboard text over the limit: refused whole, never cut. */
+export function pasteTooLong(limit: number): string {
+  const grouped = String(limit).replace(/\B(?=(\d{3})+(?!\d))/g, " ");
+  return `Le texte copié dépasse ${grouped} caractères : copiez seulement l'annonce.`;
+}
 
 /** @errorBanner */
 export function hydrateNotSaved(reason: string): string {
@@ -320,6 +364,93 @@ export function fieldNotCopied(reason: string): string {
 export const SECTION_PACKAGE = "Package";
 export const GENERATE_PACKAGE = "Generate package";
 export const GENERATE_AGAIN = "Generate again";
+/** French month names, for the day a parked Score is tried again (story 9.1). */
+const MOIS = [
+  "janvier",
+  "février",
+  "mars",
+  "avril",
+  "mai",
+  "juin",
+  "juillet",
+  "août",
+  "septembre",
+  "octobre",
+  "novembre",
+  "décembre",
+] as const;
+
+/** `1er novembre` from `2026-11-01`. */
+export function jourFr(isoDate: string): string {
+  const [, month = "1", day = "1"] = isoDate.split("-");
+  const n = Number(day);
+  return `${n === 1 ? "1er" : String(n)} ${MOIS[Number(month) - 1] ?? month}`;
+}
+
+/** Why a parked Score holds the generation back, in French, by the Scorer's reason (story 9.1). */
+const SCORE_PARKED = {
+  cost_cap: "Score en attente : plafond de coût du mois atteint",
+  max_failures: "Score en attente : les modèles n'ont pas répondu après 3 essais",
+  precondition:
+    "Score en attente : pas de critères de score ; définissez-les avec `uv run python -m companion criteria set`",
+} as const satisfies Record<PauseReason, string>;
+/** While the Score is pending: the button waits, and says why. */
+export const SCORE_PENDING = "Score en cours…";
+export const SCORE_FAILED = "Le score a échoué ; il sera retenté au prochain passage.";
+export const NO_CV_TO_GENERATE = "Aucun CV importé : importez-le d'abord.";
+export const NOT_HYDRATED_TO_GENERATE = "Il manque le texte complet de l'annonce.";
+export const NEEDS_POSTING_TO_GENERATE = "Colle l'annonce ou son URL pour générer.";
+/** Scores the Offer now (`POST /api/offers/{ref}/score`), after a failure or a park. */
+export const SCORE_NOW = "Noter maintenant";
+export const SCORE_NOW_BUSY = "Score demandé…";
+
+/** A hidden Offer's reason, with the command that shows it again. */
+export function hiddenToGenerate(displayNo: number): string {
+  return `Offre masquée : affichez-la avec \`uv run python -m companion offer unhide ${displayNo}\`.`;
+}
+
+/** @errorBanner */
+export function scoreNotRun(reason: string): string {
+  return `Score non lancé : ${reason.replace(/\.$/, "")}.`;
+}
+
+/**
+ * Why `Generate package` waits, from the server's readiness; `null` when it may be pressed.
+ * A parked Score names its reason and, when known, the day it is tried again.
+ */
+export function generationWaits(
+  readiness: GenerationReadiness | null | undefined,
+  displayNo: number,
+): string | null {
+  if (readiness === null || readiness === undefined) return null;
+  switch (readiness.state) {
+    case "ready":
+      return null;
+    case "scoring":
+      return SCORE_PENDING;
+    case "scoring_failed":
+      return SCORE_FAILED;
+    case "score_parked": {
+      const reason = SCORE_PARKED[readiness.reason ?? "precondition"];
+      const retry = readiness.retry_on ?? null;
+      return retry === null ? `${reason}.` : `${reason} ; nouvel essai le ${jourFr(retry)}.`;
+    }
+    case "no_cv":
+      return NO_CV_TO_GENERATE;
+    case "not_hydrated":
+      return NOT_HYDRATED_TO_GENERATE;
+    case "needs_posting":
+      return NEEDS_POSTING_TO_GENERATE;
+    case "hidden":
+      return hiddenToGenerate(displayNo);
+  }
+}
+
+/** Whether the readiness offers `Noter maintenant`: a failed or a parked Score. */
+export function canScoreNow(readiness: GenerationReadiness | null | undefined): boolean {
+  return readiness?.state === "scoring_failed" || readiness?.state === "score_parked";
+}
+
 export const OPEN_PACKAGE = "Open the package";
 /** The retry of a job whose stream or snapshot could not be read. */
 export const FOLLOW_AGAIN = "Follow again";

@@ -9,7 +9,7 @@ from keyring.backend import KeyringBackend
 from keyring_double import MemoryKeyring
 
 from companion import keys, launcher
-from tests.unit.companion.support import DownRecorder
+from tests.unit.companion.support import DownRecorder, NeverOpened
 
 type AllowBackend = Callable[[type[KeyringBackend]], None]
 
@@ -51,3 +51,14 @@ def compose_down(monkeypatch: pytest.MonkeyPatch) -> DownRecorder:
     assert defaults is not None
     monkeypatch.setitem(defaults, "stopper", recorder)
     return recorder
+
+
+@pytest.fixture(autouse=True)
+def app_opening(monkeypatch: pytest.MonkeyPatch) -> NeverOpened:
+    """Replace ``start``'s default probe and opener, so no test reaches the app or a browser."""
+    fake = NeverOpened()
+    defaults = launcher.start.__kwdefaults__
+    assert defaults is not None
+    monkeypatch.setitem(defaults, "probe", fake.probe)
+    monkeypatch.setitem(defaults, "opener", fake.open)
+    return fake

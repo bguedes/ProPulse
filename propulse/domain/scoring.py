@@ -417,6 +417,21 @@ def run_key(offer_id: UUID, input_hash: str, config: str) -> str:
     return stage_run_key(STAGE, offer_id, input_hash, config)
 
 
+def current_score(offer: Offer, score: OfferScore | None) -> OfferScore | None:
+    """``score`` when it is current for ``offer``'s text, else ``None``: the one rule (story 9.1).
+
+    An Offer with too little text to score has no current Score, whatever is stored (quick fix
+    QF-2), and a Score that judged another text (a guess on the snippet, before a hydration:
+    :func:`propulse.domain.scorable.score_matches_text`) is not current either. :func:`describe`
+    shows only this Score, the generation readiness reads it from there, and the adapt stage's
+    preconditions refuse an Offer without it (``OfferNotScored``), so the button and the server
+    never disagree.
+    """
+    if score is None or has_insufficient_text(offer):
+        return None
+    return score if score_matches_text(offer, score.text_hash) else None
+
+
 def describe(
     offer: Offer,
     *,
@@ -435,8 +450,7 @@ def describe(
     either. Stored rows are left as they are.
     """
     thin = has_insufficient_text(offer)
-    current = score is not None and not thin and score_matches_text(offer, score.text_hash)
-    shown = score if current else None
+    shown = current_score(offer, score)
     scored: dict[str, object] | None
     if shown is None:
         scored = None if paused is None or thin else {"paused": paused}

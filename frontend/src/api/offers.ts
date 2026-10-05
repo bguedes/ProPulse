@@ -49,6 +49,9 @@ export type ValueSlot = Schemas["ValueSlot"];
 /** Whether the Offer's form may be read on request, else the closed reason (story 6.4). */
 export type FormReadability = Schemas["FormReadability"];
 export type UnreadableReason = Schemas["UnreadableReason"];
+/** Whether `Generate package` may be pressed, else why not, as the server derives it (story 9.1). */
+export type GenerationReadiness = Schemas["GenerationReadiness"];
+export type ReadinessState = Schemas["ReadinessState"];
 type DreamBody =
   paths["/api/offers/{ref}/dream"]["put"]["requestBody"]["content"]["application/json"];
 type HydrateBody =
@@ -60,6 +63,9 @@ export const OFFERS_PATH = "/api/offers" satisfies keyof paths;
 const OFFER_PATH = "/api/offers/{ref}" satisfies keyof paths;
 const DREAM_PATH = "/api/offers/{ref}/dream" satisfies keyof paths;
 const HYDRATE_PATH = "/api/offers/{ref}/hydrate" satisfies keyof paths;
+const SCORE_PATH = "/api/offers/{ref}/score" satisfies keyof paths;
+/** A score calls a model: it may take longer than a plain read. */
+const SCORE_TIMEOUT_MS = 180_000;
 const CONFIRM_MATCH_PATH = "/api/offers/{ref}/posting-match/confirm" satisfies keyof paths;
 const REJECT_MATCH_PATH = "/api/offers/{ref}/posting-match/reject" satisfies keyof paths;
 
@@ -114,6 +120,16 @@ const UNREADABLE_SET = {
   job_board: true,
   not_allowlisted: true,
 } as const satisfies Record<UnreadableReason, true>;
+const READINESS_SET = {
+  ready: true,
+  scoring: true,
+  scoring_failed: true,
+  score_parked: true,
+  not_hydrated: true,
+  needs_posting: true,
+  hidden: true,
+  no_cv: true,
+} as const satisfies Record<ReadinessState, true>;
 /** A calendar date as the server sends it: `YYYY-MM-DD`. */
 const ISO_DATE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
 /**
@@ -285,6 +301,15 @@ function isPostingMatch(value: unknown): boolean {
   );
 }
 
+/** The generation readiness (story 9.1): a closed state; a reason and a day only when parked. */
+function isGenerationReadiness(value: unknown): boolean {
+  if (!isRecord(value) || !member(READINESS_SET, value["state"])) return false;
+  const reason = value["reason"];
+  const retry = value["retry_on"];
+  if (value["state"] !== "score_parked") return absent(reason) && absent(retry);
+  return member(PAUSE_REASON_SET, reason) && optional(retry, (day) => typeof day === "string" && ISO_DATE.test(day));
+}
+
 function asDetail(data: unknown): OfferDetail {
   if (!isOffer(data)) throw unreadable();
   const record = data as Record<string, unknown>;
@@ -296,6 +321,7 @@ function asDetail(data: unknown): OfferDetail {
   if (!optional(record["job"], isOfferJob)) throw unreadable();
   if (!isAnswerList(record["answers"])) throw unreadable();
   if (!optional(record["posting_match"], isPostingMatch)) throw unreadable();
+  if (!optional(record["generation_readiness"], isGenerationReadiness)) throw unreadable();
   // A found posting goes with `fetched`, and `fetched` with a found posting.
   if ((record["hydration"] === "fetched") !== !absent(record["posting_match"])) throw unreadable();
   return data as OfferDetail;
@@ -346,6 +372,15 @@ export async function setDream(
  * the text and the URL and stores the URL as given; nothing is generated. With blank text, the
  * server reads the posting at the URL when it can (story 8.4c) and the Offer becomes `driven`.
  */
+export function scorePath(ref: number): string {
+  return SCORE_PATH.replace("{ref}", String(ref));
+}
+
+/** Score the Offer now (`POST /api/offers/{ref}/score`): the Brief's `Noter maintenant` (9.1). */
+export async function scoreOffer(ref: number, fetcher: Fetcher = fetch): Promise<void> {
+  await requestData(fetcher, scorePath(ref), writeInit("POST"), SCORE_TIMEOUT_MS);
+}
+
 export async function hydrateOffer(
   ref: number,
   text: string,

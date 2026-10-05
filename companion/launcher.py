@@ -41,6 +41,10 @@ reaches the container. The driver uploads files only from the host data director
 folder. When the companion stops, it closes a window handed over after a fill, says so on
 stderr, and waits for the driver to finish before it returns.
 
+Once the app answers on its loopback URL, ``start`` opens that URL in the user's default
+browser, once (story 9.1, :mod:`companion.app_opener`); ``--no-browser`` or
+``PROPULSE_NO_BROWSER=1`` skips it. Nothing else is opened, and the protocol gains no operation.
+
 ``audit``, ``gate``, ``cost``, ``cv``, ``offer``, ``criteria`` and ``watch`` run their
 ``propulse.main`` commands inside the running
 container with ``docker compose exec``, so the key never leaves the container's own
@@ -63,6 +67,15 @@ import platformdirs
 from keyring.backend import KeyringBackend
 
 from companion import console
+from companion.app_opener import (
+    NO_BROWSER_VAR,
+    AppOpening,
+    Opener,
+    Probe,
+    app_answers,
+    browser_skipped,
+    default_opener,
+)
 from companion.driver import (
     CHANNELS,
     EMPLOYER_ATS,
@@ -849,28 +862,36 @@ def _llm_keys(backend: KeyringBackend | None, providers_path: Path) -> dict[str,
     return keys
 
 
-def tracing_requested(base: Mapping[str, str], env_file: Path = ENV_FILE) -> bool:
-    """Whether ``PROPULSE_TRACES_URL`` reaches the container non-blank, as Compose resolves it.
+def env_setting(name: str, base: Mapping[str, str], env_file: Path = ENV_FILE) -> str | None:
+    """A non-secret setting as Compose resolves it: from ``base``, else the project's ``.env``.
 
-    A variable in ``base`` wins, even empty, as it does for Compose; otherwise the project's
-    ``.env`` decides, which Compose reads for the variables it passes by name. The file holds
-    non-secret settings only (AD-14); an unreadable one counts as absent.
+    A variable in ``base`` wins, even empty, as it does for Compose; otherwise the last
+    definition in ``.env`` decides. The file holds non-secret settings only (AD-14); an
+    unreadable one counts as absent.
+
+    Returns:
+        The value, or ``None`` when neither defines it.
     """
-    if TRACES_URL_VAR in base:
-        return bool(base[TRACES_URL_VAR].strip())
+    if name in base:
+        return base[name]
     try:
         text = env_file.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
-        return False
-    value = ""
+        return None
+    value: str | None = None
     for line in text.splitlines():
         entry = line.strip()
         if entry.startswith(EXPORT_PREFIX):
             entry = entry.removeprefix(EXPORT_PREFIX).lstrip()
-        name, sep, raw = entry.partition("=")
-        if sep and name.strip() == TRACES_URL_VAR:
+        key, sep, raw = entry.partition("=")
+        if sep and key.strip() == name:
             value = _env_file_value(raw)  # the last definition wins
-    return bool(value.strip())
+    return value
+
+
+def tracing_requested(base: Mapping[str, str], env_file: Path = ENV_FILE) -> bool:
+    """Whether ``PROPULSE_TRACES_URL`` reaches the container non-blank, as Compose resolves it."""
+    return bool((env_setting(TRACES_URL_VAR, base, env_file) or "").strip())
 
 
 def _env_file_value(raw: str) -> str:
@@ -987,6 +1008,9 @@ def start(
     env_file: Path = ENV_FILE,
     host_policy: HostPolicy = EMPLOYER_ATS,
     launcher_factory: LauncherFactory = visible_launcher,
+    open_browser: bool = True,
+    probe: Probe = app_answers,
+    opener: Opener = default_opener,
 ) -> int:
     """Start ProPulse: data directory, key, token, protocol server, then Compose.
 
@@ -994,7 +1018,10 @@ def start(
     no key, and ``PROPULSE_KEYCHAIN_STATUS`` naming the failure for the app's gate page; no
     token is minted and no protocol server starts, since the app serves only that page. Once
     Compose exits, ``docker compose down`` removes the stopped container, so the key does not
-    stay in its settings.
+    stay in its settings. While Compose runs, the app's loopback URL is opened in the default
+    browser once it answers, once (story 9.1), unless ``open_browser`` is false or
+    ``PROPULSE_NO_BROWSER`` is set true in ``base_env`` or ``.env``; a browser that cannot open
+    prints the URL instead.
 
     Args:
         backend_factory: Resolves the keyring backend; ``keyring.get_keyring`` by default.
@@ -1007,6 +1034,9 @@ def start(
         host_policy: The hosts the form driver may open; ``EMPLOYER_ATS``, the employer-ATS
             form hosts, by default. Job boards are refused by name before it is asked.
         launcher_factory: Builds the driver's visible-browser launcher for a channel.
+        open_browser: False for ``--no-browser``: the app is not opened.
+        probe: Says who answers a URL; a proxy-free GET on loopback by default.
+        opener: Opens the app's URL in the default graphical browser, never a console one.
 
     Returns:
         The process exit code: Compose's own, 1 when the companion refuses to start or when
@@ -1016,6 +1046,7 @@ def start(
     server: CompanionServer | None = None
     exited_env: dict[str, str] | None = None
     stop_driver = DriverStop()
+    opening: AppOpening | None = None
     try:
         base = os.environ if base_env is None else base_env
         # The directory is confirmed before key custody: a new key could never open an existing
@@ -1050,6 +1081,10 @@ def start(
         protocol = "no protocol" if server is None else f"protocol on 127.0.0.1:{server.port}"
         console.say(f"propulse companion: {protocol}; starting Compose{mode}")
         by_name = [*llm_keys, *(sorted(LANGFUSE_KEY_VARS) if langfuse is not None else [])]
+        no_browser = env_setting(NO_BROWSER_VAR, base, env_file)
+        if not browser_skipped(no_browser, no_browser=not open_browser):
+            opening = AppOpening(APP_URL, probe=probe, opener=opener)
+            opening.start()  # a server already on the address is named, and nothing opens
         if by_name:
             override = compose_override(by_name)
             code = runner(list(COMPOSE_OVERRIDE_ARGV), env, stdin=override)
@@ -1072,6 +1107,8 @@ def start(
     except KeyboardInterrupt:
         return EXIT_INTERRUPTED
     finally:
+        if opening is not None:
+            opening.stop()
         if exited_env is not None:
             compose_down(stopper, exited_env)
         stop_driver.close()  # a handed-over window is closed and named on stderr, then joined

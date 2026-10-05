@@ -1,10 +1,10 @@
 """The Quickstart shows only commands the companion has, and paths the repository holds (story 7.2).
 
 Every ``uv run python -m companion ...`` in the code blocks of ``docs/QUICKSTART.md`` must parse
-with the companion's real parsers: its own (``start`` takes no argument, ``help`` takes a command
-and at most one action), the ``key`` parser, and the container's parser for the pass-through
-commands, arguments and options included. Every relative link and every code span naming a
-repository path must exist inside the repository. No code block may hold a command the
+with the companion's real parsers: its own (``start`` takes only ``--no-browser``, ``help`` takes
+a command and at most one action), the ``key`` parser, and the container's parser for the
+pass-through commands, arguments and options included. Every relative link and every code span
+naming a repository path must exist inside the repository. No code block may hold a command the
 architecture makes fail by design (Compose run by hand, a separate migration, the container's
 entry point), and prose may name ``docker compose up`` only to say it is not the way in. Values
 that drift (the model, the app's URL, the setting names, the UI wording) are pinned to their
@@ -241,8 +241,8 @@ def unresolved(call: tuple[str, ...]) -> str | None:
     command, rest = call[0], call[1:]
     if command not in _choices(companion_cli._parser()):
         return f"unknown command {command!r}"
-    if command == companion_cli.START:
-        return f"start takes no argument, got {list(rest)}" if rest else None
+    if command == companion_cli.START:  # its one option, --no-browser (story 9.1)
+        return _parse_error(lambda: companion_cli._parser().parse_args([command, *rest]))
     if command == help_command.HELP_COMMAND:
         return _topic_error(rest)
     if command == key_command.KEY_COMMAND:
@@ -432,7 +432,8 @@ def test_the_verified_on_table_lists_both_platforms(text: str) -> None:
         (("offer", "--help"), None),
         (("criteria", "set"), None),
         (("gate",), None),
-        (("start", "--now"), "start takes no argument"),
+        (("start", "--no-browser"), None),
+        (("start", "--now"), "unrecognized arguments: --now"),
         (("serve",), "unknown command 'serve'"),
         (("help", "offer", "fly"), "help names an unknown action"),
         (("help", "a", "b", "c"), "help takes a command"),

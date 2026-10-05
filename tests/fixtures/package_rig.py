@@ -246,7 +246,7 @@ class Rig:
             offer = offer.model_copy(update={"apply_url": apply_url})
             self.offers._replace(offer)
         if scored:
-            score = score_in(offer.id, "fr")
+            score = score_in(offer, "fr")
             if matched is not None:
                 score = score.model_copy(update={"matched": matched})
             self.scores.add(score)

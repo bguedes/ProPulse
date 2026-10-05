@@ -63,7 +63,8 @@ def test_the_summary_is_the_detail_without_its_text() -> None:
         "posting_match",
         "prefill_readiness",
         "latest_prefill",
-    } == LIST_OMITTED  # to 6.5
+        "generation_readiness",
+    } == LIST_OMITTED  # to 9.1
     assert not {"description", "field_list"} & summary.keys()
     assert summary == {k: v for k, v in dto.to_json().items() if k not in LIST_OMITTED}
     assert set(OfferSummary.model_fields) == set(type(dto).model_fields) - LIST_OMITTED

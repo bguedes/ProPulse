@@ -152,6 +152,18 @@ def test_a_missing_precondition_is_refused_and_no_job_exists(
     assert rig.jobs.jobs == {}
 
 
+def test_a_score_of_another_text_is_refused_like_no_score(rig: Rig) -> None:
+    """Story 9.1: the Score judged the snippet; the pasted text is not scored yet."""
+    rig.add()
+    [offer] = rig.offers.offers
+    rig.offers._replace(offer.model_copy(update={"description": "Pasted after the Score."}))
+
+    response = rig.client.post("/api/offers/1/generate")
+
+    assert _error(response) == (409, "offer_not_scored")
+    assert rig.jobs.jobs == {}
+
+
 @pytest.mark.parametrize(
     ("path", "expected"),
     [

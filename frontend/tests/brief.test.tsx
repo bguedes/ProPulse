@@ -277,16 +277,24 @@ describe("the complete Brief", () => {
     expect(within(header).getByRole("button", { name: "Dream file" })).toHaveAttribute("aria-pressed", "false");
   });
 
-  it("puts the listing and apply URLs in the header's margin, as selectable mono text", () => {
+  it("puts the listing and apply URLs in the header's margin, as mono links to a new tab (9.1)", () => {
     renderBrief(hydrated(), complete());
     const header = theBrief().querySelector<HTMLElement>("[data-part='brief-header']");
-    const listing = header?.querySelector("[data-part='listing-url']");
-    const apply = header?.querySelector("[data-part='apply-url']");
+    const listing = header?.querySelector<HTMLElement>("[data-part='listing-url']");
+    const apply = header?.querySelector<HTMLElement>("[data-part='apply-url']");
+    if (!listing || !apply) throw new Error("no URL in the margin");
 
-    expect(listing).toHaveTextContent("https://www.linkedin.com/jobs/view/5");
-    expect(apply).toHaveTextContent(APPLY_URL);
-    expect(apply?.querySelector(".select-all")).toHaveClass("font-mono");
-    expect(theBrief().querySelector(`a[href='${APPLY_URL}']`)).toBeNull();
+    for (const [part, url] of [
+      [listing, "https://www.linkedin.com/jobs/view/5"],
+      [apply, APPLY_URL],
+    ] as const) {
+      const link = within(part).getByRole("link", { name: url });
+      expect(link).toHaveAttribute("href", url);
+      expect(link).toHaveAttribute("target", "_blank");
+      expect(link).toHaveAttribute("rel", "noopener noreferrer");
+      expect(link.closest("p")).toHaveClass("font-mono");
+      expect(within(part).getByRole("button", { name: `Copier ${url}` })).toHaveTextContent("copier");
+    }
   });
 
   it("names the target ATS as unrecognised when the host matched none", () => {

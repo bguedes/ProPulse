@@ -40,3 +40,19 @@ class DownRecorder:
     def __call__(self, argv: list[str], env: dict[str, str]) -> int:
         self.calls.append((argv, env))
         return self.exit_code
+
+
+class NeverOpened:
+    """Stands in for the app opening's probe and opener: the app never answers, nothing opens."""
+
+    def __init__(self) -> None:
+        self.probes: list[str] = []
+        self.opened: list[str] = []
+
+    def probe(self, url: str) -> str:
+        self.probes.append(url)
+        return "down"
+
+    def open(self, url: str) -> bool:
+        self.opened.append(url)
+        return True

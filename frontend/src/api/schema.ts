@@ -2213,6 +2213,30 @@ export interface components {
              */
             codes: string[];
         };
+        /**
+         * GenerationReadiness
+         * @description Whether a generation may start for an Offer, as one closed value derived on the server.
+         *
+         *     The same rule as the server's: ``ready`` exactly when the Offer is hydrated, a CV is
+         *     imported and its Score is current for its text
+         *     (:func:`propulse.domain.scoring.current_score`), which ``POST /api/offers/{ref}/generate``
+         *     also requires (``409 offer_not_scored`` otherwise). ``scoring``: the Scorer has the Offer
+         *     queued or running; ``scoring_failed``: its last scoring failed and it is not parked (the
+         *     next sweep tries again); ``score_parked``: the Scorer set it aside, ``reason`` saying why
+         *     and ``retry_on`` when it tries again; ``needs_posting``: too little text to score, its
+         *     posting or URL is needed; ``hidden``: hidden as a digest's layout line.
+         *
+         *     Attributes:
+         *         state: One of :data:`ReadinessState`.
+         *         reason: Why the Score is parked; only with ``score_parked``.
+         *         retry_on: When a parked Score is tried again; only with ``score_parked``.
+         */
+        GenerationReadiness: {
+            state: components["schemas"]["ReadinessState"];
+            reason?: components["schemas"]["PauseReason"] | null;
+            /** Retry On */
+            retry_on?: string | null;
+        };
         /** HTTPValidationError */
         HTTPValidationError: {
             /** Detail */
@@ -2618,6 +2642,9 @@ export interface components {
          *         latest_prefill: The Application's latest pre-fill outcome (story 6.5); filled by the
          *             detail read only, ``null`` without one and everywhere else; the list items leave it
          *             out.
+         *         generation_readiness: Whether ``Generate package`` may be pressed, else why not
+         *             (story 9.1); filled by the detail read only, ``null`` everywhere else; the list
+         *             items leave it out.
          */
         OfferDTO: {
             /** Source */
@@ -2684,6 +2711,7 @@ export interface components {
             insufficient_text: boolean;
             prefill_readiness?: components["schemas"]["PrefillReadiness"] | null;
             latest_prefill?: components["schemas"]["PrefillOutcome"] | null;
+            generation_readiness?: components["schemas"]["GenerationReadiness"] | null;
         };
         /**
          * OfferEnvelope
@@ -3081,6 +3109,8 @@ export interface components {
          * @enum {string}
          */
         ReadNote: "not_kept" | "redirected" | "store_failed" | "questions_changed";
+        /** @enum {string} */
+        ReadinessState: "ready" | "scoring" | "scoring_failed" | "score_parked" | "not_hydrated" | "needs_posting" | "hidden" | "no_cv";
         /**
          * RegistryProposalsDTO
          * @description The pending proposals, the entries accepted in the app, and those a file entry shadows.

@@ -63,6 +63,7 @@ LIST_OMITTED: Final = frozenset(
         "posting_match",
         "prefill_readiness",
         "latest_prefill",
+        "generation_readiness",
     }
 )
 """The fields the list payload leaves out; ``GET /api/offers/{ref}`` still carries them."""
@@ -165,6 +166,98 @@ class Paused(BaseModel):
         return cls(reason=reason, retry_on=next_month_start(month))
 
 
+type ReadinessState = Literal[
+    "ready",
+    "scoring",
+    "scoring_failed",
+    "score_parked",
+    "not_hydrated",
+    "needs_posting",
+    "hidden",
+    "no_cv",
+]
+"""Whether ``Generate package`` may be pressed, else why not (story 9.1, AD-17)."""
+
+
+class GenerationReadiness(BaseModel):
+    """Whether a generation may start for an Offer, as one closed value derived on the server.
+
+    The same rule as the server's: ``ready`` exactly when the Offer is hydrated, a CV is
+    imported and its Score is current for its text
+    (:func:`propulse.domain.scoring.current_score`), which ``POST /api/offers/{ref}/generate``
+    also requires (``409 offer_not_scored`` otherwise). ``scoring``: the Scorer has the Offer
+    queued or running; ``scoring_failed``: its last scoring failed and it is not parked (the
+    next sweep tries again); ``score_parked``: the Scorer set it aside, ``reason`` saying why
+    and ``retry_on`` when it tries again; ``needs_posting``: too little text to score, its
+    posting or URL is needed; ``hidden``: hidden as a digest's layout line.
+
+    Attributes:
+        state: One of :data:`ReadinessState`.
+        reason: Why the Score is parked; only with ``score_parked``.
+        retry_on: When a parked Score is tried again; only with ``score_parked``.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    state: ReadinessState
+    reason: PauseReason | None = None
+    retry_on: date | None = None
+
+    @model_validator(mode="after")
+    def _reason_only_when_parked(self) -> "GenerationReadiness":
+        parked = self.state == "score_parked"
+        if (self.reason is not None) != parked or (self.retry_on is not None and not parked):
+            raise ValueError("a reason is given exactly when the Score is parked")
+        return self
+
+
+class ReadinessFacts(BaseModel):
+    """What the generation readiness is derived from, all of it known to the detail read.
+
+    Attributes:
+        hidden: The Offer is hidden as a digest's layout line (quick fix QF-1).
+        thin: It has too little text to be scored (quick fix QF-2).
+        hydrated: Its full text is stored.
+        has_cv: A CV is imported.
+        scored: It has a Score current for its text.
+        paused: Why the Scorer set it aside, while unscored.
+        failed: Its last scoring failed, and it is not parked.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    hidden: bool = False
+    thin: bool = False
+    hydrated: bool
+    has_cv: bool
+    scored: bool
+    paused: Paused | None = None
+    failed: bool = False
+
+
+def generation_readiness(facts: ReadinessFacts) -> GenerationReadiness:
+    """The readiness of an Offer's generation, in this order of precedence.
+
+    ``hidden``, ``needs_posting``, ``not_hydrated``, ``no_cv``, then ``ready`` when scored,
+    ``score_parked`` when paused, ``scoring_failed`` after a failure, else ``scoring``.
+    """
+    unscored: list[tuple[bool, ReadinessState]] = [
+        (facts.hidden, "hidden"),
+        (facts.thin, "needs_posting"),
+        (not facts.hydrated, "not_hydrated"),
+        (not facts.has_cv, "no_cv"),
+        (facts.scored, "ready"),
+    ]
+    for holds, state in unscored:
+        if holds:
+            return GenerationReadiness(state=state)
+    if facts.paused is not None:
+        return GenerationReadiness(
+            state="score_parked", reason=facts.paused.reason, retry_on=facts.paused.retry_on
+        )
+    return GenerationReadiness(state="scoring_failed" if facts.failed else "scoring")
+
+
 class PostingMatch(BaseModel):
     """The posting found on the employer's site and proposed for an Offer (story 8.4b).
 
@@ -225,6 +318,9 @@ class OfferDTO(Offer):
         latest_prefill: The Application's latest pre-fill outcome (story 6.5); filled by the
             detail read only, ``null`` without one and everywhere else; the list items leave it
             out.
+        generation_readiness: Whether ``Generate package`` may be pressed, else why not
+            (story 9.1); filled by the detail read only, ``null`` everywhere else; the list
+            items leave it out.
     """
 
     hydration: HydrationView  # type: ignore[assignment]  # the API's wider view of the stored value
@@ -248,6 +344,7 @@ class OfferDTO(Offer):
     insufficient_text: bool
     prefill_readiness: PrefillReadiness | None = None
     latest_prefill: PrefillOutcome | None = None
+    generation_readiness: GenerationReadiness | None = None
 
     @model_validator(mode="before")
     @classmethod

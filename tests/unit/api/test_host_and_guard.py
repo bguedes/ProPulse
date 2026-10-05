@@ -40,6 +40,11 @@ ROUTES: list[tuple[str, Build, str, str, object]] = [
 ]
 ROUTE_IDS = [route[0] for route in ROUTES]
 ROUTE_ARGS = [route[1:] for route in ROUTES]
+# Story 9.1: the score route takes the app's header too (the Brief's "Noter maintenant").
+CLI_ONLY = [route for route in ROUTES if route[0] != "offer-score"]
+CLI_ONLY_IDS = [route[0] for route in CLI_ONLY]
+CLI_ONLY_ARGS = [route[1:] for route in CLI_ONLY]
+APP_OR_CLI_MESSAGE = "this route requires the header X-ProPulse-Client: app or cli"
 
 
 def _green() -> GateReport:
@@ -135,7 +140,7 @@ def test_the_cli_itself_passes_the_guard(
         assert (response.json().get("error") or {}).get("code") != "forbidden"
 
 
-@pytest.mark.parametrize(("build", "method", "path", "body"), ROUTE_ARGS, ids=ROUTE_IDS)
+@pytest.mark.parametrize(("build", "method", "path", "body"), CLI_ONLY_ARGS, ids=CLI_ONLY_IDS)
 @pytest.mark.parametrize(
     "headers", [{}, {"X-ProPulse-Client": "app"}], ids=["no-header", "app-header"]
 )
@@ -150,3 +155,18 @@ def test_a_request_without_the_cli_header_is_refused_with_its_message(
     assert response.status_code == 403
     assert response.json()["error"]["message"] == CLI_MESSAGE
     assert service.mock_calls == []
+
+
+def test_the_score_route_takes_the_app_from_the_same_origin_only() -> None:
+    scoring = Mock()
+    client = _client(build_offers_router(Mock(), scoring))
+    app = {"X-ProPulse-Client": "app"}
+
+    bare = client.post("/api/offers/41/score")
+    cross = client.post("/api/offers/41/score", headers={**app, "Sec-Fetch-Site": "cross-site"})
+    same = client.post("/api/offers/41/score", headers={**app, "Sec-Fetch-Site": "same-origin"})
+
+    assert bare.status_code == 403
+    assert bare.json()["error"]["message"] == APP_OR_CLI_MESSAGE
+    assert cross.status_code == 403
+    assert same.status_code != 403

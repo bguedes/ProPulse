@@ -1,9 +1,11 @@
 import type { ModelMarker as Marker } from "../api/brief";
 import { MARGIN_MODEL, modelMarker } from "../copy/brief";
+import { UrlText } from "./UrlText";
 
 /**
  * One margin annotation (DESIGN.md `margin-annotation`): a small-caps mono label over serif
- * italic text, or mono selectable text for a URL.
+ * italic text, or, for a URL, mono selectable text that is a link opening a new tab when it is
+ * an `http` or `https` URL (story 9.1).
  */
 export function MarginNote({
   label,
@@ -13,7 +15,7 @@ export function MarginNote({
 }: {
   label: string;
   text: string;
-  /** A URL: mono, wrapped anywhere, selected whole on a click. */
+  /** A URL: mono, wrapped anywhere, a link when it is an http(s) URL, else selectable text. */
   mono?: boolean;
   part?: string;
 }) {
@@ -25,11 +27,11 @@ export function MarginNote({
       <p
         className={
           mono
-            ? "font-mono text-row-meta break-all text-text-secondary select-all"
+            ? "font-mono text-row-meta break-all text-text-secondary"
             : "font-serif text-body-narrative text-text-annotation italic"
         }
       >
-        {text}
+        {mono ? <UrlText url={text} /> : text}
       </p>
     </div>
   );

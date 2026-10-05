@@ -379,7 +379,7 @@ def test_run_compose_passes_argv_and_env_without_a_shell() -> None:
 
 
 def test_cli_start_dispatches_to_the_launcher(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(launcher, "start", lambda: 5)
+    monkeypatch.setattr(launcher, "start", lambda **_: 5)
 
     assert cli.main(["start"]) == 5
 

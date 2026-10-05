@@ -213,7 +213,7 @@ def test_cli_audit_passes_everything_after_it_verbatim(monkeypatch: pytest.Monke
 
 
 def test_cli_start_still_dispatches_to_start(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(launcher, "start", lambda: 5)
+    monkeypatch.setattr(launcher, "start", lambda **_: 5)
     monkeypatch.setattr(launcher, "audit", lambda args: pytest.fail("audit must not run"))
 
     assert cli.main(["start"]) == 5
@@ -342,7 +342,7 @@ def test_cli_reads_sys_argv_for_audit(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_cli_reads_sys_argv_for_start(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(launcher, "start", lambda: 6)
+    monkeypatch.setattr(launcher, "start", lambda **_: 6)
     monkeypatch.setattr(launcher, "audit", lambda args: pytest.fail("audit must not run"))
     monkeypatch.setattr(sys, "argv", ["companion", "start"])
 

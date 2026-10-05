@@ -22,7 +22,7 @@ from propulse.domain.cv_fidelity import normalise
 from propulse.domain.export import ExportResult
 from propulse.domain.hashing import short_hash
 from propulse.domain.llm import ChatMessage, LlmRole
-from propulse.domain.offers import TargetLanguage
+from propulse.domain.offers import Offer, TargetLanguage
 from propulse.domain.prefill import CvFormat
 from propulse.domain.scoring import NewOfferScore
 from propulse.observability import format_timestamp
@@ -61,9 +61,13 @@ def adapted_document(*, rewrite_header: bool = False) -> CvDocument:
     )
 
 
-def score_in(offer_id: UUID, language: TargetLanguage = "en") -> NewOfferScore:
-    """A Score for ``offer_id`` whose target language is ``language``."""
-    return new_score(offer_id).model_copy(update={"target_language": language})
+def score_in(offer: Offer, language: TargetLanguage = "en") -> NewOfferScore:
+    """A Score for ``offer``'s current text whose target language is ``language``.
+
+    Stamped with the text's hash (quick fix QF-2), so it stays current for a hydrated Offer: a
+    Score that judged another text no longer lets it be adapted (story 9.1).
+    """
+    return new_score(offer.id, text=offer).model_copy(update={"target_language": language})
 
 
 class MemoryAdaptations:

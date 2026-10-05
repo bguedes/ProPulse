@@ -12,6 +12,7 @@ import {
   STREAM_CLOSED,
 } from "../api/jobs";
 import { flushAll } from "../answers/flush";
+import type { GenerationReadiness } from "../api/offers";
 import {
   FOLLOW_AGAIN,
   FORCE_IGNORED,
@@ -39,8 +40,8 @@ import {
   STREAM_RETRIES_REASON,
   toneFlags,
 } from "../copy/offers";
-import { GhostButton } from "./GhostButton";
 import { InlineErrorBanner } from "./InlineErrorBanner";
+import { StartButton, type StartGate, useReadinessGate } from "./ReadinessGate";
 
 /** How many static skeleton blocks stand for the sections being generated. */
 export const SKELETON_BLOCKS = 3;
@@ -264,12 +265,15 @@ function PackageReady({
   busy,
   navigate,
   showLink,
+  waits,
 }: {
   job: JobView;
   onAgain: () => void;
   busy: boolean;
   navigate: (path: string) => void;
   showLink: boolean;
+  /** Why a new generation waits (story 9.1): the button is disabled and says so. */
+  waits: StartGate;
 }) {
   const path = packagePath(job.url);
   const flags = flagsLine(job);
@@ -291,7 +295,7 @@ function PackageReady({
           {note}
         </p>
       )}
-      <GhostButton label={GENERATE_AGAIN} onClick={onAgain} disabled={busy} />
+      <StartButton label={GENERATE_AGAIN} onClick={onAgain} busy={busy} gate={waits} />
     </div>
   );
 }
@@ -310,6 +314,14 @@ interface GenerationPanelProps {
   showPackageLink?: boolean;
   /** Told whether a job is being followed, so the Brief withholds its stamp meanwhile. */
   onRunningChange?: (running: boolean) => void;
+  /**
+   * Whether a generation may start, as the server derives it (story 9.1); absent, the buttons
+   * are enabled and the server's refusal is shown as before. A view only: the server keeps its
+   * own preconditions.
+   */
+  readiness?: GenerationReadiness | null | undefined;
+  /** `Noter maintenant`'s call (`POST /api/offers/{ref}/score`); a test hands its own. */
+  rescore?: (displayNo: number) => Promise<unknown>;
 }
 
 /**
@@ -328,7 +340,13 @@ interface GenerationPanelProps {
  * once; a newer job seen on a re-read of the Offer is picked up while the panel is idle or
  * ended. Actions that remove the focused button move focus to the panel's heading. Once a job it
  * followed ends, `onGenerated` lets the pane read the Offer again (its new drafted answers);
- * the package link sends the pending answer edits (`flushAll`) before it leaves.
+ * the package link sends the pending answer edits (`flushAll`) before it leaves. While the
+ * server's `readiness` says a start waits (story 9.1, `ReadinessGate`), every start button
+ * (`Generate package`, `Generate again`, the retries) is disabled and its French reason is shown
+ * under it, tied by `aria-describedby`: `Score en cours…` while scoring, during which the Offer is
+ * read again every 5 s (at most 10 minutes) so the button enables itself with no reload; a
+ * failed or parked Score names its reason and offers `Noter maintenant`. A refusal shown before
+ * the readiness changed is cleared once it has.
  */
 export function GenerationPanel({
   displayNo,
@@ -338,11 +356,22 @@ export function GenerationPanel({
   navigate = goTo,
   showPackageLink = true,
   onRunningChange,
+  readiness = null,
+  rescore,
 }: GenerationPanelProps) {
   const [phase, setPhase] = useState<Phase>(() => initialPhase(job));
   const [starting, setStarting] = useState(false);
   const [refusal, setRefusal] = useState<string | null>(null);
   const titleId = useId();
+  const gate: StartGate = useReadinessGate({ readiness, displayNo, refresh: onGenerated, rescore });
+  // A refusal answered before the readiness changed is stale once it has (a 409 while scoring).
+  const readinessState = readiness?.state ?? null;
+  const shownState = useRef(readinessState);
+  useEffect(() => {
+    if (shownState.current === readinessState) return;
+    shownState.current = readinessState;
+    setRefusal(null);
+  }, [readinessState]);
   const heading = useRef<HTMLHeadingElement>(null);
   const moveFocus = useRef(false);
 
@@ -546,7 +575,7 @@ export function GenerationPanel({
         </p>
         {phase.kind === "generating" ? <Skeletons /> : null}
         {phase.kind === "idle" ? (
-          <GhostButton label={GENERATE_PACKAGE} onClick={() => start(false)} disabled={starting} />
+          <StartButton label={GENERATE_PACKAGE} onClick={() => start(false)} busy={starting} gate={gate} />
         ) : null}
         {phase.kind === "ok" ? (
           <PackageReady
@@ -555,13 +584,20 @@ export function GenerationPanel({
             busy={starting}
             navigate={navigate}
             showLink={showPackageLink}
+            waits={gate}
           />
         ) : null}
-        {phase.kind === "ended" ? (
+        {phase.kind === "ended" && gate.reason === null ? (
           <InlineErrorBanner
             message={endedMessage(phase.job)}
             onRetry={() => start(false)}
           />
+        ) : null}
+        {phase.kind === "ended" && gate.reason !== null ? (
+          <div className="flex flex-col items-start gap-3">
+            <InlineErrorBanner message={endedMessage(phase.job)} />
+            <StartButton label={GENERATE_PACKAGE} onClick={() => start(false)} busy={starting} gate={gate} />
+          </div>
         ) : null}
         {phase.kind === "lost" ? (
           <div className="flex flex-col items-start gap-3">
@@ -570,7 +606,7 @@ export function GenerationPanel({
               onRetry={() => followAgain(phase)}
               retryLabel={FOLLOW_AGAIN}
             />
-            <GhostButton label={GENERATE_PACKAGE} onClick={() => start(false)} disabled={starting} />
+            <StartButton label={GENERATE_PACKAGE} onClick={() => start(false)} busy={starting} gate={gate} />
           </div>
         ) : null}
       </div>

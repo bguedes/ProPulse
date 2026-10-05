@@ -33,6 +33,7 @@ import { OpenAnswersGrid } from "./OpenAnswersGrid";
 import { PostingMatchStrip } from "./PostingMatchStrip";
 import { ProposalStrip } from "./ProposalStrip";
 import { UrlProposalStrip } from "./UrlProposalStrip";
+import { UrlText } from "./UrlText";
 import type { RegistryProposalsState } from "../offers/useRegistryProposals";
 
 interface OfferDetailProps {
@@ -99,10 +100,11 @@ function keywords(list: readonly string[] | null | undefined): string {
 /**
  * The selected Offer in the main pane (2.6 subset of the dossier): the file line, the title,
  * the company and location, a facts row (relevance, source, hydration, the dream button), then
- * the rationale, the matched and missed keywords, the snippet, and the listing URL as plain
- * selectable text: nothing here opens a browser or starts a generation. A snippet-only Offer
+ * the rationale, the matched and missed keywords, the snippet, and the listing URL, a link that
+ * opens a new tab when it is an http(s) URL (story 9.1; the browser follows it, ProPulse fetches
+ * nothing): nothing else here opens a browser, and nothing starts a generation. A snippet-only Offer
  * shows the paste form (story 3.2) in place of its package, with the reason stated; a hydrated
- * one shows its apply URL, when given, as plain text, then the fields its form is expected to
+ * one shows its apply URL, when given, as a link likewise, then the fields its form is expected to
  * ask for (story 3.3), collapsed until opened or `F`, then its generation panel (story 3.7B),
  * which starts a job only on its own button, then its drafted answers (story 3.8B), edited in
  * place. A failed read is an error banner that
@@ -249,14 +251,14 @@ export function OfferDetail({
         <p>{offer.snippet}</p>
       </Section>
       <Section label={SECTION_LISTING}>
-        <p data-part="listing-url" className="font-mono text-masthead-meta break-all select-all">
-          {offer.listing_url}
+        <p data-part="listing-url" className="font-mono text-masthead-meta break-all">
+          <UrlText url={offer.listing_url} />
         </p>
       </Section>
       {offer.apply_url ? (
         <Section label={SECTION_APPLY_URL}>
-          <p data-part="apply-url" className="font-mono text-masthead-meta break-all select-all">
-            {offer.apply_url}
+          <p data-part="apply-url" className="font-mono text-masthead-meta break-all">
+            <UrlText url={offer.apply_url} />
           </p>
         </Section>
       ) : null}
@@ -278,6 +280,7 @@ export function OfferDetail({
             displayNo={offer.display_no}
             job={offer.job}
             api={generation}
+            readiness={offer.generation_readiness}
             {...(onGenerated === undefined ? {} : { onGenerated })}
             {...(navigate === undefined ? {} : { navigate })}
           />

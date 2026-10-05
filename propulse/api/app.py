@@ -77,6 +77,7 @@ from propulse.api.gate import FirstRunSource, GateEnvelope, ServeMode, gate_data
 from propulse.api.gate_page import render_gate_page
 from propulse.api.hidden_offers import HiddenOfferService
 from propulse.api.jobs import JobService, build_jobs_router
+from propulse.api.offer_readiness import ReadinessSources
 from propulse.api.offer_services import (
     AnswerViews,
     FieldListResolver,
@@ -270,6 +271,7 @@ def create_app(
     form_reader: FormReader | None = None,
     prefill: Prefiller | None = None,
     prefill_states: PrefillStateReader | None = None,
+    readiness: ReadinessSources | None = None,
     criteria: CriteriaService | None = None,
     package: PackageService | None = None,
     ensemble: EnsembleRunner | None = None,
@@ -312,6 +314,8 @@ def create_app(
             sits behind the guard; without it, no pre-fill route.
         prefill_states: Reads the detail's pre-fill readiness and latest outcome (story
             6.5); without it, both are ``null`` on the detail.
+        readiness: What the detail's generation readiness reads (story 9.1); without it, or
+            without ``scoring``, ``generation_readiness`` is ``null`` on the detail.
         criteria: The criteria service, whose routes then sit behind the guard; none in error
             mode.
         package: The thin slice's service (story 3.1), whose routes and package page then sit
@@ -412,6 +416,7 @@ def create_app(
             hidden=hidden_offers,
             field_lists=field_lists,
             prefill_states=prefill_states,
+            readiness=readiness,
         )
         if form_reader is not None:
             add_form_read_route(router, offers, form_reader, field_values=field_values)

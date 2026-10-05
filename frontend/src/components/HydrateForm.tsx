@@ -1,6 +1,7 @@
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { MAX_POSTING_LENGTH } from "../api/offers";
+import { type ClipboardReader, defaultReader } from "../clipboard/readText";
 import {
   characterCount,
   HYDRATE_SUBMIT,
@@ -12,6 +13,7 @@ import {
 } from "../copy/offers";
 import { GhostButton } from "./GhostButton";
 import { InlineErrorBanner } from "./InlineErrorBanner";
+import { usePastePosting } from "./PastePosting";
 import { TextField } from "./TextField";
 
 interface HydrateFormProps {
@@ -24,6 +26,8 @@ interface HydrateFormProps {
   reason?: string | null;
   /** Shown where the refusal would be: a pasted URL's employer, proposed (story 8.6b). */
   proposal?: ReactNode;
+  /** The clipboard `Coller l'annonce` reads, looked up at the click; a test hands its own. */
+  clipboard?: () => ClipboardReader | null;
 }
 
 /**
@@ -37,6 +41,8 @@ interface HydrateFormProps {
  * A `reason` given replaces the default one (a rejected found posting left none, story 8.4b).
  * A `proposal` given takes the refusal's place: a URL on an undeclared host proposes declaring
  * its employer (story 8.6b), and the typed URL stays.
+ * `Coller l'annonce` (story 9.1, `usePastePosting`) reads the clipboard on that click only and
+ * fills a field; nothing is stored until the store button is pressed.
  */
 export function HydrateForm({
   displayNo,
@@ -45,16 +51,35 @@ export function HydrateForm({
   onHydrate,
   reason = null,
   proposal = null,
+  clipboard = defaultReader,
 }: HydrateFormProps) {
   const [text, setText] = useState("");
   const [applyUrl, setApplyUrl] = useState("");
+  const section = useRef<HTMLElement>(null);
+  const store = useRef<HTMLButtonElement>(null);
+  const [storeFocus, setStoreFocus] = useState(0);
+  useEffect(() => {
+    if (storeFocus > 0) store.current?.focus();
+  }, [storeFocus]);
+  const pasting = usePastePosting(clipboard, {
+    text,
+    applyUrl,
+    setText,
+    setApplyUrl,
+    hydrating,
+    focusPosting: () => section.current?.querySelector("textarea")?.focus(),
+    focusStore: () => setStoreFocus((tick) => tick + 1),
+  });
   // The text, or a URL alone: the server reads a link on a careers site it can read (story 8.4c).
   const ready = !hydrating && (text.trim() !== "" || applyUrl.trim() !== "");
   const submit = (): void => {
-    if (ready) onHydrate(text, applyUrl);
+    if (!ready) return;
+    pasting.storeStarted();
+    onHydrate(text, applyUrl);
   };
   return (
     <section
+      ref={section}
       aria-labelledby="hydrate-title"
       data-part="hydrate"
       className="mt-5 max-w-[var(--spacing-measure)]"
@@ -73,10 +98,14 @@ export function HydrateForm({
           )}
         </div>
       )}
+      {pasting.control}
       <TextField
         label={HYDRATE_TEXT_LABEL}
         value={text}
-        onChange={setText}
+        onChange={(value) => {
+          setText(value);
+          pasting.fieldChanged();
+        }}
         multiline
         disabled={hydrating}
         maxLength={MAX_POSTING_LENGTH}
@@ -86,15 +115,14 @@ export function HydrateForm({
         label={HYDRATE_URL_LABEL}
         hint={HYDRATE_URL_HINT}
         value={applyUrl}
-        onChange={setApplyUrl}
+        onChange={(value) => {
+          setApplyUrl(value);
+          pasting.fieldChanged();
+        }}
         disabled={hydrating}
       />
       <div className="mt-4">
-        <GhostButton
-          label={HYDRATE_SUBMIT}
-          onClick={submit}
-          disabled={!ready}
-        />
+        <GhostButton label={HYDRATE_SUBMIT} onClick={submit} disabled={!ready} buttonRef={store} />
       </div>
     </section>
   );

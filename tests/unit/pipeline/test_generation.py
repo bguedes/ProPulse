@@ -576,7 +576,7 @@ def test_the_worker_thread_runs_jobs_one_at_a_time(sink: RecordingSink) -> None:
     gen.service = GenerationService(gen.find, rig.stage.cache_key, gen.jobs, gen.worker)
     other = offer(2, description=OFFER_TEXT)
     gen.offers = {**gen.offers, other.id: other}
-    rig.scores.add(score_in(other.id))
+    rig.scores.add(score_in(other))
 
     gen.worker.start()
     try:

@@ -279,6 +279,15 @@ class ScoringWorker:
             }
         )
 
+    def failed(self, offer_id: UUID) -> bool:
+        """Whether the Offer's last scoring this month failed and it is not parked; thread-safe.
+
+        Story 9.1: the detail's generation readiness says ``scoring_failed`` rather than
+        ``scoring`` while the next sweep has yet to try it again.
+        """
+        with self._lock:
+            return offer_id in self._failures and offer_id not in self._parked
+
     def _put(self, offer_id: UUID) -> bool:
         with self._lock:
             if offer_id in self._waiting:

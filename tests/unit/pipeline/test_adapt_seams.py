@@ -104,8 +104,8 @@ def test_the_versions_and_the_cache_key_are_unchanged() -> None:
     rig = Rig(adapted_document())
     english = rig.offer.model_copy(update={"id": PINNED_OFFER_ID})
     french = rig.offer.model_copy(update={"id": PINNED_FR_OFFER_ID})
-    rig.scores.add(score_in(english.id))
-    rig.scores.add(score_in(french.id, "fr"))
+    rig.scores.add(score_in(english))
+    rig.scores.add(score_in(french, "fr"))
 
     assert rig.stage.prompt_version == PINNED_PROMPT_VERSION
     assert rig.stage.config_version == PINNED_CONFIG_VERSION

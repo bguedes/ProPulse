@@ -373,3 +373,18 @@ def test_the_retry_date_is_the_first_of_the_next_utc_month() -> None:
 def test_a_pause_without_a_first_of_month_retry_is_refused(raw: dict[str, object]) -> None:
     with pytest.raises(ValidationError):
         Paused.model_validate(raw)
+
+
+def test_a_failure_short_of_the_park_reads_as_failed_until_parked() -> None:
+    """Story 9.1: the readiness says ``scoring_failed``, not ``scoring``, after a failure."""
+    rig = Rig()
+    cap, failing, _, scored = rig.added
+
+    rig.worker.enqueue_stale()
+    rig.worker.run_pending()
+
+    assert rig.worker.failed(failing.id)
+    assert not rig.worker.failed(scored.id)
+    assert not rig.worker.failed(cap.id)  # parked at once: its reason is shown instead
+    rig.park_all()
+    assert not rig.worker.failed(failing.id)  # parked after MAX_FAILURES
