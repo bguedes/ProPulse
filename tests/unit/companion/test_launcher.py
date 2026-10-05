@@ -1,6 +1,7 @@
 """``start``: key, token and URL reach Compose through the child env only, and nowhere else."""
 
 import http.client
+import inspect
 import json
 import os
 import re
@@ -19,6 +20,7 @@ from keyring_double import MemoryKeyring
 
 from companion import __main__ as cli
 from companion import launcher
+from companion.driver import EMPLOYER_ATS, REFUSE_ALL
 from companion.driver._driver import HANDED_OVER_CLOSING
 from companion.keys import (
     ANTHROPIC_KEY_ACCOUNT,
@@ -1164,11 +1166,35 @@ class CountingFactory:
 
 
 def _never_launch() -> Any:  # noqa: ANN401
-    raise AssertionError("REFUSE_ALL must never launch a browser")
+    raise AssertionError("a refused URL must never launch a browser")
 
 
-def test_start_serves_the_driver_behind_refuse_all(monkeypatch: pytest.MonkeyPatch) -> None:
-    probe = DriverProbe("read_form", {"url": "https://boards.greenhouse.io/acme/jobs/1"})
+def test_the_default_host_policy_is_the_employer_ats_allowlist() -> None:
+    default = inspect.signature(launcher.start).parameters["host_policy"].default
+
+    assert default is EMPLOYER_ATS
+    assert default is not REFUSE_ALL
+
+
+@pytest.mark.parametrize("operation", ["read_form", "fill_form"])
+@pytest.mark.parametrize(
+    ("url", "status", "refused_as"),
+    [
+        ("https://www.linkedin.com/jobs/view/4000000001", "job_board_refused", "linkedin.com"),
+        ("https://fr.indeed.com/viewjob?jk=1", "job_board_refused", "indeed.com"),
+        (
+            "https://www.welcometothejungle.com/fr/companies/acme/jobs/x",
+            "job_board_refused",
+            "welcometothejungle.com",
+        ),
+        ("https://careers.example.com/jobs/1", "host_refused", None),
+        ("https://boards-api.greenhouse.io/v1/boards/acme/jobs", "host_refused", None),
+    ],
+)
+def test_start_refuses_job_boards_by_name_and_other_hosts_without_a_window(
+    operation: str, url: str, status: str, refused_as: str | None
+) -> None:
+    probe = DriverProbe(operation, {"url": url})
     factory = CountingFactory()
 
     code = launcher.start(
@@ -1179,9 +1205,21 @@ def test_start_serves_the_driver_behind_refuse_all(monkeypatch: pytest.MonkeyPat
 
     assert code == 0
     [answer] = probe.answers
-    assert answer["data"]["status"] == "host_refused"
-    assert answer["data"]["host"] == "boards.greenhouse.io"
+    assert answer["data"]["status"] == status  # _never_launch would have made it unavailable
+    assert answer["data"]["refused_as"] == refused_as
     assert factory.channels == ["chrome"]
+
+
+def test_start_drives_an_employer_ats_form_host_by_default() -> None:
+    base = "https://boards.greenhouse.io/acme"
+    fake = FakeLauncher(lambda: FakePage(fixture_pages(base)))
+    probe = DriverProbe("read_form", {"url": f"{base}/single_field.html"})
+
+    code = launcher.start(runner=probe, base_env=BASE_ENV, launcher_factory=CountingFactory(fake))
+
+    assert code == 0
+    assert probe.answers[0]["data"]["status"] == "ok"
+    assert len(fake.browsers) == 1
 
 
 def test_the_browser_channel_never_reaches_the_container() -> None:

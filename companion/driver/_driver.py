@@ -1,22 +1,42 @@
 """The form driver: exactly ``read_form`` and ``fill_form``, one visible window at a time.
 
-Each operation checks its URL before anything opens: the production floor (https on a public DNS
-name), then the host policy. It takes the one-window slot without waiting (a second operation
-gets ``driver_busy`` at once) and runs on its own non-daemon worker thread, where every
-Playwright object is created and stays. The page's URL is checked again after it loads and
-before every value is set, so a redirect or a refresh to another host stops with
-``host_refused``.
+Each operation checks its URL before anything opens: the shared job-board denylist first (a
+board is ``job_board_refused``, named in ``refused_as``, and no window opens), then the
+production floor (https on a public DNS name), then the host policy. It takes the one-window
+slot without waiting (a second operation gets ``driver_busy`` at once) and runs on its own
+non-daemon worker thread, where every Playwright object is created and stays. The page's URL is
+checked again, the same way, after it loads and before every value is set, and so is every
+main-frame navigation and popup the page started meanwhile: a redirect, a refresh, a script or a
+popup heading for a job board stops with ``job_board_refused``, for a known sign-in provider
+with ``login_required``, and for any other host with ``host_refused``. This gate is asked before
+the page's own actions, so such a navigation is named, not reported ``page_acted``. The
+allowlist governs top-level navigation; job-board hosts are also blocked at the network layer,
+for the window's whole life (:mod:`companion.driver._watch`), so no child frame, popup or script
+reaches one.
+
+After every load, once the page shows a control or a wall marker (or a short wait has passed),
+and on a fill again before every value is set, the wall check looks at the page read-only
+(:mod:`companion.driver._walls`): a visible CAPTCHA challenge stops with ``captcha``, an
+account-creation step with ``account_required``, a login step with ``login_required``. At a wall
+a read returns no controls and a fill sets nothing more; a refused or walled window is closed,
+never handed over (decision 5 of story 6.2), and the result names what was seen.
+
+Two consequences, stated: an ATS form embedded on an employer's own domain (a careers page with
+``?gh_jid=`` or ``?ashby_jid=``) is on a host the allowlist does not name and ends
+``host_refused``, so the offer keeps the clipboard path; and a Workday form usually asks for an
+account, so it usually ends ``account_required`` or ``login_required``.
 
 A read closes its window when it ends. A page whose form controls or buttons sit in a child
 frame is reported ``form_in_frame``; a main frame with no control, after a short wait for a
 client-rendered form, is ``no_form``.
 
 While a fill runs, the page is watched passively (``request``, ``framenavigated`` and ``popup``
-events; nothing is intercepted). A request that is not a GET, a main-frame navigation or a popup
-stops the fill at once with ``page_acted``, records what happened (method and host only), and
-carries the plain notice that the page may have sent the form. A fill returns as soon as it
-stops and hands the window to Bruno; the worker keeps the slot until he closes the window or
-the companion stops, and says so on stderr when the stop closes it.
+events; nothing is intercepted but requests to job boards). A request that is not a GET, a
+main-frame navigation or a popup stops the fill at once with ``page_acted``, records what
+happened (method and host only), and carries the plain notice that the page may have sent the
+form. A fill returns as soon as it stops and hands the window to Bruno; the worker keeps the
+slot until he closes the window or the companion stops, and says so on stderr when the stop
+closes it.
 
 Every operation has a deadline under the container client's timeout; on it, a fill returns what
 it set with ``deadline``. Every failure is a closed :class:`~propulse.domain.driver.DriverStatus`;
@@ -31,7 +51,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final
 
-from playwright.sync_api import Browser, Frame, Page, Request
+from playwright.sync_api import Browser, Page
 from playwright.sync_api import Error as PlaywrightError
 
 from companion import console
@@ -45,7 +65,9 @@ from companion.driver._dom import (
 )
 from companion.driver._fill import WindowClosedError, fill_entry
 from companion.driver._launch import BrowserChannelError, BrowserLauncher
-from companion.driver._policy import HostFloor, HostPolicy, origin_of, production_floor
+from companion.driver._policy import HostFloor, HostPolicy, Origin, origin_of, production_floor
+from companion.driver._walls import survey_walls, wait_for_content
+from companion.driver._watch import Gate, JobBoardBlock, Stop, Watch, is_job_board_url
 from propulse.domain.driver import (
     BROWSER_REMEDY,
     CHANNEL_REMEDY,
@@ -57,10 +79,11 @@ from propulse.domain.driver import (
     FillResult,
     FormRequest,
     ObservedForm,
-    PageAction,
-    PageActionKind,
+    WallMarker,
     request_host,
 )
+from propulse.domain.form_hosts import is_identity_host
+from propulse.domain.job_boards import job_board_of
 
 NAVIGATION_TIMEOUT_MS: Final = 30_000
 """How long a page may take to load before the operation ends ``navigation_failed``."""
@@ -78,7 +101,6 @@ HANDED_OVER_CLOSING: Final = (
     "propulse companion: closing the form window handed over after a fill; "
     "anything not submitted in it is lost"
 )
-_OBSERVED_EVENTS: Final = ("request", "framenavigated", "popup")
 
 type _Fallback[R] = Callable[[DriverStatus, str | None], R]
 type _Job[R] = Callable[[Page], tuple[R, bool]]
@@ -117,11 +139,16 @@ class DriverStop:
 
 
 class _NavigationError(Exception):
-    """The page did not load, landed on a refused host, or the window was closed."""
+    """The page did not load, landed on a refused host or a wall, or the window was closed."""
 
-    def __init__(self, status: DriverStatus) -> None:
-        super().__init__(status.value)
-        self.status = status
+    def __init__(self, stop: Stop) -> None:
+        super().__init__(stop.status.value)
+        self.stop = stop
+
+    @classmethod
+    def of(cls, status: DriverStatus) -> "_NavigationError":
+        """A stop with ``status`` alone."""
+        return cls(Stop(status))
 
 
 @dataclass
@@ -141,74 +168,82 @@ class _Op[R]:
             return not self.abandoned
 
 
-class _Watch:
-    """Passive observation of what the page does by itself while a form is filled."""
-
-    def __init__(self, page: Page) -> None:
-        self.armed = False
-        self.actions: list[PageAction] = []
-        page.on("request", self._request)
-        page.on("framenavigated", self._navigated)
-        page.on("popup", self._popup)
-
-    def _record(self, kind: PageActionKind, url: str, method: str | None = None) -> None:
-        if self.armed:
-            self.actions.append(PageAction(kind=kind, method=method, host=request_host(url)))
-
-    def _request(self, request: Request) -> None:
-        if request.method != "GET":
-            self._record(PageActionKind.REQUEST, request.url, request.method)
-
-    def _navigated(self, frame: Frame) -> None:
-        if frame.parent_frame is None:
-            self._record(PageActionKind.NAVIGATION, frame.url)
-
-    def _popup(self, popup: Page) -> None:
-        self._record(PageActionKind.POPUP, popup.url)
-
-
 def _closed_or(page: Page, status: DriverStatus) -> DriverStatus:
     return DriverStatus.WINDOW_CLOSED if page.is_closed() else status
 
 
 @dataclass(frozen=True)
 class _Context:
-    """What a job needs besides the page: the admission check, the deadline, the upload root."""
+    """What a job needs besides the page: the URL gate, the deadline, the upload root."""
 
-    admits: Callable[[str], bool]
+    gate: Gate
     budget: Budget
     upload_root: Path | None
+    block: JobBoardBlock
 
 
-def _navigate(page: Page, url: str, context: _Context) -> None:
+def _navigate(page: Page, url: str, context: _Context, watch: Watch) -> None:
     """Load ``url``, wait for the load event, and check where the page landed.
 
     Raises:
-        _NavigationError: The load failed, answered an HTTP error, landed on a refused host,
-            or the window closed.
+        _NavigationError: The load failed (on a job board when its hops headed for one),
+            answered an HTTP error, landed on a job board, a sign-in provider or a refused
+            host, or the window closed.
     """
     try:
         response = page.goto(url, wait_until="load", timeout=NAVIGATION_TIMEOUT_MS)
     except PlaywrightError as error:
-        raise _NavigationError(_closed_or(page, DriverStatus.NAVIGATION_FAILED)) from error
-    if not context.admits(page.url):
-        raise _NavigationError(DriverStatus.HOST_REFUSED)
+        board = watch.refused(context.gate, boards_only=True)  # blocked on its way to a board
+        if board is not None:
+            raise _NavigationError(board) from error
+        raise _NavigationError.of(_closed_or(page, DriverStatus.NAVIGATION_FAILED)) from error
+    stop = context.gate(page.url)
+    if stop is not None:
+        raise _NavigationError(stop)
     if response is not None and not response.ok:
-        raise _NavigationError(DriverStatus.NAVIGATION_FAILED)
+        raise _NavigationError.of(DriverStatus.NAVIGATION_FAILED)
+
+
+def _check_walls(page: Page, context: _Context, *, light: bool = False) -> tuple[WallMarker, ...]:
+    """Run the wall check; the markers seen when there is no wall (``captcha_on_submit``).
+
+    Raises:
+        _NavigationError: The page is a wall, with its status and markers.
+    """
+    survey = survey_walls(page, context.budget, light=light)
+    if survey.status is not None:
+        raise _NavigationError(Stop(survey.status, markers=survey.markers))
+    return survey.markers
+
+
+def _stopped_form(host: str, stop: Stop) -> ObservedForm:
+    return ObservedForm(
+        host=host, status=stop.status, refused_as=stop.refused_as, wall_markers=stop.markers
+    )
+
+
+def _stopped_fill(host: str, stop: Stop) -> FillResult:
+    return FillResult(
+        host=host, status=stop.status, refused_as=stop.refused_as, wall_markers=stop.markers
+    )
 
 
 def _read(page: Page, url: str, host: str, context: _Context) -> tuple[ObservedForm, bool]:
     """Read the form at ``url``; the window is never handed over after a read."""
+    watch = Watch(page, context.block)
     try:
-        _navigate(page, url, context)
+        _navigate(page, url, context, watch)
+        wait_for_content(page)
+        markers = _check_walls(page, context)
         controls = read_controls(page, context.budget)
         if not controls.controls:
             wait_for_a_control(page)
+            markers = _check_walls(page, context)  # a client-rendered step may be a wall
             controls = read_controls(page, context.budget)
         submits = survey_submit_controls(page, context.budget)
         framed = form_in_frame(page)
     except _NavigationError as stopped:
-        return ObservedForm(host=host, status=stopped.status), False
+        return _stopped_form(host, stopped.stop), False
     except DeadlineError:
         return ObservedForm(host=host, status=DriverStatus.DEADLINE), False
     except PlaywrightError:
@@ -225,66 +260,111 @@ def _read(page: Page, url: str, host: str, context: _Context) -> tuple[ObservedF
         controls_truncated=controls.truncated,
         submit_controls=submits.controls,
         submit_controls_truncated=submits.truncated,
+        wall_markers=markers,
     )
     return form, False
 
 
-def _set_entries(
-    page: Page, plan: FillPlan, context: _Context, watch: _Watch
-) -> tuple[DriverStatus, list[FilledControl], list[DeclinedControl]]:
+@dataclass
+class _Entries:
+    """What a fill set and declined so far, and why it stopped."""
+
+    stop: Stop = field(default_factory=lambda: Stop(DriverStatus.OK))
+    filled: list[FilledControl] = field(default_factory=list)
+    declined: list[DeclinedControl] = field(default_factory=list)
+
+    def ended(self, stop: Stop | DriverStatus) -> "_Entries":
+        self.stop = stop if isinstance(stop, Stop) else Stop(stop)
+        return self
+
+
+def _before_set(page: Page, context: _Context, watch: Watch, *, first: bool) -> Stop | None:
+    """Why the next value must not be set, or ``None`` when it may.
+
+    Raises:
+        _NavigationError: The page has become a wall (in full before the first value, in the
+            light form before each other).
+        DeadlineError: The operation's deadline passed.
+    """
+    context.budget.guard()
+    stop = _refused(page, context, watch)  # named before the page's own actions
+    if stop is not None:
+        return stop
+    if watch.actions:
+        return Stop(DriverStatus.PAGE_ACTED)
+    _check_walls(page, context, light=not first)
+    return None
+
+
+def _refused(page: Page, context: _Context, watch: Watch) -> Stop | None:
+    """A refusal of where the page is, or of where it or a popup headed meanwhile."""
+    # Where the page headed first: an aborted job-board load leaves an error page behind.
+    return watch.refused(context.gate) or context.gate(page.url)
+
+
+def _set_entries(page: Page, plan: FillPlan, context: _Context, watch: Watch) -> _Entries:
     """Set each entry in turn, stopping at the first sign the fill must not go on."""
-    filled: list[FilledControl] = []
-    declined: list[DeclinedControl] = []
-    for entry in plan.entries:
+    done = _Entries()
+    for position, entry in enumerate(plan.entries):
         try:
-            context.budget.guard()
-            if watch.actions:
-                return DriverStatus.PAGE_ACTED, filled, declined
-            if not context.admits(page.url):
-                return DriverStatus.HOST_REFUSED, filled, declined
+            stop = _before_set(page, context, watch, first=position == 0)
+            if stop is not None:
+                return done.ended(stop)
             outcome = fill_entry(page, entry, context.upload_root)
             if isinstance(outcome, FilledControl):
-                filled.append(outcome)
+                done.filled.append(outcome)
             else:
-                declined.append(outcome)
+                done.declined.append(outcome)
             page.wait_for_timeout(SETTLE_MS)
+        except _NavigationError as walled:
+            return done.ended(walled.stop)
         except DeadlineError:
-            return DriverStatus.DEADLINE, filled, declined
+            return done.ended(DriverStatus.DEADLINE)
         except WindowClosedError:
-            return DriverStatus.WINDOW_CLOSED, filled, declined
+            return done.ended(DriverStatus.WINDOW_CLOSED)
         except PlaywrightError:
-            return _closed_or(page, DriverStatus.FAILED), filled, declined
+            return done.ended(_closed_or(page, DriverStatus.FAILED))
+    try:
+        stop = _refused(page, context, watch)
+    except PlaywrightError:
+        return done.ended(_closed_or(page, DriverStatus.FAILED))
+    if stop is not None:
+        return done.ended(stop)
     if watch.actions:
-        return DriverStatus.PAGE_ACTED, filled, declined
-    return _closed_or(page, DriverStatus.OK), filled, declined
+        return done.ended(DriverStatus.PAGE_ACTED)
+    return done.ended(_closed_or(page, DriverStatus.OK))
 
 
 def _fill(page: Page, plan: FillPlan, host: str, context: _Context) -> tuple[FillResult, bool]:
-    """Enumerate the submit-like controls, then set each entry while watching the page."""
-    watch = _Watch(page)
+    """Check for a wall, enumerate the submit-like controls, then set each entry, watching."""
+    watch = Watch(page, context.block)
     try:
-        _navigate(page, plan.url, context)
-        watch.armed = True
+        _navigate(page, plan.url, context, watch)
+        watch.arm()
+        wait_for_content(page)
+        markers = _check_walls(page, context)
         survey = survey_submit_controls(page, context.budget)  # before the first value is set
     except _NavigationError as stopped:
-        return FillResult(host=host, status=stopped.status), False
+        return _stopped_fill(host, stopped.stop), False
     except DeadlineError:
         return FillResult(host=host, status=DriverStatus.DEADLINE), False
     except PlaywrightError:
         return FillResult(host=host, status=_closed_or(page, DriverStatus.FAILED)), False
-    status, filled, declined = _set_entries(page, plan, context, watch)
-    acted = status is DriverStatus.PAGE_ACTED
+    done = _set_entries(page, plan, context, watch)
+    stop = done.stop
     result = FillResult(
         host=host,
-        status=status,
-        filled=tuple(filled),
-        declined=tuple(declined),
+        status=stop.status,
+        filled=tuple(done.filled),
+        declined=tuple(done.declined),
         submit_controls=survey.controls,
         submit_controls_truncated=survey.truncated,
         page_actions=tuple(watch.actions),
-        notice=PAGE_ACTED_NOTICE if acted else None,
+        notice=PAGE_ACTED_NOTICE if stop.status is DriverStatus.PAGE_ACTED else None,
+        refused_as=stop.refused_as,
+        wall_markers=stop.markers or markers,
     )
-    return result, status in {DriverStatus.OK, DriverStatus.PAGE_ACTED}
+    return result, stop.status in {DriverStatus.OK, DriverStatus.PAGE_ACTED}
 
 
 class FormDriver:
@@ -305,8 +385,8 @@ class FormDriver:
         """Wire the driver; nothing is launched until an operation runs.
 
         Args:
-            policy: Whether a scheme, host and port may be opened; ``REFUSE_ALL`` in production
-                until story 6.2.
+            policy: Whether a scheme, host and port may be opened; ``EMPLOYER_ATS`` in
+                production. The job-board denylist is asked before it, whatever it is.
             launcher: Opens the visible browser for one operation (``visible_launcher``).
             stop: The companion's stop: a handed-over window is then closed.
             upload_root: The only directory files are uploaded from (the export directory);
@@ -342,8 +422,9 @@ class FormDriver:
         def fallback(status: DriverStatus, remedy: str | None) -> ObservedForm:
             return ObservedForm(host=host, status=status, remedy=remedy)
 
-        if not self._admits(request.url):
-            return fallback(DriverStatus.HOST_REFUSED, None)
+        refused = self._gate(request.url, landing=False)
+        if refused is not None:  # a refused URL never launches a browser
+            return _stopped_form(host, refused)
         return self._run(lambda page, ctx: _read(page, request.url, host, ctx), fallback)
 
     def fill_form(self, plan: FillPlan) -> FillResult:
@@ -362,12 +443,29 @@ class FormDriver:
         def fallback(status: DriverStatus, remedy: str | None) -> FillResult:
             return FillResult(host=host, status=status, remedy=remedy)
 
-        if not self._admits(plan.url):
-            return fallback(DriverStatus.HOST_REFUSED, None)
+        refused = self._gate(plan.url, landing=False)
+        if refused is not None:  # a refused URL never launches a browser
+            return _stopped_fill(host, refused)
         return self._run(lambda page, ctx: _fill(page, plan, host, ctx), fallback)
 
-    def _admits(self, url: str) -> bool:
+    def _gate(self, url: str, *, landing: bool = True) -> Stop | None:
+        """Why ``url`` may not be opened or stayed on, or ``None`` when it may.
+
+        The job-board denylist is asked first, whatever the floor and the policy say; then the
+        floor, then the policy. A page that landed on a known sign-in provider is a login wall.
+        """
         origin = origin_of(url)
+        host = request_host(url) if origin is None else origin.host
+        board = job_board_of(host) if host else None
+        if board is not None:
+            return Stop(DriverStatus.JOB_BOARD_REFUSED, refused_as=board)
+        if self._admits(origin):
+            return None
+        if landing and host and is_identity_host(host):
+            return Stop(DriverStatus.LOGIN_REQUIRED, markers=(WallMarker.IDENTITY_PROVIDER,))
+        return Stop(DriverStatus.HOST_REFUSED)
+
+    def _admits(self, origin: Origin | None) -> bool:
         try:
             return (
                 origin is not None
@@ -382,14 +480,15 @@ class FormDriver:
         if not self._slot.acquire(blocking=False):
             return fallback(DriverStatus.DRIVER_BUSY, None)
         context = _Context(
-            self._admits,
+            self._gate,
             Budget(self._clock() + self._deadline_seconds, self._clock),
             self._upload_root,
+            JobBoardBlock(),
         )
         op: _Op[R] = _Op()
         worker = threading.Thread(
             target=self._work,
-            args=(lambda page: job(page, context), fallback, op),
+            args=(lambda page: job(page, context), fallback, op, context.block),
             name="propulse-form-driver",
             daemon=False,
         )
@@ -407,7 +506,9 @@ class FormDriver:
                     return fallback(DriverStatus.DEADLINE, None)
         return op.box[0] if op.box else fallback(DriverStatus.FAILED, None)
 
-    def _work[R](self, job: _Job[R], fallback: _Fallback[R], op: _Op[R]) -> None:
+    def _work[R](
+        self, job: _Job[R], fallback: _Fallback[R], op: _Op[R], block: JobBoardBlock
+    ) -> None:
         """The worker: launch, open a fresh context, run ``job``, hold or close, release."""
         try:
             with ExitStack() as stack:
@@ -419,7 +520,7 @@ class FormDriver:
                 except Exception:  # no channel installed, no Playwright driver, a refused launch
                     op.give(fallback(DriverStatus.DRIVER_UNAVAILABLE, BROWSER_REMEDY))
                     return
-                self._operate(browser, job, op)
+                self._operate(browser, job, op, block)
         except Exception:  # closing the browser failed: the result, if any, stands
             op.give(fallback(DriverStatus.FAILED, None))
         finally:
@@ -427,9 +528,13 @@ class FormDriver:
             self._slot.release()
             op.ready.set()
 
-    def _operate[R](self, browser: Browser, job: _Job[R], op: _Op[R]) -> None:
+    def _operate[R](
+        self, browser: Browser, job: _Job[R], op: _Op[R], abort_job_board: JobBoardBlock
+    ) -> None:
         context = browser.new_context(accept_downloads=False)
         try:
+            # The one route: requests to job-board hosts are aborted, for the window's whole life.
+            context.route(is_job_board_url, abort_job_board)
             page = context.new_page()
             result, hand_over = job(page)
             waited = op.give(result)
@@ -440,8 +545,16 @@ class FormDriver:
             context.close()
 
     def _hold(self, page: Page, browser: Browser) -> None:
-        """Keep the handed-over window until it is closed or the companion stops."""
+        """Keep the handed-over window until it is closed or the companion stops.
+
+        The wait is Playwright's own, so the job-board route keeps answering while Bruno uses
+        the window: a sync handler runs only while the worker is inside a Playwright call.
+        """
         while not page.is_closed() and browser.is_connected():
-            if self._stop.wait(self._poll_seconds):
+            if self._stop.is_set():
                 console.say(HANDED_OVER_CLOSING)
+                return
+            try:
+                page.wait_for_timeout(self._poll_seconds * 1000)
+            except PlaywrightError:
                 return

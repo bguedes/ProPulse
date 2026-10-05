@@ -25,7 +25,9 @@ from propulse.domain.driver import (
     PageActionKind,
     SubmitControl,
     SubmitKind,
+    WallMarker,
 )
+from propulse.pipeline import form_driving
 from propulse.pipeline.form_driving import FILLED_EVENT, READ_EVENT, FormDriving
 from tests.fixtures.cv.fakes import RecordingSink
 
@@ -116,6 +118,8 @@ def test_a_fill_writes_one_entry_naming_host_touched_declined_and_untouched_subm
         "submit_controls_truncated": False,
         "page_actions": (),
         "notice": None,
+        "refused_as": None,
+        "wall_markers": (),
     }
     assert entry.detail is not None
     assert entry.detail["declined"] == [
@@ -146,6 +150,8 @@ def test_a_read_writes_one_entry_with_the_counts(sink: RecordingSink) -> None:
         "controls_truncated": False,
         "submit_controls_untouched": 2,
         "submit_controls_truncated": False,
+        "refused_as": None,
+        "wall_markers": (),
     }
 
 
@@ -158,6 +164,9 @@ def test_a_read_writes_one_entry_with_the_counts(sink: RecordingSink) -> None:
         (DriverStatus.DRIVER_UNAVAILABLE, "error"),
         (DriverStatus.NAVIGATION_FAILED, "error"),
         (DriverStatus.FAILED, "error"),
+        (DriverStatus.CAPTCHA, "warning"),
+        (DriverStatus.LOGIN_REQUIRED, "warning"),
+        (DriverStatus.ACCOUNT_REQUIRED, "warning"),
     ],
 )
 def test_every_outcome_writes_exactly_one_entry(
@@ -248,3 +257,82 @@ def test_a_page_that_acted_is_audited_with_what_it_did_and_the_notice(
     assert entry.payload is not None
     assert entry.payload["page_actions"] == ("request POST boards.greenhouse.io",)
     assert entry.payload["notice"] == PAGE_ACTED_NOTICE
+
+
+def test_every_status_has_its_level() -> None:
+    assert set(form_driving._LEVELS) == set(DriverStatus)
+    for status in (
+        DriverStatus.JOB_BOARD_REFUSED,
+        DriverStatus.CAPTCHA,
+        DriverStatus.LOGIN_REQUIRED,
+        DriverStatus.ACCOUNT_REQUIRED,
+    ):
+        assert form_driving._LEVELS[status] == "warning"
+
+
+def test_a_job_board_refusal_names_the_board_in_one_entry_each(sink: RecordingSink) -> None:
+    linkedin = "https://www.linkedin.com/jobs/view/1"
+    service = FormDriving(
+        FakeDriver(
+            form=ObservedForm(
+                host="www.linkedin.com",
+                status=DriverStatus.JOB_BOARD_REFUSED,
+                refused_as="linkedin.com",
+            ),
+            result=FillResult(
+                host="www.linkedin.com",
+                status=DriverStatus.JOB_BOARD_REFUSED,
+                refused_as="linkedin.com",
+            ),
+        )
+    )
+
+    service.read_form(FormRequest(url=linkedin))
+    service.fill_form(FillPlan(url=linkedin, entries=PLAN.entries))
+
+    assert [(e.event, e.status, e.level) for e in sink.entries] == [
+        (READ_EVENT, "job_board_refused", "warning"),
+        (FILLED_EVENT, "job_board_refused", "warning"),
+    ]
+    for entry in sink.entries:
+        assert entry.payload is not None
+        assert entry.payload["host"] == "www.linkedin.com"
+        assert entry.payload["refused_as"] == "linkedin.com"
+        assert entry.payload["wall_markers"] == ()
+    assert TYPED_SENTINEL not in sink.dumps()
+
+
+def test_a_wall_is_audited_with_its_markers_and_no_page_text(
+    sink: RecordingSink, capsys: pytest.CaptureFixture[str]
+) -> None:
+    markers = (WallMarker.NEW_PASSWORD_FIELD, WallMarker.ACCOUNT_WORDS)
+    service = FormDriving(
+        FakeDriver(
+            form=ObservedForm(
+                host="acme.wd5.myworkdayjobs.com",
+                status=DriverStatus.ACCOUNT_REQUIRED,
+                wall_markers=markers,
+            ),
+            result=FillResult(
+                host="acme.wd5.myworkdayjobs.com",
+                status=DriverStatus.CAPTCHA,
+                wall_markers=(WallMarker.CHALLENGE_WIDGET,),
+            ),
+        )
+    )
+
+    service.read_form(FormRequest(url=URL), offer_id=OFFER)
+    service.fill_form(PLAN, offer_id=OFFER)
+
+    read, filled = sink.entries
+    assert read.payload is not None and filled.payload is not None
+    assert (read.status, read.payload["wall_markers"]) == (
+        "account_required",
+        ("new_password_field", "account_words"),
+    )
+    assert read.payload["refused_as"] is None
+    assert (filled.status, filled.payload["wall_markers"]) == ("captcha", ("challenge_widget",))
+    assert filled.payload["touched"] == ()
+    assert TYPED_SENTINEL not in sink.dumps()
+    out = capsys.readouterr()
+    assert TYPED_SENTINEL not in out.out + out.err

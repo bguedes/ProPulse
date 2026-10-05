@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Fixture page reached on a login path</title>
+<script>
+  document.addEventListener("submit", function () {
+    navigator.sendBeacon("/submit-event");
+  }, true);
+</script>
+</head>
+<body>
+<h1>Continue</h1>
+<form action="/submitted" method="post">
+  <label for="who">Email</label>
+  <input id="who" name="who" type="email">
+  <label for="full">Full name</label>
+  <input id="full" name="full" type="text">
+  <button type="submit">Next</button>
+</form>
+</body>
+</html>

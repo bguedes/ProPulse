@@ -17,6 +17,7 @@ from propulse.domain.driver import (
     ObservedForm,
     SubmitControl,
     SubmitKind,
+    WallMarker,
     request_host,
 )
 
@@ -41,6 +42,9 @@ ALLOWED_SUBMIT_NAMES = {
     ("FillResult", "submit_controls_truncated"),
 }
 """The only fields naming submit: the lists of untouched :class:`SubmitControl` and their caps."""
+ALLOWED_SUBMIT_VALUES = [WallMarker.CAPTCHA_ON_SUBMIT.value]
+"""The one enum value naming submit: a marker of what the wall check saw (an invisible CAPTCHA that
+runs on the user's own submit), which asks for nothing."""
 
 
 def test_the_status_enum_is_closed() -> None:
@@ -56,6 +60,10 @@ def test_the_status_enum_is_closed() -> None:
         "page_acted",
         "form_in_frame",
         "no_form",
+        "job_board_refused",
+        "captcha",
+        "login_required",
+        "account_required",
     }
 
 
@@ -70,7 +78,7 @@ def test_no_field_name_or_enum_value_could_ask_for_a_submit() -> None:
     values = [member.value for enum in ENUMS for member in enum if "submit" in member.value]
 
     assert fields == ALLOWED_SUBMIT_NAMES
-    assert values == []
+    assert values == ALLOWED_SUBMIT_VALUES
     assert set(SubmitControl.model_fields) == {"label", "kind", "touched"}
     assert [model.__name__ for model in MODELS if "submit" in model.__name__.lower()] == [
         "SubmitControl"
@@ -154,3 +162,68 @@ def test_results_round_trip_through_json() -> None:
 
     assert ObservedForm.model_validate_json(form.model_dump_json()) == form
     assert FillResult.model_validate_json(result.model_dump_json()) == result
+
+
+def test_the_clipboard_fallback_is_every_status_but_ok() -> None:
+    assert set(driver.CLIPBOARD_FALLBACK) == set(DriverStatus) - {DriverStatus.OK}
+    for status in (
+        DriverStatus.JOB_BOARD_REFUSED,
+        DriverStatus.CAPTCHA,
+        DriverStatus.LOGIN_REQUIRED,
+        DriverStatus.ACCOUNT_REQUIRED,
+        DriverStatus.HOST_REFUSED,
+    ):
+        assert status in driver.CLIPBOARD_FALLBACK
+
+
+def test_the_wall_markers_are_closed() -> None:
+    assert {marker.value for marker in WallMarker} == {
+        "challenge_frame",
+        "challenge_widget",
+        "challenge_interstitial",
+        "captcha_on_submit",
+        "password_field",
+        "new_password_field",
+        "account_control",
+        "account_words",
+        "sign_in_control",
+        "identifier_first",
+        "identity_provider",
+        "login_path",
+    }
+    assert {
+        DriverStatus.CAPTCHA,
+        DriverStatus.LOGIN_REQUIRED,
+        DriverStatus.ACCOUNT_REQUIRED,
+    } == driver.WALL_STATUSES
+
+
+@pytest.mark.parametrize("model", [ObservedForm, FillResult])
+def test_refused_as_is_set_exactly_with_job_board_refused(model: type[BaseModel]) -> None:
+    refused = model(
+        host="www.linkedin.com", status=DriverStatus.JOB_BOARD_REFUSED, refused_as="linkedin.com"
+    )
+    assert refused.refused_as == "linkedin.com"  # type: ignore[attr-defined]
+    with pytest.raises(ValidationError):
+        model(host="www.linkedin.com", status=DriverStatus.JOB_BOARD_REFUSED)
+    with pytest.raises(ValidationError):
+        model(host="h", status=DriverStatus.HOST_REFUSED, refused_as="linkedin.com")
+    assert model(host="h", status=DriverStatus.OK).refused_as is None  # type: ignore[attr-defined]
+
+
+def test_wall_markers_travel_through_json_and_refuse_unknown_names() -> None:
+    form = ObservedForm(
+        host="h",
+        status=DriverStatus.LOGIN_REQUIRED,
+        wall_markers=(WallMarker.PASSWORD_FIELD, WallMarker.LOGIN_PATH),
+    )
+    result = FillResult(
+        host="h", status=DriverStatus.OK, wall_markers=(WallMarker.CAPTCHA_ON_SUBMIT,)
+    )
+
+    assert ObservedForm.model_validate_json(form.model_dump_json()) == form
+    assert FillResult.model_validate_json(result.model_dump_json()) == result
+    with pytest.raises(ValidationError):
+        ObservedForm.model_validate(
+            {"host": "h", "status": "captcha", "wall_markers": ["page text"]}
+        )

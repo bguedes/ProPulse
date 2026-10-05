@@ -13,7 +13,9 @@ to fit the payload, never its reference; ``detail`` (the audit row only) keeps e
 A checked radio or checkbox is recorded exactly like a typed field. When the page itself acted
 during a fill (``page_acted``), the entry lists what it did, by kind, method and host, and
 carries the notice that the page may have sent the form, so Bruno checks the employer's site
-before marking anything. No value is ever recorded, not even hashed: the plan's values never
+before marking anything. A refusal or a wall (story 6.2) names the job board it was refused as
+(``refused_as``) and the closed wall markers of what the driver saw, never page text. No value
+is ever recorded, not even hashed: the plan's values never
 reach an entry or stdout (AD-18).
 """
 
@@ -32,6 +34,7 @@ from propulse.domain.driver import (
     FormRequest,
     ObservedForm,
     PageAction,
+    WallMarker,
     request_host,
 )
 from propulse.domain.hashing import short_hash
@@ -48,6 +51,14 @@ _LEVELS: Final[Mapping[DriverStatus, observability.Level]] = {
     DriverStatus.FORM_IN_FRAME: "warning",
     DriverStatus.NO_FORM: "warning",
     DriverStatus.PAGE_ACTED: "error",
+    DriverStatus.JOB_BOARD_REFUSED: "warning",
+    DriverStatus.CAPTCHA: "warning",
+    DriverStatus.LOGIN_REQUIRED: "warning",
+    DriverStatus.ACCOUNT_REQUIRED: "warning",
+    DriverStatus.DRIVER_UNAVAILABLE: "error",
+    DriverStatus.NAVIGATION_FAILED: "error",
+    DriverStatus.FAILED: "error",
+    DriverStatus.DEADLINE: "error",
 }
 
 
@@ -97,6 +108,10 @@ def _level(status: DriverStatus) -> observability.Level:
     return _LEVELS.get(status, "error")
 
 
+def _markers(markers: Sequence[WallMarker]) -> tuple[str, ...]:
+    return tuple(marker.value for marker in markers)
+
+
 class FormDriving:
     """Asks the form driver to read or fill a form, and audits each operation once."""
 
@@ -136,6 +151,8 @@ class FormDriving:
                 "controls_truncated": form.controls_truncated,
                 "submit_controls_untouched": len(form.submit_controls),
                 "submit_controls_truncated": form.submit_controls_truncated,
+                "refused_as": form.refused_as,
+                "wall_markers": _markers(form.wall_markers),
             },
         )
         return form
@@ -170,6 +187,8 @@ class FormDriving:
                 "submit_controls_truncated": result.submit_controls_truncated,
                 "page_actions": _actions(result.page_actions),
                 "notice": result.notice,
+                "refused_as": result.refused_as,
+                "wall_markers": _markers(result.wall_markers),
             },
             detail=_fill_detail(result),
         )

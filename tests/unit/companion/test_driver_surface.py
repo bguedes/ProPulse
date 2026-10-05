@@ -7,7 +7,9 @@ clicks, presses keys, dispatches events or runs page script, on ``check``/``unch
 ``set_checked`` outside the one audited choice helper, on dynamic attribute access, and on any
 ``headless`` but the literal ``False`` at the single launch site, which also pins
 ``chromium_sandbox=True``. The only page events the driver listens to are the passive
-``request``, ``framenavigated`` and ``popup``. With the browser witness in
+``request``, ``framenavigated`` and ``popup``. The one ``route`` is the job-board block (story 6.2):
+installed once, in ``_operate``, with the job-board predicate and the abort handler, and named
+nowhere else. With the browser witness in
 ``tests/integration/test_form_driver_browser.py``, this is the CI gate of "ProPulse has no
 operation that submits an application" (``docs/claims.md``).
 """
@@ -87,6 +89,8 @@ BANNED_IN_STRINGS: Final = re.compile(
 """Strings may name ``submit`` and ``type`` (DOM vocabulary: ``input[type=submit]``), no code."""
 OBSERVED_EVENTS: Final = frozenset({"request", "framenavigated", "popup"})
 """The only page events the driver may listen to: passive observation, no interception."""
+ROUTE_SITE: Final = ("_driver.py", "_operate", ["is_job_board_url", "abort_job_board"])
+"""The one ``route``: job-board hosts aborted, for the window's whole life (story 6.2)."""
 CHOICE_CALLS: Final = frozenset({"check", "uncheck", "set_checked"})
 CHOICE_HELPER: Final = "_set_choice"
 
@@ -152,6 +156,7 @@ def test_the_protocol_serves_status_and_exactly_the_two_operations() -> None:
 def test_the_package_exports_only_the_driver_and_its_constructor_seams() -> None:
     assert set(driver_package.__all__) == {
         "FormDriver",
+        "EMPLOYER_ATS",
         "REFUSE_ALL",
         "HostPolicy",
         "BrowserLauncher",
@@ -214,12 +219,72 @@ def test_no_environment_variable_or_config_key_enables_submitting_clicking_or_he
 # --------------------------------------------------------------------------- the source
 
 
+def _route_sites() -> list[tuple[str, str, list[str], int]]:
+    """Every ``.route`` attribute in the driver: module, function, call arguments, line."""
+    sites = []
+    for path in _sources():
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        owner = _enclosing_functions(tree)
+        calls = {
+            id(node.func): node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+        }
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Attribute) and node.attr == "route":
+                call = calls.get(id(node))
+                names = [] if call is None else [getattr(arg, "id", "?") for arg in call.args]
+                sites.append((path.name, owner[id(node)], names, node.lineno))
+    return sites
+
+
+def test_the_one_route_is_pinned_to_the_job_board_predicate() -> None:
+    from companion.driver._watch import JobBoardBlock, is_job_board_url  # noqa: PLC0415
+
+    assert [(module, function, names) for module, function, names, _ in _route_sites()] == [
+        ROUTE_SITE
+    ]
+    assert is_job_board_url("https://www.linkedin.com/jobs/view/1")
+    assert is_job_board_url("https://uk.indeed.com/x")
+    assert not is_job_board_url("https://boards.greenhouse.io/acme/jobs/1")
+    assert not is_job_board_url("https://127.0.0.1:8765/application.html")
+    assert not is_job_board_url("about:blank")
+
+    class Blocked:
+        def __init__(self, navigation: bool) -> None:
+            self.aborted: list[str] = []
+            main = type("Main", (), {"parent_frame": None})()
+            self.request = type(
+                "Req",
+                (),
+                {
+                    "url": "https://www.linkedin.com/jobs/view/1",
+                    "frame": main,
+                    "is_navigation_request": lambda _self: navigation,
+                },
+            )()
+
+        def abort(self, code: str) -> None:
+            self.aborted.append(code)
+
+    abort_job_board = JobBoardBlock()
+    script, navigation = Blocked(navigation=False), Blocked(navigation=True)
+    abort_job_board(script)  # type: ignore[arg-type]
+    abort_job_board(navigation)  # type: ignore[arg-type]
+    # Aborted, never continued or fulfilled; only the navigation is remembered.
+    assert script.aborted == navigation.aborted == ["blockedbyclient"]
+    assert abort_job_board.navigations == ["https://www.linkedin.com/jobs/view/1"]
+
+
 def test_no_banned_api_is_named_anywhere_in_the_driver() -> None:
     offences = []
+    allowed_route = {(site[0], site[3]) for site in _route_sites() if site[:3] == ROUTE_SITE}
     for path in _sources():
         tree = ast.parse(path.read_text(encoding="utf-8"))
         docstrings = _docstrings(tree)
         for node in ast.walk(tree):
+            if isinstance(node, ast.Attribute) and (path.name, node.lineno) in allowed_route:
+                continue
             if isinstance(node, ast.Attribute) and node.attr in BANNED | DYNAMIC_ATTRIBUTES:
                 offences.append(f"{path.name}:{node.lineno} .{node.attr}")
             elif isinstance(node, ast.Name) and node.id in BANNED | DYNAMIC:

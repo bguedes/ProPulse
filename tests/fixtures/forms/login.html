@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Fixture sign-in step</title>
+<script>
+  document.addEventListener("submit", function () {
+    navigator.sendBeacon("/submit-event");
+  }, true);
+</script>
+</head>
+<body>
+<h1>Sign in to continue your application</h1>
+<form action="/submitted" method="post">
+  <label for="login_email">Email</label>
+  <input id="login_email" name="login_email" type="email" autocomplete="username">
+  <label for="login_secret">Password</label>
+  <input id="login_secret" name="login_secret" type="password" autocomplete="current-password">
+  <button type="submit">Continue</button>
+</form>
+</body>
+</html>

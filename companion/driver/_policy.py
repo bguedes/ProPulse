@@ -7,10 +7,14 @@ production floor admits only ``https`` on a public DNS name: no IP literal, no `
 host, and no character outside ``a-z``, ``0-9``, ``-`` and ``.``. The host policy is asked only
 after the floor admits.
 
-Production passes :data:`REFUSE_ALL` until story 6.2 supplies the employer-ATS allowlist
-(Bruno's decision 4, 2026-10-04). The tests inject a policy that admits only their loopback
-fixture server, and bypass the floor through the driver's explicit ``floor`` constructor seam;
-both live under ``tests/``, and no setting or variable can lower the floor.
+Production passes :data:`EMPLOYER_ATS` (story 6.2): the form hosts of ADR-0008's five ATS
+families, declared in :mod:`propulse.domain.form_hosts`, and nothing else. It takes nothing but
+the scheme, the host and the port, so no registry entry, file, setting or variable can widen it.
+The job-board denylist is asked by the driver itself before the floor and the policy, whatever
+policy it was given. :data:`REFUSE_ALL` stays for tests and seams. The tests inject a policy that
+admits only their loopback fixture server, and bypass the floor through the driver's explicit
+``floor`` constructor seam; both live under ``tests/``, and no setting or variable can lower the
+floor.
 """
 
 import ipaddress
@@ -19,6 +23,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Final
 from urllib.parse import urlsplit
+
+from propulse.domain.form_hosts import form_host_verdict
 
 HTTPS: Final = "https"
 _HOST_CHARACTERS: Final = re.compile(r"^[a-z0-9.-]+$")
@@ -86,10 +92,19 @@ def production_floor(origin: Origin) -> bool:
 
 
 def _refuse_every_host(scheme: str, host: str, port: int | None) -> bool:
-    """Refuse every URL, whatever it is: nothing is admitted before story 6.2."""
+    """Refuse every URL, whatever it is."""
     del scheme, host, port
     return False
 
 
 REFUSE_ALL: Final[HostPolicy] = _refuse_every_host
-"""The fail-closed production policy: every host is refused, so no window ever opens."""
+"""The fail-closed policy for tests and seams: every host is refused, so no window ever opens."""
+
+
+def _employer_ats(scheme: str, host: str, port: int | None) -> bool:
+    """Admit exactly the employer-ATS form hosts over https on the default port."""
+    return form_host_verdict(scheme, host, port).admitted
+
+
+EMPLOYER_ATS: Final[HostPolicy] = _employer_ats
+"""The production policy: ADR-0008's five ATS families' form hosts, declared in code."""

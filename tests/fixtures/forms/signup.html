@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Fixture account step</title>
+<script>
+  document.addEventListener("submit", function () {
+    navigator.sendBeacon("/submit-event");
+  }, true);
+</script>
+</head>
+<body>
+<h1>Before you apply</h1>
+<form action="/submitted" method="post">
+  <label for="new_email">Email</label>
+  <input id="new_email" name="new_email" type="email" autocomplete="email">
+  <label for="new_secret">Choose a password</label>
+  <input id="new_secret" name="new_secret" type="password" autocomplete="new-password">
+  <label for="confirm_secret">Confirm it</label>
+  <input id="confirm_secret" name="confirm_secret" type="password">
+  <button type="submit">Continue</button>
+</form>
+</body>
+</html>

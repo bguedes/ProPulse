@@ -60,7 +60,10 @@ SKIPPED_INPUT_TYPES: Final = frozenset({"hidden"}) | BUTTON_INPUT_TYPES
 CHOICE_TYPES: Final = frozenset({"radio", "checkbox"})
 NATIVE_ROLES: Final = frozenset({"textbox", "searchbox", "radio", "checkbox"})
 ACTION_ROLES: Final = frozenset({"button", "link"})
-CREDENTIAL_AUTOCOMPLETE: Final = frozenset({"current-password", "new-password"})
+CREDENTIAL_AUTOCOMPLETE: Final = frozenset(
+    {"username", "current-password", "new-password", "one-time-code", "webauthn"}
+)
+"""``autocomplete`` tokens that make a field a credential, compared token by token."""
 
 INPUT_KINDS: Final = {
     "text": ControlKind.TEXT,
@@ -328,7 +331,7 @@ def form_in_frame(page: Page) -> bool:
     )
 
 
-def _name_of(element: Locator) -> str:
+def name_of(element: Locator) -> str:
     """A button's or link's accessible name: its ARIA label, its text, or its value or alt."""
     aria = attribute(element, "aria-label")
     if aria:
@@ -367,7 +370,7 @@ def _buttons(page: Page, out: _Collector) -> None:
         if out.full():
             return
         button = found.nth(position)
-        name = _name_of(button)
+        name = name_of(button)
         if lowered(button, "type") not in NON_SUBMIT_BUTTON_TYPES or SUBMIT_WORDS.search(name):
             out.add(name, SubmitKind.BUTTON)
 
@@ -379,7 +382,7 @@ def _input_submit_kind(element: Locator) -> SubmitKind | None:
     role = lowered(element, "role")
     if role in ACTION_ROLES:
         return SubmitKind.ROLE_BUTTON if role == "button" else SubmitKind.ROLE_LINK
-    if kind_name in PLAIN_BUTTON_INPUT_TYPES and SUBMIT_WORDS.search(_name_of(element)):
+    if kind_name in PLAIN_BUTTON_INPUT_TYPES and SUBMIT_WORDS.search(name_of(element)):
         return SubmitKind.INPUT_BUTTON
     return None
 
@@ -392,7 +395,7 @@ def _inputs(page: Page, out: _Collector) -> None:
         element = found.nth(position)
         kind = _input_submit_kind(element)
         if kind is not None:
-            out.add(_name_of(element), kind)
+            out.add(name_of(element), kind)
 
 
 def _named(page: Page, out: _Collector) -> None:
@@ -401,7 +404,7 @@ def _named(page: Page, out: _Collector) -> None:
         if out.full():
             return
         element = found.nth(position)
-        name = _name_of(element)
+        name = name_of(element)
         if not SUBMIT_WORDS.search(name):
             continue
         role = lowered(element, "role")

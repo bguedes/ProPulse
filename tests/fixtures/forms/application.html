@@ -34,8 +34,12 @@
   <label for="why">Why do you want to join us?</label>
   <textarea id="why" name="why" maxlength="1000" required></textarea>
 
-  <label for="password">Create a password</label>
-  <input id="password" name="password" type="password" autocomplete="new-password">
+  <!-- An optional account section, collapsed: no visible password, so no wall (story 6.2); the
+       credential decline stays the second line behind the wall stop. -->
+  <div class="optional-account" hidden>
+    <label for="password">Create a password</label>
+    <input id="password" name="password" type="password" autocomplete="new-password">
+  </div>
 
   <fieldset>
     <legend>Contract</legend>

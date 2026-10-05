@@ -32,8 +32,9 @@ reads too) they are never read. ``PROPULSE_TRACES_URL`` and ``PROPULSE_TRACES_CO
 are not secret: ``docker-compose.yml`` passes them through by name.
 
 The protocol serves the visible form driver's ``read_form`` and ``fill_form`` (story 6.1,
-ADR-0008). ``start`` builds the driver with the fail-closed host policy ``REFUSE_ALL``, which
-refuses every host until story 6.2 supplies the employer-ATS allowlist, and with the installed
+ADR-0008). ``start`` builds the driver with the production host policy ``EMPLOYER_ATS`` (story
+6.2): the form hosts of ADR-0008's five ATS families, declared in code and never read from the
+registry, after the job-board denylist and the production floor; and with the installed
 browser named by ``PROPULSE_BROWSER_CHANNEL`` in the companion's own environment (``msedge`` on
 Windows, ``chrome`` on macOS and Linux, by default). That setting is not secret and never
 reaches the container. The driver uploads files only from the host data directory's ``offers``
@@ -64,7 +65,7 @@ from keyring.backend import KeyringBackend
 from companion import console
 from companion.driver import (
     CHANNELS,
-    REFUSE_ALL,
+    EMPLOYER_ATS,
     BrowserLauncher,
     DriverStop,
     FormDriver,
@@ -984,7 +985,7 @@ def start(
     base_env: Mapping[str, str] | None = None,
     providers_path: Path = DEFAULT_PROVIDERS_PATH,
     env_file: Path = ENV_FILE,
-    host_policy: HostPolicy = REFUSE_ALL,
+    host_policy: HostPolicy = EMPLOYER_ATS,
     launcher_factory: LauncherFactory = visible_launcher,
 ) -> int:
     """Start ProPulse: data directory, key, token, protocol server, then Compose.
@@ -1003,7 +1004,8 @@ def start(
         base_env: The environment the child inherits; ``os.environ`` by default.
         providers_path: The endpoints file whose keys are passed; the shipped one by default.
         env_file: The project's ``.env``, read only for ``PROPULSE_TRACES_URL``.
-        host_policy: The hosts the form driver may open; ``REFUSE_ALL`` until story 6.2.
+        host_policy: The hosts the form driver may open; ``EMPLOYER_ATS``, the employer-ATS
+            form hosts, by default. Job boards are refused by name before it is asked.
         launcher_factory: Builds the driver's visible-browser launcher for a channel.
 
     Returns:

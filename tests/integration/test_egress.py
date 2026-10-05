@@ -40,8 +40,19 @@ form-driver row): its only destination is ``PROPULSE_COMPANION_URL``, every requ
 to ``/ops/read_form`` or ``/ops/fill_form`` carrying the bearer token, from a client that trusts
 no proxy and follows no redirect. The employer's host is reached only by the companion's visible
 browser, on the host, never from the container.
+
+The form driver's own reach (story 6.2, AD-5's form-driver row): built exactly as
+``launcher.start`` builds it, the driver asks for a window for exactly the declared form hosts of
+ADR-0008's five ATS families and instances of the two Workday patterns, over https on port 443,
+and for nothing else: look-alikes, the vendors' API and marketing hosts, ``http`` and other ports
+are refused. Every denylisted job board, a subdomain of each and the brands under country domains
+are refused by name, with no window. No registry entry, from the example file or accepted in the
+app, changes any verdict: a Workday tenant is admitted only because the pattern admits every
+tenant, every sitemap host is refused, and the policy takes nothing but a scheme, a host and a
+port.
 """
 
+import inspect
 import json
 import re
 import shutil
@@ -78,7 +89,7 @@ from propulse.config.pricing import load_pricing
 from propulse.config.providers import DEFAULT_PROVIDERS_PATH, EndpointConfig, load_endpoints
 from propulse.config.settings import Settings
 from propulse.domain.careers import FetchStatus
-from propulse.domain.driver import FillPlan, FormRequest
+from propulse.domain.driver import DriverStatus, FillPlan, FormRequest
 from propulse.domain.employers import (
     ATS_API_HOSTS,
     GREENHOUSE_API_HOST,
@@ -645,6 +656,13 @@ ACCEPTED_WORKDAY = Employer(
 ACCEPTED_LEVER = Employer(
     name="Adventure Works", aliases=("Adventure Works",), kind=AtsKind.LEVER, board="adventureworks"
 )
+ACCEPTED_SITEMAP_HOST = "careers.woodgrove.example"
+ACCEPTED_SITEMAP = Employer(
+    name="Woodgrove",
+    aliases=("Woodgrove",),
+    kind=AtsKind.PHENOM,
+    sitemaps=(f"https://{ACCEPTED_SITEMAP_HOST}/sitemap.xml",),
+)
 REVOKED_GENERIC = Employer(
     name="Contoso",
     aliases=("Contoso",),
@@ -867,21 +885,149 @@ def test_no_request_targets_a_host_from_a_pending_proposal(tmp_path: Path) -> No
 
 
 def test_accepted_entries_never_widen_the_form_drivers_allowlist(tmp_path: Path) -> None:
-    from companion.driver._policy import REFUSE_ALL  # noqa: PLC0415 - the companion's policy
+    from companion import launcher  # noqa: PLC0415 - the companion's start
+    from propulse.domain.form_hosts import form_host_verdict  # noqa: PLC0415
 
     store = MemoryEmployerRegistry()
     _accept(store, ACCEPTED_WORKDAY)
-    accepted_hosts = (
-        LiveRegistry(_example_registry(tmp_path), store, lambda: SECRET).current().permitted_hosts
-    )
+    _accept(store, ACCEPTED_LEVER)
+    _accept(store, ACCEPTED_SITEMAP)
+    registry = LiveRegistry(_example_registry(tmp_path), store, lambda: SECRET).current()
+    registry_hosts = registry.permitted_hosts | {
+        host for entry in registry.employers for host in employer_hosts(entry)
+    }
+    driver, launches = _production_driver()
 
-    assert ACCEPTED_WORKDAY.host in accepted_hosts
-    assert not any(REFUSE_ALL("https", host, None) for host in accepted_hosts)
+    assert ACCEPTED_WORKDAY.host in registry_hosts and ACCEPTED_SITEMAP_HOST in registry_hosts
+    for host in sorted(registry_hosts):  # independence: the code patterns alone decide
+        assert _driver_admits(driver, f"https://{host}/apply") == (
+            form_host_verdict("https", host, None).admitted
+        ), host
+    # A Workday tenant is admitted only because the pattern admits every tenant ...
+    assert _driver_admits(driver, f"https://{ACCEPTED_WORKDAY.host}/x")
+    assert _driver_admits(driver, "https://never-declared.wd5.myworkdayjobs.com/x")
+    # ... while every sitemap host, from the file or accepted in the app, is refused.
+    sitemap_hosts = {
+        urlsplit(sitemap).hostname for entry in registry.employers for sitemap in entry.sitemaps
+    }
+    assert {"careers.thalesgroup.com", "careers.capgemini.com", ACCEPTED_SITEMAP_HOST} <= (
+        sitemap_hosts
+    )
+    assert not any(_driver_admits(driver, f"https://{host}/x") for host in sitemap_hosts)
+    assert not any(_driver_admits(driver, f"https://{host}/x") for host in ATS_API_HOSTS)
+    assert all(form_host_verdict("https", host, None).admitted for host in launches)
+    # The policy has no registry parameter, and the companion never reads the registry.
+    policy = inspect.signature(launcher.start).parameters["host_policy"].default
+    assert list(inspect.signature(policy).parameters) == ["scheme", "host", "port"]
     companion_source = "\n".join(
         path.read_text(encoding="utf-8") for path in Path("companion").rglob("*.py")
     )
     for name in ("registry_proposals", "employer_registry", "employer_declarations"):
         assert name not in companion_source  # the driver's policy never reads them
+    assert "propulse.domain.employers" not in companion_source
+
+
+# ----------------------------------------------- the form driver's allowlist (story 6.2, AD-5)
+
+FORM_WORKDAY_SAMPLES = (
+    "acme.wd5.myworkdayjobs.com",
+    "fabrikam-group.wd103.myworkdayjobs.com",
+    "wd3.myworkdaysite.com",
+)
+FORM_LOOK_ALIKES = (
+    "boards.greenhouse.io.evil.example",
+    "evilgreenhouse.io",
+    "jobs-lever.co",
+    "x.wd5.myworkdayjobs.com.example",
+    "wd5.myworkdayjobs.com",
+    "greenhouse.io",
+    "www.greenhouse.io",
+    "lever.co",
+    "www.lever.co",
+    "www.ashbyhq.com",
+    "www.smartrecruiters.com",
+    "api.smartrecruiters.com",
+    "www.myworkday.com",
+    "join.com",
+    "acme.jobs.personio.de",
+    "careers.example.com",
+)
+
+
+class _CountingLauncher:
+    """The launcher seam: it records the host of every launch it is asked for, and fails it."""
+
+    def __init__(self) -> None:
+        self.launches: list[str] = []
+        self.pending = ""
+
+    def __call__(self) -> Any:  # noqa: ANN401 - Playwright's context manager
+        self.launches.append(self.pending)
+        raise RuntimeError("no browser in the contract test")
+
+
+def _production_driver() -> tuple[Any, list[str]]:
+    """The form driver exactly as ``launcher.start`` builds it, on a launcher that never opens."""
+    from companion import launcher  # noqa: PLC0415
+    from companion.driver import DriverStop  # noqa: PLC0415
+
+    counting = _CountingLauncher()
+    policy = inspect.signature(launcher.start).parameters["host_policy"].default
+    driver = launcher._form_driver(
+        {launcher.BROWSER_CHANNEL_VAR: "chrome"},
+        policy,
+        lambda channel: counting,
+        DriverStop(),
+        Path("unused-upload-root"),
+    )
+    driver._counting = counting  # type: ignore[attr-defined]
+    return driver, counting.launches
+
+
+def _driver_admits(driver: Any, url: str) -> bool:  # noqa: ANN401
+    """Whether the driver asked for a window for ``url`` (a refusal never launches)."""
+    counting = driver._counting
+    counting.pending = urlsplit(url).hostname or ""
+    before = len(counting.launches)
+    status = driver.read_form(FormRequest(url=url)).status
+    launched = len(counting.launches) > before
+    assert launched == (status is DriverStatus.DRIVER_UNAVAILABLE), (url, status)
+    return launched
+
+
+def test_the_form_drivers_runtime_hosts_are_exactly_the_declared_form_hosts() -> None:
+    from propulse.domain.form_hosts import FORM_HOSTS  # noqa: PLC0415
+
+    driver, _ = _production_driver()
+    candidates = (*FORM_HOSTS, *FORM_WORKDAY_SAMPLES, *FORM_LOOK_ALIKES, *ATS_API_HOSTS)
+
+    admitted = {host for host in candidates if _driver_admits(driver, f"https://{host}/apply")}
+
+    assert admitted == set(FORM_HOSTS) | set(FORM_WORKDAY_SAMPLES)
+    for host in (*FORM_HOSTS, *FORM_WORKDAY_SAMPLES):
+        assert _driver_admits(driver, f"https://{host}:443/apply")
+        assert not _driver_admits(driver, f"http://{host}/apply")
+        assert not _driver_admits(driver, f"https://{host}:8443/apply")
+
+
+def test_every_job_board_is_refused_by_name_and_opens_no_window() -> None:
+    driver, launches = _production_driver()
+    hosts = [
+        *((domain, domain) for domain in JOB_BOARD_DOMAINS),
+        *((f"jobs.{domain}", domain) for domain in JOB_BOARD_DOMAINS),
+        ("indeed.com.au", "indeed.com.au"),
+        ("www.stepstone.de", "stepstone.de"),
+        ("glassdoor.co.uk", "glassdoor.co.uk"),
+    ]
+
+    for host, board in hosts:
+        url = f"https://{host}/jobs/1"
+        form = driver.read_form(FormRequest(url=url))
+        result = driver.fill_form(FillPlan(url=url))
+        assert (form.status, form.refused_as) == (DriverStatus.JOB_BOARD_REFUSED, board), host
+        assert (result.status, result.refused_as) == (DriverStatus.JOB_BOARD_REFUSED, board)
+
+    assert launches == []
 
 
 # --------------------------------------------- a pasted apply URL proposes its employer (8.6b)

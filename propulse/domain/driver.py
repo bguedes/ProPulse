@@ -17,12 +17,19 @@ it fills: a request that is not a GET, a main-frame navigation or a popup stops 
 ``page_acted``, records what happened as :class:`PageAction` entries, and carries
 :data:`PAGE_ACTED_NOTICE`. A script attached with ``addEventListener`` cannot be seen beforehand;
 it is detected after the fact.
+
+Story 6.2 adds the refusals and the walls. A job board is refused by name
+(``job_board_refused``, with ``refused_as`` naming the board), and a visible CAPTCHA challenge,
+a login step or an account-creation step stops the driver (``captcha``, ``login_required``,
+``account_required``). What was seen is named by closed :class:`WallMarker` values, never by page
+text. :data:`CLIPBOARD_FALLBACK` is the one place that says an outcome leaves the offer on the
+Copy Package path: every status but ``ok`` (AD-17).
 """
 
 from enum import StrEnum, unique
 from typing import Annotated, Final, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from propulse.domain.hosts import host_of
 
@@ -60,7 +67,7 @@ Label = Annotated[str, Field(max_length=MAX_LABEL_LENGTH)]
 
 @unique
 class DriverStatus(StrEnum):
-    """How a driver operation ended: a closed set (story 6.2 adds its walls)."""
+    """How a driver operation ended: a closed set; story 6.6 renders every one but ``ok``."""
 
     OK = "ok"
     HOST_REFUSED = "host_refused"
@@ -77,6 +84,57 @@ class DriverStatus(StrEnum):
     """The page holds form or submit controls inside a frame, which is not driven yet."""
     NO_FORM = "no_form"
     """The main frame holds no form control, even after waiting for a client-rendered form."""
+    JOB_BOARD_REFUSED = "job_board_refused"
+    """The URL, or a page reached from it, is a job board: refused by name, ``refused_as`` set."""
+    CAPTCHA = "captcha"
+    """The page shows a visible CAPTCHA challenge; it is never answered, and nothing is set."""
+    LOGIN_REQUIRED = "login_required"
+    """The page asks to sign in, or landed on a sign-in provider; nothing is set."""
+    ACCOUNT_REQUIRED = "account_required"
+    """The page asks to create an account; nothing is set and no account is created."""
+
+
+CLIPBOARD_FALLBACK: Final[frozenset[DriverStatus]] = frozenset(
+    status for status in DriverStatus if status is not DriverStatus.OK
+)
+"""Every outcome that leaves the offer on the Copy Package path: all but ``ok`` (AD-17)."""
+
+
+@unique
+class WallMarker(StrEnum):
+    """What the wall check saw on a page: a closed name, never page text."""
+
+    CHALLENGE_FRAME = "challenge_frame"
+    """A visible frame on a known CAPTCHA challenge endpoint."""
+    CHALLENGE_WIDGET = "challenge_widget"
+    """A visible CAPTCHA widget element."""
+    CHALLENGE_INTERSTITIAL = "challenge_interstitial"
+    """A whole-page challenge (a Cloudflare interstitial)."""
+    CAPTCHA_ON_SUBMIT = "captcha_on_submit"
+    """An invisible CAPTCHA, which runs only when Bruno submits: not a stop."""
+    PASSWORD_FIELD = "password_field"  # pragma: allowlist secret
+    """Exactly one visible password input, for a current password: a sign-in step."""
+    NEW_PASSWORD_FIELD = "new_password_field"  # pragma: allowlist secret
+    """A password input for a new password, or two password inputs."""
+    ACCOUNT_CONTROL = "account_control"
+    """A visible Workday create-account control."""
+    ACCOUNT_WORDS = "account_words"
+    """A control, heading or link named from the closed account-creation word list."""
+    SIGN_IN_CONTROL = "sign_in_control"
+    """A visible Workday sign-in control."""
+    IDENTIFIER_FIRST = "identifier_first"
+    """An identifier-first sign-in: one email or username field and a Next or Continue button,
+    or a visible field whose ``autocomplete`` names a username."""
+    IDENTITY_PROVIDER = "identity_provider"
+    """The page landed on a known sign-in provider."""
+    LOGIN_PATH = "login_path"
+    """The page's path is a login path (``/login``, ``/signin``, ``/sso`` and the rest)."""
+
+
+WALL_STATUSES: Final = frozenset(
+    {DriverStatus.CAPTCHA, DriverStatus.ACCOUNT_REQUIRED, DriverStatus.LOGIN_REQUIRED}
+)
+"""The statuses a wall stops with, in no particular order (the precedence is the driver's)."""
 
 
 @unique
@@ -165,6 +223,11 @@ class _Frozen(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
 
+def _refused_as_matches(status: DriverStatus, refused_as: str | None) -> None:
+    if (status is DriverStatus.JOB_BOARD_REFUSED) != (refused_as is not None):
+        raise ValueError("refused_as is set exactly when the status is job_board_refused")
+
+
 def _checked_url(value: str) -> str:
     url = value.strip()
     if not url.lower().startswith(URL_SCHEMES) or not host_of(url):
@@ -219,6 +282,15 @@ class ObservedForm(_Frozen):
     submit_controls: tuple[SubmitControl, ...] = Field(default=(), max_length=MAX_CONTROLS)
     submit_controls_truncated: bool = False
     remedy: str | None = None
+    refused_as: str | None = Field(default=None, max_length=MAX_URL_LENGTH)
+    """The job board a ``job_board_refused`` read was refused as (``linkedin.com``)."""
+    wall_markers: tuple[WallMarker, ...] = Field(default=(), max_length=len(WallMarker))
+    """What the wall check saw: the markers of a wall, or ``captcha_on_submit`` alone."""
+
+    @model_validator(mode="after")
+    def _refused_as_with_its_status(self) -> "ObservedForm":
+        _refused_as_matches(self.status, self.refused_as)
+        return self
 
 
 class FillEntry(_Frozen):
@@ -278,6 +350,15 @@ class FillResult(_Frozen):
     page_actions: tuple[PageAction, ...] = Field(default=(), max_length=MAX_ENTRIES)
     notice: str | None = None
     remedy: str | None = None
+    refused_as: str | None = Field(default=None, max_length=MAX_URL_LENGTH)
+    """The job board a ``job_board_refused`` fill was refused as (``linkedin.com``)."""
+    wall_markers: tuple[WallMarker, ...] = Field(default=(), max_length=len(WallMarker))
+    """What the wall check saw: the markers of a wall, or ``captcha_on_submit`` alone."""
+
+    @model_validator(mode="after")
+    def _refused_as_with_its_status(self) -> "FillResult":
+        _refused_as_matches(self.status, self.refused_as)
+        return self
 
 
 def request_host(url: str) -> str:

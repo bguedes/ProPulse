@@ -5,7 +5,9 @@
 ``/submitted`` (each fixture form's ``action``, and its one link) and ``/submit-event`` (the
 beacon a page's ``submit`` listener would send). The driver's tests assert both stay at zero,
 except where a page's own ``addEventListener`` script submits, which the driver can only detect
-after the fact. ``/redirect-away`` sends the browser to the same server under ``localhost``.
+after the fact. ``/redirect-away`` sends the browser to the same server under ``localhost``;
+``/apply-then-login`` sends it to ``/careers/login``, which serves ``login_path.html`` on a
+login path (story 6.2).
 
 :func:`admit_loopback` is the host policy the tests inject: it admits only the fixture server's
 host. It lives here, under ``tests/``, and nowhere in ``companion/`` (story 6.1, decision 4).
@@ -27,6 +29,10 @@ SUBMIT_EVENT: Final = "/submit-event"
 SENTINELS: Final = (SUBMITTED, SUBMIT_EVENT)
 REDIRECT_AWAY: Final = "/redirect-away"
 """Redirects to the same server under ``localhost``: another host, which the policy refuses."""
+REDIRECT_TO_LOGIN: Final = "/apply-then-login"
+"""Redirects to :data:`LOGIN_PATH`, on the same host."""
+LOGIN_PATH: Final = "/careers/login"
+"""Serves ``login_path.html``: a page on a login path, with no password field."""
 
 
 def admit_loopback(scheme: str, host: str, port: int | None) -> bool:
@@ -81,16 +87,26 @@ class FixtureServer:
                     return
                 if path == REDIRECT_AWAY:
                     port = server._server.server_address[1]
-                    self.send_response(HTTPStatus.FOUND)
-                    self.send_header("Location", f"http://localhost:{port}/application.html")
-                    self.send_header("Content-Length", "0")
-                    self.end_headers()
+                    self._redirect(f"http://localhost:{port}/application.html")
+                    return
+                if path == REDIRECT_TO_LOGIN:
+                    self._redirect(LOGIN_PATH)
+                    return
+                if path == LOGIN_PATH:
+                    page = FORMS / "login_path.html"
+                    self._send(HTTPStatus.OK, page.read_bytes(), "text/html; charset=utf-8")
                     return
                 page = FORMS / path.lstrip("/")
                 if path.endswith(".html") and page.parent == FORMS and page.is_file():
                     self._send(HTTPStatus.OK, page.read_bytes(), "text/html; charset=utf-8")
                     return
                 self._send(HTTPStatus.NOT_FOUND, b"not found", "text/plain")
+
+            def _redirect(self, location: str) -> None:
+                self.send_response(HTTPStatus.FOUND)
+                self.send_header("Location", location)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
 
             def _send(self, status: HTTPStatus, body: bytes, kind: str) -> None:
                 self.send_response(status)

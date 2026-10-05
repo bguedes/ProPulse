@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Fixture form with a submit-bound invisible challenge</title>
+<script>
+  document.addEventListener("submit", function () {
+    navigator.sendBeacon("/submit-event");
+  }, true);
+</script>
+</head>
+<body>
+<form action="/submitted" method="post">
+  <label for="full_name">Full name</label>
+  <input id="full_name" name="full_name" type="text">
+  <label for="email">Email</label>
+  <input id="email" name="email" type="email">
+  <!-- The submit-bound pattern: the site key sits on the submit button, with a callback. -->
+  <button class="g-recaptcha" data-sitekey="fixture-site-key" data-callback="onFixtureSubmit"
+    type="submit">Submit application</button>
+</form>
+</body>
+</html>

@@ -10,10 +10,13 @@ button or link (Bruno's decision 5, 2026-10-04).
 Before anything is set, every target is checked: it must still be the control the read saw
 (label and kind), live outside any shadow root, and carry no inline ``on*`` handler on itself,
 an ancestor or its form. Custom widgets, credential fields and submit-like controls are declined
-too. A file is uploaded only from inside the upload root (the export directory), as a regular
+too: a credential is a password input now or when read, an ``autocomplete`` token for a
+username, a password, a one-time code or a passkey, or a name, id or label that says password.
+A file is uploaded only from inside the upload root (the export directory), as a regular
 file under a size cap, reached through no symbolic link. Nothing is called on a declined target.
 """
 
+import re
 import stat
 from dataclasses import dataclass
 from pathlib import Path
@@ -71,6 +74,10 @@ FORM_OVERRIDES: Final = ("formaction", "formmethod", "formtarget")
 MAX_UPLOAD_BYTES: Final = 20 * 1024 * 1024
 """The largest file the driver uploads."""
 _CLOSED: Final = "has been closed"
+CREDENTIAL_WORDS: Final = re.compile(
+    r"pass(?:word|wd|code)|mot[\s_-]de[\s_-]passe|kennwort", re.IGNORECASE
+)
+"""A name, id or label that says password: the field is a credential, whatever its type."""
 
 type Outcome = FilledControl | DeclinedControl
 
@@ -177,8 +184,6 @@ def _too_long(element: Locator, value: str) -> bool:
 def _fill_input(target: _Target, value: str, upload_root: Path | None) -> Outcome:
     element = target.element
     kind = input_kind(element)
-    if kind == "password" or lowered(element, "autocomplete") in CREDENTIAL_AUTOCOMPLETE:
-        return target.declined(DeclineReason.CREDENTIAL)
     if kind in CHOICE_TYPES:
         checked = _choice_value(value)
         if checked is None:
@@ -240,6 +245,24 @@ def _checked(page: Page, target: _Target, entry: FillEntry) -> DeclineReason | N
     return None
 
 
+def _is_credential(target: _Target, entry: FillEntry) -> bool:
+    """Whether the target is, or was when read, a credential field.
+
+    A password input now or at read time, an ``autocomplete`` token naming a username, a
+    password, a one-time code or a passkey, or a name, id or label that says password.
+    """
+    element = target.element
+    if entry.kind is ControlKind.PASSWORD:
+        return True
+    if target.ref.tag == INPUT and input_kind(element) == "password":
+        return True
+    tokens = set((lowered(element, "autocomplete") or "").split())
+    if tokens & CREDENTIAL_AUTOCOMPLETE:
+        return True
+    keys = (attribute(element, "name"), attribute(element, "id"), target.label, entry.label)
+    return any(key and CREDENTIAL_WORDS.search(key) for key in keys)
+
+
 def _resolved(page: Page, reference: str) -> _Target | None:
     ref = decode(reference)
     element = None if ref is None else resolve(page, ref)
@@ -266,6 +289,8 @@ def fill_entry(page: Page, entry: FillEntry, upload_root: Path | None) -> Outcom
             return DeclinedControl(
                 reference=entry.reference, label=entry.label, reason=DeclineReason.MISSING
             )
+        if _is_credential(target, entry):
+            return target.declined(DeclineReason.CREDENTIAL)
         refused = _checked(page, target, entry)
         if refused is not None:
             return target.declined(refused)

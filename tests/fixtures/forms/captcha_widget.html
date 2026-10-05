@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Fixture form behind a visible challenge</title>
+<style>
+  /* A local stub sized like a checkbox challenge; no third-party script is loaded. */
+  .g-recaptcha { width: 304px; height: 78px; border: 1px solid #ccc; }
+</style>
+<script>
+  document.addEventListener("submit", function () {
+    navigator.sendBeacon("/submit-event");
+  }, true);
+</script>
+</head>
+<body>
+<form action="/submitted" method="post">
+  <label for="full_name">Full name</label>
+  <input id="full_name" name="full_name" type="text">
+  <div class="g-recaptcha" data-sitekey="fixture-site-key">Challenge stub</div>
+  <button type="submit">Send application</button>
+</form>
+</body>
+</html>

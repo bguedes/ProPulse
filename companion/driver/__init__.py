@@ -10,17 +10,24 @@ inline ``on*`` handler are declined, and a fill that makes the page act by itsel
 fresh non-persistent context; Playwright's temporary profile exists on disk only while the
 window is open, and the driver itself writes nothing.
 
-The constructor seams are the host policy (:data:`REFUSE_ALL` until story 6.2), the browser
+It goes only where :data:`EMPLOYER_ATS` admits, the form hosts of ADR-0008's five ATS families
+declared in code (story 6.2), after the job-board denylist, which refuses LinkedIn and every
+other board by name, and after the production floor. A visible CAPTCHA, a login step or an
+account-creation step stops it with a named status, and the window closes.
+
+The constructor seams are the host policy (:data:`EMPLOYER_ATS` in production, :data:`REFUSE_ALL`
+for tests and seams), the browser
 launcher (:func:`visible_launcher`), the companion's stop (:class:`DriverStop`), the upload root,
 the deadline and its clock, and the floor, which only tests replace.
 """
 
 from companion.driver._driver import DriverStop, FormDriver
 from companion.driver._launch import CHANNELS, BrowserLauncher, visible_launcher
-from companion.driver._policy import REFUSE_ALL, HostPolicy
+from companion.driver._policy import EMPLOYER_ATS, REFUSE_ALL, HostPolicy
 
 __all__ = [
     "CHANNELS",
+    "EMPLOYER_ATS",
     "REFUSE_ALL",
     "BrowserLauncher",
     "DriverStop",

@@ -12,6 +12,12 @@ every fill of a page whose controls carry no page script, the server has receive
 on either. Controls with inline handlers are declined, so their pages see zero too. A page whose
 script was attached with ``addEventListener`` is the one case the driver cannot exclude
 beforehand: the fill stops with ``page_acted`` the moment it acts, and the result says so.
+
+Story 6.2's walls run with the production wall check behind the same test-only policy: a login
+step, an account step, a Workday-like account choice, a visible challenge widget, a Cloudflare-
+style interstitial and a redirect to a login path each stop the read and the fill with their
+named status and markers, set nothing, close the window by themselves, and leave the witness at
+zero. An invisible challenge (``data-size=invisible``, or the badge) does not stop the driver.
 """
 
 import os
@@ -35,9 +41,11 @@ from propulse.domain.driver import (
     ObservedForm,
     PageActionKind,
     SubmitKind,
+    WallMarker,
 )
 from tests.fixtures.forms.server import (
     REDIRECT_AWAY,
+    REDIRECT_TO_LOGIN,
     SUBMITTED,
     FixtureServer,
     admit_loopback,
@@ -393,3 +401,131 @@ def test_the_witness_is_not_vacuous_a_real_submit_is_counted(
             browser.close()
 
     assert server.hits[SUBMITTED] == 1
+
+
+# --------------------------------------------------------------------------- story 6.2: walls
+
+WALLS = [
+    (
+        "login.html",
+        DriverStatus.LOGIN_REQUIRED,
+        (WallMarker.PASSWORD_FIELD, WallMarker.IDENTIFIER_FIRST),
+    ),
+    ("signup.html", DriverStatus.ACCOUNT_REQUIRED, (WallMarker.NEW_PASSWORD_FIELD,)),
+    (
+        "workday_account.html",
+        DriverStatus.ACCOUNT_REQUIRED,
+        (WallMarker.ACCOUNT_CONTROL, WallMarker.SIGN_IN_CONTROL),
+    ),
+    ("captcha_widget.html", DriverStatus.CAPTCHA, (WallMarker.CHALLENGE_WIDGET,)),
+    ("interstitial.html", DriverStatus.CAPTCHA, (WallMarker.CHALLENGE_INTERSTITIAL,)),
+    (REDIRECT_TO_LOGIN.lstrip("/"), DriverStatus.LOGIN_REQUIRED, (WallMarker.LOGIN_PATH,)),
+]
+
+
+@pytest.mark.parametrize(("page", "status", "markers"), WALLS)
+def test_a_wall_stops_the_driver_sets_nothing_and_closes_the_window(
+    driven: tuple[FormDriver, DriverStop],
+    server: FixtureServer,
+    page: str,
+    status: DriverStatus,
+    markers: tuple[WallMarker, ...],
+) -> None:
+    driver, _ = driven
+
+    form = _read(driver, server, page)
+    result = driver.fill_form(
+        FillPlan(
+            url=server.url(page),
+            entries=(
+                FillEntry(
+                    reference="input|nth|0",
+                    label="Email",
+                    kind=ControlKind.EMAIL,
+                    value="ada@example.invalid",
+                ),
+            ),
+        )
+    )
+    _wait(driver)  # no stop was asked: the walled window closed by itself, never handed over
+
+    assert (form.status, form.wall_markers) == (status, markers)
+    assert form.controls == ()
+    assert (result.status, result.wall_markers) == (status, markers)
+    assert result.filled == () and result.declined == ()
+    assert server.sentinel_hits() == 0
+
+
+@pytest.mark.parametrize("page", ["captcha_invisible.html", "badge_application.html"])
+def test_an_invisible_captcha_does_not_stop_the_driver(
+    driven: tuple[FormDriver, DriverStop], server: FixtureServer, page: str
+) -> None:
+    driver, stop = driven
+    form = _read(driver, server, page)
+    first = form.controls[0]
+
+    result = driver.fill_form(
+        FillPlan(
+            url=server.url(page),
+            entries=(
+                FillEntry(
+                    reference=first.reference, label=first.label, kind=first.kind, value="Ada"
+                ),
+            ),
+        )
+    )
+    stop.close(timeout=30)
+    _wait(driver)
+
+    assert (form.status, form.wall_markers) == (DriverStatus.OK, (WallMarker.CAPTCHA_ON_SUBMIT,))
+    assert (result.status, result.wall_markers) == (
+        DriverStatus.OK,
+        (WallMarker.CAPTCHA_ON_SUBMIT,),
+    )
+    assert [c.label for c in result.filled] == [first.label]
+    assert server.sentinel_hits() == 0
+
+
+@pytest.mark.parametrize("page", ["navigate_away.html", "popup_away.html"])
+def test_a_page_heading_for_a_job_board_mid_fill_is_refused_by_name_and_closed(
+    driven: tuple[FormDriver, DriverStop], server: FixtureServer, page: str
+) -> None:
+    # The page's own script sends the window (or a popup) to LinkedIn when the first field is
+    # set. The job-board route aborts that request inside the browser, so nothing leaves; the
+    # driver names the refusal instead of reporting page_acted, and closes the window itself.
+    driver, _ = driven
+    form = _read(driver, server, page)
+
+    result = driver.fill_form(
+        FillPlan(
+            url=server.url(page),
+            entries=_entries(form, {"First name": "Ada", "Email": "ada@example.invalid"}),
+        )
+    )
+    _wait(driver)  # no stop was asked: a refused window is never handed over
+
+    assert (result.status, result.refused_as) == (DriverStatus.JOB_BOARD_REFUSED, "linkedin.com")
+    assert [c.label for c in result.filled] == ["First name"]
+    assert server.sentinel_hits() == 0
+
+
+@pytest.mark.parametrize(
+    ("page", "markers"),
+    [
+        ("captcha_button.html", (WallMarker.CAPTCHA_ON_SUBMIT,)),
+        ("footer_alerts.html", ()),
+    ],
+)
+def test_a_submit_bound_captcha_and_a_job_alerts_footer_read_ok(
+    driven: tuple[FormDriver, DriverStop],
+    server: FixtureServer,
+    page: str,
+    markers: tuple[WallMarker, ...],
+) -> None:
+    driver, _ = driven
+
+    form = _read(driver, server, page)
+
+    assert (form.status, form.wall_markers) == (DriverStatus.OK, markers)
+    assert form.controls
+    assert server.sentinel_hits() == 0

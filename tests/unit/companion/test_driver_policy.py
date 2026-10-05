@@ -2,7 +2,7 @@
 
 import pytest
 
-from companion.driver._policy import REFUSE_ALL, Origin, origin_of, production_floor
+from companion.driver._policy import EMPLOYER_ATS, REFUSE_ALL, Origin, origin_of, production_floor
 
 
 @pytest.mark.parametrize(
@@ -77,3 +77,44 @@ def test_refuse_all_refuses_even_what_the_floor_admits() -> None:
     origin = origin_of("https://boards.greenhouse.io/acme")
     assert origin is not None and production_floor(origin)
     assert REFUSE_ALL(origin.scheme, origin.host, origin.port) is False
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://boards.greenhouse.io/acme/jobs/1",
+        "https://boards.greenhouse.io/embed/job_app?for=acme&token=1",
+        "https://job-boards.eu.greenhouse.io/acme/jobs/1",
+        "https://jobs.lever.co/acme/1/apply",
+        "https://jobs.ashbyhq.com/acme/1/application",
+        "https://jobs.smartrecruiters.com/Acme/1",
+        "https://acme.wd5.myworkdayjobs.com/en-US/Careers/job/Paris/X_R1/apply",
+        "https://wd3.myworkdaysite.com/recruiting/acme/Careers/job/1",
+        "https://Jobs.Lever.co:443/acme/1",
+    ],
+)
+def test_employer_ats_admits_the_form_hosts_behind_the_floor(url: str) -> None:
+    origin = origin_of(url)
+    assert origin is not None and production_floor(origin)
+    assert EMPLOYER_ATS(origin.scheme, origin.host, origin.port) is True
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://www.linkedin.com/jobs/view/1",
+        "https://boards-api.greenhouse.io/v1/boards/acme/jobs",
+        "https://api.lever.co/v0/postings/acme",
+        "https://api.ashbyhq.com/posting-api/job-board/acme",
+        "https://acme.jobs.personio.de/job/1",
+        "https://join.com/companies/acme/1",
+        "https://careers.example.com/jobs/1",
+        "https://accounts.google.com/signin",
+        "https://jobs.lever.co:8443/acme/1",
+        "http://jobs.lever.co/acme/1",
+    ],
+)
+def test_employer_ats_refuses_everything_else(url: str) -> None:
+    origin = origin_of(url)
+    assert origin is not None
+    assert EMPLOYER_ATS(origin.scheme, origin.host, origin.port) is False

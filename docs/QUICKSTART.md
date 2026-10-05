@@ -48,7 +48,11 @@ machine, and has no operation that submits an application.
     pre-fill, which drives that browser visibly and has no submit operation
     ([ADR-0008](adr/0008-visible-browser-pre-fill-and-the-submit-boundary.md)). To use the other
     one, set `PROPULSE_BROWSER_CHANNEL` to `msedge` or `chrome` in the shell that runs
-    `companion start`. Nothing is downloaded.
+    `companion start`. Nothing is downloaded. The pre-fill opens only the application forms of
+    Greenhouse, Lever, Ashby, SmartRecruiters and Workday. A form embedded on an employer's
+    own careers page (a link with `?gh_jid=` or `?ashby_jid=`) and LinkedIn are refused, and
+    a Workday form usually asks for an account, where the pre-fill stops: in each case,
+    Copy Package gives you everything to paste.
 
 ## Steps
 

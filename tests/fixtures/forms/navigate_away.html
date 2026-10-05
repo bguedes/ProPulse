@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Fixture form whose script heads for a job board</title>
+<script>
+  document.addEventListener("submit", function () {
+    navigator.sendBeacon("/submit-event");
+  }, true);
+  document.addEventListener("DOMContentLoaded", function () {
+    document.getElementById("first_name").addEventListener("input", function () {
+      window.location.href = "https://www.linkedin.com/jobs/view/4000000001";
+    });
+  });
+</script>
+</head>
+<body>
+<form action="/submitted" method="post">
+  <label for="first_name">First name</label>
+  <input id="first_name" name="first_name" type="text">
+  <label for="email">Email</label>
+  <input id="email" name="email" type="email">
+  <button type="submit">Submit application</button>
+</form>
+</body>
+</html>

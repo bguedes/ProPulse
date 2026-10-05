@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Fixture form with an invisible challenge</title>
+<script>
+  document.addEventListener("submit", function () {
+    navigator.sendBeacon("/submit-event");
+  }, true);
+</script>
+</head>
+<body>
+<form action="/submitted" method="post">
+  <label for="full_name">Full name</label>
+  <input id="full_name" name="full_name" type="text">
+  <div class="g-recaptcha" data-sitekey="fixture-site-key" data-size="invisible"></div>
+  <button type="submit">Send application</button>
+</form>
+</body>
+</html>

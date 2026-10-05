@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Fixture Workday-like start of an application</title>
+<script>
+  document.addEventListener("submit", function () {
+    navigator.sendBeacon("/submit-event");
+  }, true);
+</script>
+</head>
+<body>
+<h2>Start your application</h2>
+<form action="/submitted" method="post">
+  <label for="wd_email">Email Address</label>
+  <input id="wd_email" name="wd_email" type="email">
+  <a href="/submitted" data-automation-id="signInLink">Already have an account? Continue</a>
+  <a href="/submitted" data-automation-id="createAccountLink">Continue with a new profile</a>
+</form>
+</body>
+</html>

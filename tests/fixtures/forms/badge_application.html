@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Fixture application form with an invisible-challenge badge</title>
+<style>
+  /* A local stub of the badge an invisible challenge shows; it runs only on submit. */
+  .grecaptcha-badge { width: 256px; height: 60px; position: fixed; bottom: 14px; right: 14px;
+    border: 1px solid #ccc; }
+</style>
+<script>
+  document.addEventListener("submit", function () {
+    navigator.sendBeacon("/submit-event");
+  }, true);
+</script>
+</head>
+<body>
+<h1>Apply: Data Architect (fixture)</h1>
+<form action="/submitted" method="post">
+  <label for="first_name">First name</label>
+  <input id="first_name" name="first_name" type="text" required>
+  <label for="email">Email</label>
+  <input id="email" name="email" type="email" required>
+  <button type="submit">Submit application</button>
+</form>
+<div class="grecaptcha-badge" data-style="bottomright">Badge stub</div>
+</body>
+</html>

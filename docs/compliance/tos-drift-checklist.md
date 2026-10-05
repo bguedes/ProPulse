@@ -34,6 +34,22 @@ To propose an entry for a digest company the registry does not declare, ProPulse
 
 On each run, also check that each API's `robots.txt` still allows these paths and that its terms still allow reading its public job lists; that `careers.toml` still caps the probe (`max_probe_companies_per_run`, `max_probe_requests_per_host`, `probe_interval_hours`, `max_probe_seconds`); and that the probe's audit entries (`careers.probe.run`) name no host but these three. A 429 or a 5xx leaves the host alone across runs for its `Retry-After`.
 
+## The form driver's hosts (story 6.2)
+
+The visible form driver ([ADR-0008](../adr/0008-visible-browser-pre-fill-and-the-submit-boundary.md)) opens only the application-form hosts of five ATS families, declared in code in `propulse/domain/form_hosts.py`; no registry entry, file or setting adds one. It reads and fills a form as the user, in a window he watches, and never submits. It stops at a visible CAPTCHA, a login step or an account-creation step. These hosts are not fetched by the careers fetcher, so `robots.txt` is not the test here: the terms are. On each run, open each vendor's terms and look for a new clause on automated access to its hosted application forms, or on filling them with software acting for the candidate. A clause that forbids it removes that family from `form_hosts.py`, through a story and an ADR-0008 amendment, never through configuration.
+
+| Family | Form hosts | Terms |
+| --- | --- | --- |
+| Greenhouse | `boards.greenhouse.io` (including `/embed/job_app`), `job-boards.greenhouse.io`, `boards.eu.greenhouse.io`, `job-boards.eu.greenhouse.io` | <https://www.greenhouse.com/legal> |
+| Lever | `jobs.lever.co`, `jobs.eu.lever.co` | <https://www.lever.co/terms/> |
+| Ashby | `jobs.ashbyhq.com` | <https://www.ashbyhq.com/terms> |
+| SmartRecruiters | `jobs.smartrecruiters.com` | <https://www.smartrecruiters.com/legal/> |
+| Workday | `<tenant>.wd<N>.myworkdayjobs.com`, `wd<N>.myworkdaysite.com` | <https://www.workday.com/en-us/legal.html> |
+
+Two consequences to keep in mind when reading the terms: an ATS form embedded on an employer's own domain (`?gh_jid=`, `?ashby_jid=` on a careers page) is on a host this table does not name, so the driver refuses it (`host_refused`) and the paste path applies; and a Workday form usually asks for an account, so it usually ends at `account_required` or `login_required`. Job-board hosts are also blocked inside the driver's browser at the network layer, for the window's whole life.
+
+Also check, on each run, that `form_hosts.py` still lists exactly these hosts (`uv run pytest tests/integration/test_egress.py -k form_drivers`), and that the job-board denylist (`propulse/domain/job_boards.py`) still names every board the driver must refuse.
+
 ## Workday `/wday/cxs`: undocumented and fragile
 
 `POST https://<tenant host>/wday/cxs/<tenant>/<site>/jobs` is what Workday career sites ask their own front end; Workday documents none of it. ADR-0010 allows it only for registry Workday tenants, because Workday caps its sitemaps at 100 postings. On each run, also check:

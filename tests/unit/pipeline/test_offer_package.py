@@ -13,11 +13,13 @@ from propulse import observability
 from propulse.domain.answers import DraftedAnswer, NewAnswerDraft
 from propulse.domain.claim_diff import ClaimExtraction
 from propulse.domain.components import Component
+from propulse.domain.driver import CLIPBOARD_FALLBACK, DriverStatus, FormRequest
 from propulse.domain.export import ExportResult
 from propulse.domain.jobs import Job, JobStatus
 from propulse.domain.llm import LlmRole
 from propulse.domain.offers import Offer
 from propulse.pipeline.answer_book import AnswerBook
+from propulse.pipeline.form_driving import FormDriving
 from propulse.pipeline.offer_package import (
     EXPORT_FAILED_EVENT,
     FROZEN_EVENT,
@@ -1055,3 +1057,29 @@ def test_answers_drafted_for_the_current_adaptation_freeze(sink: RecordingSink) 
 
     assert (package.version, package.created) == (1, True)
     assert f"--- {MOTIVATION} ---\n{DRAFTED}\n" in package.block
+
+
+def test_a_linkedin_apply_url_is_refused_by_the_driver_and_copy_package_stays_whole(
+    sink: RecordingSink,
+) -> None:
+    # Story 6.2: the driver, built with the production policy, refuses a job board by name and
+    # opens nothing; the refusal is a clipboard-fallback status, and the Copy Package path is
+    # untouched: it still produces the full block for that offer.
+    from companion.driver import EMPLOYER_ATS, FormDriver  # noqa: PLC0415 - the host's driver
+
+    def no_browser() -> object:
+        raise AssertionError("a job board never opens a window")
+
+    rig = _frozen_rig()
+    rig.offer = rig.offer.model_copy(
+        update={"apply_url": "https://www.linkedin.com/jobs/view/4000000001"}
+    )
+    driving = FormDriving(FormDriver(EMPLOYER_ATS, launcher=no_browser))  # type: ignore[arg-type]
+
+    form = driving.read_form(FormRequest(url=rig.offer.apply_url or ""), offer_id=rig.offer.id)
+    package = rig.service.package(1)
+
+    assert (form.status, form.refused_as) == (DriverStatus.JOB_BOARD_REFUSED, "linkedin.com")
+    assert form.status in CLIPBOARD_FALLBACK
+    assert _labels(package.block) == GENERIC_LABELS
+    assert package.version == 1

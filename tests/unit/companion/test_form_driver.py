@@ -17,6 +17,7 @@ from companion.driver import (
     _dom,
     _driver,
     _launch,
+    _walls,
     visible_launcher,
 )
 from companion.driver._driver import HANDED_OVER_CLOSING
@@ -275,7 +276,11 @@ def test_a_page_without_a_form_waits_briefly_then_says_so() -> None:
         form = _read(driver, f"{BASE}/empty.html")
 
     assert form.status is DriverStatus.NO_FORM
-    assert pages.made[0].waits == [("attached", _dom.RENDER_WAIT_MS)]
+    # The wall check's wait for a control or a wall, then the read's wait for a control.
+    assert pages.made[0].waits == [
+        ("attached", _walls.RENDER_WAIT_MS),
+        ("attached", _dom.RENDER_WAIT_MS),
+    ]
 
 
 def test_a_redirect_to_another_host_is_refused() -> None:
@@ -586,7 +591,8 @@ def test_fill_sets_native_controls_declines_the_rest_and_lists_submits_untouched
             ("set_checked", "input:consent"),
         }
         assert all(call.kwargs.get("timeout") for call in page.calls)
-        assert len(page.settles) == len(_plan(form, tmp_path).entries)  # a settle after each
+        settles = [timeout for timeout in page.settles if timeout == _driver.SETTLE_MS]
+        assert len(settles) == len(_plan(form, tmp_path).entries)  # a settle after each
 
 
 def test_submit_controls_are_enumerated_before_the_first_value_is_set(tmp_path: Path) -> None:
@@ -751,7 +757,7 @@ def test_a_page_that_acts_after_a_set_stops_the_fill_with_a_plain_notice(
         page = seen[-1]
         if event == "popup":
             popup = FakePage({})
-            popup.url = "https://elsewhere.example/win?id=9"
+            popup.url = f"{BASE}/win?id=9"  # an admitted host: the page acted, nothing refused
             page.emit("popup", popup)
         elif event == "framenavigated":
             page.url = f"{BASE}/submitted?x=1"

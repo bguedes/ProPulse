@@ -1,10 +1,11 @@
 """A fake Playwright seam for the form driver: browser, context, page and locator doubles.
 
 The page is a small DOM parsed from the same fixture HTML the browser tests serve, and the
-locator understands exactly the selectors the driver writes: tag names, ``[attr]``,
-``[attr=value]`` / ``[attr="value"]``, ``:not(tag)``, comma lists, and the driver's three XPath
-constants. Every method the driver may call is recorded, with the element it targeted, so a test
-can assert what was called on what. Any other attribute raises, so a banned call fails loudly.
+locator understands exactly the selectors the driver writes: tag names, ``.class``, ``[attr]``,
+``[attr=value]`` / ``[attr="value"]`` (and ``*=``, ``^=``), ``:not(tag)``, comma lists, and the
+driver's XPath constants. Every method the driver may call is recorded, with the element it
+targeted, so a test can assert what was called on what. Any other attribute raises, so a
+banned call fails loudly.
 """
 
 import re
@@ -18,7 +19,7 @@ from typing import Any
 
 from playwright.sync_api import Error as PlaywrightError
 
-from companion.driver import _dom
+from companion.driver import _dom, _walls
 
 FORMS = Path(__file__).resolve().parents[2] / "fixtures" / "forms"
 VOID = frozenset({"input", "meta", "link", "br", "img", "hr", "source"})
@@ -98,7 +99,8 @@ def parse(html: str) -> El:
 
 # --------------------------------------------------------------------------- selectors
 
-_ATTR = re.compile(r'\[([\w-]+)(?:=("(?:[^"\\]|\\.)*"|[^\]]+))?\]')
+_ATTR = re.compile(r'\[([\w-]+)(?:([*^]?=)("(?:[^"\\]|\\.)*"|[^\]]+))?\]')
+_CLASS = re.compile(r"\.([\w-]+)")
 _NOT = re.compile(r":not\(([\w-]+)\)")
 _TAG = re.compile(r"^([a-z][\w-]*)")
 
@@ -109,15 +111,26 @@ def _unquote(raw: str) -> str:
     return raw
 
 
+def _compare(actual: str, operator: str, wanted: str) -> bool:
+    if operator == "*=":
+        return wanted in actual
+    if operator == "^=":
+        return actual.startswith(wanted)
+    return actual == wanted
+
+
 def _matches(element: El, compound: str) -> bool:
     tag = _TAG.match(compound)
     if tag and element.tag != tag.group(1):
         return False
-    for name, raw in _ATTR.findall(compound):
+    for name, operator, raw in _ATTR.findall(compound):
         if name not in element.attrs:
             return False
-        if raw and element.attrs[name] != _unquote(raw):
+        if raw and not _compare(element.attrs[name], operator, _unquote(raw)):
             return False
+    classes = element.attrs.get("class", "").split()
+    if any(wanted not in classes for wanted in _CLASS.findall(_ATTR.sub("", compound))):
+        return False
     return all(element.tag != excluded for excluded in _NOT.findall(compound))
 
 
@@ -168,6 +181,13 @@ def _xpath(element: El, selector: str) -> list[El]:
         if any(a.tag == "template" and "shadowrootmode" in a.attrs for a in element.ancestors()):
             return []  # XPath stops at a shadow root
         return [a for a in element.ancestors() if a.tag == "html"]
+    if selector == _walls.SUBMIT_BOUND:
+        bound = element.tag in {"button", "input"} or "data-callback" in element.attrs
+        return [element] if bound else []
+    if selector == _walls.PAGE_CHROME:
+        chrome = {"header", "footer", "nav"}
+        roles = {"banner", "contentinfo", "navigation"}
+        return [a for a in element.ancestors() if a.tag in chrome or a.attrs.get("role") in roles]
     raise AssertionError(f"the fake knows no XPath {selector!r}")
 
 
@@ -273,17 +293,59 @@ class FakeResponse:
 class FakeRequest:
     method: str
     url: str
+    navigation: bool = False
+    frame: Any = None
+
+    def is_navigation_request(self) -> bool:
+        return self.navigation
+
+
+class FakePopup:
+    """A popup the page opened: its URL, its listeners, and whether the driver closed it."""
+
+    def __init__(self, url: str = "about:blank") -> None:
+        self.url = url
+        self.closed = False
+        self.listeners: dict[str, list[Callable[[Any], None]]] = {}
+        self.main_frame = FakeMainFrame(self)  # type: ignore[arg-type]
+
+    def on(self, event: str, handler: Callable[[Any], None]) -> None:
+        assert event == "request", event
+        self.listeners.setdefault(event, []).append(handler)
+
+    def emit(self, event: str, payload: Any) -> None:  # noqa: ANN401
+        for handler in self.listeners.get(event, []):
+            handler(payload)
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def _frame_url(base: str, frame: El) -> str:
+    src = frame.attrs.get("src", "")
+    return src if "://" in src else f"{base}{src}"
 
 
 class FakeFrame:
-    """A child frame: its own document, and no further frames."""
+    """A child frame: its own document, the element that holds it, and its parent frame."""
 
-    def __init__(self, page: "FakePage", root: El, url: str) -> None:
+    def __init__(
+        self,
+        page: "FakePage",
+        root: El,
+        url: str,
+        element: El | None = None,
+        parent: Any = None,  # noqa: ANN401 - a FakeFrame or the page's main frame
+    ) -> None:
         self._page = page
         self.root = root
         self.url = url
-        self.parent_frame: FakeFrame | None = None
+        self.element = element if element is not None else El("iframe", {})
+        self.parent_frame = parent if parent is not None else page.main_frame
         self.child_frames: list[FakeFrame] = []
+
+    def frame_element(self) -> FakeLocator:
+        return FakeLocator(self._page, lambda: [self.element])
 
     def locator(self, selector: str) -> FakeLocator:
         return FakeLocator(self._page, lambda: select(self.root, selector))
@@ -323,6 +385,7 @@ class FakePage:
         self.on_call: Callable[[str, El], None] | None = None
         self.on_settle: Callable[[], None] | None = None
         self.redirects: dict[str, str] = {}
+        self.hops: dict[str, list[str]] = {}
         self.listeners: dict[str, list[Callable[[Any], None]]] = {}
         self.waits: list[tuple[str, float]] = []
         self.settles: list[float] = []
@@ -339,6 +402,8 @@ class FakePage:
 
     def goto(self, url: str, **kwargs: Any) -> FakeResponse:  # noqa: ANN401
         self.visits.append((url, kwargs))
+        for hop in self.hops.get(url, ()):  # the navigation requests a redirect chain sends
+            self.emit("request", FakeRequest("GET", hop, navigation=True, frame=self.main_frame))
         if self.close_on_goto:
             self.closed.set()
         self.check_open()
@@ -349,11 +414,32 @@ class FakePage:
         self.root = parse(self._pages[url])
         base = url.rsplit("/", 1)[0]
         self.frames_now = [
-            FakeFrame(self, parse(self._pages.get(f"{base}{frame.attrs['src']}", "")), url)
+            FakeFrame(
+                self,
+                parse(self._pages.get(_frame_url(base, frame), "")),
+                _frame_url(base, frame),
+                frame,
+            )
             for frame in select(self.root, "iframe")
         ]
         self.emit("framenavigated", self.main_frame)
         return FakeResponse(ok=self._status_ok)
+
+    @property
+    def context(self) -> "FakePage":
+        """The browser context's events are the page's own in the fake."""
+        return self
+
+    @property
+    def frames(self) -> list[Any]:
+        nested = [child for frame in self.frames_now for child in frame.child_frames]
+        return [self.main_frame, *self.frames_now, *nested]
+
+    def title(self) -> str:
+        self.check_open()
+        heads = [el for el in self.root.descendants() if el.tag == "head"]
+        titles = [el for head in heads[:1] for el in head.descendants() if el.tag == "title"]
+        return titles[0].text().strip() if titles else ""
 
     def on(self, event: str, handler: Callable[[Any], None]) -> None:
         assert event in {"request", "framenavigated", "popup"}, event
@@ -379,15 +465,22 @@ class FakePage:
     def close_by_hand(self) -> None:
         self.closed.set()
 
+    def close(self) -> None:
+        self.closed.set()
+
 
 class FakeContext:
     def __init__(self, page: FakePage, *, fail_new_page: bool = False) -> None:
         self.page = page
         self.closed = False
         self._fail_new_page = fail_new_page
+        self.routes: list[tuple[Callable[[str], bool], Callable[[Any], None]]] = []
 
     def __getattr__(self, name: str) -> Any:  # noqa: ANN401
         raise AssertionError(f"the driver called BrowserContext.{name}")
+
+    def route(self, matcher: Callable[[str], bool], handler: Callable[[Any], None]) -> None:
+        self.routes.append((matcher, handler))
 
     def new_page(self) -> FakePage:
         if self._fail_new_page:
