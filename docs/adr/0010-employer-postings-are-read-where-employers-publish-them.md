@@ -1,6 +1,6 @@
 # ADR-0010 — Employer postings are read where employers publish them
 
-- **Status:** Accepted. **Amended 2026-10-04** (see the amendment below): discovery proposes, the user declares. ProPulse may propose a registry entry, from a public Greenhouse, Lever or Ashby board probed by slug or from an apply URL the user pasted, and the user declares it in one action; only declared entries are read.
+- **Status:** Accepted. **Amended 2026-10-04** (see the amendment below): discovery proposes, the user declares. ProPulse may propose a registry entry, from a public Greenhouse, Lever or Ashby board probed by slug or from an apply URL the user pasted, and the user declares it in one action; only declared entries are read. **Amended 2026-10-05** (see the amendment below): a match whose evidence is unambiguous is confirmed by the overnight run, the Brief says so, and the user can reject it; every other match still waits for the user.
 - **Date:** 2026-09-30
 - **Binds:** FR-1a · **Spine invariants:** AD-5, AD-6, AD-29, AD-30
 - **Amends:** [ADR-0008](0008-visible-browser-pre-fill-and-the-submit-boundary.md) (posting reads leave the driver)
@@ -77,3 +77,17 @@ The invariant from ADR-0008 survives with its meaning made explicit. *Hidden* me
 **Costly.** Two append-only tables, a registry read per run instead of once at boot, and a contract test whose declared set now has two sources. The ToS-drift checklist must pick up hosts accepted in the app at its next run.
 
 **Known limitation.** Measured on 2026-09-30, guessing boards from company names found clean matches for about one offer in five, and none at the large French employers. Coverage of those employers still depends on the user declaring them, from the file or from a pasted URL.
+
+## Amendment — 2026-10-05
+
+Taken by the user on 2026-10-05 (Epic 9), after he found applying too heavy to be of use. Each `fetched` offer asked for a click on a match that was, most of the time, obviously right.
+
+**A clear match confirms itself.** The overnight run confirms a match, with actor `system`, when all of these hold: the top candidate's similarity is at or above a configured threshold (default 0.85, never below 0.70); the offer's and the posting's locations are both known and compatible; the runner-up, if any, is at least a configured margin below (default 0.20); and the posting was read `ok`, with a description and an apply URL. The offer becomes `driven`, exactly as after the user's confirmation. Every other match still waits for him. The feature can be switched off in `config/careers.toml`.
+
+**The user can always say no.** The Brief shows the posting used, its host and location, and that it was confirmed automatically, with `Ce n'est pas elle`. Rejecting it supersedes that hydration, makes any package generated from it unusable for copy or pre-fill, and runs the existing rejection walk; the next candidate is never confirmed automatically for that offer.
+
+**What does not change.** What is read, from which hosts, and how: the egress rules of this record and AD-5 are untouched. A registry entry is still declared only by the user. Confirmation is the only decision this amendment lets the system take.
+
+**Alternatives considered.** Keeping every confirmation manual: safe, but it asks for a click the user does not need on most offers. Declined. Confirming every candidate above the resolution floor: the floor is 0.45 and lets wrong postings through. Declined.
+
+**Costly.** A wrong automatic confirmation costs an overnight generation on the wrong posting, and the user must notice it on the Brief. The thresholds trade fewer automatic confirmations for that risk, and the Brief always names the posting used.
