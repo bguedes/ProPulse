@@ -14,6 +14,8 @@ request (:mod:`propulse.api.guard`).
   renders from the server's own classification: ``banner`` (its kind, and whether a retry or
   opening the page is offered), the closed ``remedy_code``, the wall markers, ``refused_as`` and
   ``empty_count`` (always 0: a read types nothing).
+- While a press of the same Application runs (story 9.5), the read answers
+  ``409 prefill_in_progress``: it takes the press's lock, so no second window opens.
 - An Offer whose apply URL is missing, a job board or off the form-host allowlist answers
   ``409 form_not_readable``, ``meta`` carrying the closed ``reason`` and, for a job board, its
   ``board``; nothing is called.
@@ -40,6 +42,7 @@ from propulse.api.common import (
     HTTP_NOT_FOUND,
     NO_STORE,
     error_responses,
+    failure,
     ok,
     report_failure,
 )
@@ -56,10 +59,11 @@ from propulse.domain.driver import (
 )
 from propulse.domain.offers import Offer
 from propulse.pipeline.field_reading import FormReadOutcome, ReadNote
-from propulse.ports.errors import FormNotReadable, OfferInputInvalid
+from propulse.ports.errors import FormNotReadable, OfferInputInvalid, PrefillInProgress
 
 FORM_READ_PATH: Final = "/api/offers/{ref}/form/read"
 FORM_NOT_READABLE: Final = "form_not_readable"
+PREFILL_IN_PROGRESS: Final = "prefill_in_progress"
 FILL_FAILED: Final = "form_read_fill_failed"
 READ_CLIENTS: Final = frozenset({APP_CLIENT_VALUE, CLIENT_VALUE})
 READ_ERRORS: Final = error_responses(
@@ -138,11 +142,18 @@ def _read(
         outcome = reader.read(offer)
     except FormNotReadable as err:
         return not_readable(err)
+    except PrefillInProgress as err:  # a press of the Offer runs: its read and fill first
+        return failure(PREFILL_IN_PROGRESS, str(err), HTTP_CONFLICT)
     except Exception as err:  # every failure becomes an envelope; none leaks a message
         return error_response(err)
-    read = FormRead(
+    return ok(form_read(values, offer.id, outcome).model_dump(mode="json"))
+
+
+def form_read(values: FieldValues | None, offer_id: UUID, outcome: FormReadOutcome) -> FormRead:
+    """What a read answers, its list's values filled from the CV (also a press's, story 9.5)."""
+    return FormRead(
         status=outcome.status,
-        field_list=_filled(values, offer, outcome.field_list),
+        field_list=_filled(values, offer_id, outcome.field_list),
         stored=outcome.stored,
         note=outcome.note,
         banner=outcome.banner,
@@ -151,15 +162,14 @@ def _read(
         refused_as=outcome.refused_as,
         empty_count=outcome.empty_count,
     )
-    return ok(read.model_dump(mode="json"))
 
 
-def _filled(values: FieldValues | None, offer: Offer, field_list: AtsTarget) -> AtsTarget:
+def _filled(values: FieldValues | None, offer_id: UUID, field_list: AtsTarget) -> AtsTarget:
     """``field_list`` with the CV's values; unfilled when they cannot be read (recorded)."""
     if values is None:
         return field_list
     try:
-        return values.fill(offer.id, field_list)
+        return values.fill(offer_id, field_list)
     except Exception as err:  # the read stands; only the values are missing, by type
         report_failure(FILL_FAILED, err)
         return field_list

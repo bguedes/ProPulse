@@ -131,7 +131,7 @@ from propulse.domain.employers import (
 )
 from propulse.domain.ensemble import ADAPTER_ROLES, EnsembleAdapter
 from propulse.domain.ensemble_record import EnsembleRecord
-from propulse.domain.jobs import StageName
+from propulse.domain.jobs import ANSWERS_ONLY, StageName
 from propulse.domain.llm import LlmRole, Provider
 from propulse.domain.offers import Offer, OfferHydration
 from propulse.domain.postings import PostingRead
@@ -173,6 +173,7 @@ from propulse.pipeline.offer_scoring import OfferScoring
 from propulse.pipeline.posting_match import PostingMatches
 from propulse.pipeline.posting_url import PostingUrlReader, RunHook
 from propulse.pipeline.prefill import Prefill, PrefillStates
+from propulse.pipeline.prefill_flow import LockedReading, PrefillFlow
 from propulse.pipeline.registry import LiveRegistry
 from propulse.pipeline.registry_probe import RegistryProber
 from propulse.pipeline.registry_proposals import RegistryProposals
@@ -615,8 +616,9 @@ class Services:
             form is stored, else anticipated (story 6.4); ``None`` without a store.
         form_reader: Reads an Offer's form on Bruno's request and stores the observed list
             (story 6.4); ``None`` without a store.
-        prefill: Freezes an Offer's package and pre-fills its form from that snapshot, on
-            Bruno's request (story 6.5); ``None`` without a store.
+        prefill: One ``Pré-remplir`` press: reads an Offer's form, then freezes its package
+            and pre-fills the form from that snapshot, or stops for the new questions' drafting
+            (stories 6.5, 9.5), on Bruno's request; ``None`` without a store.
         prefill_states: An Offer's pre-fill readiness and latest outcome, for its detail
             (story 6.5); ``None`` without a store.
         registry_proposals: The registry's proposals and Bruno's declarations (story 8.6a);
@@ -656,8 +658,8 @@ class Services:
     url_proposals: UrlProposals | None = None
     hidden_offers: HiddenOfferService | None = None
     field_lists: FieldLists | None = None
-    form_reader: FieldReading | None = None
-    prefill: Prefill | None = None
+    form_reader: LockedReading | None = None
+    prefill: PrefillFlow | None = None
     prefill_states: PrefillStates | None = None
     auto: AutoGeneration | None = None
     auto_review: AutoReviewSource | None = None
@@ -1570,9 +1572,15 @@ def wire_services(
     generator = GenerationWorker(runner, jobs)
     field_values = FieldListValues(inputs.current, exported_cv(exporter, snapshots))
     form_driving = wire_form_driving(settings)
+    form_reader = FieldReading(form_driving, observed, field_lists)
     prefills = StorePrefills(sessions)
     prefill_states = PrefillStates(
-        package.current, jobs.latest_for_offer, applications.for_offer, prefills
+        package.current,
+        jobs.latest_for_offer,
+        applications.for_offer,
+        prefills,
+        latest_draft=drafts.current,
+        complete=lambda offer: not package.needs_drafting(offer),
     )
     generation = GenerationService(
         manual.get, adapter.cache_key, jobs, generator, answers_ready=drafter.cache_key
@@ -1592,6 +1600,26 @@ def wire_services(
     )
     tags = ReviewTags(
         jobs, applications.for_offer, snapshots.latest_for_offer, package.review_state
+    )
+    flow = PrefillFlow(
+        manual.get,
+        form_reader,
+        Prefill(
+            manual.get,
+            package.package,
+            field_lists,
+            observed,
+            form_driving,
+            prefills,
+            application=applications.for_offer,
+            file_hashes=lambda snapshot: exporter.file_hashes(
+                snapshot.offer_id, snapshot.package_version, snapshot.cv_document
+            ),
+        ),
+        field_lists,
+        prefill_states.state,
+        needs_drafting=package.needs_drafting,
+        start_answers=lambda offer: generation.start(offer.id, scope=ANSWERS_ONLY),
     )
     return Services(
         cv=cv,
@@ -1648,19 +1676,8 @@ def wire_services(
         ensemble_overrides=overrides,
         form_driving=form_driving,
         field_lists=field_lists,
-        form_reader=FieldReading(form_driving, observed, field_lists),
-        prefill=Prefill(
-            manual.get,
-            package.package,
-            field_lists,
-            observed,
-            form_driving,
-            prefills,
-            application=applications.for_offer,
-            file_hashes=lambda snapshot: exporter.file_hashes(
-                snapshot.offer_id, snapshot.package_version, snapshot.cv_document
-            ),
-        ),
+        form_reader=LockedReading(flow),
+        prefill=flow,
         prefill_states=prefill_states,
         registry_proposals=registry_proposals,
         url_proposals=url_proposals,

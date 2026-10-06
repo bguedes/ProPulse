@@ -17,6 +17,7 @@ import {
   unreadableReason,
 } from "../copy/formRead";
 import { type CopyRoute, RETRY_ACTION } from "../copy/fallback";
+import { PRESS_RUNNING } from "../copy/prefill";
 import type { CopyPackage } from "./CopyPackageButton";
 import { DriverOutcomeBanner } from "./DriverOutcomeBanner";
 import { GHOST_BUTTON_CLASSES } from "./GhostButton";
@@ -52,8 +53,11 @@ export function outcomeLine(read: FormRead): string {
 }
 
 /**
- * The field panel's `Lire le formulaire` action (story 6.4), or `Relire le formulaire` once the
- * list was read. Disabled, with its reason inline, when the server says the form cannot be read;
+ * The field panel's secondary read (stories 6.4, 9.5): `Lire le formulaire` before the first read,
+ * `Relire le formulaire` after. `Pré-remplir` reads the form itself, so this read is never
+ * required before a pre-fill; it stays to refresh the list on demand. While a press runs
+ * (`pressing`), it waits, saying `Pré-remplissage en cours`: the server refuses it then too.
+ * Disabled, with its reason inline, when the server says the form cannot be read;
  * it stays focusable (`aria-disabled`), so the reason is heard on keyboard focus. Pressing it
  * opens a visible browser window on the apply URL: its accessible name says so. While the read
  * runs it is busy; then an `ok` read is one plain line, and a stored list replaces the shown one
@@ -73,11 +77,14 @@ export function FormReadAction({
   copy = null,
   copyRoute = "none",
   onRegenerateAnswers,
+  pressing = false,
 }: {
   displayNo: number;
   readability: FormReadability;
-  /** Whether the list shown was read from the form. */
+  /** Whether the list shown was read from the form: `Relire`, else `Lire`. */
   observed: boolean;
+  /** A press of this Offer is reading or filling its form (story 9.5): the read waits. */
+  pressing?: boolean;
   /** Receives the field list after a read. */
   onRead: (list: AtsTarget) => void;
   api?: ReadFormApi;
@@ -94,7 +101,7 @@ export function FormReadAction({
   const [result, setResult] = useState<FormRead | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const reasonId = useId();
-  const blocked = !readability.readable;
+  const blocked = !readability.readable || pressing;
 
   const read = (): void => {
     if (blocked || busy) return;
@@ -114,8 +121,9 @@ export function FormReadAction({
     );
   };
 
-  const reason =
-    blocked && readability.reason !== null && readability.reason !== undefined
+  const reason = pressing
+    ? PRESS_RUNNING
+    : !readability.readable && readability.reason !== null && readability.reason !== undefined
       ? unreadableReason(readability.reason, readability.board ?? null)
       : null;
   return (

@@ -111,7 +111,7 @@ export function formReadPath(ref: number): string {
   return FORM_READ_PATH.replace("{ref}", String(ref));
 }
 
-function isFormRead(value: unknown): value is FormRead {
+export function isFormRead(value: unknown): value is FormRead {
   return (
     isRecord(value) &&
     typeof value["status"] === "string" &&

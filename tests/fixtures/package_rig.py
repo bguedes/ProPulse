@@ -4,6 +4,8 @@ The generation worker is not started: :meth:`Rig.drain` runs the queued jobs in 
 thread, and :meth:`Rig.cli` is a client whose every pause between two reads of a job drains.
 """
 
+from datetime import datetime
+
 from fastapi.testclient import TestClient
 
 from propulse.api.app import create_app
@@ -27,6 +29,7 @@ from propulse.pipeline.generation import (
 from propulse.pipeline.manual_offer import ManualOfferService
 from propulse.pipeline.offer_package import OfferPackage
 from propulse.pipeline.prefill import Prefill, PrefillStates
+from propulse.pipeline.prefill_flow import LockedReading, PrefillFlow
 from propulse.pipeline.stages.adapt import AdaptStage
 from propulse.pipeline.submission import Submission
 from tests.fixtures.adaptation import (
@@ -39,6 +42,7 @@ from tests.fixtures.adaptation import (
     score_in,
 )
 from tests.fixtures.answers import (
+    TICKS,
     MemoryAnswerDrafts,
     MemoryAnswerEdits,
     MemoryApplications,
@@ -73,6 +77,12 @@ RED = GateReport(
 )
 CLI = {"X-ProPulse-Client": "cli"}
 PAGE_URL = "http://127.0.0.1:8000/offers/1/package"
+
+
+def tick() -> datetime:
+    """The shared fixture clock (:data:`~tests.fixtures.answers.TICKS`), as a time: the reads,
+    the drafts, the pre-fills and the step's "now" all agree on one timeline (story 9.5)."""
+    return datetime.fromisoformat(TICKS())
 
 
 class AdapterGateway(RoleGateway):
@@ -120,7 +130,7 @@ class Rig:
         self.observed = MemoryObservedForms()
         self.field_lists = lists = FieldLists(self.observed)
         self.driver = RecordingDriver()
-        self.reader = FieldReading(FormDriving(self.driver), self.observed, lists)
+        self.reader = FieldReading(FormDriving(self.driver), self.observed, lists, clock=tick)
         self.drafts = MemoryAnswerDrafts()
         self.edits = MemoryAnswerEdits()
         self.applications = MemoryApplications(self.offers.applications)
@@ -177,6 +187,9 @@ class Rig:
             self.jobs.latest_for_offer,
             self.applications.for_offer,
             self.prefills,
+            latest_draft=self.drafts.current,
+            complete=lambda offer: not self.service.needs_drafting(offer),
+            clock=tick,
         )
         self.prefill = Prefill(
             manual.get,
@@ -189,6 +202,16 @@ class Rig:
             file_hashes=lambda snapshot: self.exporter.file_hashes(
                 snapshot.offer_id, snapshot.package_version, snapshot.cv_document
             ),
+            clock=tick,
+        )
+        self.flow = PrefillFlow(
+            manual.get,
+            self.reader,
+            self.prefill,
+            lists,
+            self.prefill_states.state,
+            needs_drafting=self.service.needs_drafting,
+            start_answers=lambda offer: self.generation.start(offer.id, scope="answers"),
         )
         self.brief = BriefReader(
             manual.get,
@@ -210,8 +233,8 @@ class Rig:
             lambda: gate,
             offers=manual,
             field_lists=lists,
-            form_reader=self.reader,
-            prefill=self.prefill,
+            form_reader=LockedReading(self.flow),
+            prefill=self.flow,
             prefill_states=self.prefill_states,
             package=self.service,
             jobs=self.generation,

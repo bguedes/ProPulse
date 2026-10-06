@@ -85,6 +85,8 @@ export interface FormReading {
   copyRoute?: Exclude<CopyRoute, "here">;
   /** Starts the answers-only job, offered when a read changed the questions (story 9.2). */
   onRegenerateAnswers?: RegenerateAnswers;
+  /** A press of this Offer is running (story 9.5): the read waits for it. */
+  pressing?: boolean;
 }
 
 interface Failure {
@@ -230,6 +232,7 @@ export function FieldAnticipationPanel({
           {...(reading.applyUrl === undefined ? {} : { applyUrl: reading.applyUrl })}
           {...(reading.copy === undefined ? {} : { copy: reading.copy })}
           {...(reading.copyRoute === undefined ? {} : { copyRoute: reading.copyRoute })}
+          {...(reading.pressing === undefined ? {} : { pressing: reading.pressing })}
           {...(reading.onRegenerateAnswers === undefined
             ? {}
             : { onRegenerateAnswers: reading.onRegenerateAnswers })}

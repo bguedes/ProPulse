@@ -32,6 +32,7 @@ import {
 import { useToast } from "../toast/ToastProvider";
 import { GhostButton } from "./GhostButton";
 import { InlineErrorBanner } from "./InlineErrorBanner";
+import { NEW_DRAFT } from "../copy/prefill";
 
 /** The cell's classes: a paper-ruled border, vermillion once edited (tokens only). */
 export const CELL_CLASSES = "min-w-0 border bg-surface-card px-4 py-3";
@@ -154,6 +155,8 @@ interface OpenAnswerCellProps {
   onBlur: () => void;
   /** Told the cell's current text, typed or loaded, as it changes. */
   onText?: (field: string, text: string) => void;
+  /** Drafted after the latest read of the form, and to be read before the fill (story 9.5). */
+  isNew?: boolean;
 }
 
 /**
@@ -176,6 +179,7 @@ export function OpenAnswerCell({
   register,
   onBlur,
   onText,
+  isNew = false,
 }: OpenAnswerCellProps) {
   const cell = useAnswerCell(displayNo, answer, api);
   const [copyError, setCopyError] = useState<string | null>(null);
@@ -232,6 +236,11 @@ export function OpenAnswerCell({
         className="block font-mono text-data-tag text-text-annotation [font-variant-caps:all-small-caps]"
       >
         {answer.field}
+        {isNew ? (
+          <span data-part="new-draft-mark" className="font-serif text-accent-signal [font-variant-caps:normal]">
+            {` · ${NEW_DRAFT}`}
+          </span>
+        ) : null}
         {cell.edited ? (
           <span
             data-part="edited-mark"

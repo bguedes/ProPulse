@@ -12,6 +12,7 @@ from typing import Protocol
 from uuid import UUID
 
 from propulse.domain.prefill import PrefillOutcome
+from propulse.domain.prefill_press import DraftingRecord
 
 
 class PrefillRepository(Protocol):
@@ -43,8 +44,26 @@ class PrefillRepository(Protocol):
         """
         ...
 
+    def record_drafting(
+        self, application_id: UUID, *, offer_id: UUID, record: DraftingRecord
+    ) -> None:
+        """Append a press's drafting stop (story 9.5): its job, for which read, and when.
+
+        Raises:
+            StoreError: The row could not be written; nothing was.
+        """
+        ...
+
+    def latest_drafting(self, application_id: UUID) -> DraftingRecord | None:
+        """The Application's latest drafting record, or ``None`` before one.
+
+        Raises:
+            StoreError: The store could not be read.
+        """
+        ...
+
     def acknowledged(self, application_id: UUID) -> bool:
-        """Whether the Application's latest row is an acknowledgement (no pre-fill since).
+        """Whether the latest row, drafting records aside, is an acknowledgement.
 
         Raises:
             StoreError: The store could not be read.

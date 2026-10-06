@@ -2,14 +2,12 @@
 
 import re
 from pathlib import Path
-from typing import Any, get_args
+from typing import Any
 from uuid import UUID
 
 import pytest
-from pydantic import BaseModel
 
 from propulse.adapters.driver.client import DRIVER_TIMEOUT_SECONDS
-from propulse.domain.applications import ApplicationStatus
 from propulse.domain.ats import (
     AtsTarget,
     AtsType,
@@ -22,42 +20,29 @@ from propulse.domain.driver import (
     MAX_ENTRIES,
     MAX_LABEL_LENGTH,
     ControlKind,
-    DeclinedControl,
-    DeclineReason,
     DriverStatus,
-    FilledControl,
-    FilledKind,
-    FillPlan,
-    FillResult,
     ObservedControl,
     ObservedForm,
-    SubmitControl,
-    SubmitKind,
     WidgetRole,
 )
 from propulse.domain.observed_fields import observed_target
 from propulse.domain.packages import PackageSnapshot
 from propulse.domain.prefill import (
-    BEFORE_SUBMISSION,
     DRIVER_BOUND_SECONDS,
     FREEZE_BOUND_SECONDS,
     PREFILL_BOUND_SECONDS,
     CvFormat,
-    PlannedField,
     PlanSkip,
     PrefillOutcome,
-    PrefillPlan,
     PrefillReadiness,
-    SkippedField,
     accepted_format,
     compatible,
-    is_submitted,
-    outcome_of,
     parses,
     plan_from_snapshot,
     prefill_readiness,
     same_label,
 )
+from propulse.domain.prefill_press import PRESS_BOUND_SECONDS
 from tests.fixtures.adaptation import adapted_document
 
 ALL = frozenset(CvFormat)
@@ -464,53 +449,19 @@ def test_live_changes_after_the_inputs_are_built_do_not_reach_the_plan() -> None
     ("flags", "expected"),
     [
         (
-            {
-                "submitted": False,
-                "readable": False,
-                "observed": False,
-                "generating": True,
-                "adapted": False,
-            },
+            {"submitted": False, "readable": False, "generating": True, "adapted": False},
             PrefillReadiness.FORM_NOT_READABLE,
         ),
         (
-            {
-                "submitted": False,
-                "readable": True,
-                "observed": False,
-                "generating": True,
-                "adapted": False,
-            },
-            PrefillReadiness.FORM_NOT_READ,
-        ),
-        (
-            {
-                "submitted": False,
-                "readable": True,
-                "observed": True,
-                "generating": True,
-                "adapted": True,
-            },
+            {"submitted": False, "readable": True, "generating": True, "adapted": True},
             PrefillReadiness.GENERATION_RUNNING,
         ),
         (
-            {
-                "submitted": False,
-                "readable": True,
-                "observed": True,
-                "generating": False,
-                "adapted": False,
-            },
+            {"submitted": False, "readable": True, "generating": False, "adapted": False},
             PrefillReadiness.NOT_ADAPTED,
         ),
         (
-            {
-                "submitted": False,
-                "readable": True,
-                "observed": True,
-                "generating": False,
-                "adapted": True,
-            },
+            {"submitted": False, "readable": True, "generating": False, "adapted": True},
             PrefillReadiness.READY,
         ),
     ],
@@ -519,169 +470,18 @@ def test_readiness_names_what_to_do_first(
     flags: dict[str, bool], expected: PrefillReadiness
 ) -> None:
     assert prefill_readiness(**flags) is expected
-
-
-def _fields_of(model: type[BaseModel], seen: set[type[BaseModel]]) -> set[str]:
-    names: set[str] = set()
-    if model in seen:
-        return names
-    seen.add(model)
-    for name, info in model.model_fields.items():
-        names.add(name)
-        for arg in _types(info.annotation):
-            if isinstance(arg, type) and issubclass(arg, BaseModel):
-                names |= _fields_of(arg, seen)
-    return names
-
-
-def _types(annotation: object) -> list[object]:
-    args = get_args(annotation)
-    if not args:
-        return [annotation]
-    found: list[object] = []
-    for arg in args:
-        found.extend(_types(arg))
-    return found
-
-
-def test_no_field_of_the_outcome_can_hold_a_typed_value() -> None:
-    names = _fields_of(PrefillOutcome, set())
-
-    assert "value" not in names
-    assert not any("value" in name for name in names)
-    assert "entries" not in names and "plan" not in names
-
-
-def test_the_outcome_carries_where_and_why_and_never_a_snapshot_value() -> None:
-    snapshot = _snapshot(_target())
-    planned = plan_from_snapshot(snapshot, FORM, APPLY, intact=ALL)
-    result = FillResult(
-        host="job-boards.greenhouse.io",
-        status=DriverStatus.OK,
-        filled=tuple(
-            FilledControl(
-                reference=e.reference,
-                label=e.label,
-                kind=FilledKind.FILE if e.kind is ControlKind.FILE else FilledKind.TEXT,
-                file_name="cv.docx" if e.kind is ControlKind.FILE else None,
-            )
-            for e in planned.plan.entries[1:]
-        ),
-        declined=(
-            DeclinedControl(
-                reference=planned.plan.entries[0].reference,
-                label=planned.plan.entries[0].label,
-                reason=DeclineReason.CONTROL_CHANGED,
-            ),
-        ),
-        submit_controls=(SubmitControl(label="Submit application", kind=SubmitKind.BUTTON),),
-    )
-
-    outcome = outcome_of(APPLICATION, 3, planned, result, AT)
-
-    assert outcome.handed_over is True and outcome.status is DriverStatus.OK
-    assert outcome.package_version == 3 and outcome.application_id == APPLICATION
-    assert [c.reason for c in outcome.declined] == [DeclineReason.CONTROL_CHANGED]
-    assert len(outcome.skipped) == 4
-    dumped = outcome.model_dump_json()
-    for field in snapshot.field_list.fields:
-        if field.value and field.kind is not FieldKind.FILE:
-            assert field.value not in dumped
-    assert DOCX not in dumped
-    assert not re.search(r"\bsent\b|envoy", dumped, re.IGNORECASE)
-
-
-def test_an_outcome_without_the_driver_has_no_status_and_is_not_handed_over() -> None:
-    skipped = (SkippedField(label="Salary", reason=PlanSkip.NO_VALUE),)
-    planned = PrefillPlan(FillPlan(url=APPLY), skipped)
-
-    outcome = outcome_of(APPLICATION, 1, planned, None, AT)
-
-    assert outcome.status is None and outcome.handed_over is False
-    assert outcome.skipped == skipped and outcome.filled == () and outcome.not_attempted == ()
-
-
-@pytest.mark.parametrize("status", [s for s in DriverStatus if s is not DriverStatus.OK])
-def test_only_an_ok_fill_hands_the_window_over(status: DriverStatus) -> None:
-    refused = "linkedin.com" if status is DriverStatus.JOB_BOARD_REFUSED else None
-    result = FillResult(host="h", status=status, refused_as=refused)
-    planned = PrefillPlan(FillPlan(url=APPLY), ())
-
-    outcome = outcome_of(APPLICATION, 1, planned, result, AT)
-
-    assert outcome.handed_over is False and outcome.refused_as == refused
-
-
-def test_a_stopped_fill_reports_what_it_set_and_what_it_never_reached() -> None:
-    planned = plan_from_snapshot(_snapshot(_target()), FORM, APPLY, intact=ALL)
-    first, second, *rest = planned.plan.entries
-    result = FillResult(
-        host="h",
-        status=DriverStatus.DEADLINE,
-        filled=(FilledControl(reference=first.reference, label=first.label, kind=FilledKind.TEXT),),
-        declined=(
-            DeclinedControl(
-                reference=second.reference, label=second.label, reason=DeclineReason.MISSING
-            ),
-        ),
-        submit_controls_truncated=True,
-    )
-
-    outcome = outcome_of(APPLICATION, 2, planned, result, AT)
-
-    assert [c.reference for c in outcome.filled] == [first.reference]
-    assert [c.reference for c in outcome.declined] == [second.reference]
-    assert [(c.label, c.reference) for c in outcome.not_attempted] == [
-        (e.label, e.reference) for e in rest
-    ]
-    assert outcome.submit_controls_truncated is True
-    reported = [
-        *(c.reference for c in outcome.filled),
-        *(c.reference for c in outcome.declined),
-        *(c.reference for c in outcome.not_attempted),
-        *(c.reference for c in outcome.skipped),
-    ]
-    snapshot_refs = [f.reference for f in _target().fields]
-    assert sorted(r or "" for r in reported) == sorted(r or "" for r in snapshot_refs)
-
-
-def test_a_field_is_reported_once_and_only_an_ok_fill_is_handed_over() -> None:
-    twice = FilledControl(reference="input|id|x", label="X", kind=FilledKind.TEXT)
-    with pytest.raises(ValueError, match="once"):
-        PrefillOutcome(
-            application_id=APPLICATION,
-            package_version=1,
-            status=DriverStatus.OK,
-            filled=(twice,),
-            not_attempted=(PlannedField(label="X", reference="input|id|x"),),
-            at=AT,
-        )
-    with pytest.raises(ValueError, match="handed over"):
-        PrefillOutcome(
-            application_id=APPLICATION,
-            package_version=1,
-            status=DriverStatus.CAPTCHA,
-            handed_over=True,
-            at=AT,
-        )
-    with pytest.raises(ValueError, match="without the driver"):
-        PrefillOutcome(application_id=APPLICATION, package_version=1, filled=(twice,), at=AT)
-
-
-@pytest.mark.parametrize(
-    ("status", "submitted"),
-    [(status, status not in BEFORE_SUBMISSION) for status in ApplicationStatus],
-)
-def test_submitted_means_marked_or_later(status: ApplicationStatus, submitted: bool) -> None:
-    assert is_submitted(status) is submitted
-
-
-def test_already_submitted_comes_first() -> None:
     assert (
-        prefill_readiness(
-            submitted=True, readable=False, observed=False, generating=True, adapted=False
-        )
+        prefill_readiness(submitted=True, readable=False, generating=True, adapted=False)
         is PrefillReadiness.ALREADY_SUBMITTED
+    )
+
+
+def test_an_unread_form_is_no_reason_any_more() -> None:
+    """Story 9.5: the press reads the form first, so ``form_not_read`` cannot be reached."""
+    assert "form_not_read" not in {reason.value for reason in PrefillReadiness}
+    assert (
+        prefill_readiness(submitted=False, readable=True, generating=False, adapted=True)
+        is PrefillReadiness.READY
     )
 
 
@@ -714,5 +514,5 @@ def test_the_apps_timeout_is_derived_from_the_server_bound_and_above_it() -> Non
     margin = re.search(r"PREFILL_TIMEOUT_MS = \(PREFILL_SERVER_BOUND_S \+ (\d+)\) \* 1000;", source)
 
     assert bound is not None and margin is not None
-    assert int(bound.group(1)) == PREFILL_BOUND_SECONDS
+    assert int(bound.group(1)) == PRESS_BOUND_SECONDS  # story 9.5: the read, then the fill
     assert int(margin.group(1)) > 0

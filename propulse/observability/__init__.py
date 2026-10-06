@@ -12,6 +12,7 @@ report, and the ``gate`` command's, are rendered and written by ``projection``.
 """
 
 from propulse.observability.emitter import (
+    collecting,
     configure,
     describe_error,
     emit,
@@ -62,6 +63,7 @@ __all__ = [
     "ask_yes_no",
     "render_adapted",
     "render_answers_failed",
+    "collecting",
     "configure",
     "describe_error",
     "emit",

@@ -106,19 +106,40 @@ def _values(fields: Iterable[ExpectedField]) -> tuple[_FieldKey, ...]:
     )
 
 
-def _read_of(target: AtsTarget) -> tuple[str, str | None, str | None]:
-    """Which list a target is: its source and, for an observed one, its read's host and time."""
-    return (target.source.value, target.observed_host, target.observed_at)
+def _read_of(target: AtsTarget) -> tuple[str, str | None]:
+    """Which list a target is: its source and, for an observed one, its read's host.
+
+    Not its time (story 9.5): a re-read that found the same form is the same read in content,
+    and its package version is reused.
+    """
+    return (target.source.value, target.observed_host)
+
+
+def _shape(fields: Iterable[ExpectedField]) -> tuple[tuple[object, ...], ...]:
+    """Each field's label, kind, reference, budget and whether the form set it; no value."""
+    return tuple(
+        (field.label, field.kind, field.reference, field.char_budget, field.budget_observed)
+        for field in fields
+    )
+
+
+def same_read(first: AtsTarget, second: AtsTarget) -> bool:
+    """Whether two lists are the same read in content: source, host and fields, values aside.
+
+    A pre-fill types a snapshot frozen against an earlier read of the same form against the
+    latest read's controls (story 9.5): their references, labels, kinds and budgets are equal.
+    """
+    return _read_of(first) == _read_of(second) and _shape(first.fields) == _shape(second.fields)
 
 
 def content_equal(first: PackageContent, second: PackageContent) -> bool:
     """Whether a copy of ``first`` would freeze the same package as ``second``.
 
-    The CV run key, the answers' labels and shown texts, the field list's source and read (its
-    host and time, story 6.5: a re-read of the form freezes the next version, so a pre-fill
-    always types against the read its snapshot names), its fields' labels, kinds, values (the
-    CV file's excepted), references and budgets, and the target language are compared; nothing
-    else.
+    The CV run key, the answers' labels and shown texts, the field list's source and read host,
+    its fields' labels, kinds, values (the CV file's excepted), references and budgets (and
+    whether the form set them), and the target language are compared; nothing else. The read is
+    compared by content, not by its time (story 9.5): a press that read an unchanged form
+    again reuses the version.
     """
     return (
         first.adaptation_run_key == second.adaptation_run_key
@@ -127,6 +148,7 @@ def content_equal(first: PackageContent, second: PackageContent) -> bool:
         == [(a.field, a.text) for a in second.answers]
         and _read_of(first.field_list) == _read_of(second.field_list)
         and _values(first.field_list.fields) == _values(second.field_list.fields)
+        and _shape(first.field_list.fields) == _shape(second.field_list.fields)
     )
 
 

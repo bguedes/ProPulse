@@ -209,6 +209,9 @@ class BriefReader:
             application=self._application(offer, version),
             prefill_readiness=None if prefill is None else prefill.readiness,
             latest_prefill=None if prefill is None else prefill.latest,
+            prefill_step=None if prefill is None else prefill.step,
+            prefill_review=None if prefill is None else prefill.review,
+            prefill_drafting_failed=prefill is not None and prefill.drafting_failed,
             answers_stale=views is not None
             and answers_stale(views, draft, lambda: self._current_answers_key(offer, resolved)),
         )

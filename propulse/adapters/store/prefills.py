@@ -8,8 +8,13 @@ is never changed nor deleted (migration ``0035``'s triggers), and it holds no ty
 Story 6.6: :meth:`~StorePrefills.acknowledge` appends a marker row (``status`` is
 :data:`ACKNOWLEDGED_STATUS`, ``outcome`` names only when) once Bruno says he checked the
 employer's site after a ``page_acted`` pre-fill. :meth:`~StorePrefills.latest` skips marker
-rows, and :meth:`~StorePrefills.acknowledged` answers whether the Application's latest row is
-one (no pre-fill since).
+rows, and :meth:`~StorePrefills.acknowledged` answers whether the Application's latest row,
+drafting records aside, is one (no pre-fill since).
+
+Story 9.5: :meth:`~StorePrefills.record_drafting` appends a press's drafting stop (``status``
+is :data:`DRAFTING_STATUS`, ``package_version`` 0: nothing was frozen; ``outcome`` holds the
+answers-only job's id, the read's ``observed_at`` and when), read back by
+:meth:`~StorePrefills.latest_drafting`. No migration: the columns are 6.5's.
 """
 
 import json
@@ -25,6 +30,7 @@ from propulse.adapters.store.audit_log import StoreBase
 from propulse.adapters.store.sessions import StoreSessions
 from propulse.domain.ids import uuid7
 from propulse.domain.prefill import DERIVED_FIELDS, PrefillOutcome
+from propulse.domain.prefill_press import DraftingRecord
 from propulse.ports.errors import StoreError, StoreUnavailable
 from propulse.ports.prefills import PrefillRepository
 
@@ -33,6 +39,9 @@ _WRITE_FAILED: Final = "the store failed to write a pre-fill outcome"
 _ROW_INVALID: Final = "a prefills row could not be read back"
 ACKNOWLEDGED_STATUS: Final = "site_checked"
 """The ``status`` of a marker row: Bruno checked the employer's site after ``page_acted``."""
+DRAFTING_STATUS: Final = "drafting"
+"""The ``status`` of a press's drafting record (story 9.5); nothing was frozen or filled."""
+MARKERS: Final = (ACKNOWLEDGED_STATUS, DRAFTING_STATUS)
 
 
 class PrefillRow(StoreBase):
@@ -90,13 +99,51 @@ class StorePrefills:
             )
         )
 
+    def record_drafting(
+        self, application_id: UUID, *, offer_id: UUID, record: DraftingRecord
+    ) -> None:
+        """Append a press's drafting record; see the port."""
+        self._append(
+            PrefillRow(
+                id=str(uuid7()),
+                application_id=str(application_id),
+                offer_id=str(offer_id),
+                package_version=0,
+                status=DRAFTING_STATUS,
+                outcome=record.model_dump_json(),
+                created_at=record.at,
+            )
+        )
+
+    def latest_drafting(self, application_id: UUID) -> DraftingRecord | None:
+        """The Application's latest drafting record; see the port."""
+        statement = (
+            select(PrefillRow.outcome)
+            .where(
+                PrefillRow.application_id == str(application_id),
+                PrefillRow.status == DRAFTING_STATUS,
+            )
+            .order_by(PrefillRow.id.desc())
+            .limit(1)
+        )
+        try:
+            with self._sessions.unit_of_work() as uow:
+                stored = uow.session.scalars(statement).first()
+            return None if stored is None else DraftingRecord.model_validate_json(stored)
+        except ValidationError as err:
+            raise StoreError(_ROW_INVALID) from err
+        except OperationalError as err:
+            raise StoreUnavailable(_READ_FAILED) from err
+        except SQLAlchemyError as err:
+            raise StoreError(_READ_FAILED) from err
+
     def latest(self, application_id: UUID) -> PrefillOutcome | None:
         """The Application's latest outcome, markers aside; see the port."""
         statement = (
             select(PrefillRow.outcome)
             .where(
                 PrefillRow.application_id == str(application_id),
-                or_(PrefillRow.status.is_(None), PrefillRow.status != ACKNOWLEDGED_STATUS),
+                or_(PrefillRow.status.is_(None), PrefillRow.status.not_in(MARKERS)),
             )
             .order_by(PrefillRow.id.desc())
             .limit(1)
@@ -113,10 +160,13 @@ class StorePrefills:
             raise StoreError(_READ_FAILED) from err
 
     def acknowledged(self, application_id: UUID) -> bool:
-        """Whether the Application's latest row is a marker; see the port."""
+        """Whether the Application's latest row, drafting records aside, is a marker."""
         statement = (
             select(PrefillRow.status)
-            .where(PrefillRow.application_id == str(application_id))
+            .where(
+                PrefillRow.application_id == str(application_id),
+                or_(PrefillRow.status.is_(None), PrefillRow.status != DRAFTING_STATUS),
+            )
             .order_by(PrefillRow.id.desc())
             .limit(1)
         )

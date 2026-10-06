@@ -37,10 +37,12 @@ from propulse.domain.driver import (
 from propulse.domain.export import ExportResult
 from propulse.domain.offers import TargetLanguage
 from propulse.domain.prefill import PlanSkip, PrefillPlan, outcome_of
+from propulse.domain.prefill_press import PressResult
 from propulse.pipeline.field_reading import FieldReading
 from propulse.pipeline.form_driving import FormDriving
 from propulse.pipeline.manual_offer import ManualOfferService
 from propulse.pipeline.prefill import Prefill
+from propulse.pipeline.prefill_flow import PrefillFlow
 from propulse.ports.export import Record
 from tests.fixtures.adaptation import FakeExporter, adapted_document
 from tests.fixtures.forms.server import (
@@ -227,6 +229,75 @@ def test_the_form_is_frozen_filled_from_the_snapshot_handed_over_and_never_sent(
     assert rig.transitions.rows == []
 
     # Handed over: the window holds the one-window slot until it is closed.
+    busy = driver.read_form(FormRequest(url=server.url(FIXTURE_PAGE)))
+    assert busy.status is DriverStatus.DRIVER_BUSY
+    assert server.sentinel_hits() == 0
+    stop.close(timeout=30)
+    _wait(driver)
+    assert server.sentinel_hits() == 0
+
+
+def test_one_press_reads_the_form_then_fills_it_and_never_sends(
+    driven: tuple[FormDriver, DriverStop], server: FixtureServer, upload_root: Path
+) -> None:
+    """Story 9.5: one press, one request: the read's window opens and closes, then the fill's
+    window opens, is filled from the frozen snapshot and is handed over; one window at a time."""
+    driver, stop = driven
+    rig = _rig(upload_root)
+    mapped = MappedDriver(driver, server.url(FIXTURE_PAGE))
+    driving = FormDriving(mapped)
+    reading = FieldReading(driving, rig.observed, rig.field_lists)
+    find = ManualOfferService(rig.offers).get
+    prefill = Prefill(
+        find,
+        rig.service.package,
+        rig.field_lists,
+        rig.observed,
+        driving,
+        rig.prefills,
+        application=rig.applications.for_offer,
+        file_hashes=lambda snapshot: rig.exporter.file_hashes(
+            snapshot.offer_id, snapshot.package_version, snapshot.cv_document
+        ),
+    )
+    flow = PrefillFlow(
+        find,
+        reading,
+        prefill,
+        rig.field_lists,
+        rig.prefill_states.state,
+        needs_drafting=rig.service.needs_drafting,
+        start_answers=lambda offer: rig.generation.start(offer.id, scope="answers").job_id,
+    )
+    with rig.client:
+        rig.add(apply_url=GREENHOUSE_APPLY)
+        rig.gateway.script(adapted_document())
+        rig.service.adapt(1)
+        offer = rig.offers.offers[0]
+        first = reading.read(offer)  # setup: the questions exist, so the user can answer them
+        _wait(driver)
+        if first.status is DriverStatus.DRIVER_UNAVAILABLE:
+            pytest.fail("no browser could be launched: install Edge or Chrome, or set the channel")
+        assert first.status is DriverStatus.OK and first.stored, first
+        rig.answers.edit(1, QUESTION, ANSWER)
+        rig.answers.edit(1, SHORT_QUESTION, SHORT_ANSWER)
+        reads_before = len(rig.observed.rows)
+
+        pressed = flow.press(1)
+
+    # One press: the form was read again (stored), then filled from the frozen version 1.
+    assert pressed.result is PressResult.FILLED, pressed
+    assert pressed.read is not None and pressed.read.status is DriverStatus.OK
+    assert len(rig.observed.rows) == reads_before + 1
+    outcome = pressed.prefill
+    assert outcome is not None and outcome.status is DriverStatus.OK, outcome
+    assert outcome.handed_over is True and outcome.package_version == 1
+    [plan] = mapped.plans
+    typed = {entry.label: entry.value for entry in plan.entries}
+    assert typed[f"{QUESTION} *"] == ANSWER and typed[SHORT_QUESTION] == SHORT_ANSWER
+    assert rig.transitions.rows == []
+
+    # One window at a time: the read's was closed; the fill's holds the slot until closed.
     busy = driver.read_form(FormRequest(url=server.url(FIXTURE_PAGE)))
     assert busy.status is DriverStatus.DRIVER_BUSY
     assert server.sentinel_hits() == 0

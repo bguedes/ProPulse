@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { type RefObject, useEffect, useRef, useState } from "react";
 
 import { REGENERATE_ANSWERS, REGENERATE_REQUESTED } from "../copy/offers";
 import { GhostButton } from "./GhostButton";
@@ -10,6 +10,25 @@ import { InlineErrorBanner } from "./InlineErrorBanner";
  * why it did not: the panel's gate, a start already in flight, or the server's refusal.
  */
 export type RegenerateAnswers = () => Promise<string | null>;
+
+/** Follows a job another action started (story 9.5: a press's answers-only job), by its id. */
+export type FollowJob = (jobId: string) => void;
+
+/** Puts `follow` in `slot` while mounted: the generation panel follows what a press started. */
+export function useFollowSlot(slot: RefObject<FollowJob | null> | undefined, follow: FollowJob): void {
+  const latest = useRef(follow);
+  useEffect(() => {
+    latest.current = follow;
+  });
+  useEffect(() => {
+    if (slot === undefined) return undefined;
+    const registered: FollowJob = (jobId) => latest.current(jobId);
+    slot.current = registered;
+    return () => {
+      if (slot.current === registered) slot.current = null;
+    };
+  }, [slot]);
+}
 
 export interface Regeneration {
   /** Ask for the job; ignored while a request is in flight. */

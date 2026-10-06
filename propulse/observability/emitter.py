@@ -12,7 +12,9 @@ never rendered, because a store error's cause can carry SQL and row data.
 
 import sys
 import threading
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import Final
 from uuid import UUID
@@ -37,9 +39,31 @@ LOST_COUNT: Final = "lost_count"
 STDOUT_FAILED: Final = "observability: an audit line could not be written to stdout"
 
 
+_COLLECTED: ContextVar[tuple[list[AuditEntry], ...]] = ContextVar("audit_collected", default=())
+"""The open :func:`collecting` scopes of this context, innermost last."""
+
+
 def system_clock() -> datetime:
     """Return the current UTC time."""
     return datetime.now(UTC)
+
+
+@contextmanager
+def collecting() -> Iterator[list[AuditEntry]]:
+    """Collect every entry emitted in this context (thread) while the scope is open.
+
+    A caller that composes several audited operations names their entries by id in one
+    correlation entry of its own (story 9.5); nothing else changes about how they are written.
+
+    Yields:
+        The entries emitted so far in this scope, in order; read it once the scope closes.
+    """
+    entries: list[AuditEntry] = []
+    token = _COLLECTED.set((*_COLLECTED.get(), entries))
+    try:
+        yield entries
+    finally:
+        _COLLECTED.reset(token)
 
 
 class _Emitter:
@@ -173,6 +197,8 @@ def emit(
         payload=payload,
         detail=detail,
     )
+    for scope in _COLLECTED.get():
+        scope.append(entry)
     _EMITTER.write_line(entry.stdout_line())  # never raises: the sink is always reached
     if sink is not None:
         _record(sink, entry, clock)

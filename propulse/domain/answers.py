@@ -413,6 +413,34 @@ def answers_stale(
     return key is not None and draft.cache_key != key
 
 
+def needs_drafting(
+    views: Iterable[AnswerView] | None,
+    draft: AnswerDraft | None,
+    questions: Iterable[AnswerField],
+    current_key: Callable[[], str | None],
+) -> bool:
+    """Whether an open question lacks a current draft, so a fill must wait (story 9.5).
+
+    It does when the shared :func:`answers_stale` rule says so (a new or changed question,
+    another language, another adaptation), or when an asked, unedited question shows no draft
+    at all (none was ever drafted for it). An edit, even blank, is Bruno's answer.
+
+    Args:
+        views: The merged views of the current questions; ``None`` before any draft or edit.
+        draft: The Offer's latest draft, or ``None``.
+        questions: The Offer's current open questions.
+        current_key: As :func:`answers_stale`.
+    """
+    if not tuple(questions):
+        return False
+    if views is None:
+        return True
+    shown = tuple(views)
+    if answers_stale(shown, draft, current_key):
+        return True
+    return any(view.asked and not view.edited and view.draft is None for view in shown)
+
+
 def is_stale(
     draft: AnswerDraft, fields: Iterable[AnswerField], language: AnswerLanguage | None
 ) -> bool:

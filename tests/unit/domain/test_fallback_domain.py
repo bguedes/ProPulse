@@ -392,7 +392,7 @@ def test_a_page_acted_fill_waits_for_the_site_check() -> None:
     assert needs_site_check(acted, acknowledged=True) is False
     assert needs_site_check(other, acknowledged=False) is False
     assert needs_site_check(None, acknowledged=False) is False
-    flags = {"readable": True, "observed": True, "generating": False, "adapted": True}
+    flags = {"readable": True, "generating": False, "adapted": True}
     assert prefill_readiness(submitted=False, site_check=True, **flags) is (
         PrefillReadiness.CHECK_EMPLOYER_SITE
     )

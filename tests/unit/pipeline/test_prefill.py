@@ -363,7 +363,8 @@ def test_states_name_the_readiness_and_the_latest_outcome(rig: Rig) -> None:
     rig.add(apply_url=LEVER_APPLY)
     offer = rig.offers.offers[0]
     target = rig.field_lists.current(offer)
-    assert rig.prefill_states.state(offer, target).readiness.value == "form_not_read"
+    # Story 9.5: an unread form is no reason any more; no package is.
+    assert rig.prefill_states.state(offer, target).readiness.value == "not_adapted"
 
     _ready_existing(rig)
     offer = rig.offers.offers[0]
@@ -393,7 +394,8 @@ def test_an_unreadable_latest_is_none_and_recorded(rig: Rig, sink: RecordingSink
 
     offer = rig.offers.offers[0]
     assert rig.prefill_states.state(offer, rig.field_lists.current(offer)).latest is None
-    assert sink.by_event("offer.prefill_state_failed")[-1].payload["part"] == "latest_prefill"
+    parts = [entry.payload["part"] for entry in sink.by_event("offer.prefill_state_failed")]
+    assert "latest_prefill" in parts  # the step's own reader may record its part too (9.5)
 
 
 def _reread(rig: Rig, day: int) -> None:
@@ -402,19 +404,35 @@ def _reread(rig: Rig, day: int) -> None:
     assert rig.client.post("/api/offers/1/form/read").json()["data"]["stored"] is True
 
 
-def test_a_reread_with_the_same_labels_after_a_freeze_freezes_against_it(rig: Rig) -> None:
+def test_a_reread_of_the_same_form_reuses_the_version_on_the_latest_controls(rig: Rig) -> None:
+    """Story 9.5: the read is compared by content, so an unchanged re-read reuses the version
+    and the fill uses the latest read's own controls."""
     _ready(rig)
     rig.client.post("/api/offers/1/package")
     _reread(rig, 6)
 
     outcome = rig.prefill.run(1)
 
+    assert [row.package_version for row in rig.snapshots.rows] == [1]
+    assert outcome.package_version == 1 and outcome.status is DriverStatus.OK
+    again = rig.prefill.run(1)  # no loop: the same read in content, the same version
+    assert again.package_version == 1
+
+
+def test_a_reread_of_a_changed_form_freezes_the_next_version(rig: Rig) -> None:
+    _ready(rig)
+    rig.client.post("/api/offers/1/package")
+    base = rig.driver.form
+    extra = ObservedControl(reference="input|id|city", label="City", kind=ControlKind.TEXT)
+    rig.driver.form = base.model_copy(update={"controls": (*base.controls, extra)})
+    _reread(rig, 6)
+
+    outcome = rig.prefill.run(1)
+
     assert [row.package_version for row in rig.snapshots.rows] == [1, 2]
-    assert outcome.package_version == 2 and outcome.status is DriverStatus.OK
+    assert outcome.package_version == 2
     latest = rig.observed.rows[-1].target
     assert rig.snapshots.rows[-1].field_list.observed_at == latest.observed_at
-    again = rig.prefill.run(1)  # no loop: the same read, the same version
-    assert again.package_version == 2
 
 
 def test_a_snapshot_frozen_from_an_anticipated_list_is_refrozen_after_a_read(rig: Rig) -> None:
@@ -441,7 +459,11 @@ def test_a_read_landing_after_the_freeze_is_form_changed_then_pressing_again_wor
 
     def freeze_then_reread(ref: object) -> object:
         package = freeze(ref)  # type: ignore[arg-type]
-        _reread(rig, 7)
+        base = rig.driver.form  # the form changed between the freeze and the fill
+        extra = ObservedControl(reference="input|id|city", label="City", kind=ControlKind.TEXT)
+        rig.driver.form = base.model_copy(update={"controls": (*base.controls, extra)})
+        rig.reader._clock = lambda: datetime(2026, 10, 7, 8, 0, tzinfo=UTC)
+        assert rig.reader.read(rig.offers.offers[0]).stored  # the lock is held: not the route
         return package
 
     rig.prefill._freeze = freeze_then_reread  # type: ignore[assignment]

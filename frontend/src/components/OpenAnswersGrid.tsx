@@ -86,6 +86,8 @@ interface OpenAnswersGridProps {
    * Brief's `Copy section` copies what is on screen, not what was last read).
    */
   currentTexts?: { current: (() => { field: string; text: string }[]) | null };
+  /** The questions drafted after the latest read, marked until the fill (story 9.5). */
+  newLabels?: readonly string[];
 }
 
 /**
@@ -108,6 +110,7 @@ export function OpenAnswersGrid({
   action = null,
   banner = null,
   currentTexts,
+  newLabels = [],
 }: OpenAnswersGridProps) {
   const titleId = useId();
   const retiredId = useId();
@@ -195,6 +198,7 @@ export function OpenAnswersGrid({
               register={register}
               onBlur={() => void flushCells(false)}
               onText={onText}
+              isNew={newLabels.includes(answer.field)}
             />
           ))}
         </div>

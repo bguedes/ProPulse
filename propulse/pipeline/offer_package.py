@@ -62,7 +62,13 @@ from uuid import UUID
 
 from propulse import observability
 from propulse.domain.adaptation import Adaptation, Rejection
-from propulse.domain.answers import AnswerDraft, AnswerView, answers_stale
+from propulse.domain.answers import (
+    AnswerDraft,
+    AnswerView,
+    answers_stale,
+    needs_drafting,
+    open_questions,
+)
 from propulse.domain.applications import Application
 from propulse.domain.ats import AtsTarget, FieldKind, with_values
 from propulse.domain.auto_generation import AdaptationState
@@ -272,6 +278,25 @@ class OfferPackage:
         except AnswersStale:
             return "adapted_stale"
         return "adapted"
+
+    def needs_drafting(self, offer: Offer) -> bool:
+        """Whether an open question of the Offer's current list lacks a current draft (9.5).
+
+        The same views, draft and key as Copy Package's ``answers_stale``
+        (:func:`~propulse.domain.answers.needs_drafting`). Nothing is written or recorded.
+
+        Raises:
+            NotAdapted: No passed adaptation is stored under the current key.
+            StoreError: The answers could not be read.
+        """
+        resolved = self._lists.resolve(offer)
+        views, draft = self._answers(offer, resolved)
+        return needs_drafting(
+            views,
+            draft,
+            open_questions(resolved.target),
+            lambda: self._answers_cache_key(offer, resolved.target),
+        )
 
     def _outcome(self, offer: Offer) -> tuple[Offer, Adaptation | Rejection]:
         """The Offer and its outcome under the current key: the adaptation, else a rejection.

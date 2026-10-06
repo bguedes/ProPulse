@@ -1,7 +1,7 @@
 /**
- * Story 6.5 on the Brief: `Pré-remplir le formulaire` beside Copy Package, its server-given
- * disabled reasons, its busy state, and the one outcome line with the fields left empty. The line
- * never says the form was sent; `Mark as submitted` stays the only way to record that.
+ * Stories 6.5 and 9.5 on the Brief: `Pré-remplir` beside Copy Package, its server-given disabled
+ * reasons, its busy state, and the one outcome line with the fields left empty. The line never
+ * says the form was sent; `Mark as submitted` stays the only way to record that.
  */
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -15,7 +15,9 @@ import {
   isPrefillOutcome,
   type PrefillApi,
   type PrefillOutcome,
+  type PrefillPress,
   type PrefillReadiness,
+  type PrefillStep,
   prefillForm,
   prefillPath,
 } from "../src/api/prefill";
@@ -24,7 +26,7 @@ import { emptyGroups, newerOutcome, PrefillAction, prefillLine } from "../src/co
 import { FALLBACK_SENTENCES } from "../src/copy/fallback";
 import { NOT_READY, PREFILL_NAME } from "../src/copy/prefill";
 import { ToastProvider } from "../src/toast/ToastProvider";
-import { briefOf, offer } from "./morning-support";
+import { briefOf, filledPress, offer } from "./morning-support";
 import { type Deferred, deferred } from "./support";
 
 const READABLE: FormReadability = { readable: true, reason: null, board: null };
@@ -66,13 +68,12 @@ function action(readiness: PrefillReadiness, api: PrefillApi, latest: PrefillOut
 
 describe("the pre-fill action", () => {
   it.each([
-    ["form_not_read", "Lis d'abord le formulaire"],
     ["form_not_readable", "URL hors des formulaires employeurs"],
-    ["not_adapted", "Adapte d'abord le CV"],
+    ["not_adapted", "Génère d'abord le dossier."],
     ["generation_running", "Génération en cours"],
     ["already_submitted", "Candidature déjà marquée : rien à pré-remplir"],
   ] as [Exclude<PrefillReadiness, "ready">, string][])("is disabled with the server's reason (%s)", async (readiness, reason) => {
-    const prefill = vi.fn<(ref: number) => Promise<PrefillOutcome>>();
+    const prefill = vi.fn<(ref: number, step: PrefillStep) => Promise<PrefillPress>>();
     action(readiness, { prefill });
     const button = screen.getByRole("button", { name: PREFILL_NAME });
     expect(button).toHaveAttribute("aria-disabled", "true");
@@ -85,24 +86,24 @@ describe("the pre-fill action", () => {
   });
 
   it("says it opens a window and never submits, is busy while it runs, then shows its outcome", async () => {
-    const answer = deferred<PrefillOutcome>();
-    const prefill = vi.fn((_ref: number) => answer.promise);
+    const answer = deferred<PrefillPress>();
+    const prefill = vi.fn((_ref: number, _step: PrefillStep) => answer.promise);
     const onDone = action("ready", { prefill });
     const button = screen.getByRole("button", { name: PREFILL_NAME });
     expect(PREFILL_NAME).toMatch(/fenêtre de navigateur/);
     expect(PREFILL_NAME).toMatch(/ne soumet jamais/);
-    expect(button).toHaveTextContent("Pré-remplir le formulaire");
+    expect(button).toHaveTextContent("Pré-remplir");
 
     const user = userEvent.setup();
     button.focus();
     await user.keyboard("{Enter}");
-    await waitFor(() => expect(prefill).toHaveBeenCalledWith(7));
+    await waitFor(() => expect(prefill).toHaveBeenCalledWith(7, "read_then_fill"));
     const busy = screen.getByRole("button", { name: "Pré-remplissage…" });
     expect(busy).toHaveAttribute("aria-busy", "true");
     await user.keyboard("{Enter}");
     expect(prefill).toHaveBeenCalledTimes(1);
 
-    answer.resolve(outcome());
+    answer.resolve(filledPress(outcome()));
     const line = await screen.findByRole("status");
     expect(line).toHaveTextContent(
       "Formulaire pré-rempli (version 2) : 3 champs saisis, 4 laissés vides. Relis-le, puis envoie-le toi-même.",
@@ -204,7 +205,7 @@ describe("the pre-fill action", () => {
     expect(newerOutcome(newer, older)).toBe(newer);
     expect(newerOutcome(null, older)).toBe(older);
 
-    const prefill = vi.fn((_ref: number) => Promise.resolve(older));
+    const prefill = vi.fn((_ref: number, _step: PrefillStep) => Promise.resolve(filledPress(older)));
     const { rerender } = render(<PrefillAction displayNo={7} readiness="ready" latest={null} api={{ prefill }} />);
     await userEvent.setup().click(screen.getByRole("button", { name: PREFILL_NAME }));
     await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("(version 1)"));
@@ -236,9 +237,9 @@ describe("the pre-fill action", () => {
       log.push("flushed");
     });
     const unregisterFailing = registerFlush(() => Promise.reject(new Error("save failed")));
-    const prefill = vi.fn((_ref: number) => {
+    const prefill = vi.fn((_ref: number, _step: PrefillStep) => {
       log.push("post");
-      return Promise.resolve(outcome());
+      return Promise.resolve(filledPress(outcome()));
     });
     try {
       action("ready", { prefill });
@@ -248,7 +249,7 @@ describe("the pre-fill action", () => {
       });
       expect(prefill).not.toHaveBeenCalled();
       pending.resolve();
-      await waitFor(() => expect(prefill).toHaveBeenCalledWith(7));
+      await waitFor(() => expect(prefill).toHaveBeenCalledWith(7, "read_then_fill"));
       expect(log).toEqual(["flushed", "post"]);
     } finally {
       unregister();
@@ -261,17 +262,18 @@ describe("the pre-fill request", () => {
   it("posts to its path and checks the answer", async () => {
     const fetcher = vi.fn((_input: string, _init?: RequestInit) =>
       Promise.resolve(
-        new Response(JSON.stringify({ ok: true, data: outcome(), error: null, meta: {} }), {
+        new Response(JSON.stringify({ ok: true, data: filledPress(outcome()), error: null, meta: {} }), {
           status: 200,
           headers: { "Content-Type": "application/json" },
         }),
       ),
     );
 
-    const answered = await prefillForm(7, fetcher);
+    const answered = await prefillForm(7, "read_then_fill", fetcher);
 
-    expect(answered.package_version).toBe(2);
+    expect(answered.prefill?.package_version).toBe(2);
     expect(fetcher.mock.calls[0]?.[0]).toBe(prefillPath(7));
+    expect(prefillPath(7, "fill")).toBe("/api/offers/7/form/prefill?step=fill");
     expect(fetcher.mock.calls[0]?.[1]?.method).toBe("POST");
   });
 
@@ -293,7 +295,7 @@ describe("the Brief footer", () => {
     });
     const packageApi: PackageApi = { copy: vi.fn() };
     const applicationApi: ApplicationApi = { markSubmitted: vi.fn() };
-    const prefill = vi.fn((_ref: number) => Promise.resolve(outcome({ package_version: 1 })));
+    const prefill = vi.fn((_ref: number, _step: PrefillStep) => Promise.resolve(filledPress(outcome({ package_version: 1 }))));
     const onReloadBrief = vi.fn();
     render(
       <ToastProvider>
@@ -320,7 +322,7 @@ describe("the Brief footer", () => {
     await userEvent.setup().click(footer.getByRole("button", { name: PREFILL_NAME }));
 
     await waitFor(() => expect(onReloadBrief).toHaveBeenCalled());
-    expect(prefill).toHaveBeenCalledWith(5);
+    expect(prefill).toHaveBeenCalledWith(5, "read_then_fill");
     expect(packageApi.copy).not.toHaveBeenCalled();
     expect(applicationApi.markSubmitted).not.toHaveBeenCalled();
     expect(footer.getByRole("button", { name: "Mark as submitted" })).toBeInTheDocument();

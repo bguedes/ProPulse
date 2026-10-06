@@ -170,7 +170,10 @@ class PlanSkip(StrEnum):
 
 @unique
 class PrefillReadiness(StrEnum):
-    """Whether the Brief's ``Pré-remplir le formulaire`` may run, or the closed reason not."""
+    """Whether the Brief's ``Pré-remplir`` may run, or the closed reason not.
+
+    Story 9.5: the press reads the form first, so an unread form is no reason any more.
+    """
 
     READY = "ready"
     ALREADY_SUBMITTED = "already_submitted"
@@ -178,8 +181,8 @@ class PrefillReadiness(StrEnum):
     """The latest pre-fill ended ``page_acted``: the page may have sent the form, and Bruno has
     not yet said he checked the employer's site (story 6.6). A second fill could send twice."""
     FORM_NOT_READABLE = "form_not_readable"
-    FORM_NOT_READ = "form_not_read"
     NOT_ADAPTED = "not_adapted"
+    """No package: no current passed adaptation (``Générez d'abord le dossier.``)."""
     GENERATION_RUNNING = "generation_running"
 
 
@@ -321,22 +324,21 @@ def prefill_readiness(
     *,
     submitted: bool,
     readable: bool,
-    observed: bool,
     generating: bool,
     adapted: bool,
     site_check: bool = False,
 ) -> PrefillReadiness:
     """Whether a pre-fill may run, in the order the Brief names what to do first.
 
-    A submitted Application comes first: marking it sent also ends a pending site check.
+    A submitted Application comes first: marking it sent also ends a pending site check. The
+    form need not have been read: the press reads it first (story 9.5).
 
     Args:
         submitted: The Application was marked submitted, or has moved past it.
         site_check: The latest pre-fill ended ``page_acted`` and was not acknowledged.
         readable: The apply URL leads to an allowlisted form (6.4's ``form_readability``).
-        observed: The Offer's field list was read from the form.
         generating: A generation job of the Offer is queued or running.
-        adapted: A current passed adaptation is stored.
+        adapted: A current passed adaptation is stored: a package can be frozen.
     """
     if submitted:
         return PrefillReadiness.ALREADY_SUBMITTED
@@ -344,8 +346,6 @@ def prefill_readiness(
         return PrefillReadiness.CHECK_EMPLOYER_SITE
     if not readable:
         return PrefillReadiness.FORM_NOT_READABLE
-    if not observed:
-        return PrefillReadiness.FORM_NOT_READ
     if generating:
         return PrefillReadiness.GENERATION_RUNNING
     if not adapted:

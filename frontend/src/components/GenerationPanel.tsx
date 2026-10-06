@@ -50,7 +50,7 @@ import {
   toneFlags,
 } from "../copy/offers";
 import { InlineErrorBanner } from "./InlineErrorBanner";
-import type { RegenerateAnswers } from "./RegenerateAnswers";
+import { type FollowJob, type RegenerateAnswers, useFollowSlot } from "./RegenerateAnswers";
 import { StartButton, type StartGate, useReadinessGate } from "./ReadinessGate";
 
 /** How many static skeleton blocks stand for the sections being generated. */
@@ -429,6 +429,8 @@ interface GenerationPanelProps {
    * the Brief (Copy Package, a pre-fill) starts the answers-only job here, where it is followed.
    */
   regenerateAnswers?: RefObject<RegenerateAnswers | null>;
+  /** Where a press puts the answers-only job it started, for this panel to follow (9.5). */
+  followJob?: RefObject<FollowJob | null>;
 }
 
 /**
@@ -472,6 +474,7 @@ export function GenerationPanel({
   rescore,
   answersStale = false,
   regenerateAnswers,
+  followJob,
 }: GenerationPanelProps) {
   const [phase, setPhase] = useState<Phase>(() => initialPhase(job));
   const [starting, setStarting] = useState(false);
@@ -598,6 +601,10 @@ export function GenerationPanel({
       if (regenerateAnswers.current === regenerate) regenerateAnswers.current = null;
     };
   }, [regenerateAnswers]);
+
+  useFollowSlot(followJob, (jobId) =>
+    act({ kind: "generating", jobId, events: [], waiting: GENERATION_QUEUED, forceIgnored: false, attempt: 0, scope: "answers", joined: null }),
+  );
 
   const readingId = phase.kind === "reading" ? phase.jobId : null;
   useEffect(() => {

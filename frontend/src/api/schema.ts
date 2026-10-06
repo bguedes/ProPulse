@@ -1289,6 +1289,13 @@ export interface components {
          *         answers_stale: An asked, unedited answer shows a draft made for another language or
          *             other questions (Copy Package's ``answers_stale``): the Brief offers
          *             ``Régénérer les réponses`` (story 9.2).
+         *         prefill_step: Which pre-fill button shows (story 9.5): ``read_then_fill``
+         *             (``Pré-remplir``) or ``fill`` (``Remplir le formulaire``, after the new drafts'
+         *             review); the server computes it; ``None`` without the pre-fill reader.
+         *         prefill_review: The questions the press's own drafting job wrote for the latest read,
+         *             which the Brief marks and asks Bruno to review before the fill; ``None`` otherwise.
+         *         prefill_drafting_failed: That job ended without a draft for every asked question: the
+         *             Brief says so; the next press reuses the read and drafts again.
          */
         BriefView: {
             /** Display No */
@@ -1322,6 +1329,13 @@ export interface components {
              * @default false
              */
             answers_stale: boolean;
+            prefill_step?: components["schemas"]["PrefillStep"] | null;
+            prefill_review?: components["schemas"]["PrefillReview"] | null;
+            /**
+             * Prefill Drafting Failed
+             * @default false
+             */
+            prefill_drafting_failed: boolean;
         };
         /**
          * BriefViewEnvelope
@@ -3085,7 +3099,7 @@ export interface components {
         PrefillEnvelope: {
             /** Ok */
             ok: boolean;
-            data: components["schemas"]["PrefillOutcome"] | null;
+            data: components["schemas"]["PrefillPressView"] | null;
             error: components["schemas"]["ApiError"] | null;
             /** Meta */
             meta: {
@@ -3192,11 +3206,70 @@ export interface components {
             readonly empty_count: number;
         };
         /**
+         * PrefillPressView
+         * @description What one press answers (story 9.5).
+         *
+         *     Attributes:
+         *         step: What the press did: ``read_then_fill``, or ``fill`` against the latest read.
+         *         result: ``filled``, ``drafting`` (the new questions are being drafted, nothing filled)
+         *             or ``read_stopped`` (the read did not end ``ok``, or stored nothing).
+         *         read: The read: its status, banner and list of labels, kinds and budgets, never a value
+         *             (the press answers no personal value); ``None`` when the press used the latest read.
+         *         prefill: The fill's outcome, when ``filled``.
+         *         job_id: The answers-only job drafting the questions, when ``drafting``.
+         *         joined: That job was an automatic one in flight, now Bruno's.
+         *         queued_after: His request waits behind that job.
+         */
+        PrefillPressView: {
+            step: components["schemas"]["PrefillStep"];
+            result: components["schemas"]["PressResult"];
+            read?: components["schemas"]["FormRead"] | null;
+            prefill?: components["schemas"]["PrefillOutcome"] | null;
+            /** Job Id */
+            job_id?: string | null;
+            /**
+             * Joined
+             * @default false
+             */
+            joined: boolean;
+            /**
+             * Queued After
+             * @default false
+             */
+            queued_after: boolean;
+        };
+        /**
          * PrefillReadiness
-         * @description Whether the Brief's ``Pré-remplir le formulaire`` may run, or the closed reason not.
+         * @description Whether the Brief's ``Pré-remplir`` may run, or the closed reason not.
+         *
+         *     Story 9.5: the press reads the form first, so an unread form is no reason any more.
          * @enum {string}
          */
-        PrefillReadiness: "ready" | "already_submitted" | "check_employer_site" | "form_not_readable" | "form_not_read" | "not_adapted" | "generation_running";
+        PrefillReadiness: "ready" | "already_submitted" | "check_employer_site" | "form_not_readable" | "not_adapted" | "generation_running";
+        /**
+         * PrefillReview
+         * @description The drafts the press's own job wrote, waiting for Bruno's review before the fill.
+         *
+         *     Attributes:
+         *         drafted: The labels of the questions that job drafted, in the form's order; never an
+         *             answer.
+         */
+        PrefillReview: {
+            /** Drafted */
+            drafted: string[];
+        };
+        /**
+         * PrefillStep
+         * @description Which button the Brief shows, and what a press of it does.
+         * @enum {string}
+         */
+        PrefillStep: "read_then_fill" | "fill";
+        /**
+         * PressResult
+         * @description How one press ended.
+         * @enum {string}
+         */
+        PressResult: "filled" | "drafting" | "read_stopped";
         /**
          * ProposalDTO
          * @description One pending proposal: the company, its board, a link to it, and what the board listed.
@@ -5348,7 +5421,9 @@ export interface operations {
     };
     prefill_form_api_offers__ref__form_prefill_post: {
         parameters: {
-            query?: never;
+            query?: {
+                step?: string | null;
+            };
             header?: never;
             path: {
                 ref: string;

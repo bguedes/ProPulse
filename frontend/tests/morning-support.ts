@@ -4,6 +4,8 @@
  */
 import type { BriefView } from "../src/api/brief";
 import type { Fetcher } from "../src/api/http";
+import type { FormRead } from "../src/api/formRead";
+import type { PrefillOutcome, PrefillPress } from "../src/api/prefill";
 import type { AtsTarget, ExpectedField, OfferDetail, PostingMatch } from "../src/api/offers";
 import type { CareersDegraded } from "../src/api/watcher";
 import { deferred, type Deferred } from "./support";
@@ -120,9 +122,10 @@ export function briefOf(row: OfferDetail, changes: Partial<BriefView> = {}): Bri
             summary: { cache_hit: false, tone_flags: 0, keyword_flags: 0, answers: 0, answer_flags: 0, answers_unchecked: 0, answers_drafted: 0, answers_kept: 0, answer_flags_new: 0, cost_capped: false, adapt_rejected: false },
           },
     complete: false,
-    prefill_readiness: row.form_readability.readable ? "form_not_read" : "form_not_readable",
+    prefill_readiness: row.form_readability.readable ? "not_adapted" : "form_not_readable",
     latest_prefill: null,
     answers_stale: false,
+    prefill_drafting_failed: false,
     ...changes,
   };
 }
@@ -388,3 +391,29 @@ export function fakeApp(offers: OfferDetail[], { lastRun = null as string | null
 }
 
 export { deferred };
+
+/** An `ok` read that stored the form's list, as a press answers it. */
+export function readOk(): FormRead {
+  return {
+    status: "ok",
+    field_list: {
+      ...offer(7).field_list,
+      source: "observed",
+      observed_host: "jobs.lever.co",
+      observed_at: "2026-10-06T07:59:00.000Z",
+      fields: [],
+    },
+    stored: true,
+    note: null,
+    banner: null,
+    remedy_code: null,
+    wall_markers: [],
+    refused_as: null,
+    empty_count: 0,
+  };
+}
+
+/** A press that read the form, then filled it with `prefill`. */
+export function filledPress(prefill: PrefillOutcome): PrefillPress {
+  return { step: "read_then_fill", result: "filled", read: readOk(), prefill, job_id: null, joined: false, queued_after: false };
+}

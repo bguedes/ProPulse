@@ -2103,6 +2103,22 @@
               "type": "string",
               "title": "Ref"
             }
+          },
+          {
+            "name": "step",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Step"
+            }
           }
         ],
         "responses": {
@@ -4338,6 +4354,31 @@
             "type": "boolean",
             "title": "Answers Stale",
             "default": false
+          },
+          "prefill_step": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PrefillStep"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "prefill_review": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PrefillReview"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "prefill_drafting_failed": {
+            "type": "boolean",
+            "title": "Prefill Drafting Failed",
+            "default": false
           }
         },
         "additionalProperties": false,
@@ -4351,7 +4392,7 @@
           "form_readability"
         ],
         "title": "BriefView",
-        "description": "Everything the Application Brief shows, read from the store alone.\n\nAttributes:\n    display_no: The Offer's number.\n    title: Its title.\n    company: Its company.\n    location: Its location, when stated.\n    hydration: How much of its text is known.\n    apply_url: Its apply URL, when known; never fetched.\n    score: Its Score; ``None`` when unscored or unreadable.\n    cv: The current adaptation; ``None`` without a passed one under the current key.\n    rejection: The current key's rejection, when no adaptation passed under it.\n    answers: The merged answers; ``None`` before any draft or edit, for an Offer not\n        hydrated, or when they cannot be read.\n    field_list: The fields the form asks for, filled from the confirmed CV: observed when a\n        read of the form is stored, else anticipated (story 6.4); ``source`` says which.\n    form_readability: Whether the form may be read on request, else the closed reason\n        (story 6.4); the server computes it and the frontend re-derives nothing.\n    job: The latest generation job; ``None`` without one or when it cannot be read.\n    complete: Whether the package is complete (:func:`is_complete`).\n    application: The Offer's Application and what was marked submitted (story 3.11);\n        ``None`` for an Offer not hydrated, or when it cannot be read.\n    prefill_readiness: Whether ``Pré-remplir le formulaire`` may run, else the closed\n        reason (story 6.5); the server computes it and the frontend re-derives nothing;\n        ``None`` when the Brief is read without the pre-fill reader.\n    latest_prefill: The Application's latest pre-fill outcome (story 6.5); ``None`` before\n        the first, or when it cannot be read.\n    answers_stale: An asked, unedited answer shows a draft made for another language or\n        other questions (Copy Package's ``answers_stale``): the Brief offers\n        ``Régénérer les réponses`` (story 9.2)."
+        "description": "Everything the Application Brief shows, read from the store alone.\n\nAttributes:\n    display_no: The Offer's number.\n    title: Its title.\n    company: Its company.\n    location: Its location, when stated.\n    hydration: How much of its text is known.\n    apply_url: Its apply URL, when known; never fetched.\n    score: Its Score; ``None`` when unscored or unreadable.\n    cv: The current adaptation; ``None`` without a passed one under the current key.\n    rejection: The current key's rejection, when no adaptation passed under it.\n    answers: The merged answers; ``None`` before any draft or edit, for an Offer not\n        hydrated, or when they cannot be read.\n    field_list: The fields the form asks for, filled from the confirmed CV: observed when a\n        read of the form is stored, else anticipated (story 6.4); ``source`` says which.\n    form_readability: Whether the form may be read on request, else the closed reason\n        (story 6.4); the server computes it and the frontend re-derives nothing.\n    job: The latest generation job; ``None`` without one or when it cannot be read.\n    complete: Whether the package is complete (:func:`is_complete`).\n    application: The Offer's Application and what was marked submitted (story 3.11);\n        ``None`` for an Offer not hydrated, or when it cannot be read.\n    prefill_readiness: Whether ``Pré-remplir le formulaire`` may run, else the closed\n        reason (story 6.5); the server computes it and the frontend re-derives nothing;\n        ``None`` when the Brief is read without the pre-fill reader.\n    latest_prefill: The Application's latest pre-fill outcome (story 6.5); ``None`` before\n        the first, or when it cannot be read.\n    answers_stale: An asked, unedited answer shows a draft made for another language or\n        other questions (Copy Package's ``answers_stale``): the Brief offers\n        ``Régénérer les réponses`` (story 9.2).\n    prefill_step: Which pre-fill button shows (story 9.5): ``read_then_fill``\n        (``Pré-remplir``) or ``fill`` (``Remplir le formulaire``, after the new drafts'\n        review); the server computes it; ``None`` without the pre-fill reader.\n    prefill_review: The questions the press's own drafting job wrote for the latest read,\n        which the Brief marks and asks Bruno to review before the fill; ``None`` otherwise.\n    prefill_drafting_failed: That job ended without a draft for every asked question: the\n        Brief says so; the next press reuses the read and drafts again."
       },
       "BriefViewEnvelope": {
         "properties": {
@@ -7900,7 +7941,7 @@
           "data": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/PrefillOutcome"
+                "$ref": "#/components/schemas/PrefillPressView"
               },
               {
                 "type": "null"
@@ -8095,6 +8136,65 @@
         "title": "PrefillOutcome",
         "description": "What a pre-fill did: where, what was declined, skipped or not reached; never a value.\n\nEvery field of the snapshot is in exactly one of ``filled``, ``declined``, ``skipped`` and\n``not_attempted`` (a model invariant, by reference; by label for a skip without one). The\ndriver's free-text ``remedy`` is not kept, only its closed ``remedy_code``: an outcome\ncarries no free text but the page-acted notice. ``banner`` and ``empty_count`` are derived\non every read and never stored (:data:`DERIVED_FIELDS`); outcomes stored before story 6.6\nload with no ``not_attempted`` and no ``remedy_code``.\n\nAttributes:\n    application_id: The Application it filled the form for.\n    package_version: The frozen version it typed from.\n    status: The driver's status; ``None`` when the operation stopped before the driver\n        (nothing to type).\n    filled: Each control set, by label and reference (an upload names its file).\n    declined: Each entry the driver left alone, with its reason.\n    skipped: Each field the plan left out, with its reason.\n    not_attempted: Each planned entry the driver never reached, because it stopped first.\n    submit_controls: The submit-like controls found, all untouched.\n    submit_controls_truncated: Whether that list was cut at its cap.\n    page_actions: What the page itself did during the fill.\n    notice: What a fill the page acted on says, plainly.\n    wall_markers: What the wall check saw.\n    refused_as: The job board a refused fill was refused as.\n    remedy_code: What resolves a ``driver_unavailable``, as a closed code.\n    handed_over: The window was left open with Bruno (the driver ended ``ok``).\n    at: When it ended; UTC ISO-8601 with a trailing ``Z``."
       },
+      "PrefillPressView": {
+        "properties": {
+          "step": {
+            "$ref": "#/components/schemas/PrefillStep"
+          },
+          "result": {
+            "$ref": "#/components/schemas/PressResult"
+          },
+          "read": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FormRead"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "prefill": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PrefillOutcome"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "job_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Job Id"
+          },
+          "joined": {
+            "type": "boolean",
+            "title": "Joined",
+            "default": false
+          },
+          "queued_after": {
+            "type": "boolean",
+            "title": "Queued After",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "step",
+          "result"
+        ],
+        "title": "PrefillPressView",
+        "description": "What one press answers (story 9.5).\n\nAttributes:\n    step: What the press did: ``read_then_fill``, or ``fill`` against the latest read.\n    result: ``filled``, ``drafting`` (the new questions are being drafted, nothing filled)\n        or ``read_stopped`` (the read did not end ``ok``, or stored nothing).\n    read: The read: its status, banner and list of labels, kinds and budgets, never a value\n        (the press answers no personal value); ``None`` when the press used the latest read.\n    prefill: The fill's outcome, when ``filled``.\n    job_id: The answers-only job drafting the questions, when ``drafting``.\n    joined: That job was an automatic one in flight, now Bruno's.\n    queued_after: His request waits behind that job."
+      },
       "PrefillReadiness": {
         "type": "string",
         "enum": [
@@ -8102,12 +8202,49 @@
           "already_submitted",
           "check_employer_site",
           "form_not_readable",
-          "form_not_read",
           "not_adapted",
           "generation_running"
         ],
         "title": "PrefillReadiness",
-        "description": "Whether the Brief's ``Pré-remplir le formulaire`` may run, or the closed reason not."
+        "description": "Whether the Brief's ``Pré-remplir`` may run, or the closed reason not.\n\nStory 9.5: the press reads the form first, so an unread form is no reason any more."
+      },
+      "PrefillReview": {
+        "properties": {
+          "drafted": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Drafted"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "drafted"
+        ],
+        "title": "PrefillReview",
+        "description": "The drafts the press's own job wrote, waiting for Bruno's review before the fill.\n\nAttributes:\n    drafted: The labels of the questions that job drafted, in the form's order; never an\n        answer."
+      },
+      "PrefillStep": {
+        "type": "string",
+        "enum": [
+          "read_then_fill",
+          "fill"
+        ],
+        "title": "PrefillStep",
+        "description": "Which button the Brief shows, and what a press of it does."
+      },
+      "PressResult": {
+        "type": "string",
+        "enum": [
+          "filled",
+          "drafting",
+          "read_stopped"
+        ],
+        "title": "PressResult",
+        "description": "How one press ended."
       },
       "ProposalDTO": {
         "properties": {

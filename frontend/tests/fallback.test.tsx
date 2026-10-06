@@ -261,7 +261,7 @@ describe("the pre-fill outcome", () => {
     const { rerender } = render(
       <PrefillAction displayNo={7} readiness="check_employer_site" latest={stopped("page_acted")} api={{ prefill, acknowledge }} onDone={onDone} applyUrl={APPLY} />,
     );
-    const action = screen.getByRole("button", { name: /Pré-remplir le formulaire/ });
+    const action = screen.getByRole("button", { name: /Pré-remplir/ });
     expect(action).toHaveAttribute("aria-disabled", "true");
     expect(action).toHaveAccessibleDescription("Vérifie d'abord sur le site de l'employeur ce que la page a envoyé");
     const user = userEvent.setup();
@@ -275,7 +275,7 @@ describe("the pre-fill outcome", () => {
 
     rerender(<PrefillAction displayNo={7} readiness="ready" latest={stopped("page_acted")} api={{ prefill, acknowledge }} onDone={onDone} applyUrl={APPLY} />);
     expect(screen.queryByRole("button", { name: "J'ai vérifié sur le site de l'employeur" })).toBeNull();
-    expect(screen.getByRole("button", { name: /Pré-remplir le formulaire/ })).toHaveAttribute("aria-disabled", "false");
+    expect(screen.getByRole("button", { name: /Pré-remplir/ })).toHaveAttribute("aria-disabled", "false");
   });
 
   it("names an acknowledgement that failed, with Réessayer", async () => {
@@ -290,7 +290,7 @@ describe("the pre-fill outcome", () => {
   it("drops a request error once the reloaded outcome explains it, and never retries after page_acted", async () => {
     const prefill = vi.fn(() => Promise.reject(new Error("timed out")));
     const { rerender } = render(<PrefillAction displayNo={7} readiness="ready" latest={null} api={{ prefill }} />);
-    await userEvent.setup().click(screen.getByRole("button", { name: /Pré-remplir le formulaire/ }));
+    await userEvent.setup().click(screen.getByRole("button", { name: /Pré-remplir/ }));
     const alert = await screen.findByRole("alert");
     expect(within(alert).getByRole("button", { name: "Réessayer" })).toBeInTheDocument();
 
@@ -305,7 +305,7 @@ describe("the pre-fill outcome", () => {
   it("keeps a request error without retry while a page_acted outcome is shown", async () => {
     const prefill = vi.fn(() => Promise.reject(new Error("timed out")));
     const { rerender } = render(<PrefillAction displayNo={7} readiness="ready" latest={stopped("page_acted")} api={{ prefill }} />);
-    await userEvent.setup().click(screen.getByRole("button", { name: /Pré-remplir le formulaire/ }));
+    await userEvent.setup().click(screen.getByRole("button", { name: /Pré-remplir/ }));
     await screen.findByText(/Pré-remplissage sans réponse/);
     expect(screen.queryByRole("button", { name: "Réessayer" })).toBeNull();
     rerender(<PrefillAction displayNo={7} readiness="ready" latest={stopped("page_acted")} api={{ prefill }} />);
@@ -315,7 +315,7 @@ describe("the pre-fill outcome", () => {
   it("asks to press again when the list was re-read after the freeze, with Réessayer", async () => {
     const prefill = vi.fn(() => Promise.reject(new ApiRequestError("form_changed", "the list changed")));
     render(<PrefillAction displayNo={7} readiness="ready" latest={null} api={{ prefill }} />);
-    await userEvent.setup().click(screen.getByRole("button", { name: /Pré-remplir le formulaire/ }));
+    await userEvent.setup().click(screen.getByRole("button", { name: /Pré-remplir/ }));
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("La liste a été relue depuis le gel : réessaie.");
     expect(within(alert).getByRole("button", { name: "Réessayer" })).toBeInTheDocument();

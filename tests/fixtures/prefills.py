@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from uuid import UUID
 
 from propulse.domain.prefill import PrefillOutcome
+from propulse.domain.prefill_press import DraftingRecord
 from propulse.ports.errors import StoreError
 
 
@@ -13,6 +14,7 @@ class MemoryPrefills:
 
     rows: list[tuple[UUID, PrefillOutcome]] = field(default_factory=list)
     acknowledgements: list[tuple[UUID, int, str]] = field(default_factory=list)
+    drafting: list[tuple[UUID, DraftingRecord]] = field(default_factory=list)
     fail_add: bool = False
     fail_read: bool = False
     _order: list[tuple[UUID, bool]] = field(default_factory=list)
@@ -30,6 +32,19 @@ class MemoryPrefills:
             raise StoreError("the store failed to write an acknowledgement")
         self.acknowledgements = [*self.acknowledgements, (application_id, package_version, at)]
         self._order = [*self._order, (application_id, True)]
+
+    def record_drafting(
+        self, application_id: UUID, *, offer_id: UUID, record: DraftingRecord
+    ) -> None:
+        if self.fail_add:
+            raise StoreError("the store failed to write a drafting record")
+        self.drafting = [*self.drafting, (application_id, record)]
+
+    def latest_drafting(self, application_id: UUID) -> DraftingRecord | None:
+        if self.fail_read:
+            raise StoreError("the store failed to read the pre-fill outcomes")
+        found = [record for owner, record in self.drafting if owner == application_id]
+        return found[-1] if found else None
 
     def acknowledged(self, application_id: UUID) -> bool:
         if self.fail_read:

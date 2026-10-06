@@ -4,6 +4,7 @@ controls of one read (``form_of``)."""
 import json
 from collections.abc import Callable
 from datetime import UTC, datetime
+from uuid import UUID
 
 import pytest
 from alembic import command
@@ -36,6 +37,7 @@ from propulse.domain.form_keys import FormKey, form_key
 from propulse.domain.observed_fields import observed_target
 from propulse.domain.offers import MANUAL_SOURCE, Offer, RawOffer
 from propulse.domain.prefill import PlanSkip, PrefillOutcome, SkippedField
+from propulse.domain.prefill_press import DraftingRecord
 from propulse.ports.errors import PrefillsAppendOnlyViolation
 from tests.integration.store.test_packages_store import _offer
 
@@ -275,3 +277,27 @@ def test_an_acknowledgement_is_a_marker_row_that_latest_skips(
     assert store.latest(application.id) == acted
     store.add(_outcome(application, 1, DriverStatus.OK), offer_id=offer.id)
     assert store.acknowledged(application.id) is False
+
+
+def test_a_drafting_record_is_kept_apart_from_outcomes_and_acknowledgements(
+    sessions: StoreSessions, stored: tuple[Offer, Application]
+) -> None:
+    """Story 9.5: a press's drafting stop is appended; it hides no outcome and no site check."""
+    offer, application = stored
+    store = StorePrefills(sessions)
+    assert store.latest_drafting(application.id) is None
+    acted = _outcome(application, 1, DriverStatus.PAGE_ACTED)
+    store.add(acted, offer_id=offer.id)
+    store.acknowledge(application.id, offer_id=offer.id, package_version=1, at=SECOND_AT)
+    record = DraftingRecord(job_id=UUID(int=7), observed_at=FIRST_AT, at=AT_Z)
+
+    store.record_drafting(application.id, offer_id=offer.id, record=record)
+
+    assert store.latest_drafting(application.id) == record
+    assert store.latest(application.id) == acted
+    assert store.acknowledged(application.id) is True
+    with sessions.unit_of_work() as uow:
+        row = uow.session.execute(
+            text("SELECT package_version, status FROM prefills WHERE status = 'drafting'")
+        ).one()
+    assert tuple(row) == (0, "drafting")

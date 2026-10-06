@@ -13,10 +13,11 @@ import pytest
 
 from propulse.domain.driver import CLIPBOARD_FALLBACK, FALLBACK_BANNERS, DriverStatus
 from tests.fixtures.adaptation import adapted_document
-from tests.fixtures.observed import LEVER_APPLY, REAL_QUESTION
+from tests.fixtures.observed import LEVER_APPLY, REAL_QUESTION, REAL_SHORT_QUESTION
 from tests.fixtures.package_rig import Rig
 
 ANSWER = "I took a retrieval platform to production."
+SHORT = "Because the team ships to production."
 PACKAGE = "/api/offers/1/package"
 PREFILL = "/api/offers/1/form/prefill"
 
@@ -34,6 +35,7 @@ def _ready(rig: Rig) -> None:
     rig.client.post("/api/offers/1/adapt")
     rig.client.post("/api/offers/1/form/read")
     rig.answers.edit(1, REAL_QUESTION, ANSWER)
+    rig.answers.edit(1, REAL_SHORT_QUESTION, SHORT)  # every question answered: the press fills
 
 
 def _copy(rig: Rig) -> dict[str, Any]:
@@ -63,16 +65,20 @@ def test_copy_package_answers_the_same_block_after_every_driver_failure(
     before = _copy(rig)
     rig.driver.fill_status = status
 
-    prefilled = rig.client.post(PREFILL).json()
+    pressed = rig.client.post(PREFILL).json()
     after = _copy(rig)
 
-    assert prefilled["ok"] is True and prefilled["data"]["status"] == status.value
+    assert pressed["ok"] is True and pressed["data"]["result"] == "filled"
+    prefilled = {"data": pressed["data"]["prefill"]}
+    assert prefilled["data"]["status"] == status.value
     expected_banner = FALLBACK_BANNERS[status].model_dump(mode="json")
     if status is DriverStatus.FAILED:  # nothing reported typed: no retry
         expected_banner = {**expected_banner, "retry": False}
     assert prefilled["data"]["banner"] == expected_banner
+    # Story 9.5: the press read the unchanged form again; the same read in content reuses v1.
     assert after == {**before, "created": after["created"]}
     assert after["package_version"] == before["package_version"] == 1
+    assert prefilled["data"]["package_version"] == 1
     _assert_whole(rig, after)
 
 
@@ -82,13 +88,14 @@ def test_copy_package_answers_the_same_block_after_a_partial_ok_fill(rig: Rig) -
     rig.driver.fill_status = DriverStatus.OK
     rig.driver.decline = frozenset({"input|id|email"})
 
-    prefilled = rig.client.post(PREFILL).json()["data"]
+    prefilled = rig.client.post(PREFILL).json()["data"]["prefill"]
     after = _copy(rig)
 
     assert prefilled["status"] == "ok" and prefilled["banner"] is None
     assert prefilled["empty_count"] > 0
     assert [item["reference"] for item in prefilled["declined"]] == ["input|id|email"]
     assert after == {**before, "created": after["created"]}
+    assert after["package_version"] == prefilled["package_version"] == 1
     _assert_whole(rig, after)
 
 
@@ -96,7 +103,7 @@ def test_a_failure_before_any_copy_freezes_the_block_copy_package_then_answers(r
     _ready(rig)
     rig.driver.fill_status = DriverStatus.WINDOW_CLOSED
 
-    prefilled = rig.client.post(PREFILL).json()["data"]
+    prefilled = rig.client.post(PREFILL).json()["data"]["prefill"]
     after = _copy(rig)
 
     assert prefilled["package_version"] == after["package_version"] == 1

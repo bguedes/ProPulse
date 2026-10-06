@@ -7,7 +7,7 @@ import { type EnsembleApi, SERVER_ENSEMBLE } from "../api/ensemble";
 import { type GenerationApi, offerPackagePath, packagePath, SERVER_GENERATION } from "../api/jobs";
 import type { OfferDetail as Offer } from "../api/offers";
 import { type PackageApi, SERVER_PACKAGE } from "../api/package";
-import { type PrefillApi, SERVER_PREFILL } from "../api/prefill";
+import { type PrefillApi, type PrefillReview, type PrefillStep, SERVER_PREFILL } from "../api/prefill";
 import {
   adaptationMode,
   type CvChoice,
@@ -70,7 +70,7 @@ import { MarkSubmittedButton, useMarkSubmitted } from "./MarkSubmittedButton";
 import { MarginNote, ModelMarker } from "./ModelMarker";
 import { OpenAnswersGrid } from "./OpenAnswersGrid";
 import { PrefillAction } from "./PrefillAction";
-import { type RegenerateAnswers, RegenerateBanner } from "./RegenerateAnswers";
+import { type FollowJob, type RegenerateAnswers, RegenerateBanner } from "./RegenerateAnswers";
 
 type AnswerLine = { field: string; text: string };
 
@@ -294,7 +294,7 @@ interface ApplicationBriefProps {
  * never a modal, where a kept candidate can be chosen over the Judge's pick (story 4.5; the
  * Brief is then read again, its CV card saying `Ensemble · your choice`). A sticky
  * footer holds the actions that exist once a CV exists: `Copy Package` (key `C`), beside it
- * `Pré-remplir le formulaire` (story 6.5: freeze, fill a visible window, hand it over), the package
+ * `Pré-remplir` (stories 6.5, 9.5: read the form, freeze, fill a visible window, hand it over), the package
  * link, the latest package version and, once a package is frozen, `Mark as submitted` (key `M`,
  * confirmed by a second press), replaced by `Submitted · v<N> · <date>` once the Application is
  * marked (the panel keeps its own link otherwise). Every
@@ -360,6 +360,16 @@ export function ApplicationBrief({
   const copy = useCopyPackage(offer.display_no, packageApi);
   // The panel sets it to its own answers-only start; the refusal banners press it (story 9.2).
   const regenerate = useRef<RegenerateAnswers | null>(null);
+  const follow = useRef<FollowJob | null>(null);
+  const [pressing, setPressing] = useState(false);
+  // The panel follows a press's drafting job; without it mounted, the Brief is read again.
+  const followDrafting = useCallback(
+    (jobId: string) => {
+      if (follow.current !== null) follow.current(jobId);
+      else onReloadBrief();
+    },
+    [onReloadBrief],
+  );
   const regenerateAnswers: RegenerateAnswers = useCallback(
     () => regenerate.current?.() ?? Promise.resolve(REGENERATE_BUSY),
     [],
@@ -450,6 +460,7 @@ export function ApplicationBrief({
             onRunningChange={onRunningChange}
             answersStale={brief?.answers_stale === true}
             regenerateAnswers={regenerate}
+            followJob={follow}
             {...(onGenerated === undefined ? {} : { onGenerated })}
           />
           {refreshError === null ? null : (
@@ -478,6 +489,7 @@ export function ApplicationBrief({
             applyUrl={applyUrl}
             copy={showFooter ? copy : null}
             onRegenerateAnswers={regenerateAnswers}
+            pressing={pressing}
           />
         )}
       </div>
@@ -489,6 +501,12 @@ export function ApplicationBrief({
           knownVersion={knownVersion}
           application={brief.application ?? null}
           prefillReadiness={brief.prefill_readiness}
+          prefillStep={brief.prefill_step ?? null}
+          prefillReview={brief.prefill_review ?? null}
+          draftingFailed={brief.prefill_drafting_failed === true}
+          job={brief.job ?? null}
+          onPressing={setPressing}
+          onDrafting={followDrafting}
           latestPrefill={brief.latest_prefill ?? null}
           prefillApi={prefillApi}
           onReloadBrief={onReloadBrief}
@@ -519,6 +537,12 @@ function BriefFooter({
   knownVersion,
   application,
   prefillReadiness,
+  prefillStep,
+  prefillReview,
+  draftingFailed,
+  job,
+  onPressing,
+  onDrafting,
   latestPrefill,
   prefillApi,
   onReloadBrief,
@@ -536,6 +560,18 @@ function BriefFooter({
   application: BriefApplication | null;
   /** Whether `Pré-remplir le formulaire` may run, as the server says (story 6.5); absent: no action. */
   prefillReadiness: BriefView["prefill_readiness"];
+  /** Which pre-fill button shows, as the server says (story 9.5). */
+  prefillStep: PrefillStep | null;
+  /** The questions drafted after the latest read, to review before the fill (story 9.5). */
+  prefillReview: PrefillReview | null;
+  /** Hands a press's answers-only job to the generation panel (story 9.5). */
+  onDrafting: (jobId: string) => void;
+  /** The press's own drafting failed (story 9.5). */
+  draftingFailed: boolean;
+  /** The Offer's latest job, from the Brief read. */
+  job: { job_id: string; status: string } | null;
+  /** Told while a press runs, so the field panel's read waits. */
+  onPressing: (busy: boolean) => void;
   /** The Application's latest pre-fill outcome, from the Brief read. */
   latestPrefill: NonNullable<BriefView["latest_prefill"]> | null;
   prefillApi: PrefillApi;
@@ -580,6 +616,12 @@ function BriefFooter({
                 applyUrl={applyUrl}
                 copy={copy}
                 onRegenerateAnswers={onRegenerateAnswers}
+                step={prefillStep}
+                review={prefillReview}
+                onDrafting={onDrafting}
+                draftingFailed={draftingFailed}
+                job={job}
+                onBusyChange={onPressing}
               />
             )}
             <PackageLink path={packageLink} navigate={navigate} />
@@ -631,6 +673,7 @@ function BriefSections({
   applyUrl,
   copy,
   onRegenerateAnswers,
+  pressing,
 }: {
   brief: BriefView;
   answers: AnswersApi;
@@ -644,6 +687,8 @@ function BriefSections({
   copy: CopyPackage | null;
   /** Starts the answers-only job, offered by a read whose questions changed (story 9.2). */
   onRegenerateAnswers: RegenerateAnswers;
+  /** A press runs (story 9.5): the field panel's read waits. */
+  pressing: boolean;
 }) {
   const score = brief.score;
   const views = present(brief.answers) ? (brief.answers.views ?? []) : null;
@@ -686,6 +731,7 @@ function BriefSections({
               action={action}
               banner={banner}
               currentTexts={currentTexts}
+              newLabels={brief.prefill_review?.drafted ?? []}
             />
           )}
         </BriefSection>
@@ -708,6 +754,7 @@ function BriefSections({
               applyUrl,
               copy,
               onRegenerateAnswers,
+              pressing,
             }}
           />
         )}

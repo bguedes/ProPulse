@@ -34,6 +34,7 @@ from propulse.domain.jobs import Job, JobResult, JobStatus, JobSummary
 from propulse.domain.llm import LOCAL_PROVIDERS
 from propulse.domain.offers import Hydration, ScoreBand, TargetLanguage
 from propulse.domain.prefill import PrefillOutcome, PrefillReadiness
+from propulse.domain.prefill_press import PrefillReview, PrefillStep
 from propulse.domain.tone import ToneViolation
 
 type Locality = Literal["local", "hosted"]
@@ -283,6 +284,13 @@ class BriefView(_Part):
         answers_stale: An asked, unedited answer shows a draft made for another language or
             other questions (Copy Package's ``answers_stale``): the Brief offers
             ``Régénérer les réponses`` (story 9.2).
+        prefill_step: Which pre-fill button shows (story 9.5): ``read_then_fill``
+            (``Pré-remplir``) or ``fill`` (``Remplir le formulaire``, after the new drafts'
+            review); the server computes it; ``None`` without the pre-fill reader.
+        prefill_review: The questions the press's own drafting job wrote for the latest read,
+            which the Brief marks and asks Bruno to review before the fill; ``None`` otherwise.
+        prefill_drafting_failed: That job ended without a draft for every asked question: the
+            Brief says so; the next press reuses the read and drafts again.
     """
 
     display_no: int
@@ -303,6 +311,9 @@ class BriefView(_Part):
     prefill_readiness: PrefillReadiness | None = None
     latest_prefill: PrefillOutcome | None = None
     answers_stale: bool = False
+    prefill_step: PrefillStep | None = None
+    prefill_review: PrefillReview | None = None
+    prefill_drafting_failed: bool = False
 
 
 def is_complete(

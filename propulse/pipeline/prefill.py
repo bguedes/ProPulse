@@ -49,7 +49,7 @@ for the Brief and the Offer detail alike.
 import threading
 import time
 from collections.abc import Callable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Final
@@ -57,6 +57,7 @@ from uuid import UUID
 
 from propulse import observability
 from propulse.domain.adaptation import Adaptation, Rejection
+from propulse.domain.answers import AnswerDraft
 from propulse.domain.applications import Application
 from propulse.domain.ats import AtsTarget, Confidence
 from propulse.domain.components import Component
@@ -64,7 +65,7 @@ from propulse.domain.driver import DriverStatus, FillResult, ObservedForm, reque
 from propulse.domain.form_keys import FormKey, UnreadableReason, form_key, form_readability
 from propulse.domain.jobs import Job
 from propulse.domain.offers import Offer
-from propulse.domain.packages import PackageSnapshot
+from propulse.domain.packages import PackageSnapshot, same_read
 from propulse.domain.prefill import (
     FREEZE_BOUND_SECONDS,
     CvFormat,
@@ -75,6 +76,14 @@ from propulse.domain.prefill import (
     outcome_of,
     plan_from_snapshot,
     prefill_readiness,
+)
+from propulse.domain.prefill_press import (
+    NO_DRAFTING,
+    DraftingRecord,
+    DraftingState,
+    PrefillReview,
+    PrefillStep,
+    drafting_state,
 )
 from propulse.pipeline.field_lists import FieldLists
 from propulse.pipeline.form_driving import FormDriving
@@ -113,6 +122,8 @@ type Outcome = Callable[[Offer], Adaptation | Rejection | None]
 type LatestJob = Callable[[UUID], Job | None]
 type ApplicationOf = Callable[[UUID], Application | None]
 type FileHashes = Callable[[PackageSnapshot], Mapping[CvFormat, str | None]]
+type LatestDraft = Callable[[UUID], AnswerDraft | None]
+type Complete = Callable[[Offer], bool]
 
 
 def _system_clock() -> datetime:
@@ -209,6 +220,57 @@ class Prefill:
         with self._locks.held(offer):
             return self._run(offer)
 
+    def held(self, offer: Offer) -> AbstractContextManager[None]:
+        """The Offer's one pre-fill lock, held for a whole press (story 9.5: read, then fill).
+
+        Raises:
+            PrefillInProgress: A pre-fill or a press of the same Application is running.
+        """
+        return self._locks.held(offer)
+
+    def admit(self, offer: Offer) -> FormKey:
+        """The checks before anything opens: not submitted, no pending site check, readable.
+
+        Returns:
+            The Offer's form key.
+
+        Raises:
+            AlreadySubmitted: The Application was marked submitted, or moved past it.
+            CheckEmployerSite: The latest pre-fill ended ``page_acted``, unacknowledged.
+            FormNotReadable: The apply URL is missing, a job board or off the allowlist.
+            StoreError: The Application or its outcomes could not be read.
+        """
+        application = self._application(offer.id)
+        if application is not None and is_submitted(application.status):
+            raise AlreadySubmitted(offer.display_no)
+        if application is not None:
+            latest = self._prefills.latest(application.id)
+            acknowledged = self._prefills.acknowledged(application.id)
+            if needs_site_check(latest, acknowledged=acknowledged):
+                raise CheckEmployerSite(offer.display_no)
+        return self._readable(offer)
+
+    def now(self) -> datetime:
+        """The operation's current UTC time (its clock)."""
+        return self._clock()
+
+    def record_drafting(self, offer: Offer, job_id: UUID, observed_at: str) -> None:
+        """Record that a press stopped for drafting: its answers-only job, for which read.
+
+        Raises:
+            StoreError: The Application could not be read, or the record written.
+        """
+        application = self._application(offer.id)
+        if application is None:
+            return
+        at = observability.format_timestamp(self._clock())
+        record = DraftingRecord(job_id=job_id, observed_at=observed_at, at=at)
+        self._prefills.record_drafting(application.id, offer_id=offer.id, record=record)
+
+    def run_held(self, offer: Offer) -> PrefillOutcome:
+        """:meth:`run` for a caller already holding :meth:`held` (the press, story 9.5)."""
+        return self._run(offer)
+
     def acknowledge(self, ref: UUID | int) -> bool:
         """Record that Bruno checked the employer's site after a ``page_acted`` pre-fill.
 
@@ -244,15 +306,7 @@ class Prefill:
         return True
 
     def _run(self, offer: Offer) -> PrefillOutcome:
-        application = self._application(offer.id)
-        if application is not None and is_submitted(application.status):
-            raise AlreadySubmitted(offer.display_no)
-        if application is not None:
-            latest = self._prefills.latest(application.id)
-            acknowledged = self._prefills.acknowledged(application.id)
-            if needs_site_check(latest, acknowledged=acknowledged):
-                raise CheckEmployerSite(offer.display_no)
-        key = self._readable(offer)
+        key = self.admit(offer)
         resolved = self._lists.resolve(offer).target
         if resolved.fallback:
             raise StoreUnavailable(LIST_UNREAD)
@@ -308,13 +362,12 @@ class Prefill:
         if (
             target.source is not Confidence.OBSERVED
             or latest is None
-            or (latest.observed_at, latest.observed_host)
-            != (target.observed_at, target.observed_host)
-            or target.observed_at is None
+            or latest.observed_at is None
+            or not same_read(target, latest)
         ):
             raise FormChanged(offer.display_no)
-        form = self._observed.form_of(key, target.observed_at)
-        if form is None or form.host != target.observed_host:
+        form = self._observed.form_of(key, latest.observed_at)
+        if form is None or form.host != latest.observed_host:
             raise FormChanged(offer.display_no)
         return form
 
@@ -378,10 +431,18 @@ class PrefillState:
     Attributes:
         readiness: Ready, or the closed reason it is not.
         latest: The Application's latest outcome; ``None`` before the first or when unread.
+        step: Which button the Brief shows (story 9.5): ``Pré-remplir`` (read, then fill) or
+            ``Remplir le formulaire`` (fill against the latest read, after the review).
+        review: The questions the press's own drafting job wrote, while the fill waits.
+        drafting_failed: That job ended without a draft for every asked question: the Brief
+            says so, and the next press reuses the read and drafts again.
     """
 
     readiness: PrefillReadiness
     latest: PrefillOutcome | None
+    step: PrefillStep = PrefillStep.READ_THEN_FILL
+    review: PrefillReview | None = None
+    drafting_failed: bool = False
 
 
 class PrefillStates:
@@ -393,6 +454,10 @@ class PrefillStates:
         latest_job: LatestJob,
         application: ApplicationOf,
         prefills: PrefillRepository,
+        *,
+        latest_draft: LatestDraft | None = None,
+        complete: Complete | None = None,
+        clock: Clock = _system_clock,
     ) -> None:
         """Wire the reader.
 
@@ -402,11 +467,19 @@ class PrefillStates:
             latest_job: The Offer's latest generation job, or ``None``.
             application: The Offer's Application, or ``None``.
             prefills: The pre-fill outcomes.
+            latest_draft: The Offer's latest answers draft, or ``None`` (story 9.5).
+                Without it, the step is always ``read_then_fill``.
+            complete: Whether every asked question of the Offer has a current draft
+                (``not OfferPackage.needs_drafting``), to judge a ``degraded`` drafting job.
+            clock: The current UTC time, for the 30-day read advice.
         """
         self._outcome = outcome
         self._latest_job = latest_job
         self._application = application
         self._prefills = prefills
+        self._latest_draft = latest_draft
+        self._complete = complete
+        self._clock = clock
 
     def state(self, offer: Offer, target: AtsTarget) -> PrefillState:
         """The Offer's readiness, against its resolved list ``target``, and its latest outcome."""
@@ -416,11 +489,43 @@ class PrefillStates:
             submitted=application is not None and is_submitted(application.status),
             site_check=self._site_check(offer, application, latest),
             readable=form_readability(offer.apply_url).readable,
-            observed=target.source is Confidence.OBSERVED,
             generating=self._generating(offer),
             adapted=self._adapted(offer),
         )
-        return PrefillState(readiness, latest)
+        drafting = self.drafting(offer, target, application, latest)
+        return PrefillState(readiness, latest, drafting.step, drafting.review, drafting.failed)
+
+    def drafting(
+        self,
+        offer: Offer,
+        target: AtsTarget,
+        application: Application | None,
+        latest: PrefillOutcome | None,
+    ) -> DraftingState:
+        """Where the press's own drafting stands (story 9.5); never raises.
+
+        Anything unread, or a stored time that does not parse, falls back to ``read_then_fill``
+        with nothing to review, and is recorded once.
+        """
+        if application is None or self._latest_draft is None:
+            return NO_DRAFTING
+        read_at = target.observed_at if target.source is Confidence.OBSERVED else None
+        try:
+            record = self._prefills.latest_drafting(application.id)
+            if record is None or read_at is None or record.observed_at != read_at:
+                return NO_DRAFTING
+            return drafting_state(
+                read_at=read_at,
+                record=record,
+                filled_at=None if latest is None else latest.at,
+                job=self._latest_job(offer.id),
+                draft=self._latest_draft(offer.id),
+                complete=lambda: self._complete is not None and self._complete(offer),
+                now=self._clock(),
+            )
+        except Exception as err:  # unread or unparsable: Pré-remplir reads again; the type only
+            _record(offer, "prefill_step", err)
+            return NO_DRAFTING
 
     def _site_check(
         self, offer: Offer, application: Application | None, latest: PrefillOutcome | None

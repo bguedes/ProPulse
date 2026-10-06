@@ -1,25 +1,51 @@
 /**
- * The copy of the Brief's pre-fill (story 6.5), verbatim. Direct, senior register: no
- * celebration, no "we", no exclamation. The outcome is one line and the list of the fields left
- * empty, each with its reason in words; it never says the form was sent, because only Bruno sends
- * it. A status other than `ok` is story 6.6's banner (`fallback.ts`), not a line here.
+ * The copy of the Brief's pre-fill (stories 6.5, 9.5), verbatim. Direct, senior register: no
+ * celebration, no "we", no exclamation. One `Pré-remplir` press reads the form, then fills it;
+ * when the read finds questions with no current draft, it drafts them and stops, and the button
+ * becomes `Remplir le formulaire`. The outcome is one line and the list of the fields left empty,
+ * each with its reason in words; it never says the form was sent, because only Bruno sends it. A
+ * status other than `ok` is story 6.6's banner (`fallback.ts`), not a line here.
  */
 import type { DeclineReason, PlanSkip, PrefillReadiness } from "../api/prefill";
 
-export const PREFILL = "Pré-remplir le formulaire";
+export const PREFILL = "Pré-remplir";
 export const PREFILLING = "Pré-remplissage…";
+/** After a drafting stop (story 9.5): the fill against the latest read, after the review. */
+export const FILL_FORM = "Remplir le formulaire";
 
-/** The action's accessible name: it opens a browser window and never submits. */
+/** The action's accessible name: it reads the form, then fills it, and never submits. */
 export const PREFILL_NAME =
-  "Pré-remplir le formulaire (ouvre une fenêtre de navigateur, ne soumet jamais le formulaire)";
+  "Pré-remplir : lit le formulaire puis le remplit (ouvre une fenêtre de navigateur, ne soumet jamais le formulaire)";
+/** The fill's accessible name: it fills against the latest read, and never submits. */
+export const FILL_FORM_NAME =
+  "Remplir le formulaire (ouvre une fenêtre de navigateur, ne soumet jamais le formulaire)";
+
+/** The review stop: the new questions were drafted, and the fill waits for Bruno's reading. */
+export function reviewNotice(count: number): string {
+  const questions = count === 1 ? "nouvelle question rédigée" : "nouvelles questions rédigées";
+  return `${count} ${questions} : relis-les avant de remplir.`;
+}
+
+/** While the answers-only job drafts the questions the read found (story 9.5). */
+export const DRAFTING_LINE =
+  "Formulaire lu : de nouvelles questions sont en cours de rédaction. Rien n'a été rempli.";
+
+/** The press's drafting ended without a draft for every question (story 9.5). */
+export const DRAFTING_FAILED =
+  "La rédaction des nouvelles questions a échoué : réessaie ou rédige-les toi-même.";
+
+/** Why `Relire le formulaire` waits: a press is reading or filling the form. */
+export const PRESS_RUNNING = "Pré-remplissage en cours";
+
+/** The mark beside an answer the press's own job drafted, until the fill. */
+export const NEW_DRAFT = "nouvelle";
 
 /** Why the action is disabled, by the server's closed reason. */
 export const NOT_READY = {
   already_submitted: "Candidature déjà marquée : rien à pré-remplir",
   check_employer_site: "Vérifie d'abord sur le site de l'employeur ce que la page a envoyé",
-  form_not_read: "Lis d'abord le formulaire",
   form_not_readable: "URL hors des formulaires employeurs",
-  not_adapted: "Adapte d'abord le CV",
+  not_adapted: "Génère d'abord le dossier.",
   generation_running: "Génération en cours",
 } as const satisfies Record<Exclude<PrefillReadiness, "ready">, string>;
 

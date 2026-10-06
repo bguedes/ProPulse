@@ -192,7 +192,7 @@ describe("the button", () => {
     expect(button).not.toHaveAttribute("disabled");
     expect(within(footer()).getAllByRole("button").map((b) => b.textContent)).toEqual([
       "Copy Package",
-      "Pré-remplir le formulaire",
+      "Pré-remplir",
       "Mark as submitted",
     ]);
   });
