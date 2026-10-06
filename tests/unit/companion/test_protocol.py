@@ -136,7 +136,11 @@ def test_registry_is_closed_to_status_and_the_two_driver_operations() -> None:
         "read_form": "POST",
         "fill_form": "POST",
     }
-    assert OPERATIONS["status"].handler({}) == {"status": "running"}
+    assert OPERATIONS["status"].handler({}) == {
+        "status": "running",
+        "protocol": 2,
+        "handed_over": [],
+    }
     with pytest.raises(TypeError):
         OPERATIONS["execute"] = OPERATIONS["status"]  # type: ignore[index]
 
@@ -149,7 +153,7 @@ def test_default_registry_serves_status() -> None:
     finally:
         running.stop()
 
-    assert (status, body["data"]) == (200, {"status": "running"})
+    assert (status, body["data"]) == (200, {"status": "running", "protocol": 2, "handed_over": []})
 
 
 def test_stop_releases_the_port(server: CompanionServer) -> None:

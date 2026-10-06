@@ -101,9 +101,7 @@ class CompanionFormDriver:
                 follow_redirects=False,
                 timeout=self._timeout,
             ) as client:
-                response = client.post(
-                    f"{self._url}{path}", json=body.model_dump(mode="json"), headers=headers
-                )
+                response = client.post(f"{self._url}{path}", json=_payload(body), headers=headers)
         except httpx.TimeoutException:  # it answered too slowly: a window may be open
             return DriverStatus.FAILED
         except _UNREACHABLE:
@@ -111,6 +109,18 @@ class CompanionFormDriver:
         except httpx.HTTPError:
             return DriverStatus.FAILED
         return _answer(response, model)
+
+
+def _payload(body: BaseModel) -> dict[str, object]:
+    """``body`` as JSON; a plan without a ``fill_ref`` does not send the field (story 9.6).
+
+    A companion older than protocol 2 refuses unknown fields: leaving the unset reference out
+    keeps such a companion filling, and the window is then only ever reported unknown.
+    """
+    payload: dict[str, object] = body.model_dump(mode="json")
+    if isinstance(body, FillPlan) and body.fill_ref is None:
+        payload.pop("fill_ref", None)
+    return payload
 
 
 def _answer[M: BaseModel](response: httpx.Response, model: type[M]) -> M | DriverStatus:

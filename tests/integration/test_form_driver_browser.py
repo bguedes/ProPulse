@@ -44,6 +44,7 @@ from propulse.domain.driver import (
     SubmitKind,
     WallMarker,
     WidgetRole,
+    WindowState,
 )
 from propulse.domain.observed_fields import observed_target
 from tests.fixtures.forms.server import (
@@ -656,4 +657,30 @@ def test_only_the_application_form_is_read_and_no_prefilled_value_is_kept(
         ("Upload", FieldKind.FILE, ValueSlot.CV_FILE),
     ]
     assert "PREFILLED" not in form.model_dump_json() + target.model_dump_json()
+    assert server.sentinel_hits() == 0
+
+
+def test_the_handed_over_window_is_reported_open_then_closed_at_the_stop(
+    driven: tuple[FormDriver, DriverStop], server: FixtureServer
+) -> None:
+    """Story 9.6: the companion's memory follows the real window; nothing is sent."""
+    driver, stop = driven
+    form = _read(driver, server, "single_field.html")
+
+    result = driver.fill_form(
+        FillPlan(
+            url=server.url("single_field.html"),
+            entries=_entries(form, {"Nom complet": "Ada Lovelace"}),
+            fill_ref="browser-fill-1",
+        )
+    )
+    opened = stop.handovers.report().window("browser-fill-1")
+    stop.close(timeout=30)
+    _wait(driver)
+    closed = stop.handovers.report().window("browser-fill-1")
+
+    assert result.status is DriverStatus.OK
+    assert opened is not None and opened.state is WindowState.OPEN
+    assert closed is not None and closed.state is WindowState.CLOSED
+    assert [item.closed_at is not None for item in stop.handovers.remembered()] == [True]
     assert server.sentinel_hits() == 0

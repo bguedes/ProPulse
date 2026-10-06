@@ -61,6 +61,7 @@ from propulse.domain.llm import LlmRole
 from propulse.domain.offers import Offer
 from propulse.domain.packages import PackageSnapshot
 from propulse.domain.scoring import OfferScore
+from propulse.domain.sent_question import SentQuestion
 from propulse.pipeline.field_lists import ANTICIPATED, FieldLists, ResolvedList
 from propulse.pipeline.prefill import PrefillState
 from propulse.ports.cost import ModelProducers
@@ -85,6 +86,7 @@ type SubmittedOf = Callable[[UUID], ApplicationTransition | None]
 type FallbackOf = Callable[[str], EnsembleFallback | None]
 type PrefillStateOf = Callable[[Offer, AtsTarget], PrefillState]
 type AnswersKey = Callable[[Offer, AtsTarget], str]
+type SentQuestionOf = Callable[[Offer], SentQuestion | None]
 
 
 class _Unread:
@@ -116,6 +118,7 @@ class BriefReader:
         field_lists: FieldLists = ANTICIPATED,
         prefill_state: PrefillStateOf | None = None,
         answers_key: AnswersKey | None = None,
+        sent_question: SentQuestionOf | None = None,
     ) -> None:
         """Wire the reader.
 
@@ -148,6 +151,8 @@ class BriefReader:
             answers_key: The answers stage's ``cache_key(offer, target)``, for the shared
                 ``answers_stale`` rule (story 9.2): a draft of another adaptation is stale too;
                 without it, or when it cannot be computed, only the views decide.
+            sent_question: ``SentQuestions.question`` (story 9.6), which never raises; without
+                it, the Brief asks nothing.
         """
         self._find = find
         self._scores = scores
@@ -165,6 +170,7 @@ class BriefReader:
         self._lists = field_lists
         self._prefill_state = prefill_state
         self._answers_key = answers_key
+        self._sent_question = sent_question
 
     def brief(self, ref: UUID | int) -> BriefView:
         """The Brief of the Offer ``ref``.
@@ -214,6 +220,7 @@ class BriefReader:
             prefill_drafting_failed=prefill is not None and prefill.drafting_failed,
             answers_stale=views is not None
             and answers_stale(views, draft, lambda: self._current_answers_key(offer, resolved)),
+            sent_question=None if self._sent_question is None else self._sent_question(offer),
         )
 
     def _current_answers_key(self, offer: Offer, resolved: ResolvedList) -> str | None:

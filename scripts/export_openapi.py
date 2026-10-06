@@ -45,6 +45,7 @@ def build_schema() -> dict[str, Any]:
         form_reader=unused,
         prefill=unused,
         prefill_states=unused,
+        sent_questions=unused,
         criteria=unused,
         package=unused,
         ensemble=unused,

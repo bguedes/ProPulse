@@ -36,7 +36,9 @@ main-frame navigation or a popup stops the fill at once with ``page_acted``, rec
 happened (method and host only), and carries the plain notice that the page may have sent the
 form. A fill returns as soon as it stops and hands the window to Bruno; the worker keeps the
 slot until he closes the window or the companion stops, and says so on stderr when the stop
-closes it.
+closes it. A fill whose plan carries a ``fill_ref`` (story 9.6) is recorded in the stop's
+:class:`~companion.driver._handovers.Handovers` when its window is handed over, and again when
+that window closes, for whatever reason; the companion's ``status`` reports it, in memory only.
 
 Every operation has a deadline under the container client's timeout; on it, a fill returns what
 it set with ``deadline``. Every failure is a closed :class:`~propulse.domain.driver.DriverStatus`;
@@ -64,6 +66,7 @@ from companion.driver._dom import (
     wait_for_a_control,
 )
 from companion.driver._fill import WindowClosedError, fill_entry
+from companion.driver._handovers import Handovers
 from companion.driver._launch import BrowserChannelError, BrowserLauncher
 from companion.driver._policy import HostFloor, HostPolicy, Origin, origin_of, production_floor
 from companion.driver._walls import survey_walls, wait_for_content
@@ -108,13 +111,22 @@ type _Job[R] = Callable[[Page], tuple[R, bool]]
 
 
 class DriverStop:
-    """The companion's stop: it closes a handed-over window and waits for the driver."""
+    """The companion's stop: it closes a handed-over window and waits for the driver.
 
-    def __init__(self) -> None:
-        """Create an unset stop with no worker yet."""
+    It also carries the companion's one memory of the windows handed over (story 9.6),
+    :attr:`handovers`, which the driver writes and the ``status`` operation reads.
+    """
+
+    def __init__(self, handovers: Handovers | None = None) -> None:
+        """Create an unset stop with no worker yet.
+
+        Args:
+            handovers: The handed-over windows' memory; a fresh one by default.
+        """
         self._event = threading.Event()
         self._lock = threading.Lock()
         self._workers: list[threading.Thread] = []
+        self.handovers = Handovers() if handovers is None else handovers
 
     def is_set(self) -> bool:
         """Whether the companion is stopping."""
@@ -454,7 +466,9 @@ class FormDriver:
         refused = self._gate(plan.url, landing=False)
         if refused is not None:  # a refused URL never launches a browser
             return _stopped_fill(host, refused)
-        return self._run(lambda page, ctx: _fill(page, plan, host, ctx), fallback)
+        return self._run(
+            lambda page, ctx: _fill(page, plan, host, ctx), fallback, (plan.fill_ref, host)
+        )
 
     def _gate(self, url: str, *, landing: bool = True) -> Stop | None:
         """Why ``url`` may not be opened or stayed on, or ``None`` when it may.
@@ -483,8 +497,16 @@ class FormDriver:
         except Exception:  # a broken floor or policy refuses: fail closed
             return False
 
-    def _run[R](self, job: Callable[[Page, _Context], tuple[R, bool]], fallback: _Fallback[R]) -> R:
-        """Run ``job`` on a fresh worker thread holding the slot; ``driver_busy`` when taken."""
+    def _run[R](
+        self,
+        job: Callable[[Page, _Context], tuple[R, bool]],
+        fallback: _Fallback[R],
+        handover: tuple[str | None, str] = (None, ""),
+    ) -> R:
+        """Run ``job`` on a fresh worker thread holding the slot; ``driver_busy`` when taken.
+
+        ``handover`` is the fill's reference and host, recorded when its window is handed over.
+        """
         if not self._slot.acquire(blocking=False):
             return fallback(DriverStatus.DRIVER_BUSY, None)
         context = _Context(
@@ -496,7 +518,7 @@ class FormDriver:
         op: _Op[R] = _Op()
         worker = threading.Thread(
             target=self._work,
-            args=(lambda page: job(page, context), fallback, op, context.block),
+            args=(lambda page: job(page, context), fallback, op, context.block, handover),
             name="propulse-form-driver",
             daemon=False,
         )
@@ -514,8 +536,13 @@ class FormDriver:
                     return fallback(DriverStatus.DEADLINE, None)
         return op.box[0] if op.box else fallback(DriverStatus.FAILED, None)
 
-    def _work[R](
-        self, job: _Job[R], fallback: _Fallback[R], op: _Op[R], block: JobBoardBlock
+    def _work[R](  # noqa: PLR0913 - the worker's hand-off, one thread argument list
+        self,
+        job: _Job[R],
+        fallback: _Fallback[R],
+        op: _Op[R],
+        block: JobBoardBlock,
+        handover: tuple[str | None, str],
     ) -> None:
         """The worker: launch, open a fresh context, run ``job``, hold or close, release."""
         try:
@@ -528,7 +555,7 @@ class FormDriver:
                 except Exception:  # no channel installed, no Playwright driver, a refused launch
                     op.give(fallback(DriverStatus.DRIVER_UNAVAILABLE, BROWSER_REMEDY))
                     return
-                self._operate(browser, job, op, block)
+                self._operate(browser, job, op, block, handover)
         except Exception:  # closing the browser failed: the result, if any, stands
             op.give(fallback(DriverStatus.FAILED, None))
         finally:
@@ -536,10 +563,16 @@ class FormDriver:
             self._slot.release()
             op.ready.set()
 
-    def _operate[R](
-        self, browser: Browser, job: _Job[R], op: _Op[R], abort_job_board: JobBoardBlock
+    def _operate[R](  # noqa: PLR0913 - the worker's hand-off, as ``_work`` received it
+        self,
+        browser: Browser,
+        job: _Job[R],
+        op: _Op[R],
+        abort_job_board: JobBoardBlock,
+        handover: tuple[str | None, str],
     ) -> None:
         context = browser.new_context(accept_downloads=False)
+        held = False
         try:
             # The one route: requests to job-board hosts are aborted, for the window's whole life.
             context.route(is_job_board_url, abort_job_board)
@@ -547,10 +580,16 @@ class FormDriver:
             result, hand_over = job(page)
             waited = op.give(result)
             if hand_over and waited:
+                self._stop.handovers.handed_over(*handover)  # in memory only (story 9.6)
+                held = True
                 op.ready.set()  # the caller has its result; the window is Bruno's now
                 self._hold(page, browser)
         finally:
-            context.close()
+            try:
+                context.close()
+            finally:
+                if held:  # closed by Bruno, the browser or the stop: reported, never acted on
+                    self._stop.handovers.closed(handover[0])
 
     def _hold(self, page: Page, browser: Browser) -> None:
         """Keep the handed-over window until it is closed or the companion stops.

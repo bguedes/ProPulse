@@ -92,6 +92,7 @@ from propulse.api.offer_services import (
 from propulse.api.offers import build_offers_router
 from propulse.api.package import PackageService, build_package_router
 from propulse.api.prefill import Prefiller, build_prefill_router
+from propulse.api.sent_question import SentQuestionService, build_sent_question_router
 from propulse.api.server import APP_URL
 from propulse.api.settings import build_settings_router
 from propulse.api.watcher import WatcherService, build_watcher_router
@@ -272,6 +273,7 @@ def create_app(
     form_reader: FormReader | None = None,
     prefill: Prefiller | None = None,
     prefill_states: PrefillStateReader | None = None,
+    sent_questions: SentQuestionService | None = None,
     readiness: ReadinessSources | None = None,
     criteria: CriteriaService | None = None,
     package: PackageService | None = None,
@@ -316,6 +318,8 @@ def create_app(
             sits behind the guard; without it, no pre-fill route.
         prefill_states: Reads the detail's pre-fill readiness and latest outcome (story
             6.5); without it, both are ``null`` on the detail.
+        sent_questions: ``Tu l'as envoyée ?`` (story 9.6): its re-read and its records, whose
+            routes then sit behind the guard; without it, no such route.
         readiness: What the detail's generation readiness reads (story 9.1); without it, or
             without ``scoring``, ``generation_readiness`` is ``null`` on the detail.
         criteria: The criteria service, whose routes then sit behind the guard; none in error
@@ -434,6 +438,8 @@ def create_app(
         app.include_router(build_brief_router(brief))
     if prefill is not None:
         app.include_router(build_prefill_router(prefill))
+    if sent_questions is not None:
+        app.include_router(build_sent_question_router(sent_questions))
     if criteria is not None:
         app.include_router(build_criteria_router(criteria))
     if package is not None:

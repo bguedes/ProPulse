@@ -123,7 +123,7 @@ def test_protocol_is_live_while_compose_runs(memory_keyring: MemoryKeyring) -> N
             200,
             {
                 "ok": True,
-                "data": {"status": "running"},
+                "data": {"status": "running", "protocol": 2, "handed_over": []},
                 "error": None,
                 "meta": {"operation": "status"},
             },

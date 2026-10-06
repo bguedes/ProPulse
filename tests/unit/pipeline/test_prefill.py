@@ -608,3 +608,35 @@ def test_an_unreadable_acknowledgement_keeps_the_check_pending(
     finally:
         rig.prefills.acknowledged = original  # type: ignore[method-assign]
     assert sink.by_event("offer.prefill_state_failed")[-1].payload["part"] == "acknowledged"
+
+
+def test_each_fill_carries_a_fresh_opaque_reference_and_keeps_it_in_its_outcome(
+    rig: Rig,
+) -> None:
+    """Story 9.6: the companion reports the handed-over window under this reference."""
+    _ready(rig)
+
+    first = rig.prefill.run(1)
+    second = rig.prefill.run(1)
+
+    plans = rig.driver.fills
+    assert [plan.fill_ref for plan in plans] == [first.fill_ref, second.fill_ref]
+    assert first.fill_ref is not None and second.fill_ref is not None
+    assert first.fill_ref != second.fill_ref
+    assert len(first.fill_ref) == 32 and first.fill_ref.isalnum()  # random hex: names nothing
+    assert [o.fill_ref for _, o in rig.prefills.rows] == [first.fill_ref, second.fill_ref]
+
+
+def test_a_fill_that_never_reached_the_driver_has_no_reference(rig: Rig) -> None:
+    rig.add(apply_url=LEVER_APPLY)
+    rig.gateway.script(adapted_document())
+    rig.client.post("/api/offers/1/adapt")
+    kept = ("Salary", "Country")
+    rig.driver.form = observed_form(
+        controls=tuple(c for c in observed_form().controls if c.label.startswith(kept))
+    )
+    rig.client.post("/api/offers/1/form/read")
+
+    outcome = rig.prefill.run(1)
+
+    assert outcome.status is None and outcome.fill_ref is None

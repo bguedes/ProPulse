@@ -5,7 +5,10 @@ operations under ``/ops/<name>``. Every request must carry ``Authorization: Bear
 the token is compared in constant time before anything else happens, so an unauthenticated
 request never reaches an operation or has its body read. There is no generic execute or
 navigate call. The operations are exactly ``status`` (GET) and the form driver's ``read_form``
-and ``fill_form`` (POST, story 6.1); ``read_posting`` left with ADR-0010.
+and ``fill_form`` (POST, story 6.1); ``read_posting`` left with ADR-0010. ``status`` answers a
+:class:`~propulse.domain.driver.CompanionStatus`: running, the protocol version, and the windows
+fills handed over, each by its reference and state only, open or closed (story 9.6), from the
+driver's memory; it gains no operation and writes nothing.
 
 A POST carries one JSON object, at most :data:`MAX_BODY_BYTES` long, validated against its
 :mod:`propulse.domain.driver` model before the driver sees it; an invalid body is refused with
@@ -27,6 +30,8 @@ from pydantic import BaseModel, ValidationError
 
 from propulse.domain.driver import (
     COMPANION_REMEDY,
+    PROTOCOL_VERSION,
+    CompanionStatus,
     DriverStatus,
     FillPlan,
     FillResult,
@@ -95,9 +100,11 @@ class _Unwired:
         )
 
 
-def _status(body: JsonObject) -> JsonObject:
-    del body
-    return {"status": "running"}
+type StatusReport = Callable[[], CompanionStatus]
+
+
+def _running() -> CompanionStatus:
+    return CompanionStatus(protocol=PROTOCOL_VERSION)
 
 
 def _validated[M: BaseModel](model: type[M], body: JsonObject) -> M:
@@ -107,15 +114,23 @@ def _validated[M: BaseModel](model: type[M], body: JsonObject) -> M:
         raise BodyInvalid from None
 
 
-def operations(driver: DriverOperations) -> Mapping[str, Operation]:
+def operations(
+    driver: DriverOperations, report: StatusReport = _running
+) -> Mapping[str, Operation]:
     """The closed registry, with the driver's two operations bound to ``driver``.
 
     Args:
         driver: The form driver that answers ``read_form`` and ``fill_form``.
+        report: What ``status`` answers: the driver stop's ``handovers.report`` in the
+            companion (story 9.6); running with no window by default.
 
     Returns:
         A read-only mapping of exactly ``status``, ``read_form`` and ``fill_form``.
     """
+
+    def status(body: JsonObject) -> JsonObject:
+        del body
+        return report().model_dump(mode="json")
 
     def read_form(body: JsonObject) -> JsonObject:
         return driver.read_form(_validated(FormRequest, body)).model_dump(mode="json")
@@ -125,7 +140,7 @@ def operations(driver: DriverOperations) -> Mapping[str, Operation]:
 
     return MappingProxyType(
         {
-            STATUS: Operation(method="GET", handler=_status),
+            STATUS: Operation(method="GET", handler=status),
             READ_FORM: Operation(method="POST", handler=read_form),
             FILL_FORM: Operation(method="POST", handler=fill_form),
         }

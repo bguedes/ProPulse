@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 
 import { type AnswersApi, SERVER_ANSWERS } from "../api/answers";
-import { type ApplicationApi, type BriefApplication, isMarkable, SERVER_APPLICATION } from "../api/application";
+import { type ApplicationApi, type BriefApplication, type BriefSubmitted, isMarkable, SERVER_APPLICATION } from "../api/application";
 import type { BriefCv, BriefRejection, BriefScore, BriefView } from "../api/brief";
 import { type EnsembleApi, SERVER_ENSEMBLE } from "../api/ensemble";
 import { type GenerationApi, offerPackagePath, packagePath, SERVER_GENERATION } from "../api/jobs";
 import type { OfferDetail as Offer } from "../api/offers";
 import { type PackageApi, SERVER_PACKAGE } from "../api/package";
 import { type PrefillApi, type PrefillReview, type PrefillStep, SERVER_PREFILL } from "../api/prefill";
+import { SERVER_SENT_QUESTION, type SentQuestionApi } from "../api/sentQuestion";
 import {
   adaptationMode,
   type CvChoice,
@@ -70,6 +71,7 @@ import { MarkSubmittedButton, useMarkSubmitted } from "./MarkSubmittedButton";
 import { MarginNote, ModelMarker } from "./ModelMarker";
 import { OpenAnswersGrid } from "./OpenAnswersGrid";
 import { PrefillAction } from "./PrefillAction";
+import { type SentOpening, SentQuestionPrompt, useSentOpening } from "./SentQuestion";
 import { type FollowJob, type RegenerateAnswers, RegenerateBanner } from "./RegenerateAnswers";
 
 type AnswerLine = { field: string; text: string };
@@ -272,6 +274,8 @@ interface ApplicationBriefProps {
   formReadApi?: ReadFormApi;
   /** Pre-fills the Offer's form from its frozen package (story 6.5, `POST .../form/prefill`). */
   prefillApi?: PrefillApi;
+  /** `Tu l'as envoyée ?` once the pre-filled window closed (story 9.6, `.../form/prefill/sent`). */
+  sentApi?: SentQuestionApi;
   navigate?: (path: string) => void;
   /** A rejection of the posting that confirmed itself is in flight (story 9.3). */
   matching?: boolean;
@@ -326,6 +330,7 @@ export function ApplicationBrief({
   ensembleApi = SERVER_ENSEMBLE,
   formReadApi,
   prefillApi = SERVER_PREFILL,
+  sentApi = SERVER_SENT_QUESTION,
   navigate = goTo,
   matching = false,
   matchError = null,
@@ -358,6 +363,7 @@ export function ApplicationBrief({
   // One Copy Package for the Brief: the footer's button and every driver banner's
   // `Copier le paquet` press the same freeze and clipboard write (story 6.6).
   const copy = useCopyPackage(offer.display_no, packageApi);
+  const sentOpening = useSentOpening(); // one per opening of this Brief, whatever remounts below
   // The panel sets it to its own answers-only start; the refusal banners press it (story 9.2).
   const regenerate = useRef<RegenerateAnswers | null>(null);
   const follow = useRef<FollowJob | null>(null);
@@ -509,6 +515,9 @@ export function ApplicationBrief({
           onDrafting={followDrafting}
           latestPrefill={brief.latest_prefill ?? null}
           prefillApi={prefillApi}
+          sentQuestion={brief.sent_question ?? null}
+          sentApi={sentApi}
+          sentOpening={sentOpening}
           onReloadBrief={onReloadBrief}
           copy={copy}
           applyUrl={applyUrl}
@@ -545,6 +554,9 @@ function BriefFooter({
   onDrafting,
   latestPrefill,
   prefillApi,
+  sentQuestion,
+  sentApi,
+  sentOpening,
   onReloadBrief,
   copy,
   applyUrl,
@@ -575,6 +587,10 @@ function BriefFooter({
   /** The Application's latest pre-fill outcome, from the Brief read. */
   latestPrefill: NonNullable<BriefView["latest_prefill"]> | null;
   prefillApi: PrefillApi;
+  /** `Tu l'as envoyée ?` about the latest pre-fill, from the Brief read (story 9.6). */
+  sentQuestion: NonNullable<BriefView["sent_question"]> | null;
+  sentApi: SentQuestionApi;
+  sentOpening: SentOpening;
   /** Read the Brief again: after an `illegal_transition` (marked elsewhere) or a `package_changed`. */
   onReloadBrief: () => void;
   /** The Brief's Copy Package, shared with the driver banners. */
@@ -593,11 +609,12 @@ function BriefFooter({
       : (copy.version ?? knownVersion);
   const mark = useMarkSubmitted(displayNo, applicationApi, version, onReloadBrief);
   const submittedRef = useRef<HTMLSpanElement>(null);
-  // Focus follows a successful mark: the pressed button is gone, the line replaces it.
+  const [sentMarked, setSentMarked] = useState<BriefSubmitted | null>(null);
+  // Focus follows a successful mark (the button, or `Oui`): the line replaces the action.
   useEffect(() => {
-    if (mark.submitted !== null) submittedRef.current?.focus();
-  }, [mark.submitted]);
-  const submitted = mark.submitted ?? application?.submitted ?? null;
+    if (mark.submitted !== null || sentMarked !== null) submittedRef.current?.focus();
+  }, [mark.submitted, sentMarked]);
+  const submitted = mark.submitted ?? sentMarked ?? application?.submitted ?? null;
   const markable =
     application !== null && submitted === null && isMarkable(application.status) && version !== null;
   return (
@@ -643,6 +660,19 @@ function BriefFooter({
               </span>
             )}
           </div>
+          <SentQuestionPrompt
+            displayNo={displayNo}
+            initial={sentQuestion}
+            api={sentApi}
+            applicationApi={applicationApi}
+            acknowledge={prefillApi.acknowledge}
+            submitted={submitted !== null}
+            opening={sentOpening}
+            onMarked={(marked) => {
+              setSentMarked(marked);
+              onReloadBrief(); // the readiness and the site check follow the mark
+            }}
+          />
           {copy.error === null ? null : (
             <div className="mt-3 max-w-[var(--spacing-measure)]">
               {copy.stale ? (

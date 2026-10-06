@@ -31,7 +31,9 @@ before anything is frozen. Then, in this order:
 7. with no entry, or when the freeze outran its bound
    (:data:`~propulse.domain.prefill.FREEZE_BOUND_SECONDS`), the driver is not called; otherwise
    :meth:`FormDriving.fill_form <propulse.pipeline.form_driving.FormDriving.fill_form>` types it,
-   which writes 6.1's ``form_driver.filled`` entry, and hands the window over;
+   which writes 6.1's ``form_driver.filled`` entry, and hands the window over; the plan
+   carries a fresh opaque ``fill_ref`` (story 9.6), kept in the outcome, under which the
+   companion's ``status`` reports that window open or closed;
 8. the :class:`~propulse.domain.prefill.PrefillOutcome` is persisted, recorded as
    ``application.prefilled`` (``package_assembler``: the version, the status and the counts,
    never a label nor a value) and returned. A store failure while persisting it is recorded as
@@ -53,7 +55,7 @@ from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Final
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from propulse import observability
 from propulse.domain.adaptation import Adaptation, Rejection
@@ -124,10 +126,16 @@ type ApplicationOf = Callable[[UUID], Application | None]
 type FileHashes = Callable[[PackageSnapshot], Mapping[CvFormat, str | None]]
 type LatestDraft = Callable[[UUID], AnswerDraft | None]
 type Complete = Callable[[Offer], bool]
+type FillRefMint = Callable[[], str]
 
 
 def _system_clock() -> datetime:
     return datetime.now(UTC)
+
+
+def _new_fill_ref() -> str:
+    """A fill's opaque reference: random, names nothing (story 9.6)."""
+    return uuid4().hex
 
 
 def intact_files(snapshot: PackageSnapshot, hashes: Mapping[CvFormat, str | None]) -> set[CvFormat]:
@@ -173,6 +181,7 @@ class Prefill:
         clock: Clock = _system_clock,
         monotonic: Monotonic = time.monotonic,
         freeze_bound: float = FREEZE_BOUND_SECONDS,
+        fill_ref: FillRefMint = _new_fill_ref,
     ) -> None:
         """Wire the operation.
 
@@ -189,6 +198,7 @@ class Prefill:
             clock: The current UTC time, for the outcome's ``at``.
             monotonic: A monotonic clock, in seconds, for the freeze bound.
             freeze_bound: How long the freeze may take before the driver is no longer called.
+            fill_ref: Mints each fill's opaque reference (story 9.6): a random hex id.
         """
         self._find = find
         self._freeze = freeze
@@ -201,6 +211,7 @@ class Prefill:
         self._clock = clock
         self._monotonic = monotonic
         self._freeze_bound = freeze_bound
+        self._fill_ref = fill_ref
         self._locks = _Locks()
 
     def run(self, ref: UUID | int) -> PrefillOutcome:
@@ -319,13 +330,18 @@ class Prefill:
         apply_url = offer.apply_url or ""
         planned = plan_from_snapshot(snapshot, controls, apply_url, intact=intact)
         result: FillResult | None = None
+        fill_ref: str | None = None
         if planned.plan.entries:
             if self._monotonic() - started > self._freeze_bound:
                 result = FillResult(host=request_host(apply_url), status=DriverStatus.DEADLINE)
             else:
-                result = self._driving.fill_form(planned.plan, offer_id=offer.id)
+                fill_ref = self._fill_ref()  # opaque: the companion reports its window under it
+                plan = planned.plan.model_copy(update={"fill_ref": fill_ref})
+                result = self._driving.fill_form(plan, offer_id=offer.id)
         at = observability.format_timestamp(self._clock())
-        outcome = outcome_of(snapshot.application_id, snapshot.package_version, planned, result, at)
+        outcome = outcome_of(
+            snapshot.application_id, snapshot.package_version, planned, result, at, fill_ref
+        )
         self._keep(offer, outcome)
         return outcome
 

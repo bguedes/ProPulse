@@ -64,6 +64,7 @@ from propulse.domain.driver import (
     FilledControl,
     FillEntry,
     FillPlan,
+    FillRef,
     FillResult,
     Label,
     ObservedControl,
@@ -246,6 +247,9 @@ class PrefillOutcome(_Frozen):
         remedy_code: What resolves a ``driver_unavailable``, as a closed code.
         handed_over: The window was left open with Bruno (the driver ended ``ok``).
         at: When it ended; UTC ISO-8601 with a trailing ``Z``.
+        fill_ref: The fill's opaque reference, sent in ``fill_form`` (story 9.6); the
+            companion reports the handed-over window under it. ``None`` when the driver was
+            not called, and for outcomes stored before story 9.6.
     """
 
     application_id: UUID
@@ -264,6 +268,7 @@ class PrefillOutcome(_Frozen):
     remedy_code: RemedyCode | None = None
     handed_over: bool = False
     at: str = Field(pattern=OBSERVED_AT_FORMAT.pattern)
+    fill_ref: FillRef | None = None
 
     @model_validator(mode="before")
     @classmethod
@@ -565,8 +570,12 @@ def outcome_of(
     planned: PrefillPlan,
     result: FillResult | None,
     at: str,
+    fill_ref: str | None = None,
 ) -> PrefillOutcome:
     """The outcome of ``planned``: the driver's ``result`` (``None`` when not called).
+
+    ``fill_ref`` is the reference the plan was sent with (story 9.6); kept only when the
+    driver was called.
 
     A planned entry the driver neither set nor declined (it stopped first) is ``not_attempted``.
     The outcome is total over ``planned`` (:func:`assert_total`): every planned entry and every
@@ -615,6 +624,7 @@ def outcome_of(
         remedy_code=remedy_code_of(result.remedy),
         handed_over=result.status is DriverStatus.OK,
         at=at,
+        fill_ref=fill_ref,
     )
     assert_total(outcome, planned)
     return outcome

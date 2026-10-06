@@ -210,6 +210,11 @@ uv run python -m companion criteria set < criteria.toml
 - **Update:** after `git pull` (and `uv sync` if dependencies changed), the next
   `uv run python -m companion start` rebuilds the image, since every start builds it; unchanged
   layers come from Docker's cache, so only what changed is rebuilt.
+- **Restart the companion after an update:** the companion keeps running the code it started
+  with. After an update, stop it with Ctrl+C and run `uv run python -m companion start` again, so
+  the companion and the app speak the same protocol. An older companion still fills forms, but
+  the app then never learns that the filled window closed, and asks whether you sent the
+  application only on a later opening of the Brief.
 - **Data directory:** set `PROPULSE_HOST_DATA_DIR` in the shell that runs `companion start` to keep
   the store somewhere else. The inbox paths of step 7 then follow it: `<that directory>/inbox`.
 

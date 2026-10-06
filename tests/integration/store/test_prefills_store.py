@@ -38,6 +38,7 @@ from propulse.domain.observed_fields import observed_target
 from propulse.domain.offers import MANUAL_SOURCE, Offer, RawOffer
 from propulse.domain.prefill import PlanSkip, PrefillOutcome, SkippedField
 from propulse.domain.prefill_press import DraftingRecord
+from propulse.domain.sent_question import SentEvent, SentRecord
 from propulse.ports.errors import PrefillsAppendOnlyViolation
 from tests.integration.store.test_packages_store import _offer
 
@@ -301,3 +302,58 @@ def test_a_drafting_record_is_kept_apart_from_outcomes_and_acknowledgements(
             text("SELECT package_version, status FROM prefills WHERE status = 'drafting'")
         ).one()
     assert tuple(row) == (0, "drafting")
+
+
+def test_question_records_are_kept_per_fill_apart_from_outcomes_and_acknowledgements(
+    sessions: StoreSessions, stored: tuple[Offer, Application]
+) -> None:
+    """Story 9.6: what happened to ``Tu l'as envoyée ?`` is appended per fill reference."""
+    offer, application = stored
+    store = StorePrefills(sessions)
+    acted = _outcome(application, 2, DriverStatus.PAGE_ACTED).model_copy(update={"fill_ref": "f1"})
+    store.add(acted, offer_id=offer.id)
+    shown = SentRecord(fill_ref="f1", event=SentEvent.SHOWN, at=SECOND_AT)
+    dismissed = SentRecord(fill_ref="f1", event=SentEvent.NOT_YET, at=AT_Z)
+    other = SentRecord(fill_ref="f0", event=SentEvent.SHOWN, at=FIRST_AT)
+
+    for record in (other, shown, dismissed):
+        store.record_sent(application.id, offer_id=offer.id, package_version=2, record=record)
+
+    assert store.sent_records(application.id, "f1") == (shown, dismissed)
+    assert store.sent_records(application.id, "none") == ()
+    assert store.latest(application.id) == acted  # the records are no pre-fill
+    assert store.acknowledged(application.id) is False  # and no site check
+    store.acknowledge(application.id, offer_id=offer.id, package_version=2, at=AT_Z)
+    store.record_sent(application.id, offer_id=offer.id, package_version=2, record=shown)
+    assert store.acknowledged(application.id) is True  # a later record hides no site check
+    with sessions.unit_of_work() as uow:
+        statuses = uow.session.execute(
+            text("SELECT status FROM prefills WHERE status LIKE 'sent_%' ORDER BY id")
+        ).scalars()
+        assert list(statuses) == ["sent_shown", "sent_shown", "sent_not_yet", "sent_shown"]
+
+
+def test_the_latest_handed_over_outcome_survives_a_later_press_that_handed_nothing_over(
+    sessions: StoreSessions, stored: tuple[Offer, Application]
+) -> None:
+    """Story 9.6: the question is about the latest fill that handed its window over."""
+    offer, application = stored
+    store = StorePrefills(sessions)
+    assert store.latest_handed_over(application.id) is None
+    old = _outcome(application, 1, DriverStatus.OK)  # stored before 9.6: no reference
+    store.add(old, offer_id=offer.id)
+    assert store.latest_handed_over(application.id) is None
+    handed = _outcome(application, 2, DriverStatus.OK).model_copy(update={"fill_ref": "f2"})
+    store.add(handed, offer_id=offer.id)
+    for status in (DriverStatus.DRIVER_BUSY, DriverStatus.DEADLINE, DriverStatus.FAILED):
+        store.add(_outcome(application, 2, status), offer_id=offer.id)
+    store.record_sent(
+        application.id,
+        offer_id=offer.id,
+        package_version=2,
+        record=SentRecord(fill_ref="f2", event=SentEvent.SHOWN, at=AT_Z),
+    )
+
+    assert store.latest_handed_over(application.id) == handed
+    latest = store.latest(application.id)
+    assert latest is not None and latest.status is DriverStatus.FAILED

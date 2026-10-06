@@ -15,6 +15,7 @@ import { isAtsTarget, isFormReadability } from "./offers";
 import { isPackageVersion } from "./package";
 import { isPrefillOutcome, isPrefillReadiness, isPrefillReview, isPrefillStep } from "./prefill";
 import type { components, paths } from "./schema";
+import { isSentQuestion } from "./sentQuestion";
 
 type Schemas = components["schemas"];
 
@@ -243,6 +244,7 @@ export function isBriefView(value: unknown): value is BriefView {
     optional(value["prefill_step"], isPrefillStep) &&
     optional(value["prefill_review"], isPrefillReview) &&
     optional(value["prefill_drafting_failed"], (flag) => typeof flag === "boolean") &&
+    optional(value["sent_question"], isSentQuestion) &&
     (value["answers_stale"] === undefined || typeof value["answers_stale"] === "boolean")
   );
 }

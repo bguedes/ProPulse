@@ -5,5 +5,6 @@ imports ``companion``, ``playwright``, ``keyring``, LangGraph or LangChain.
 """
 
 from propulse.adapters.driver.client import DRIVER_TIMEOUT_SECONDS, CompanionFormDriver
+from propulse.adapters.driver.status import CompanionStatusClient
 
-__all__ = ["DRIVER_TIMEOUT_SECONDS", "CompanionFormDriver"]
+__all__ = ["DRIVER_TIMEOUT_SECONDS", "CompanionFormDriver", "CompanionStatusClient"]

@@ -1063,7 +1063,7 @@ def start(
         token = None if status is not None else secrets.token_urlsafe(TOKEN_BYTES)
         if token is not None:
             driver = _form_driver(base, host_policy, launcher_factory, stop_driver, host_data_dir)
-            server = CompanionServer(token, operations(driver))
+            server = CompanionServer(token, operations(driver, stop_driver.handovers.report))
             server.start()
         env = compose_env(
             base,

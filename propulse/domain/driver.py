@@ -30,6 +30,13 @@ Story 6.6 classifies those statuses for the Brief, on the server (AD-17):
 the page in Bruno's own browser is offered (``page_acted`` is never retryable: a second fill
 after a page acted could send twice), and :func:`remedy_code_of` turns the companion's English
 remedy strings into a closed :class:`RemedyCode`, so that text never reaches the Brief.
+
+Story 9.6 adds the handed-over window's closing (AD-29 as amended on 2026-10-05). A
+:class:`FillPlan` may carry an opaque ``fill_ref``, minted by the container per fill; the
+companion's existing ``status`` operation answers a :class:`CompanionStatus` listing each window
+it handed over with that reference and its :class:`WindowState` (:class:`HandedOverWindow`),
+under :data:`PROTOCOL_VERSION`. It is held in the companion's memory only, and reported, never
+acted on: nothing here can mark an Application.
 """
 
 from collections.abc import Mapping
@@ -69,7 +76,17 @@ PAGE_ACTED_NOTICE: Final = (
 )
 """What a ``page_acted`` result says, plainly, to Bruno and in the audit."""
 
+MAX_FILL_REF_LENGTH: Final = 64
+MAX_HANDED_OVER: Final = 16
+"""The most handed-over windows the companion's ``status`` remembers, newest last."""
+PROTOCOL_VERSION: Final = 2
+"""The companion protocol's version: 2 reports the handed-over windows in ``status`` (9.6)."""
+
 Reference = Annotated[str, Field(min_length=1, max_length=MAX_REFERENCE_LENGTH)]
+FillRef = Annotated[
+    str, Field(min_length=1, max_length=MAX_FILL_REF_LENGTH, pattern=r"^[A-Za-z0-9_-]+$")
+]
+"""A fill's opaque reference (story 9.6): letters, digits, ``-`` and ``_``; it names nothing."""
 Label = Annotated[str, Field(max_length=MAX_LABEL_LENGTH)]
 
 
@@ -433,10 +450,15 @@ class FillEntry(_Frozen):
 
 
 class FillPlan(_Frozen):
-    """Fill the form at ``url`` with ``entries``; there is no field that could ask for more."""
+    """Fill the form at ``url`` with ``entries``; there is no field that could ask for more.
+
+    ``fill_ref`` is the fill's opaque reference (story 9.6): the companion only reports it back
+    with the handed-over window's state; it asks for nothing.
+    """
 
     url: str = Field(max_length=MAX_URL_LENGTH)
     entries: tuple[FillEntry, ...] = Field(default=(), max_length=MAX_ENTRIES)
+    fill_ref: FillRef | None = None
 
     @field_validator("url")
     @classmethod
@@ -485,6 +507,64 @@ class FillResult(_Frozen):
     def _refused_as_with_its_status(self) -> "FillResult":
         _refused_as_matches(self.status, self.refused_as)
         return self
+
+
+@unique
+class WindowState(StrEnum):
+    """Whether a handed-over window is still open (story 9.6).
+
+    The companion reports ``open`` or ``closed`` only; ``unknown`` is the container's word for a
+    companion it could not read, or one too old to report windows: it means keep waiting.
+    """
+
+    OPEN = "open"
+    CLOSED = "closed"
+    UNKNOWN = "unknown"
+
+
+class HandedOverWindow(_Frozen):
+    """A window a fill handed over, as the companion's ``status`` reports it (story 9.6).
+
+    Only the reference and the state travel: the host and the closing time stay in the
+    companion's memory.
+
+    Attributes:
+        fill_ref: The fill's opaque reference, as the container sent it in ``fill_form``.
+        state: Open, or closed (by Bruno, the browser or the companion's stop).
+    """
+
+    fill_ref: FillRef
+    state: WindowState
+
+    @model_validator(mode="after")
+    def _reported_states_only(self) -> "HandedOverWindow":
+        if self.state is WindowState.UNKNOWN:
+            raise ValueError("the companion reports a window open or closed")
+        return self
+
+
+class CompanionStatus(_Frozen):
+    """What the companion's ``status`` operation answers: running, its protocol, its windows.
+
+    ``protocol`` is :data:`PROTOCOL_VERSION` from a companion that reports windows; a reply
+    without it (an older companion) is read as knowing nothing of any window. The list is held
+    in the companion's memory only, newest last, at most :data:`MAX_HANDED_OVER` long; a
+    restarted companion lists none.
+    """
+
+    status: Literal["running"] = "running"
+    protocol: int | None = Field(default=None, ge=1)
+    handed_over: tuple[HandedOverWindow, ...] = Field(default=(), max_length=MAX_HANDED_OVER)
+
+    @property
+    def reports_windows(self) -> bool:
+        """Whether this companion speaks a protocol that reports handed-over windows."""
+        return self.protocol is not None and self.protocol >= PROTOCOL_VERSION
+
+    def window(self, fill_ref: str) -> HandedOverWindow | None:
+        """The latest window handed over for ``fill_ref``; ``None`` when none is listed."""
+        found = [item for item in self.handed_over if item.fill_ref == fill_ref]
+        return found[-1] if found else None
 
 
 def request_host(url: str) -> str:

@@ -499,6 +499,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/offers/{ref}/form/prefill/sent": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read Sent Question */
+        get: operations["read_sent_question_api_offers__ref__form_prefill_sent_get"];
+        put?: never;
+        /** Record Sent Question */
+        post: operations["record_sent_question_api_offers__ref__form_prefill_sent_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/criteria": {
         parameters: {
             query?: never;
@@ -1296,6 +1314,9 @@ export interface components {
          *             which the Brief marks and asks Bruno to review before the fill; ``None`` otherwise.
          *         prefill_drafting_failed: That job ended without a draft for every asked question: the
          *             Brief says so; the next press reuses the read and drafts again.
+         *         sent_question: ``Tu l'as envoyée ?`` about the latest pre-fill (story 9.6): while its
+         *             handed-over window is open the Brief waits; once closed, it asks. ``None`` when
+         *             there is nothing to ask, or without its reader.
          */
         BriefView: {
             /** Display No */
@@ -1336,6 +1357,7 @@ export interface components {
              * @default false
              */
             prefill_drafting_failed: boolean;
+            sent_question?: components["schemas"]["SentQuestion"] | null;
         };
         /**
          * BriefViewEnvelope
@@ -3135,6 +3157,9 @@ export interface components {
          *         remedy_code: What resolves a ``driver_unavailable``, as a closed code.
          *         handed_over: The window was left open with Bruno (the driver ended ``ok``).
          *         at: When it ended; UTC ISO-8601 with a trailing ``Z``.
+         *         fill_ref: The fill's opaque reference, sent in ``fill_form`` (story 9.6); the
+         *             companion reports the handed-over window under it. ``None`` when the driver was
+         *             not called, and for outcomes stored before story 9.6.
          */
         PrefillOutcome: {
             /**
@@ -3197,6 +3222,8 @@ export interface components {
             handed_over: boolean;
             /** At */
             at: string;
+            /** Fill Ref */
+            fill_ref?: string | null;
             /** @description How the Brief renders a status other than ``ok``; ``None`` for ``ok`` or no driver. */
             readonly banner: components["schemas"]["FallbackBanner"] | null;
             /**
@@ -3378,6 +3405,86 @@ export interface components {
              * @default []
              */
             failed: string[];
+        };
+        /**
+         * SentQuestion
+         * @description The question about the latest handed-over fill, as the Brief renders it.
+         *
+         *     Attributes:
+         *         fill_ref: The fill's opaque reference; the answer names it.
+         *         package_version: The frozen version that fill typed: ``Oui`` marks this one.
+         *         page_acted: The fill ended ``page_acted``: the question has its own wording, and
+         *             ``Oui`` also records the 6.6 acknowledgement.
+         *         site_checked: After ``page_acted``, Bruno already said he checked the employer's site:
+         *             ``Oui`` needs no acknowledgement then.
+         *         window: ``open`` or ``unknown``: the Brief waits and asks again; ``closed``: it asks.
+         *         again: The question was shown before and not answered: this is its last showing.
+         *         presumed: The window stayed unknown past :data:`PRESUME_CLOSED_AFTER`: its closing is
+         *             presumed; the showing is never recorded.
+         *         stale: A newer package version was frozen since that fill: the mark route would refuse
+         *             its version, so the Brief points to ``Mark as submitted`` and offers ``Compris``.
+         */
+        SentQuestion: {
+            /** Fill Ref */
+            fill_ref: string;
+            /** Package Version */
+            package_version: number;
+            /**
+             * Page Acted
+             * @default false
+             */
+            page_acted: boolean;
+            /**
+             * Site Checked
+             * @default false
+             */
+            site_checked: boolean;
+            window: components["schemas"]["WindowState"];
+            /**
+             * Again
+             * @default false
+             */
+            again: boolean;
+            /**
+             * Presumed
+             * @default false
+             */
+            presumed: boolean;
+            /**
+             * Stale
+             * @default false
+             */
+            stale: boolean;
+        };
+        /**
+         * SentQuestionEnvelope
+         * @description The envelope of ``/api/offers/{ref}/form/prefill/sent``.
+         */
+        SentQuestionEnvelope: {
+            /** Ok */
+            ok: boolean;
+            data: components["schemas"]["SentQuestionState"] | null;
+            error: components["schemas"]["ApiError"] | null;
+            /** Meta */
+            meta: {
+                [key: string]: components["schemas"]["JsonValue"];
+            };
+        };
+        /**
+         * SentQuestionState
+         * @description What both routes answer.
+         *
+         *     Attributes:
+         *         question: The question about the latest pre-fill, or ``None``.
+         *         recorded: Whether the ``POST`` appended a record (always ``false`` on the ``GET``).
+         */
+        SentQuestionState: {
+            question?: components["schemas"]["SentQuestion"] | null;
+            /**
+             * Recorded
+             * @default false
+             */
+            recorded: boolean;
         };
         /**
          * SiteChecked
@@ -3773,6 +3880,15 @@ export interface components {
                 [key: string]: components["schemas"]["JsonValue"];
             };
         };
+        /**
+         * WindowState
+         * @description Whether a handed-over window is still open (story 9.6).
+         *
+         *     The companion reports ``open`` or ``closed`` only; ``unknown`` is the container's word for a
+         *     companion it could not read, or one too old to report windows: it means keep waiting.
+         * @enum {string}
+         */
+        WindowState: "open" | "closed" | "unknown";
     };
     responses: never;
     parameters: never;
@@ -5528,6 +5644,134 @@ export interface operations {
             };
             /** @description Conflict */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    read_sent_question_api_offers__ref__form_prefill_sent_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                ref: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SentQuestionEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    record_sent_question_api_offers__ref__form_prefill_sent_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                ref: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Fill Ref */
+                    fill_ref: string;
+                    /**
+                     * Event
+                     * @enum {string}
+                     */
+                    event: "shown" | "not_yet";
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SentQuestionEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -50,7 +50,7 @@ from propulse.adapters.careers import (
     read_posting,
     search_workday,
 )
-from propulse.adapters.driver import CompanionFormDriver
+from propulse.adapters.driver import CompanionFormDriver, CompanionStatusClient
 from propulse.adapters.export import FileExporter, host_path, on_host
 from propulse.adapters.llm.probe import (
     LMSTUDIO_PROBE_PATHS,
@@ -180,6 +180,7 @@ from propulse.pipeline.registry_proposals import RegistryProposals
 from propulse.pipeline.resolution import ResolutionWorker, Resolver, ResolveStage
 from propulse.pipeline.review_tags import ReviewTags
 from propulse.pipeline.scoring_worker import ScoringWorker
+from propulse.pipeline.sent_question import SentQuestions
 from propulse.pipeline.stages.adapt import AdaptStage
 from propulse.pipeline.stages.answers import AnswersStage
 from propulse.pipeline.stages.discover import DiscoverStage
@@ -621,6 +622,8 @@ class Services:
             (stories 6.5, 9.5), on Bruno's request; ``None`` without a store.
         prefill_states: An Offer's pre-fill readiness and latest outcome, for its detail
             (story 6.5); ``None`` without a store.
+        sent_questions: ``Tu l'as envoyée ?`` once a handed-over window closed (story 9.6);
+            ``None`` without a store.
         registry_proposals: The registry's proposals and Bruno's declarations (story 8.6a);
             ``None`` without careers settings.
         url_proposals: A pasted apply URL's proposal and its one-click declaration (story
@@ -661,6 +664,7 @@ class Services:
     form_reader: LockedReading | None = None
     prefill: PrefillFlow | None = None
     prefill_states: PrefillStates | None = None
+    sent_questions: SentQuestions | None = None
     auto: AutoGeneration | None = None
     auto_review: AutoReviewSource | None = None
 
@@ -687,6 +691,7 @@ class Services:
             form_reader=self.form_reader,
             prefill=self.prefill,
             prefill_states=self.prefill_states,
+            sent_questions=self.sent_questions,
             readiness=ReadinessSources(
                 cv_present=lambda: self.cv_version() is not None, score_failed=self.worker.failed
             ),
@@ -833,6 +838,12 @@ def _live_degraded(
         return in_registry(health.degraded_now(), names)
 
     return degraded
+
+
+def _latest_version(snapshots: PackageSnapshotRepository, offer_id: UUID) -> int | None:
+    """The Offer's latest frozen package version, or ``None`` before its first (story 9.6)."""
+    latest = snapshots.latest_for_offer(offer_id)
+    return None if latest is None else latest.package_version
 
 
 def _no_stop() -> None:
@@ -1582,6 +1593,14 @@ def wire_services(
         latest_draft=drafts.current,
         complete=lambda offer: not package.needs_drafting(offer),
     )
+    sent_questions = SentQuestions(
+        manual.get,
+        applications.for_offer,
+        prefills,
+        prefills,
+        CompanionStatusClient(settings.companion_url, settings.companion_token),
+        latest_version=lambda offer_id: _latest_version(snapshots, offer_id),
+    )
     generation = GenerationService(
         manual.get, adapter.cache_key, jobs, generator, answers_ready=drafter.cache_key
     )
@@ -1649,6 +1668,7 @@ def wire_services(
             field_lists=field_lists,
             prefill_state=prefill_states.state,
             answers_key=drafter.cache_key,
+            sent_question=sent_questions.question,
         ),
         submission=Submission(manual.get, applications, transitions),
         settings=StoreSettings(sessions),
@@ -1679,6 +1699,7 @@ def wire_services(
         form_reader=LockedReading(flow),
         prefill=flow,
         prefill_states=prefill_states,
+        sent_questions=sent_questions,
         registry_proposals=registry_proposals,
         url_proposals=url_proposals,
         hidden_offers=HiddenOfferService(StoreHiddenOffers(sessions), manual.get),

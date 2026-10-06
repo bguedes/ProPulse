@@ -35,6 +35,7 @@ from propulse.domain.llm import LOCAL_PROVIDERS
 from propulse.domain.offers import Hydration, ScoreBand, TargetLanguage
 from propulse.domain.prefill import PrefillOutcome, PrefillReadiness
 from propulse.domain.prefill_press import PrefillReview, PrefillStep
+from propulse.domain.sent_question import SentQuestion
 from propulse.domain.tone import ToneViolation
 
 type Locality = Literal["local", "hosted"]
@@ -291,6 +292,9 @@ class BriefView(_Part):
             which the Brief marks and asks Bruno to review before the fill; ``None`` otherwise.
         prefill_drafting_failed: That job ended without a draft for every asked question: the
             Brief says so; the next press reuses the read and drafts again.
+        sent_question: ``Tu l'as envoyée ?`` about the latest pre-fill (story 9.6): while its
+            handed-over window is open the Brief waits; once closed, it asks. ``None`` when
+            there is nothing to ask, or without its reader.
     """
 
     display_no: int
@@ -314,6 +318,7 @@ class BriefView(_Part):
     prefill_step: PrefillStep | None = None
     prefill_review: PrefillReview | None = None
     prefill_drafting_failed: bool = False
+    sent_question: SentQuestion | None = None
 
 
 def is_complete(
