@@ -270,6 +270,7 @@ def rejected_result(
         ),
         run_key=run_key,
         duration_ms=elapsed(),
+        rejected=True,
     )
 
 
@@ -398,4 +399,5 @@ def failed_result(
         reason=reason,
         run_key=key,
         duration_ms=elapsed(),
+        cost_capped=isinstance(error, CostCapExceeded),
     )

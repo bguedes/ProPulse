@@ -15,6 +15,11 @@ from pydantic import AliasChoices, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from propulse.config.employers import DEFAULT_EMPLOYERS_PATH
+from propulse.domain.auto_generation import (
+    DEFAULT_AUTO_MAX_PER_RUN,
+    DEFAULT_AUTO_THRESHOLD,
+    MAX_AUTO_PER_RUN,
+)
 from propulse.domain.scoring import DEFAULT_THRESHOLD, MAX_SCORE
 
 DB_KEY_PATTERN: Final = re.compile(r"[0-9a-fA-F]{64}")
@@ -79,6 +84,16 @@ class Settings(BaseSettings):
             the Judge's winner (``PROPULSE_ENSEMBLE=1``, story 4.3b); off by default until
             story 4.7's evaluation shows it beats the single prompt. Off, generation is
             unchanged.
+        auto_generate: Whether each Watcher run, the boot catch-up included, generates the CV
+            and the answers of the Offers that score well (``PROPULSE_AUTO_GENERATE``, story
+            9.4); on by default, ``0`` turns it off.
+        auto_generate_threshold: The least current Score of an Offer generated that way
+            (``PROPULSE_AUTO_GENERATE_THRESHOLD``), 0 to 100; 70 by default.
+        auto_generate_max_per_run: The most jobs one run queues
+            (``PROPULSE_AUTO_GENERATE_MAX_PER_RUN``), 1 to 100; 10 by default.
+        auto_generate_hosted: Whether those jobs may call a role routed to a hosted model,
+            under the cost cap (``PROPULSE_AUTO_GENERATE_HOSTED=1``); off by default, a hosted
+            role then pausing the feature.
         companion_url: The host companion's protocol (``PROPULSE_COMPANION_URL``), for example
             ``http://host.docker.internal:<port>``, set by ``companion start``; ``None`` leaves
             the form driver unavailable (story 6.1).
@@ -111,6 +126,12 @@ class Settings(BaseSettings):
     langfuse_public_key: SecretStr | None = None
     langfuse_secret_key: SecretStr | None = None
     ensemble: bool = False
+    auto_generate: bool = True
+    auto_generate_threshold: int = Field(default=DEFAULT_AUTO_THRESHOLD, ge=0, le=MAX_SCORE)
+    auto_generate_max_per_run: int = Field(
+        default=DEFAULT_AUTO_MAX_PER_RUN, ge=1, le=MAX_AUTO_PER_RUN
+    )
+    auto_generate_hosted: bool = False
     companion_url: str | None = None
     companion_token: SecretStr | None = None
 

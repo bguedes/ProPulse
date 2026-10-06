@@ -111,7 +111,7 @@ const CV_DOCUMENT = {
   languages: [],
 };
 
-const SUMMARY = { cache_hit: false, tone_flags: 0, keyword_flags: 0, answers: 0, answer_flags: 0, answers_unchecked: 0, answers_drafted: 0, answers_kept: 0, answer_flags_new: 0 };
+const SUMMARY = { cache_hit: false, tone_flags: 0, keyword_flags: 0, answers: 0, answer_flags: 0, answers_unchecked: 0, answers_drafted: 0, answers_kept: 0, answer_flags_new: 0, cost_capped: false, adapt_rejected: false };
 
 const LOCAL = { provider: "ollama", model: "qwen3:14b", locality: "local" as const };
 const HOSTED = { provider: "anthropic", model: "claude-sonnet", locality: "hosted" as const };

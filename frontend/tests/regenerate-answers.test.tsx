@@ -71,6 +71,8 @@ function finished(): JobView {
       answers_drafted: 2,
       answers_kept: 0,
       answer_flags_new: 0,
+      cost_capped: false,
+      adapt_rejected: false,
       answers_result: "ok",
       answers_reason: null,
     },
@@ -105,6 +107,8 @@ function recordingApi(): Recording {
         display_no: ref,
         force_ignored: false,
         scope: scope ?? "full",
+        joined: false,
+        queued_after: false,
       };
       return Promise.resolve(started);
     },
@@ -399,6 +403,8 @@ function apiReading(view: JobView, joins: JobScope | null = null): Recording {
       display_no: ref,
       force_ignored: false,
       scope: joins ?? scope ?? "full",
+      joined: false,
+      queued_after: false,
     });
   };
   return api;
@@ -535,7 +541,15 @@ describe("a banner-started regeneration", () => {
 
     expect(api.started).toEqual([[5, false, "answers"]]);
     await act(async () => {
-      pending.resolve({ job_id: NEW_JOB, created: true, display_no: 5, force_ignored: false, scope: "answers" });
+      pending.resolve({
+        job_id: NEW_JOB,
+        created: true,
+        display_no: 5,
+        force_ignored: false,
+        scope: "answers",
+        joined: false,
+        queued_after: false,
+      });
       await pending.promise;
     });
     await waitFor(() => expect(within(footer()).queryByText(ANSWERS_STALE_REFUSAL)).toBeNull());

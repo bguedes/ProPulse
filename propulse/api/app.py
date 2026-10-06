@@ -56,6 +56,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from propulse import observability
 from propulse.api.applications import SubmissionService, build_applications_router
+from propulse.api.auto_review import AutoReviewSource
 from propulse.api.brief import BriefService, build_brief_router
 from propulse.api.common import HTTP_OK, HTTP_UNAVAILABLE, NO_STORE, failure, ok
 from propulse.api.cost import CostSource, build_cost_router
@@ -283,6 +284,7 @@ def create_app(
     registry_proposals: RegistryProposalService | None = None,
     url_proposals: UrlProposalService | None = None,
     hidden_offers: HiddenOfferService | None = None,
+    auto_review: AutoReviewSource | None = None,
     brief: BriefService | None = None,
     submission: SubmissionService | None = None,
     watcher: WatcherService | None = None,
@@ -339,6 +341,8 @@ def create_app(
             ``registry_proposals``, it raises ``ValueError``.
         hidden_offers: The hidden Offers (quick fix QF-1): their listing, their count in the
             default listing's meta, and the unhide route behind the guard; without it, none.
+        auto_review: The list's overnight-generation tags and pause (story 9.4); without it,
+            no row is tagged.
         brief: Reads an Offer's Application Brief (story 3.9A), whose route then sits behind
             the guard; none in error mode.
         submission: Marks an Offer's Application submitted (story 3.11), whose route then
@@ -417,6 +421,7 @@ def create_app(
             field_lists=field_lists,
             prefill_states=prefill_states,
             readiness=readiness,
+            auto=auto_review,
         )
         if form_reader is not None:
             add_form_read_route(router, offers, form_reader, field_values=field_values)

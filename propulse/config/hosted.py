@@ -10,6 +10,8 @@ row's key is present. Neither reads a key's value beyond that, and neither calls
   role's chain whose key is present (a fallback without a key cannot be reached, so it cannot
   leave). The gate page, the ``gate`` report and every start list them.
 - :func:`langfuse_keys` (story 4.8, ADR-0011): the two Langfuse keys tracing needs, or ``None``.
+- :func:`first_hosted_role` (story 9.4): the first role a generation job calls that may leave the
+  machine, which pauses overnight generation unless Bruno opted in.
 """
 
 from collections.abc import Callable, Mapping
@@ -105,6 +107,30 @@ def hosted_routes(config: ModelConfig, has_key: HasKey) -> tuple[HostedRoute, ..
                 )
             )
     return tuple(routes)
+
+
+GENERATION_ROLES: Final = (LlmRole.CV_ADAPTER, LlmRole.CLAIM_EXTRACTOR, LlmRole.ANSWER_DRAFTER)
+"""The roles every generation job calls."""
+ENSEMBLE_ROLES: Final = (
+    LlmRole.ENSEMBLE_ATS,
+    LlmRole.ENSEMBLE_RECRUITER,
+    LlmRole.ENSEMBLE_BALANCED,
+    LlmRole.JUDGE,
+)
+"""The roles it calls too while ``PROPULSE_ENSEMBLE`` is on."""
+
+
+def first_hosted_role(config: ModelConfig, has_key: HasKey, *, ensemble: bool) -> LlmRole | None:
+    """The first role a generation job calls that has a hosted route; ``None`` when all are local.
+
+    Args:
+        config: The validated routing.
+        has_key: Whether a hosted row's key is present (a fallback without one is unreachable).
+        ensemble: Whether generation runs the Ensemble, whose roles then count too.
+    """
+    roles = GENERATION_ROLES + (ENSEMBLE_ROLES if ensemble else ())
+    hosted = {route.role for route in hosted_routes(config, has_key)}
+    return next((role for role in roles if role in hosted), None)
 
 
 def langfuse_keys(settings: Settings) -> tuple[str, str] | None:

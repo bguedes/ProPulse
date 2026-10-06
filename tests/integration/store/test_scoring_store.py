@@ -22,6 +22,7 @@ from propulse.adapters.store.migrate import migration_config
 from propulse.domain.ids import uuid7
 from propulse.domain.inputs import NewInputVersion
 from propulse.domain.offers import MANUAL_SOURCE, Offer, RawOffer
+from propulse.domain.scorable import text_hash
 from propulse.domain.scoring import Criteria
 from propulse.ports.errors import ScoringAppendOnlyViolation, StoreError, StoreUnavailable
 from tests.fixtures.scoring import CRITERIA, cv_version, new_score
@@ -100,6 +101,20 @@ def test_scores_append_and_the_latest_row_is_current(
     assert scores.latest_cached("f" * 16) is None
     assert scores.stale_or_unscored() == [three.id]  # no criteria nor CV stored: none stale
     assert old.matched == ("RAG",) and old.required_languages == ("en",)
+
+
+def test_the_first_scoring_of_a_text_is_found_by_its_hash(
+    sessions: StoreSessions, offers: StoreOffers
+) -> None:
+    ticks = iter(["2026-09-24T08:00:00", "2026-09-25T08:00:00", "2026-09-26T08:00:00"])
+    clocked = StoreScores(sessions, clock=lambda: datetime.fromisoformat(next(ticks) + "+00:00"))
+    one = _offer(offers, 1)
+    clocked.add(new_score(one.id, score=40))  # stored before text hashes
+    clocked.add(new_score(one.id, score=60, text=one))
+    clocked.add(new_score(one.id, score=70, text=one))
+
+    assert clocked.first_scored_at(one.id, text_hash(one)) == "2026-09-25T08:00:00.000Z"
+    assert clocked.first_scored_at(one.id, "f" * 16) is None
 
 
 def test_a_run_key_is_written_once(scores: StoreScores, offers: StoreOffers) -> None:
@@ -186,7 +201,7 @@ def test_the_0007_downgrade_drops_empty_tables(migrated: Engine) -> None:
         command.downgrade(migration_config(connection), "0006")
 
     assert not {"criteria_versions", "offer_scores"} & set(inspect(migrated).get_table_names())
-    assert run_migrations(migrated) == ("0006", "0037")
+    assert run_migrations(migrated) == ("0006", "0038")
 
 
 @pytest.mark.parametrize("call", ["criteria", "add_criteria", "scores", "stale", "cached"])

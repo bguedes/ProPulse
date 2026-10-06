@@ -254,7 +254,7 @@ def test_the_0024_downgrade_drops_the_empty_table_and_upgrades_again(migrated: E
         command.downgrade(migration_config(connection), "0023")
 
     assert "posting_reads" not in inspect(migrated).get_table_names()
-    assert run_migrations(migrated) == ("0023", "0037")
+    assert run_migrations(migrated) == ("0023", "0038")
     assert "posting_reads" in inspect(migrated).get_table_names()
 
 

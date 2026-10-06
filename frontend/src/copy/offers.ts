@@ -5,6 +5,8 @@
 import type { AnswerLanguage, InventedClaim, ToneViolation } from "../api/answers";
 import type {
   AtsType,
+  AutoPause,
+  AutoReview,
   FieldKind,
   GenerationReadiness,
   Hydration,
@@ -55,6 +57,60 @@ export const AGING_TAG = "aging";
 export const TO_CONFIRM_TAG = "to confirm";
 /** The rail's tag on an Offer whose clear match confirmed itself automatically (story 9.3). */
 export const AUTO_CONFIRMED_TAG = "confirmée automatiquement";
+/**
+ * The rail's tag on an Offer whose CV and answers were generated overnight and wait for the
+ * user's reading (story 9.4); every tag goes once the package is copied or pre-filled, the
+ * Application marked submitted or the text changed, a ready one also once the drafts go stale.
+ */
+export const READY_TO_REVIEW_TAG = "prête à relire";
+/** A flagged adaptation, or answers that could not be drafted: to read with care. */
+export const READY_TO_CHECK_TAG = "prête à relire · à vérifier";
+/** Answers stored, but the claim check could not read some of them. */
+export const READY_UNCHECKED_TAG = "prête à relire · réponses non vérifiées";
+/** Every attempt failed a blocking gate: no version was kept. */
+export const NO_VERSION_KEPT_TAG = "génération sans version retenue";
+/** No usable CV adaptation came out of the overnight generation. */
+export const GENERATION_FAILED_TAG = "génération échouée";
+/** The rail's tag of each server-derived overnight state (story 9.4). */
+export const AUTO_REVIEW_TAGS = {
+  ready_to_review: READY_TO_REVIEW_TAG,
+  ready_to_check: READY_TO_CHECK_TAG,
+  ready_unchecked_answers: READY_UNCHECKED_TAG,
+  no_version_kept: NO_VERSION_KEPT_TAG,
+  generation_failed: GENERATION_FAILED_TAG,
+} as const satisfies Record<AutoReview, string>;
+/** Each model role a generation calls, in French words, for the pause notice (story 9.4). */
+export const ROLE_LABELS_FR: Readonly<Record<string, string>> = {
+  CV_ADAPTER: "l'adaptation du CV",
+  CLAIM_EXTRACTOR: "la vérification des affirmations",
+  ANSWER_DRAFTER: "la rédaction des réponses",
+  ENSEMBLE_ATS: "l'adaptateur ATS de l'Ensemble",
+  ENSEMBLE_RECRUITER: "l'adaptateur recruteur de l'Ensemble",
+  ENSEMBLE_BALANCED: "l'adaptateur équilibré de l'Ensemble",
+  JUDGE: "le Judge de l'Ensemble",
+};
+/** A role in French words; an unknown one reads as the server named it. */
+export function roleLabelFr(role: string): string {
+  return ROLE_LABELS_FR[role] ?? role;
+}
+/** The notice saying once why overnight generation is paused (story 9.4). */
+export const AUTO_PAUSE_LABEL = "Génération automatique en pause";
+/** How to resume after a hosted-role pause. */
+export const AUTO_PAUSE_RESUME =
+  "Pour reprendre, route ce rôle vers un modèle local dans models.toml, ou PROPULSE_AUTO_GENERATE_HOSTED=1.";
+export function autoPauseLine(pause: AutoPause): string {
+  if (pause.reason === "hosted_role") {
+    return (
+      `Génération automatique en pause : ${roleLabelFr(pause.role)} utilise un modèle hébergé. ` +
+      AUTO_PAUSE_RESUME
+    );
+  }
+  return (
+    "Génération automatique en pause : le plafond de coût du mois est atteint. Elle reprend le " +
+    "mois prochain, ou dès que le plafond dépasse la dépense. Vous pouvez toujours générer un " +
+    "dossier vous-même."
+  );
+}
 /**
  * The score cell of an Offer with too little text to score (quick fix QF-2): a text tag in place
  * of the numeral, never colour alone, whatever Score an older run stored.
@@ -146,12 +202,14 @@ export function rowName(parts: {
   toConfirm?: boolean;
   insufficientText?: boolean;
   autoConfirmed?: boolean;
+  autoReview?: AutoReview | null;
 }): string {
   const tags = [
     parts.isDream ? DREAM_TAG : null,
     parts.isAging ? AGING_TAG : null,
     parts.toConfirm === true ? TO_CONFIRM_TAG : null,
     parts.autoConfirmed === true ? AUTO_CONFIRMED_TAG : null,
+    parts.autoReview ? AUTO_REVIEW_TAGS[parts.autoReview] : null,
   ].filter((tag): tag is string => tag !== null);
   return [
     fileLine(parts.displayNo),
@@ -409,6 +467,11 @@ export const REGENERATE_BUSY = "Une génération est déjà en cours : elle est 
 export const JOINED_FULL = "Une génération complète est déjà en cours : le CV sera refait.";
 /** A start that joined an answers-only job in flight, when a full one was asked. */
 export const JOINED_ANSWERS = "Une régénération des réponses est déjà en cours : le CV ne sera pas refait.";
+/**
+ * The Brief's line when the start joined an overnight job in flight and asked something else
+ * (forced, or another scope): the job is now the user's, and the request runs right after (9.4).
+ */
+export const QUEUED_AFTER = "Ta demande passera juste après la génération en cours.";
 
 /** What an answers-only job did: `2 réponses rédigées, 5 conservées`. */
 export function regeneratedAnswers(drafted: number, kept: number): string {

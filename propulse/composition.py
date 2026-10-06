@@ -20,7 +20,9 @@ health each read appends and the Watcher state lists (8.5); and the Ensemble (4.
 the adaptation stage through the ``CandidateSource`` port, its Judge on the gateway and its runs
 stored (4.3), behind its routes and, with ``PROPULSE_ENSEMBLE`` on, after the baseline in
 generation's adapt step, its winner adopted (4.3b); and form driving (6.1): the host
-companion's form driver through its loopback client, audited, which no route uses yet. This module
+companion's form driver through its loopback client, audited, which no route uses yet; and
+overnight generation (9.4): after each Watcher run settles (scheduled, or the catch-up at
+boot), the automatic jobs, and the morning list's tags and pause. This module
 and :mod:`propulse.main` are the only importers of :mod:`propulse.ensemble` (AD-12).
 """
 
@@ -29,7 +31,7 @@ import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Final
@@ -96,20 +98,29 @@ from propulse.adapters.store import (
     StoreWatcherRuns,
 )
 from propulse.api import app as api_app
+from propulse.api.auto_review import AutoReviewSource
 from propulse.api.cost import CostSource, RefusalRecord
 from propulse.api.gate import FirstRunSource, ServeMode
 from propulse.api.offer_readiness import ReadinessSources
 from propulse.api.package import page_url
 from propulse.config.careers import CareersConfig
-from propulse.config.hosted import HasKey, hosted_routes, key_presence, missing_keys
+from propulse.config.hosted import (
+    HasKey,
+    first_hosted_role,
+    hosted_routes,
+    key_presence,
+    missing_keys,
+)
 from propulse.config.models import ModelConfig, chain_version
 from propulse.config.pricing import Pricing
 from propulse.config.settings import LMSTUDIO_BASE_URL_VAR, OLLAMA_BASE_URL_VAR, Settings
 from propulse.config.watcher import WatcherConfig
+from propulse.domain.auto_generation import AutoPause, AutoReview
 from propulse.domain.brief import is_local_host
 from propulse.domain.careers import DegradedSource, in_registry
 from propulse.domain.clear_match import ClearMatchRule
 from propulse.domain.components import Component
+from propulse.domain.cost import month_of
 from propulse.domain.cv import CvDocument
 from propulse.domain.employers import (
     EMPTY_REGISTRY,
@@ -133,9 +144,11 @@ from propulse.domain.preconditions import (
 )
 from propulse.domain.registry_proposals import Denylist, ProbeLimits
 from propulse.domain.resolution import ResolutionAttempt
+from propulse.domain.scorable import text_hash
 from propulse.ensemble import Ensemble
 from propulse.ensemble.service import EnsembleService
 from propulse.pipeline.answer_book import AnswerBook
+from propulse.pipeline.auto_generation import AutoGeneration, AutoSettings
 from propulse.pipeline.brief import BriefReader
 from propulse.pipeline.cv_import import CvImportStage
 from propulse.pipeline.cv_inputs import CvInputsService
@@ -164,6 +177,7 @@ from propulse.pipeline.registry import LiveRegistry
 from propulse.pipeline.registry_probe import RegistryProber
 from propulse.pipeline.registry_proposals import RegistryProposals
 from propulse.pipeline.resolution import ResolutionWorker, Resolver, ResolveStage
+from propulse.pipeline.review_tags import ReviewTags
 from propulse.pipeline.scoring_worker import ScoringWorker
 from propulse.pipeline.stages.adapt import AdaptStage
 from propulse.pipeline.stages.answers import AnswersStage
@@ -611,6 +625,9 @@ class Services:
             8.6b); ``None`` without careers settings.
         hidden_offers: The Offers hidden as digest chrome, listed apart and shown again on
             Bruno's word (quick fix QF-1); ``None`` without a store.
+        auto: Overnight generation (story 9.4): run after each scheduled Watcher run;
+            ``None`` without a store.
+        auto_review: The morning list's tags and pause (story 9.4); ``None`` likewise.
     """
 
     cv: CvInputsService
@@ -642,6 +659,8 @@ class Services:
     form_reader: FieldReading | None = None
     prefill: Prefill | None = None
     prefill_states: PrefillStates | None = None
+    auto: AutoGeneration | None = None
+    auto_review: AutoReviewSource | None = None
 
     def start_resolver(self) -> Callable[[], None]:
         """Start the resolution worker, if any; return what stops it (a no-op without one)."""
@@ -680,6 +699,7 @@ class Services:
             registry_proposals=self.registry_proposals,
             url_proposals=self.url_proposals,
             hidden_offers=self.hidden_offers,
+            auto_review=self.auto_review,
             brief=self.brief,
             submission=self.submission,
             watcher=self.discover,
@@ -695,21 +715,38 @@ class Services:
 
         When the last completed fetch is missing or older than 12 hours, one run is also
         queued at once, through the same readiness, in the scheduler's thread (review H21).
-        Without a Watcher, nothing starts and the stop does nothing.
+        After each run, the catch-up included, overnight generation waits in a thread of its
+        own for the run to settle and queues its automatic jobs (story 9.4); the stop asks it
+        to stop and joins it, bounded. Without a Watcher, nothing starts, overnight generation
+        included, and the stop does nothing.
         """
-        discover, config = self.discover, self.watcher
+        discover, config, auto = self.discover, self.watcher, self.auto
         if discover is None or config is None:
             return _nothing
+
+        def run() -> None:
+            discover.run("schedule")
+            if auto is not None:
+                auto.after_run_soon()  # in its own thread: the schedule is never held
+
+        def cancel() -> None:
+            discover.request_stop()
+            if auto is not None:
+                auto.request_stop()
+
+        def stop() -> None:
+            scheduler.stop()
+            if auto is not None:
+                auto.stop()  # joined, bounded
+
         scheduler = WatcherScheduler(
-            lambda: discover.run("schedule"),
-            ready,
-            times=config.schedule,
-            timezone=config.timezone,
-            cancel=discover.request_stop,
+            run, ready, times=config.schedule, timezone=config.timezone, cancel=cancel
         )
+        if auto is not None:
+            auto.restart()  # a schedule started anew considers its runs again
         scheduler.start(catch_up=discover.needs_catch_up())  # the catch-up runs in its thread
         discover.attach_schedule(scheduler.status)
-        return scheduler.stop
+        return stop
 
 
 def local_endpoints(routing: ModelConfig) -> frozenset[str]:
@@ -831,6 +868,58 @@ def wire_resolver(
         fetcher: The careers fetcher; the HTTP one over the registry by default.
     """
     return _wire_careers(settings, sessions, employers, careers, fetcher).worker
+
+
+def auto_settings(settings: Settings) -> AutoSettings:
+    """Overnight generation's settings (story 9.4), validated when the settings were read."""
+    return AutoSettings(
+        enabled=settings.auto_generate,
+        threshold=settings.auto_generate_threshold,
+        max_per_run=settings.auto_generate_max_per_run,
+        hosted_allowed=settings.auto_generate_hosted,
+    )
+
+
+def auto_hosted_role(
+    settings: Settings, routing: ModelConfig, *, ensemble: bool
+) -> Callable[[], str | None]:
+    """The first generation role with a hosted route, read with each run (story 9.4).
+
+    The keys are read from the environment on each call, so the run sees the routes of now.
+    """
+
+    def role() -> str | None:
+        found = first_hosted_role(routing, hosted_keys(settings, routing), ensemble=ensemble)
+        return None if found is None else found.value
+
+    return role
+
+
+def auto_budget(
+    ledger: StoreCostLedger, pricing: Pricing | None
+) -> Callable[[], tuple[int, int] | None]:
+    """The month-to-date spend and the cap, read with each run; ``None`` without pricing."""
+
+    def budget() -> tuple[int, int] | None:
+        if pricing is None:
+            return None
+        return ledger.month_to_date(month_of(datetime.now(UTC))), pricing.cap_micro_eur
+
+    return budget
+
+
+@dataclass(frozen=True)
+class _AutoReview:
+    """The morning list's view of overnight generation: the tags, and the pause (story 9.4)."""
+
+    reader: ReviewTags
+    auto: AutoGeneration
+
+    def tags(self, offers: Sequence[Offer]) -> Mapping[UUID, AutoReview]:
+        return self.reader.tags(offers)
+
+    def pause(self) -> AutoPause | None:
+        return self.auto.pause()
 
 
 class _AfterResolve:
@@ -1485,6 +1574,25 @@ def wire_services(
     prefill_states = PrefillStates(
         package.current, jobs.latest_for_offer, applications.for_offer, prefills
     )
+    generation = GenerationService(
+        manual.get, adapter.cache_key, jobs, generator, answers_ready=drafter.cache_key
+    )
+    auto = AutoGeneration(
+        offers.list,
+        scores.current,
+        applications.for_offer,
+        jobs,
+        generation,
+        auto_settings(settings),
+        hosted_role=auto_hosted_role(settings, routing, ensemble=enabled),
+        budget=auto_budget(ledger, pricing),
+        adapted=lambda offer: package.current(offer) is not None,
+        first_scored_at=lambda offer: scores.first_scored_at(offer.id, text_hash(offer)),
+        pending=(worker.pending,) if resolver is None else (worker.pending, resolver.pending),
+    )
+    tags = ReviewTags(
+        jobs, applications.for_offer, snapshots.latest_for_offer, package.review_state
+    )
     return Services(
         cv=cv,
         offers=manual,
@@ -1492,9 +1600,7 @@ def wire_services(
         worker=worker,
         cv_version=inputs.current_version,
         package=package,
-        generation=GenerationService(
-            manual.get, adapter.cache_key, jobs, generator, answers_ready=drafter.cache_key
-        ),
+        generation=generation,
         generator=generator,
         field_values=field_values,
         answers=answers,
@@ -1559,4 +1665,6 @@ def wire_services(
         registry_proposals=registry_proposals,
         url_proposals=url_proposals,
         hidden_offers=HiddenOfferService(StoreHiddenOffers(sessions), manual.get),
+        auto=auto,
+        auto_review=_AutoReview(tags, auto),
     )

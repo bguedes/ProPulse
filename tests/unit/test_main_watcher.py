@@ -26,7 +26,6 @@ from propulse.api.watch_client import WatchClient
 from propulse.config.settings import DB_FILE_NAME
 from propulse.domain.offers import Offer
 from propulse.pipeline.scoring_worker import ScoringWorker
-from propulse.pipeline.stages.discover import DiscoverStage
 from tests.fixtures.boot import VALID_KEY, AppBody, BodyServe, Probe, green_gate_env
 from tests.fixtures.cv.fakes import DOCX_FIXTURE, FakeGateway
 from tests.unit.adapters.mailbox.fake_imap import (
@@ -461,9 +460,7 @@ def test_the_schedule_cancels_through_the_stage_and_status_prints_the_schedule(
 ) -> None:
     def body(app: FastAPI) -> None:
         [built] = schedules.built
-        cancel = built["cancel"]
-        assert isinstance(cancel.__self__, DiscoverStage)
-        assert cancel.__func__ is DiscoverStage.request_stop
+        cancel = built["cancel"]  # the stage's stop, then overnight generation's (story 9.4)
         cancel()  # what stopping the schedule asks of the stage
         built["job"]()
         capsys.readouterr()

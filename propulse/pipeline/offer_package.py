@@ -65,6 +65,7 @@ from propulse.domain.adaptation import Adaptation, Rejection
 from propulse.domain.answers import AnswerDraft, AnswerView, answers_stale
 from propulse.domain.applications import Application
 from propulse.domain.ats import AtsTarget, FieldKind, with_values
+from propulse.domain.auto_generation import AdaptationState
 from propulse.domain.components import Component
 from propulse.domain.cv_structure import section_regularity
 from propulse.domain.export import ExportResult
@@ -247,6 +248,30 @@ class OfferPackage:
         if found is not None:
             return found
         return self._rejections.latest_cached(key)
+
+    def review_state(self, offer: Offer) -> AdaptationState:
+        """The Offer's outcome under the current key, for story 9.4's tag.
+
+        ``adapted`` when its adaptation passed and no asked, unedited answer shows a stale draft;
+        ``adapted_stale`` when one does; ``rejected`` for a rejection; ``none`` otherwise.
+        Nothing is written or recorded.
+
+        Raises:
+            OfferNotHydrated: Its full text is missing.
+            OfferNotScored: It has no Score.
+            NoCvImported: No CV is imported.
+            StoreError: The store could not be read.
+        """
+        outcome = self.current(offer)
+        if outcome is None:
+            return "none"
+        if not isinstance(outcome, Adaptation):
+            return "rejected"
+        try:
+            self._content(offer, outcome, refuse_stale=True)
+        except AnswersStale:
+            return "adapted_stale"
+        return "adapted"
 
     def _outcome(self, offer: Offer) -> tuple[Offer, Adaptation | Rejection]:
         """The Offer and its outcome under the current key: the adaptation, else a rejection.

@@ -537,6 +537,7 @@ class ResolutionWorker:
         self._now = now
         self._last_sweep = clock()
         self._queue: queue.Queue[Offer] = queue.Queue()
+        self._busy = threading.Event()
         self._lock = threading.Lock()
         self._waiting: frozenset[UUID] = frozenset()
         self._failures: Mapping[UUID, int] = MappingProxyType({})
@@ -655,8 +656,8 @@ class ResolutionWorker:
             )
 
     def pending(self) -> int:
-        """How many Offers are queued."""
-        return self._queue.qsize()
+        """How many Offers are queued, plus the one the loop resolves now (story 9.4's settle)."""
+        return self._queue.qsize() + (1 if self._busy.is_set() else 0)
 
     def run_pending(self) -> int:
         """Resolve every queued Offer in this thread, until the queue is empty; for tests.
@@ -737,7 +738,11 @@ class ResolutionWorker:
                 self.sweep()
                 self.probe_if_due()
                 continue
-            self._process(offer)
+            self._busy.set()
+            try:
+                self._process(offer)
+            finally:
+                self._busy.clear()
 
     def _process(self, offer: Offer) -> None:
         with self._lock:

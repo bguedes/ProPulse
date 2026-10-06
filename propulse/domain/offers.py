@@ -29,6 +29,7 @@ from pydantic import BaseModel, ConfigDict, Field, create_model, model_validator
 
 from propulse.domain.answers import AnswerView
 from propulse.domain.ats import AtsTarget, anticipate
+from propulse.domain.auto_generation import AutoReview
 from propulse.domain.cost import next_month_start
 from propulse.domain.form_keys import FormReadability, form_readability
 from propulse.domain.hashing import short_hash
@@ -50,6 +51,7 @@ SERVER_FIELDS: Final = (
     "target_language",
     "paused",
     "apply_url",
+    "auto_review",
 )
 """The fields the API omits, rather than sending ``null``, until a stage or Bruno sets them."""
 LIST_OMITTED: Final = frozenset(
@@ -340,6 +342,9 @@ class OfferDTO(Offer):
         generation_readiness: Whether ``Generate package`` may be pressed, else why not
             (story 9.1); filled by the detail read only, ``null`` everywhere else; the list
             items leave it out.
+        auto_review: The morning list's tag of an Offer an automatic job generated (story 9.4):
+            ``ready_to_review`` or ``generation_failed``; filled by the list read only, omitted
+            otherwise.
     """
 
     hydration: HydrationView  # type: ignore[assignment]  # the API's wider view of the stored value
@@ -366,6 +371,7 @@ class OfferDTO(Offer):
     prefill_readiness: PrefillReadiness | None = None
     latest_prefill: PrefillOutcome | None = None
     generation_readiness: GenerationReadiness | None = None
+    auto_review: AutoReview | None = None
 
     @model_validator(mode="before")
     @classmethod

@@ -3,6 +3,7 @@ import { type ReactNode, useEffect, useRef } from "react";
 import { type GenerationApi, SERVER_GENERATION } from "./api/jobs";
 import { isHydrated } from "./api/offers";
 import { ApplicationBrief } from "./components/ApplicationBrief";
+import { AutoPauseNotice } from "./components/AutoPauseNotice";
 import { CareersNotice } from "./components/CareersNotice";
 import { ChromeHiddenNotice } from "./components/ChromeHiddenNotice";
 import { CostCapModal } from "./components/CostCapModal";
@@ -108,6 +109,7 @@ function Dashboard({ theme, morning, cost, generation, welcome, gateBanners }: D
             theme.error === null &&
             list.careersDegraded.length === 0 &&
             list.chromeHidden === 0 &&
+            list.autoPause === null &&
             registry.proposals.length + registry.accepted.length + registry.shadowed.length ===
               0 ? null : (
               <div className="flex flex-col gap-3 px-6 pt-5">
@@ -120,6 +122,7 @@ function Dashboard({ theme, morning, cost, generation, welcome, gateBanners }: D
                 )}
                 <CareersNotice degraded={list.careersDegraded} />
                 <ChromeHiddenNotice count={list.chromeHidden} />
+                <AutoPauseNotice pause={list.autoPause} />
                 <RegistryProposalsNotice
                   proposals={registry.proposals}
                   accepted={registry.accepted}

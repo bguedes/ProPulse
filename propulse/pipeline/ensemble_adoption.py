@@ -264,7 +264,9 @@ class EnsembleAdapt:
         try:
             record = self._run_ensemble(offer)
         except Exception as err:  # the Ensemble never fails the job: the current one stays
-            return self._fallback(step, current, None, raised_reason(err))
+            kept = self._fallback(step, current, None, raised_reason(err))
+            capped = isinstance(err, CostCapExceeded)  # a structured mark (story 9.4)
+            return kept.model_copy(update={"cost_capped": True}) if capped else kept
         return self._settle(step, current, record, digest)
 
     def adopt(self, offer: Offer, record: EnsembleRecord) -> Adaptation | None:

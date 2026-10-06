@@ -87,6 +87,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr, Valida
 
 from propulse.api import guard
 from propulse.api.answers import add_answer_routes
+from propulse.api.auto_review import AutoReviewSource, pause_meta, with_tags
 from propulse.api.common import (
     APP_CLIENT_VALUE,
     CLIENT_VALUE,
@@ -307,8 +308,10 @@ FALLBACK: Final[Classified] = ("offer_failed", OFFER_FAILED_MESSAGE, HTTP_ERROR)
 """What an error :data:`ERRORS` does not name answers: no message leaked."""
 
 
-def _listing(data: object, hidden: int, chrome: int) -> JSONResponse:
-    return ok(data, meta={"hidden": hidden, CHROME_HIDDEN_META: chrome})
+def _listing(
+    data: object, hidden: int, chrome: int, extra: dict[str, Any] | None = None
+) -> JSONResponse:
+    return ok(data, meta={"hidden": hidden, CHROME_HIDDEN_META: chrome} | (extra or {}))
 
 
 def _guarded_listing(call: Callable[[], list[dict[str, Any]]]) -> JSONResponse:
@@ -380,6 +383,7 @@ def _listed(
     *,
     include_all: bool,
     hidden_offers: HiddenOfferService | None = None,
+    auto: AutoReviewSource | None = None,
 ) -> JSONResponse:
     try:
         chrome = chrome_hidden(hidden_offers)
@@ -388,10 +392,11 @@ def _listed(
             offers, hidden = [describe(offer, now=now) for offer in service.list()], 0
         else:
             offers, hidden = scoring.queue(include_all=include_all)
-        shown = _fetched(offers, matches)
+        shown = with_tags(_fetched(offers, matches), auto)  # story 9.4's tags, read only
     except Exception as err:  # every failure becomes an envelope; none leaks a message
         return error_response(err)
-    return _listing([dto.to_summary_json() for dto in shown], hidden, chrome)
+    rows = [dto.to_summary_json() for dto in shown]
+    return _listing(rows, hidden, chrome, pause_meta(auto))
 
 
 def parse_flag(value: str | None) -> bool | None:
@@ -546,6 +551,7 @@ def build_offers_router(
     field_lists: FieldListResolver | None = None,
     prefill_states: PrefillStateReader | None = None,
     readiness: ReadinessSources | None = None,
+    auto: AutoReviewSource | None = None,
 ) -> APIRouter:
     """Build the Offer routes around ``service``.
 
@@ -571,6 +577,8 @@ def build_offers_router(
             6.5); without it, both are ``null``.
         readiness: What the detail's generation readiness reads (story 9.1); without it, or
             without ``scoring``, ``generation_readiness`` is ``null``.
+        auto: The list's overnight-generation tags and pause (story 9.4); without it, no row
+            is tagged and ``meta.auto_generation`` is absent.
 
     Returns:
         The router. The blocking service calls run in the thread pool.
@@ -619,7 +627,13 @@ def build_offers_router(
         if only_hidden:
             return _guarded_listing(lambda: hidden_listing(hidden_service, describe_offer))
         return _listed(
-            service, scoring, clock, matches, include_all=include_all, hidden_offers=hidden_service
+            service,
+            scoring,
+            clock,
+            matches,
+            include_all=include_all,
+            hidden_offers=hidden_service,
+            auto=auto,
         )
 
     @router.get(OFFER_PATH, response_model=OfferEnvelope, responses=READ_ERRORS)

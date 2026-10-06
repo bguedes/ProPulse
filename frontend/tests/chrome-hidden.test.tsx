@@ -55,10 +55,12 @@ describe("the hidden digest lines", () => {
     await expect(listOffersPage(listing({ hidden: 3, chrome_hidden: 2 }))).resolves.toEqual({
       offers: [],
       chromeHidden: 2,
+      autoPause: null,
     });
     await expect(listOffersPage(listing({ hidden: 3 }))).resolves.toEqual({
       offers: [],
       chromeHidden: 0,
+      autoPause: null,
     });
     await expect(listOffersPage(listing({ chrome_hidden: -1 }))).rejects.toThrow();
     await expect(listOffersPage(listing({ chrome_hidden: "2" }))).rejects.toThrow();

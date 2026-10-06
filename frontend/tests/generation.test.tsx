@@ -89,7 +89,7 @@ const EVENTS = [
   event(3, "Attempt 2 of 3: tone check failed"),
 ];
 
-const SUMMARY = { cache_hit: false, tone_flags: 0, keyword_flags: 0, answers: 0, answer_flags: 0, answers_unchecked: 0, answers_drafted: 0, answers_kept: 0, answer_flags_new: 0 };
+const SUMMARY = { cache_hit: false, tone_flags: 0, keyword_flags: 0, answers: 0, answer_flags: 0, answers_unchecked: 0, answers_drafted: 0, answers_kept: 0, answer_flags_new: 0, cost_capped: false, adapt_rejected: false };
 
 function view(changes: Partial<JobView> = {}): JobView {
   return {
@@ -476,6 +476,29 @@ describe("the generation panel", () => {
       ),
     ).toBeInTheDocument();
     expect(api.streams).toHaveLength(2);
+  });
+
+  it("says the request runs right after an overnight job it joined (story 9.4)", async () => {
+    const api = fakeGeneration();
+    const stream = await startJob(api);
+    stream.end();
+    await within(panel()).findByRole("link", { name: "Open the package" });
+    api.startAnswer = () =>
+      Promise.resolve({
+        job_id: JOB_ID,
+        created: false,
+        display_no: 5,
+        force_ignored: false,
+        scope: "full",
+        joined: true,
+        queued_after: true,
+      });
+
+    await userEvent.click(within(panel()).getByRole("button", { name: "Generate again" }));
+
+    const notice = await within(panel()).findByText("Ta demande passera juste après la génération en cours.");
+    expect(notice).toHaveAttribute("lang", "fr");
+    expect(within(panel()).queryByText(/not forced/)).toBeNull();
   });
 
   it("reads the job once when the browser gives the stream up, and settles a finished job", async () => {

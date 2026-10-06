@@ -384,6 +384,7 @@ class AdaptStage:
         elapsed = partial(self._elapsed_ms, started)
         digest = inputs.input_hash()
         key = run_key(offer.id, digest, self._config)
+        capped: list[CostCapExceeded] = []  # a retry the cap refused (story 9.4)
         try:
             cached = self._adaptations.latest_cached(key)
             if cached is not None and self._reusable(cached) and not force:
@@ -391,17 +392,21 @@ class AdaptStage:
                 return events.cache_hit_result(cached, key, digest, elapsed)
             ran_before = cached is not None or self._rejections.latest_cached(key) is not None
             this_run = forced_run_key(key, self._nonce()) if ran_before else key
-            gated = self._attempts(offer, inputs, this_run, digest, progress)
+            gated = self._attempts(offer, inputs, this_run, digest, progress, capped)
             stored = self.persist(offer, inputs, gated, this_run, key)
             if isinstance(stored, KeptClean):
-                return events.flagged_kept_result(
-                    offer, gated, this_run, digest, self._page_url, elapsed
+                return _capped(
+                    events.flagged_kept_result(
+                        offer, gated, this_run, digest, self._page_url, elapsed
+                    ),
+                    capped,
                 )
             if isinstance(stored, Rejection):
                 earlier = cached is not None
-                return events.rejected_result(
+                result = events.rejected_result(
                     offer, gated, this_run, digest, self._page_url, elapsed, earlier_pass=earlier
                 )
+                return _capped(result, capped)
         except CostCapExceeded as err:
             return events.failed_result(offer, key, digest, "degraded", str(err), err, elapsed)
         except LlmError as err:
@@ -410,11 +415,21 @@ class AdaptStage:
             return events.failed_result(offer, key, digest, "failed", STORE_FAILED, err, elapsed)
         events.emit_adapted(stored, stored.run_key, digest, elapsed(), cache_hit=False)
         return StageResult(
-            status="ok", run_key=stored.run_key, duration_ms=elapsed(), artifact=stored
+            status="ok",
+            run_key=stored.run_key,
+            duration_ms=elapsed(),
+            artifact=stored,
+            cost_capped=bool(capped),
         )
 
-    def _attempts(
-        self, offer: Offer, inputs: AdaptInputs, this_run: str, digest: str, progress: Progress
+    def _attempts(  # noqa: PLR0913 - the run's whole context
+        self,
+        offer: Offer,
+        inputs: AdaptInputs,
+        this_run: str,
+        digest: str,
+        progress: Progress,
+        capped: list[CostCapExceeded] | None = None,
     ) -> GatedAttempt:
         """Generate and gate up to :data:`MAX_ATTEMPTS` times, through the seams.
 
@@ -432,6 +447,8 @@ class AdaptStage:
             except (CostCapExceeded, LlmError) as err:
                 if usable is None:
                     raise
+                if capped is not None and isinstance(err, CostCapExceeded):
+                    capped.append(err)
                 events.emit_attempt_failed(offer, this_run, digest, attempt, err)
                 return usable
             if gated.passed:
@@ -448,3 +465,10 @@ class AdaptStage:
 
     def _elapsed_ms(self, started: float) -> int:
         return max(0, round((self._clock() - started) * _MS_PER_S))
+
+
+def _capped(
+    result: StageResult[Adaptation], capped: list[CostCapExceeded]
+) -> StageResult[Adaptation]:
+    """``result``, marked ``cost_capped`` when the cap refused one of its retries (story 9.4)."""
+    return result.model_copy(update={"cost_capped": True}) if capped else result

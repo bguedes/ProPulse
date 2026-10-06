@@ -184,6 +184,20 @@ class StoreScores:
         rows = self._read(statement)
         return rows[0] if rows else None
 
+    def first_scored_at(self, offer_id: UUID, text_hash: str) -> str | None:
+        """When the Offer's text hashed ``text_hash`` was first scored, or ``None`` (story 9.4).
+
+        Overnight generation reads it to place a job stored before jobs carried a text hash.
+        """
+        statement = (
+            select(OfferScoreRow)
+            .where(OfferScoreRow.offer_id == str(offer_id), OfferScoreRow.text_hash == text_hash)
+            .order_by(*_OLDEST_FIRST)
+            .limit(1)
+        )
+        rows = self._read(statement)
+        return rows[0].created_at if rows else None
+
     def current(self, offer_ids: Iterable[UUID]) -> dict[UUID, OfferScore]:
         """Each given Offer's latest row, by Offer id; an unscored Offer is absent."""
         wanted = [str(offer_id) for offer_id in offer_ids]

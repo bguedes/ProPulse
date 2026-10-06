@@ -6,10 +6,11 @@ returns, so an event is durable before anything publishes it. An event's ``seq``
 highest plus one, read under that lock; ``job_events`` is append-only (migration ``0019``
 triggers), and its ``(job_id, seq)`` is unique. At most one job per Offer is in flight: the
 partial unique index of ``0019`` holds it, and :meth:`StoreJobs.start` reads the in-flight job
-under the lock before creating one, whatever its scope (``0036``, story 9.2).
+under the lock before creating one, whatever its scope (``0036``, story 9.2). A job records who
+started it, how, and the hash of its Offer's text (``0038``, story 9.4).
 """
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from typing import Final
@@ -24,15 +25,19 @@ from propulse.adapters.store.audit_log import StoreBase
 from propulse.adapters.store.sessions import StoreSessions
 from propulse.domain.ids import uuid7
 from propulse.domain.jobs import (
+    AUTO,
     FULL,
     IN_FLIGHT,
+    MANUAL,
     Job,
+    JobActor,
     JobEvent,
     JobResult,
     JobScope,
     JobSnapshot,
     JobStatus,
     JobSummary,
+    JobTrigger,
     NewJobEvent,
 )
 from propulse.observability import format_timestamp
@@ -46,6 +51,8 @@ _WRITE_FAILED: Final = "the store failed to write the generation job"
 _ROW_INVALID: Final = "a generation_jobs or job_events row could not be read back"
 _NOT_IN_FLIGHT: Final = "the generation job is unknown or already finished"
 _IN_FLIGHT_VALUES: Final = tuple(status.value for status in IN_FLIGHT)
+_CHUNK: Final = 500
+"""Ids per ``IN`` list: below SQLite's bound-parameter limit."""
 
 
 class JobRow(StoreBase):
@@ -59,6 +66,10 @@ class JobRow(StoreBase):
     force: Mapped[int] = mapped_column(Integer)
     scope: Mapped[str] = mapped_column(Text, default="full")
     resumed: Mapped[int] = mapped_column(Integer, default=0)
+    actor: Mapped[str] = mapped_column(Text, default="bruno")
+    trigger: Mapped[str] = mapped_column(Text, default=MANUAL)
+    text_hash: Mapped[str | None] = mapped_column(Text, nullable=True)
+    joined_at: Mapped[str | None] = mapped_column(Text, nullable=True)
     status: Mapped[str] = mapped_column(Text)
     result: Mapped[str | None] = mapped_column(Text, nullable=True)
     reason: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -99,6 +110,10 @@ def to_job(row: JobRow) -> Job:
             force=bool(row.force),
             scope=row.scope,  # validated by the model
             resumed=bool(row.resumed),
+            actor=row.actor,  # validated by the model
+            trigger=row.trigger,  # validated by the model
+            text_hash=row.text_hash,
+            joined_at=row.joined_at,
             status=JobStatus(row.status),
             result=row.result,  # validated by the model
             reason=row.reason,
@@ -141,12 +156,20 @@ class StoreJobs:
         self._sessions = sessions
         self._clock = clock
 
-    def start(
-        self, offer_id: UUID, display_no: int, *, force: bool, scope: JobScope = FULL
+    def start(  # noqa: PLR0913 - the job's whole row
+        self,
+        offer_id: UUID,
+        display_no: int,
+        *,
+        force: bool,
+        scope: JobScope = FULL,
+        actor: JobActor = "bruno",
+        trigger: JobTrigger = MANUAL,
+        text_hash: str | None = None,
     ) -> tuple[Job, bool]:
         """Create a ``queued`` job of ``scope`` for the Offer, or return the one in flight.
 
-        The job in flight is returned whatever its scope (story 9.2).
+        The job in flight is returned whatever its scope (story 9.2) or its trigger (9.4).
 
         Raises:
             StoreUnavailable: The database could not be read or written.
@@ -163,6 +186,9 @@ class StoreJobs:
                 force=int(force),
                 scope=scope,
                 resumed=0,
+                actor=actor,
+                trigger=trigger,
+                text_hash=text_hash,
                 status=JobStatus.QUEUED.value,
                 summary=JobSummary().model_dump_json(),
                 created_at=format_timestamp(self._clock()),
@@ -185,6 +211,23 @@ class StoreJobs:
             if status is not None:
                 row.status = status.value
             return self._add_event(session, job_id, event)
+
+    def join(self, job_id: UUID, event: NewJobEvent) -> Job:
+        """Mark the job in flight joined by Bruno, once, and append ``event``, together.
+
+        A job already joined keeps its first ``joined_at``; the event is still appended.
+
+        Raises:
+            StoreUnavailable: The database could not be written.
+            StoreError: The job is unknown or finished, or any other failure; nothing changed.
+        """
+        with self._writing() as session:
+            row = self._open_job(session, job_id)
+            stored = self._add_event(session, job_id, event)
+            if row.joined_at is None:
+                row.joined_at = stored.at
+            session.flush()
+            return to_job(row)
 
     def requeue(self, job_id: UUID, event: NewJobEvent) -> JobEvent:
         """Append ``event``, then put the job back to ``queued``, marked resumed, together.
@@ -255,6 +298,51 @@ class StoreJobs:
         with self._reading() as session:
             row = session.scalars(statement).first()
             return None if row is None else to_job(row)
+
+    def latest_for_offers(self, offer_ids: Iterable[UUID]) -> Mapping[UUID, Job]:
+        """Each given Offer's most recent job, by Offer id; an Offer without one is absent."""
+        found: dict[UUID, Job] = {}
+        with self._reading() as session:
+            for chunk in _chunks(offer_ids):
+                statement = (
+                    select(JobRow)
+                    .where(JobRow.offer_id.in_(chunk))
+                    .order_by(JobRow.created_at, JobRow.id)
+                )
+                for row in session.scalars(statement):  # the last one wins
+                    job = to_job(row)
+                    found[job.offer_id] = job
+        return found
+
+    def jobs_for_offers(self, offer_ids: Iterable[UUID]) -> Mapping[UUID, tuple[Job, ...]]:
+        """Every job of each given Offer, oldest first; an Offer without a job is absent."""
+        found: dict[UUID, tuple[Job, ...]] = {}
+        with self._reading() as session:
+            for chunk in _chunks(offer_ids):
+                statement = (
+                    select(JobRow)
+                    .where(JobRow.offer_id.in_(chunk))
+                    .order_by(JobRow.created_at, JobRow.id)
+                )
+                for row in session.scalars(statement):
+                    job = to_job(row)
+                    found[job.offer_id] = (*found.get(job.offer_id, ()), job)
+        return found
+
+    def automatic_finished_since(self, since: str) -> tuple[Job, ...]:
+        """Every automatic job not joined, finished at or after ``since`` (UTC), oldest first."""
+        statement = (
+            select(JobRow)
+            .where(
+                JobRow.trigger == AUTO,
+                JobRow.joined_at.is_(None),
+                JobRow.status == JobStatus.FINISHED.value,
+                JobRow.finished_at >= since,
+            )
+            .order_by(JobRow.finished_at, JobRow.id)
+        )
+        with self._reading() as session:
+            return tuple(to_job(row) for row in session.scalars(statement))
 
     def unfinished(self) -> tuple[Job, ...]:
         """Every job ``queued`` or ``running``, oldest first."""
@@ -348,6 +436,12 @@ class StoreJobs:
             raise StoreUnavailable(_READ_FAILED) from err
         except SQLAlchemyError as err:
             raise StoreError(_READ_FAILED) from err
+
+
+def _chunks(offer_ids: Iterable[UUID]) -> Iterator[list[str]]:
+    wanted = [str(offer_id) for offer_id in dict.fromkeys(offer_ids)]
+    for start in range(0, len(wanted), _CHUNK):
+        yield wanted[start : start + _CHUNK]
 
 
 # mypy --strict checks here that the store satisfies the port.

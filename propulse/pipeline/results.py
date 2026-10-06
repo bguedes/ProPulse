@@ -30,6 +30,8 @@ class _ResultFields[T: BaseModel](BaseModel):
     artifact: T | None = None
     cache_hit: bool = False
     kept_current: bool = False
+    cost_capped: bool = False
+    rejected: bool = False
 
 
 class StageResult[T: BaseModel](_ResultFields[T]):
@@ -45,6 +47,9 @@ class StageResult[T: BaseModel](_ResultFields[T]):
         cache_hit: The artifact was a stored result, returned without a model call.
         kept_current: A rerun's flagged result was left unstored, so the adaptation already
             current under its key stays current (the adaptation stage's ``KeptClean``).
+        cost_capped: The cost cap refused one of the run's calls (story 9.4), whatever the
+            status: a structured mark, never read from the reason.
+        rejected: Every attempt failed a blocking gate; the rejection is stored (9.4).
     """
 
     status: StageStatus

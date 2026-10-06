@@ -1055,6 +1055,8 @@ export interface components {
             /** Rejectable */
             rejectable: boolean;
         };
+        /** @enum {string} */
+        AutoReview: "ready_to_review" | "ready_to_check" | "ready_unchecked_answers" | "no_version_kept" | "generation_failed";
         /**
          * BannerKind
          * @description How the Brief renders a status other than ``ok`` (story 6.6): a closed set.
@@ -1186,7 +1188,9 @@ export interface components {
              *       "answers_unchecked": 0,
              *       "answers_drafted": 0,
              *       "answers_kept": 0,
-             *       "answer_flags_new": 0
+             *       "answer_flags_new": 0,
+             *       "cost_capped": false,
+             *       "adapt_rejected": false
              *     }
              */
             summary: components["schemas"]["JobSummary"];
@@ -2402,6 +2406,9 @@ export interface components {
          *             forced.
          *         scope: The scope of the job answered: the one asked when created, else the scope of
          *             the job already in flight (story 9.2).
+         *         joined: The job answered was an automatic one in flight, now Bruno's (story 9.4).
+         *         queued_after: His request differs from it (``force``, or another scope): it runs
+         *             right after that job ends (story 9.4).
          */
         JobStarted: {
             /**
@@ -2420,6 +2427,16 @@ export interface components {
             force_ignored: boolean;
             /** @default full */
             scope: components["schemas"]["JobScope"];
+            /**
+             * Joined
+             * @default false
+             */
+            joined: boolean;
+            /**
+             * Queued After
+             * @default false
+             */
+            queued_after: boolean;
         };
         /**
          * JobStartedEnvelope
@@ -2461,6 +2478,10 @@ export interface components {
          *         answers_result: How the answers stage ended; ``None`` when it did not run. The job's
          *             own result stays the CV adaptation's, so a drafting failure never hides the package.
          *         answers_reason: Why the answers stage did not end ``ok``; ``None`` otherwise.
+         *         cost_capped: The cost cap refused one of the job's calls, in any stage (story 9.4): a
+         *             structured mark, never read from a reason.
+         *         adapt_rejected: Every CV adaptation attempt failed a blocking gate, the rejection stored
+         *             (story 9.4): the job generated, with no version kept.
          */
         JobSummary: {
             /**
@@ -2511,6 +2532,16 @@ export interface components {
             answers_result?: components["schemas"]["JobResult"] | null;
             /** Answers Reason */
             answers_reason?: string | null;
+            /**
+             * Cost Capped
+             * @default false
+             */
+            cost_capped: boolean;
+            /**
+             * Adapt Rejected
+             * @default false
+             */
+            adapt_rejected: boolean;
         };
         /**
          * JobView
@@ -2726,6 +2757,9 @@ export interface components {
          *         generation_readiness: Whether ``Generate package`` may be pressed, else why not
          *             (story 9.1); filled by the detail read only, ``null`` everywhere else; the list
          *             items leave it out.
+         *         auto_review: The morning list's tag of an Offer an automatic job generated (story 9.4):
+         *             ``ready_to_review`` or ``generation_failed``; filled by the list read only, omitted
+         *             otherwise.
          */
         OfferDTO: {
             /** Source */
@@ -2799,6 +2833,7 @@ export interface components {
             prefill_readiness?: components["schemas"]["PrefillReadiness"] | null;
             latest_prefill?: components["schemas"]["PrefillOutcome"] | null;
             generation_readiness?: components["schemas"]["GenerationReadiness"] | null;
+            auto_review?: components["schemas"]["AutoReview"] | null;
         };
         /**
          * OfferEnvelope
@@ -2912,6 +2947,7 @@ export interface components {
             auto_confirmed: boolean;
             /** Insufficient Text */
             insufficient_text: boolean;
+            auto_review?: components["schemas"]["AutoReview"] | null;
         };
         /**
          * PackageFrozen

@@ -2,12 +2,15 @@
 
 :meth:`GenerationService.start` checks the preconditions (the Offer is found, hydrated, scored,
 and a CV is imported) before any job exists, then returns the Offer's job at once: a new
-``queued`` one, or the one already in flight. :class:`GenerationWorker` is the one in-process
-thread that runs jobs one at a time, in queue order; :class:`JobRunner` runs a job's fixed,
-ordered stages of its scope one at a time (:func:`~propulse.domain.jobs.stages_of`, story 9.2):
-a ``full`` job runs the CV adaptation then the answers; an ``answers`` job runs only the
-answers-only stage, which drafts the new or changed questions against the stored adaptation and
-never calls the CV adapter. Either scope joins the job already in flight for its Offer.
+``queued`` one, or the one already in flight. :meth:`GenerationService.start_auto` queues an
+unforced ``full`` job the scheduled run asks for (story 9.4), with actor ``system`` and trigger
+``auto``. :class:`GenerationWorker` is the one in-process thread that runs jobs one at a
+time, Bruno's before any queued automatic one (:class:`~propulse.pipeline.job_queue.JobQueue`);
+:class:`JobRunner` runs a job's fixed, ordered stages of its scope one at a time
+(:func:`~propulse.domain.jobs.stages_of`, story 9.2): a ``full`` job runs the CV adaptation then
+the answers; an ``answers`` job runs only the answers-only stage, which drafts the new or changed
+questions against the stored adaptation and never calls the CV adapter. Either scope joins the
+job already in flight for its Offer.
 
 For each stage the runner commits a ``running`` event (``Adapting CV for Offer #12``), the stage's
 progress lines as ``running`` events, then its terminal event (``ok``, ``degraded`` or ``failed``).
@@ -28,7 +31,8 @@ models`` per hold. Once the worker is stopping, the runner finishes no job: a st
 by the shutdown leaves its job in flight, to resume at the next boot.
 
 At boot, :meth:`GenerationWorker.start` requeues every job still ``queued`` or ``running``,
-each after a ``running`` event ``Resumed after a restart``; a resumed job keeps its ``force``,
+each after a ``running`` event ``Resumed after a restart``; a resumed job keeps its ``force``
+and its priority (an automatic one stays behind Bruno's),
 and an unforced one gets an adaptation already stored back from the run-key cache without a
 model call.
 
@@ -41,17 +45,16 @@ carries CV text, Offer text, a claim or a keyword.
 import queue
 import threading
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
 from typing import Final
 from uuid import UUID
 
 from pydantic import BaseModel
 
 from propulse import observability
-from propulse.domain.adaptation import Adaptation
-from propulse.domain.answers import AnswerDraft
 from propulse.domain.components import Component
 from propulse.domain.jobs import (
+    AUTO,
+    JOINED_ANNOTATION,
     RESUMED_ANNOTATION,
     RUNNING,
     STAGES,
@@ -70,6 +73,23 @@ from propulse.domain.jobs import (
     stages_of,
 )
 from propulse.domain.offers import Offer
+from propulse.domain.scorable import text_hash
+from propulse.pipeline.generation_stages import (
+    NO_QUESTION_LINE,
+    NO_REASON,
+    STAGE_LABELS,
+    STORED_SUFFIX,
+    AdaptRun,
+    AnswersRun,
+    Progress,
+    StageOutcome,
+    StageRun,
+    adapt_stage,
+    answers_stage,
+    terminal_line,
+    with_result,
+)
+from propulse.pipeline.job_queue import JobQueue
 from propulse.pipeline.results import StageResult
 from propulse.ports.errors import JobNotFound, OfferHidden, OfferInputInvalid
 from propulse.ports.jobs import JobRepository
@@ -81,106 +101,49 @@ RESUMED_EVENT: Final = "job.resumed"
 WORKER_FAILED_EVENT: Final = "job.worker_failed"
 PROGRESS_FAILED_EVENT: Final = "job.progress_failed"
 STOP_TIMEOUT_EVENT: Final = "job.worker_stop_timeout"
+JOINED_EVENT: Final = "job.joined"
+FOLLOW_UP_FAILED_EVENT: Final = "job.follow_up_failed"
 STOP_TIMEOUT_S: Final = 5.0
 QUEUE_POLL_S: Final = 0.5
 GATE_POLL_S: Final = 2.0
-STAGE_LABELS: Final[Mapping[StageName, tuple[str, str, str]]] = {
-    "adapt": ("Adapting CV for Offer #{n}", "CV adapted for Offer #{n}", "CV adaptation"),
-    "answers": (
-        "Drafting answers for Offer #{n}",
-        "Answers drafted for Offer #{n}",
-        "Answer drafting",
-    ),
-}
-"""Per stage: the line of its start, the line of its ``ok`` end, and its name otherwise."""
-STORED_SUFFIX: Final = " (stored result)"
-NO_QUESTION_LINE: Final = "No open question to answer for Offer #{n}"
-NO_REASON: Final = "check the app's output"
 ANSWERS_ONLY_UNWIRED: Final = "the answers-only stage is not wired"
 FORCED_ANSWERS: Final = "an answers-only job is never forced: drop force, or ask for scope=full"
 CANCELLED_NOT_ADAPTED: Final = "cancelled: no adaptation was stored when it was created"
 
 type Find = Callable[[UUID | int], Offer]
 type CacheKey = Callable[[Offer], str]
-type Progress = Callable[[str], None]
 type Ready = Callable[[], bool]
 type Stopping = Callable[[], bool]
 type Precondition = Callable[[Offer], object]
 
-
-@dataclass(frozen=True)
-class StageOutcome:
-    """What one stage run produced, for the job.
-
-    Attributes:
-        result: The stage's result; its artifact is not kept in the job.
-        summary: Its counts, for the result line.
-        done_line: The terminal line of an ``ok`` end, when the stage's usual one does not
-            fit (no open question to answer); ``None`` for the usual one.
-    """
-
-    result: StageResult[BaseModel]
-    summary: JobSummary
-    done_line: str | None = None
-
-
-type StageRun = Callable[[Offer, bool, Progress], StageOutcome]
-"""Runs one stage on an Offer, forced or not, reporting progress lines; may raise."""
-type AdaptRun = Callable[..., StageResult[Adaptation]]
-type AnswersRun = Callable[..., StageResult[AnswerDraft]]
+__all__ = [
+    "NO_QUESTION_LINE",
+    "NO_REASON",
+    "STAGE_LABELS",
+    "STORED_SUFFIX",
+    "AdaptRun",
+    "AnswersRun",
+    "GenerationService",
+    "GenerationWorker",
+    "JobRunner",
+    "Progress",
+    "StageOutcome",
+    "StageRun",
+    "adapt_stage",
+    "answers_stage",
+    "terminal_line",
+]
 
 
-def _plain[T: BaseModel](result: StageResult[T]) -> StageResult[BaseModel]:
-    """``result`` without its artifact, which the job does not keep."""
-    return StageResult[BaseModel](
-        status=result.status,
-        reason=result.reason,
-        run_key=result.run_key,
-        duration_ms=result.duration_ms,
-        cache_hit=result.cache_hit,
-    )
-
-
-def adapt_stage(adapt: AdaptRun) -> StageRun:
-    """The ``adapt`` stage over ``AdaptStage.run(offer, force=, on_progress=)``."""
-
-    def run(offer: Offer, force: bool, progress: Progress) -> StageOutcome:
-        result = adapt(offer, force=force, on_progress=progress)
-        artifact = result.artifact
-        summary = JobSummary(
-            cache_hit=result.cache_hit,
-            tone_flags=0 if artifact is None else len(artifact.tone_violations),
-            keyword_flags=0 if artifact is None else len(artifact.missing_keywords),
-        )
-        return StageOutcome(_plain(result), summary)
-
-    return run
-
-
-def answers_stage(draft: AnswersRun) -> StageRun:
-    """The ``answers`` stage over ``AnswersStage.run(offer, force=, on_progress=)``."""
-
-    def run(offer: Offer, force: bool, progress: Progress) -> StageOutcome:
-        result = draft(offer, force=force, on_progress=progress)
-        artifact = result.artifact
-        summary = JobSummary() if artifact is None else _answers_summary(artifact, result)
-        none_asked = result.status == "ok" and artifact is None
-        line = NO_QUESTION_LINE.format(n=offer.display_no) if none_asked else None
-        return StageOutcome(_plain(result), summary, line)
-
-    return run
-
-
-def _answers_summary(draft: AnswerDraft, result: StageResult[AnswerDraft]) -> JobSummary:
-    """The answers' counts: how many, flagged, unchecked, and drafted or kept by this job."""
-    new = () if result.cache_hit else tuple(a for a in draft.answers if draft.drafted_here(a))
-    return JobSummary(
-        answers=len(draft.answers),
-        answer_flags=draft.flagged_count,
-        answers_unchecked=sum(answer.claim_check is None for answer in draft.answers),
-        answers_drafted=len(new),
-        answers_kept=len(draft.answers) - len(new),
-        answer_flags_new=sum(answer.flagged for answer in new),
+def _started(job: Job, extra: Mapping[str, str | bool]) -> None:
+    """``job.started`` for a job just created, by its actor."""
+    observability.emit(
+        STARTED_EVENT,
+        component=Component.GENERATOR,
+        actor=job.actor,
+        offer_id=job.offer_id,
+        status="queued",
+        payload={"job_id": str(job.id), "force": job.force, "scope": job.scope, **extra},
     )
 
 
@@ -201,24 +164,6 @@ def _report(event: str, job_id: UUID | None, error: BaseException) -> None:
         payload=({} if job_id is None else {"job_id": str(job_id)})
         | observability.describe_error(error),
     )
-
-
-def _with_result(stage: StageName, outcome: StageOutcome) -> JobSummary:
-    """The stage's counts, plus how it ended when it is the answers stage."""
-    if stage != "answers":
-        return outcome.summary
-    result = outcome.result
-    return outcome.summary.model_copy(
-        update={"answers_result": result.status, "answers_reason": result.reason}
-    )
-
-
-def terminal_line(stage: StageName, display_no: int, result: StageResult[BaseModel]) -> str:
-    """The terminal event's line: ``CV adapted for Offer #12``, or the name, status and reason."""
-    _, done, name = STAGE_LABELS[stage]
-    if result.status == "ok":
-        return done.format(n=display_no) + (STORED_SUFFIX if result.cache_hit else "")
-    return clip(f"{name} {result.status}: {result.reason or NO_REASON}")
 
 
 class JobRunner:
@@ -286,7 +231,7 @@ class JobRunner:
             if stopping():  # the shutdown may have cut the stage short: no verdict
                 self._interrupted(job, stage)
                 return
-            summary = summary.merged(_with_result(stage, outcome))
+            summary = summary.merged(with_result(stage, outcome))
             adapted = outcome.result if adapted is None else adapted
             last = outcome.result.status != "ok" or index == len(stages) - 1
             ended = self._end_stage(job, stage, outcome, summary, adapted, last=last)
@@ -417,7 +362,7 @@ class JobRunner:
 
 
 class GenerationWorker:
-    """A FIFO queue of job ids and the one thread that runs them."""
+    """A queue of job ids, Bruno's first, and the one thread that runs them."""
 
     def __init__(
         self,
@@ -439,12 +384,15 @@ class GenerationWorker:
         self._jobs = jobs
         self._queue_poll_s = queue_poll_s
         self._gate_poll_s = gate_poll_s
-        self._queue: queue.Queue[UUID] = queue.Queue()
-        self._waiting: set[UUID] = set()
-        self._lock = threading.Lock()
+        self._queue = JobQueue()
         self._stop = threading.Event()
         self._ready: Ready = _always
         self._thread: threading.Thread | None = None
+        self._finished: Callable[[Job], None] | None = None
+
+    def when_finished(self, call: Callable[[Job], None]) -> None:
+        """Call ``call`` with each job the worker ran to its end (story 9.4's follow-up)."""
+        self._finished = call
 
     def start(self, ready: Ready = _always) -> None:
         """Requeue the jobs a restart interrupted, then start the thread.
@@ -472,13 +420,7 @@ class GenerationWorker:
         """
         thread = self._thread
         self._stop.set()
-        with self._lock:
-            self._waiting = set()
-            while True:
-                try:
-                    self._queue.get_nowait()
-                except queue.Empty:
-                    break
+        self._queue.clear()
         if thread is None:
             return
         thread.join(timeout_s)
@@ -522,17 +464,17 @@ class GenerationWorker:
                 status="queued",
                 payload={"job_id": str(job.id)},
             )
-            self.enqueue(job.id)
+            self.enqueue(job.id, automatic=job.automatic)
             resumed += 1
         return resumed
 
-    def enqueue(self, job_id: UUID) -> None:
-        """Queue ``job_id``; a job already waiting is not queued twice; never raises."""
-        with self._lock:
-            if job_id in self._waiting:
-                return
-            self._waiting.add(job_id)
-        self._queue.put(job_id)
+    def enqueue(self, job_id: UUID, *, automatic: bool = False) -> None:
+        """Queue ``job_id``, behind Bruno's jobs when ``automatic``; never raises.
+
+        A job already waiting is not queued twice; queued again by Bruno, an automatic job
+        moves ahead of the other automatic ones.
+        """
+        self._queue.put(job_id, automatic=automatic)
 
     def run_pending(self) -> int:
         """Run every queued job in this thread, until the queue is empty; for tests.
@@ -543,7 +485,7 @@ class GenerationWorker:
         done = 0
         while True:
             try:
-                job_id = self._queue.get_nowait()
+                job_id = self._queue.get()
             except queue.Empty:
                 return done
             self._process(job_id)
@@ -587,12 +529,14 @@ class GenerationWorker:
             return False
 
     def _process(self, job_id: UUID) -> None:
-        with self._lock:
-            self._waiting.discard(job_id)
         try:
             job = self._jobs.get(job_id)
-            if job is not None and job.in_flight:
-                self._runner.run(job, self._stop.is_set)
+            if job is None or not job.in_flight:
+                return
+            self._runner.run(job, self._stop.is_set)
+            ended = self._jobs.get(job_id)
+            if self._finished is not None and ended is not None and not ended.in_flight:
+                self._finished(ended)
         except Exception as err:  # the worker must outlive any one job
             _report(WORKER_FAILED_EVENT, job_id, err)
 
@@ -627,6 +571,12 @@ class GenerationService:
         self._jobs = jobs
         self._worker = worker
         self._answers_ready = answers_ready
+        self._after: dict[UUID, tuple[bool, JobScope]] = {}
+        """Bruno's requests that differ from the automatic job he joined (9.4), in memory."""
+        self._after_lock = threading.Lock()
+        register = getattr(worker, "when_finished", None)  # a stand-in worker may lack it
+        if register is not None:
+            register(self._follow_up)
 
     def start(
         self, ref: UUID | int, *, force: bool = False, scope: JobScope = "full"
@@ -656,26 +606,96 @@ class GenerationService:
         ready = scope == "answers" and self._answers_ready is not None
         if ready and not self._in_flight(offer):
             self._ready(offer)  # a job in flight is answered, whatever it will draft
-        job, created = self._jobs.start(offer.id, offer.display_no, force=force, scope=scope)
+        job, created = self._jobs.start(
+            offer.id, offer.display_no, force=force, scope=scope, text_hash=text_hash(offer)
+        )
         if created and ready:
             self._still_ready(offer, job)
         if created:
-            observability.emit(
-                STARTED_EVENT,
-                component=Component.GENERATOR,
-                actor="bruno",
-                offer_id=offer.id,
-                status="queued",
-                payload={"job_id": str(job.id), "force": force, "scope": job.scope},
-            )
-        self._worker.enqueue(job.id)  # a job in flight the worker lost is queued again
+            _started(job, {})
+        joined = not created and job.automatic
+        after = joined and (force or scope != job.scope)
+        if joined:
+            job = self._join(job, force=force, scope=scope, after=after)
+        self._worker.enqueue(job.id)  # a job in flight is queued again, ahead (9.4)
         return JobStarted(
             job_id=job.id,
             created=created,
             display_no=offer.display_no,
-            force_ignored=force and not job.force,
+            force_ignored=force and not job.force and not after,
+            joined=joined,
+            queued_after=after,
             scope=job.scope,
         )
+
+    def start_auto(self, offer: Offer, *, reason: str) -> bool:
+        """Queue an unforced ``full`` job for ``offer``, started by the scheduled run (story 9.4).
+
+        The job is the ``system``'s, trigger ``auto``, its text's hash recorded; it waits behind
+        Bruno's jobs. ``job.started`` names its actor, trigger and ``reason``. When a job of the
+        Offer is in flight, nothing is created and nothing is queued again.
+
+        Returns:
+            Whether a job was created.
+
+        Raises:
+            OfferNotHydrated: Its full text is missing; no job exists.
+            OfferNotScored: It has no current Score; no job exists.
+            NoCvImported: No CV is imported; no job exists.
+            StoreError: The store could not be read or written.
+        """
+        self._cache_key(offer)  # the preconditions, before a job exists
+        job, created = self._jobs.start(
+            offer.id,
+            offer.display_no,
+            force=False,
+            actor="system",
+            trigger=AUTO,
+            text_hash=text_hash(offer),
+        )
+        if created:
+            _started(job, {"trigger": AUTO, "reason": reason})
+            self._worker.enqueue(job.id, automatic=True)
+        return created
+
+    def _join(self, job: Job, *, force: bool, scope: JobScope, after: bool) -> Job:
+        """Bruno joins an automatic job in flight: it is his from now on (story 9.4).
+
+        A ``running`` event and a ``job.joined`` entry record it; a request that differs from
+        the job (``force``, or another scope) is kept to run right after it ends.
+
+        Raises:
+            StoreError: The join could not be stored.
+        """
+        stage = stages_of(job.scope)[0]
+        joined = self._jobs.join(
+            job.id, NewJobEvent(stage=stage, status=RUNNING, annotation=JOINED_ANNOTATION)
+        )
+        if after:
+            with self._after_lock:
+                self._after = {**self._after, job.offer_id: (force, scope)}
+        observability.emit(
+            JOINED_EVENT,
+            component=Component.GENERATOR,
+            actor="bruno",
+            offer_id=job.offer_id,
+            status="joined",
+            payload={"job_id": str(job.id), "queued_after": after, "force": force, "scope": scope},
+        )
+        return joined
+
+    def _follow_up(self, job: Job) -> None:
+        """Start the request Bruno made while ``job`` ran, now that it ended; never raises."""
+        with self._after_lock:
+            asked = self._after.get(job.offer_id)
+            self._after = {k: v for k, v in self._after.items() if k != job.offer_id}
+        if asked is None:
+            return
+        force, scope = asked
+        try:
+            self.start(job.offer_id, force=force, scope=scope)
+        except Exception as err:  # his click can be repeated; the Brief shows the latest job
+            _report(FOLLOW_UP_FAILED_EVENT, job.id, err)
 
     def _ready(self, offer: Offer) -> None:
         """An answers job's precondition: an adaptation is stored.

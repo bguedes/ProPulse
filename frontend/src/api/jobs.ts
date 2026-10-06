@@ -18,7 +18,13 @@ import type { components, paths } from "./schema";
 
 type Schemas = components["schemas"];
 
-export type JobStarted = Schemas["JobStarted"];
+/**
+ * A start's answer. Story 9.4's `joined` (an overnight job in flight is now the user's) and
+ * `queued_after` (the request runs right after it) are always sent; an older server leaves them
+ * out, read as `false`.
+ */
+export type JobStarted = Omit<Schemas["JobStarted"], "joined" | "queued_after"> &
+  Partial<Pick<Schemas["JobStarted"], "joined" | "queued_after">>;
 export type JobView = Schemas["JobView"];
 export type JobEvent = Schemas["JobEvent"];
 export type JobStatus = Schemas["JobStatus"];
@@ -174,7 +180,8 @@ function isJobStarted(value: unknown): value is JobStarted {
     typeof value["created"] === "boolean" &&
     isDisplayNo(value["display_no"]) &&
     typeof value["force_ignored"] === "boolean" &&
-    isScope(value["scope"])
+    isScope(value["scope"]) &&
+    ["joined", "queued_after"].every((key) => value[key] === undefined || typeof value[key] === "boolean")
   );
 }
 

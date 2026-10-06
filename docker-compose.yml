@@ -38,6 +38,14 @@ services:
       # Non-secret: 1 runs the Ensemble after the baseline adaptation in every generation and
       # adopts the Judge's winner; unset keeps the baseline alone (story 4.3b).
       - PROPULSE_ENSEMBLE
+      # Non-secret: overnight generation after each Watcher run, the boot catch-up included
+      # (story 9.4). 0 turns
+      # it off; the threshold (0 to 100, 70 by default) and the per-run limit (10) bound it; 1 in
+      # PROPULSE_AUTO_GENERATE_HOSTED lets it call hosted roles, under the cost cap.
+      - PROPULSE_AUTO_GENERATE
+      - PROPULSE_AUTO_GENERATE_THRESHOLD
+      - PROPULSE_AUTO_GENERATE_MAX_PER_RUN
+      - PROPULSE_AUTO_GENERATE_HOSTED
       # Non-secret first-run settings; unset means the defaults (story 1.7).
       - OLLAMA_BASE_URL
       - LMSTUDIO_BASE_URL

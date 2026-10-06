@@ -38,6 +38,7 @@ import {
   NO_REASON_GIVEN,
   OPEN_PACKAGE,
   OPEN_PACKAGE_WAITING,
+  QUEUED_AFTER,
   PACKAGE_NOT_LINKED,
   PACKAGE_READY,
   REGENERATE_ANSWERS,
@@ -74,6 +75,8 @@ type Phase =
       scope: JobScope;
       /** The scope of the job in flight a start joined, when it is not the one asked. */
       joined: JobScope | null;
+      /** The start joined an overnight job and its own request runs right after it (9.4). */
+      queuedAfter?: boolean;
     }
   | { kind: "ok"; job: JobView }
   | { kind: "ended"; job: JobView }
@@ -213,7 +216,12 @@ function EarlierAnnotations({ phase }: { phase: Generating }) {
           {FORCE_IGNORED}
         </p>
       ) : null}
-      {phase.joined === null ? null : (
+      {phase.queuedAfter === true ? (
+        <p data-part="queued-after" lang="fr" className="font-serif text-body-prose text-text-secondary">
+          {QUEUED_AFTER}
+        </p>
+      ) : null}
+      {phase.joined === null || phase.queuedAfter === true ? null : (
         <p data-part="joined-other-scope" lang="fr" className="font-serif text-body-prose text-text-secondary">
           {phase.joined === "full" ? JOINED_FULL : JOINED_ANSWERS}
         </p>
@@ -554,6 +562,7 @@ export function GenerationPanel({
           attempt: 0,
           scope: other,
           joined: !started.created && other !== scope ? other : null,
+          queuedAfter: started.queued_after === true,
         });
         return null;
       },

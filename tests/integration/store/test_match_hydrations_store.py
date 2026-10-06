@@ -223,4 +223,4 @@ def test_the_0037_downgrade_rebuilds_the_transitions_and_upgrades_again(
     assert "posting_rejected" not in sql
     assert triggers == 3
 
-    assert run_migrations(migrated) == ("0036", "0037")
+    assert run_migrations(migrated) == ("0036", "0038")

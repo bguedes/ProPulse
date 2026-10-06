@@ -117,7 +117,7 @@ export function briefOf(row: OfferDetail, changes: Partial<BriefView> = {}): Bri
         ? null
         : {
             ...row.job,
-            summary: { cache_hit: false, tone_flags: 0, keyword_flags: 0, answers: 0, answer_flags: 0, answers_unchecked: 0, answers_drafted: 0, answers_kept: 0, answer_flags_new: 0 },
+            summary: { cache_hit: false, tone_flags: 0, keyword_flags: 0, answers: 0, answer_flags: 0, answers_unchecked: 0, answers_drafted: 0, answers_kept: 0, answer_flags_new: 0, cost_capped: false, adapt_rejected: false },
           },
     complete: false,
     prefill_readiness: row.form_readability.readable ? "form_not_read" : "form_not_readable",
@@ -180,6 +180,8 @@ export interface FakeApp {
   careersDegraded: CareersDegraded[];
   /** `meta.chrome_hidden` of `GET /api/offers`: Offers hidden as digest lines (QF-1). */
   chromeHidden: number;
+  /** `meta.auto_generation` of `GET /api/offers`: why overnight generation pauses (9.4). */
+  autoGeneration: unknown;
 }
 
 /** A found posting on Thales' careers site, its read numbered by its rank. */
@@ -225,6 +227,7 @@ export function fakeApp(offers: OfferDetail[], { lastRun = null as string | null
     matchGate: null,
     careersDegraded: [],
     chromeHidden: 0,
+    autoGeneration: null,
   };
   app.fetcher = async (input, init) => {
     const method = init?.method ?? "GET";
@@ -289,7 +292,8 @@ export function fakeApp(offers: OfferDetail[], { lastRun = null as string | null
         ({ description: _, apply_url: __, field_list: ___, posting_match: ____, auto_match: _____, ...row }) =>
           row,
       );
-      return json(200, { ...OK, data: rows, meta: { hidden: 0, chrome_hidden: app.chromeHidden } });
+      const meta = { hidden: 0, chrome_hidden: app.chromeHidden, auto_generation: app.autoGeneration };
+      return json(200, { ...OK, data: rows, meta });
     }
     if (method === "GET" && detail !== null) {
       await app.detailGates.get(Number(detail[1]))?.promise;

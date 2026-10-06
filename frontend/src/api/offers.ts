@@ -44,6 +44,8 @@ export type Hydration = Schemas["HydrationView"];
 export type PostingMatch = Schemas["PostingMatch"];
 /** The posting confirmed automatically as a clear match (story 9.3). */
 export type AutoMatch = Schemas["AutoMatch"];
+/** The tag of an Offer an automatic job generated (story 9.4), derived by the server. */
+export type AutoReview = Schemas["AutoReview"];
 export type Paused = Schemas["Paused"];
 export type PauseReason = Schemas["PauseReason"];
 export type AtsTarget = Schemas["AtsTarget"];
@@ -77,6 +79,13 @@ const REJECT_MATCH_PATH = "/api/offers/{ref}/posting-match/reject" satisfies key
 
 /** Every band and hydration, exhaustively: a value added to the schema fails the type-check. */
 const BAND_SET = { high: true, mid: true, low: true } as const satisfies Record<ScoreBand, true>;
+const AUTO_REVIEW_SET = {
+  ready_to_review: true,
+  ready_to_check: true,
+  ready_unchecked_answers: true,
+  no_version_kept: true,
+  generation_failed: true,
+} as const satisfies Record<AutoReview, true>;
 const HYDRATION_SET = {
   snippet_only: true,
   fetched: true,
@@ -219,7 +228,8 @@ function isOffer(value: unknown): value is OfferSummary {
     optional(value["matched"], isStringList) &&
     optional(value["missed"], isStringList) &&
     optional(value["paused"], isPaused) &&
-    optional(value["auto_confirmed"], (present) => typeof present === "boolean")
+    optional(value["auto_confirmed"], (present) => typeof present === "boolean") &&
+    optional(value["auto_review"], (present) => member(AUTO_REVIEW_SET, present))
   );
 }
 
@@ -363,6 +373,25 @@ export async function listOffers(fetcher: Fetcher = fetch): Promise<OfferSummary
 export interface OfferPage {
   offers: OfferSummary[];
   chromeHidden: number;
+  /** Why overnight generation is paused (story 9.4, `meta.auto_generation`); `null` when not. */
+  autoPause: AutoPause | null;
+}
+
+/** Why overnight generation is paused (story 9.4): a hosted role, or the month's cost cap. */
+export type AutoPause =
+  | { reason: "hosted_role"; role: string }
+  | { reason: "cost_cap_month" };
+
+/** `meta.auto_generation`: absent or `null` is no pause; anything else unreadable. */
+function asAutoPause(value: unknown): AutoPause | null {
+  if (absent(value)) return null;
+  if (!isRecord(value)) throw unreadable();
+  if (value["reason"] === "cost_cap_month") return { reason: "cost_cap_month" };
+  const role = value["role"];
+  if (value["reason"] === "hosted_role" && typeof role === "string" && role !== "") {
+    return { reason: "hosted_role", role };
+  }
+  throw unreadable();
 }
 
 /** `GET /api/offers` with its `meta.chrome_hidden`. */
@@ -371,7 +400,8 @@ export async function listOffersPage(fetcher: Fetcher = fetch): Promise<OfferPag
   if (!Array.isArray(data) || !data.every(isOffer)) throw unreadable();
   const count = isRecord(meta) ? (meta["chrome_hidden"] ?? 0) : 0;
   if (typeof count !== "number" || !Number.isInteger(count) || count < 0) throw unreadable();
-  return { offers: data, chromeHidden: count };
+  const autoPause = isRecord(meta) ? asAutoPause(meta["auto_generation"]) : null;
+  return { offers: data, chromeHidden: count, autoPause };
 }
 
 /** One Offer by its number, with its text (`null` when only a snippet is known). */

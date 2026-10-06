@@ -4,6 +4,7 @@ import type { OfferSummary, ScoreBand } from "../api/offers";
 import {
   AGING_TAG,
   AUTO_CONFIRMED_TAG,
+  AUTO_REVIEW_TAGS,
   DREAM_TAG,
   fileNumber,
   INSUFFICIENT_TEXT_TAG,
@@ -53,7 +54,9 @@ function metaParts(offer: OfferSummary): string[] {
  * stale Score is ignored here too. A `fetched` one shows `to confirm` instead of the tag. An
  * Offer whose clear match confirmed itself automatically (story 9.3) reads like a confirmed one, with
  * a small `confirmée automatiquement` tag at the end of its meta line, marked `lang="fr"` and
- * named in its accessible name.
+ * named in its accessible name. An Offer an automatic job generated (story 9.4) carries the
+ * server's tag at the end of its meta line, `prête à relire` or `génération échouée`: text, never
+ * colour alone, marked `lang="fr"` and named in its accessible name.
  */
 export const OfferRow = forwardRef<HTMLDivElement, OfferRowProps>(function OfferRow(
   { offer, selected, active, onPick },
@@ -61,6 +64,7 @@ export const OfferRow = forwardRef<HTMLDivElement, OfferRowProps>(function Offer
 ) {
   const toConfirm = offer.hydration === "fetched";
   const autoConfirmed = offer.auto_confirmed === true;
+  const autoReview = offer.auto_review ?? null;
   // A posting to confirm is shown as such: the thin-text tag gives way to `to confirm`.
   const thin = offer.insufficient_text && !toConfirm;
   const score = thin ? null : (offer.score ?? null);
@@ -86,6 +90,7 @@ export const OfferRow = forwardRef<HTMLDivElement, OfferRowProps>(function Offer
         toConfirm,
         insufficientText: thin,
         autoConfirmed,
+        autoReview,
       })}
       tabIndex={active ? 0 : -1}
       data-aging={offer.is_aging ? "" : undefined}
@@ -131,6 +136,16 @@ export const OfferRow = forwardRef<HTMLDivElement, OfferRowProps>(function Offer
               {AUTO_CONFIRMED_TAG}
             </span>
           ) : null}
+          {autoReview === null ? null : (
+            <span
+              data-part="auto-review"
+              data-auto-review={autoReview}
+              lang="fr"
+              className="ml-2 inline-block border border-rule px-1 font-mono text-row-meta text-text-primary"
+            >
+              {AUTO_REVIEW_TAGS[autoReview]}
+            </span>
+          )}
         </div>
       </div>
       <div

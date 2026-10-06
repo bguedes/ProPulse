@@ -5,18 +5,22 @@ an event is durable before anything publishes it; a job's terminal event and its
 status commit together.
 """
 
+from collections.abc import Iterable, Mapping
 from typing import Protocol
 from uuid import UUID
 
 from propulse.domain.jobs import (
     FULL,
+    MANUAL,
     Job,
+    JobActor,
     JobEvent,
     JobResult,
     JobScope,
     JobSnapshot,
     JobStatus,
     JobSummary,
+    JobTrigger,
     NewJobEvent,
 )
 
@@ -24,12 +28,22 @@ from propulse.domain.jobs import (
 class JobRepository(Protocol):
     """The generation jobs and their append-only events."""
 
-    def start(
-        self, offer_id: UUID, display_no: int, *, force: bool, scope: JobScope = FULL
+    def start(  # noqa: PLR0913 - the job's whole row
+        self,
+        offer_id: UUID,
+        display_no: int,
+        *,
+        force: bool,
+        scope: JobScope = FULL,
+        actor: JobActor = "bruno",
+        trigger: JobTrigger = MANUAL,
+        text_hash: str | None = None,
     ) -> tuple[Job, bool]:
         """Create a ``queued`` job of ``scope`` for the Offer, or return the one in flight.
 
-        The job in flight is returned whatever its scope (story 9.2: one in flight per Offer).
+        The job in flight is returned whatever its scope (story 9.2: one in flight per Offer)
+        or its trigger; ``actor``, ``trigger`` and ``text_hash`` are recorded on a new one
+        (story 9.4).
 
         Returns:
             The job, and whether this call created it.
@@ -43,6 +57,14 @@ class JobRepository(Protocol):
         self, job_id: UUID, event: NewJobEvent, *, status: JobStatus | None = None
     ) -> JobEvent:
         """Append ``event`` as the job's next one, and set its status when given, together.
+
+        Raises:
+            StoreError: The job is unknown or finished, or the store failed; nothing changed.
+        """
+        ...
+
+    def join(self, job_id: UUID, event: NewJobEvent) -> Job:
+        """Mark the job in flight joined by Bruno, once, and append ``event``, together.
 
         Raises:
             StoreError: The job is unknown or finished, or the store failed; nothing changed.
@@ -99,6 +121,30 @@ class JobRepository(Protocol):
 
     def latest_for_offer(self, offer_id: UUID) -> Job | None:
         """The Offer's most recent job, whatever its status, or ``None`` without one.
+
+        Raises:
+            StoreError: The store could not be read.
+        """
+        ...
+
+    def latest_for_offers(self, offer_ids: Iterable[UUID]) -> Mapping[UUID, Job]:
+        """Each given Offer's most recent job, by Offer id; an Offer without one is absent.
+
+        Raises:
+            StoreError: The store could not be read.
+        """
+        ...
+
+    def jobs_for_offers(self, offer_ids: Iterable[UUID]) -> Mapping[UUID, tuple[Job, ...]]:
+        """Every job of each given Offer, oldest first (story 9.4); an Offer without one is absent.
+
+        Raises:
+            StoreError: The store could not be read.
+        """
+        ...
+
+    def automatic_finished_since(self, since: str) -> tuple[Job, ...]:
+        """Every automatic job not joined, finished at or after ``since`` (UTC), oldest first.
 
         Raises:
             StoreError: The store could not be read.

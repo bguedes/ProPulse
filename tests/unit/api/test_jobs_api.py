@@ -121,6 +121,8 @@ def test_the_snapshot_answers_the_job_its_page_and_its_events(rig: Rig) -> None:
         "answer_flags_new": 0,
         "answers_result": "ok",
         "answers_reason": None,
+        "cost_capped": False,
+        "adapt_rejected": False,
     }
     assert [event["annotation"] for event in data["events"]] == [
         "Adapting CV for Offer #1",

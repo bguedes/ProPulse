@@ -245,7 +245,7 @@ def test_the_0037_downgrade_drops_the_reason_of_plain_decisions_only(
 
     columns = {c["name"] for c in inspect(migrated).get_columns("posting_match_decisions")}
     assert "reason" not in columns
-    assert run_migrations(migrated) == ("0036", "0037")
+    assert run_migrations(migrated) == ("0036", "0038")
     assert decisions.for_offer(offer.id) == (stored,)
 
 
@@ -265,7 +265,7 @@ def test_the_0025_downgrade_drops_the_empty_table_and_upgrades_again(migrated: E
         command.downgrade(migration_config(connection), "0024")
 
     assert "posting_match_decisions" not in inspect(migrated).get_table_names()
-    assert run_migrations(migrated) == ("0024", "0037")
+    assert run_migrations(migrated) == ("0024", "0038")
 
 
 # ------------------------------------------------- the batched reads (posting reads, attempts)

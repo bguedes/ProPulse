@@ -465,6 +465,7 @@ class AnswersStage:
             run_key=stored.run_key,
             duration_ms=self._elapsed_ms(started),
             artifact=stored,
+            cost_capped=kept.refused is not None,
         )
 
     def _run_subset(
@@ -535,6 +536,7 @@ class AnswersStage:
             run_key=stored.run_key,
             duration_ms=self._elapsed_ms(started),
             artifact=stored,
+            cost_capped=kept.refused is not None,
         )
 
     def _made_here(self, offer: Offer, inputs: AnswerInputs, previous: AnswerDraft | None) -> bool:
@@ -769,6 +771,7 @@ class AnswersStage:
             reason=reason,
             run_key=key,
             duration_ms=self._elapsed_ms(started),
+            cost_capped=isinstance(error, CostCapExceeded),
         )
 
     def _elapsed_ms(self, started: float) -> int:

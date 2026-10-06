@@ -31,11 +31,17 @@ type EventStatus = Literal["running", "ok", "degraded", "failed"]
 type JobResult = Literal["ok", "degraded", "failed"]
 type JobScope = Literal["full", "answers"]
 """What a job redoes (story 9.2): ``full`` the CV and the answers, ``answers`` the answers only."""
+type JobActor = Literal["bruno", "system"]
+"""Who started a job (story 9.4): Bruno's click, or the scheduled run."""
+type JobTrigger = Literal["manual", "auto"]
+"""How it started (story 9.4): ``manual`` on Bruno's action, ``auto`` after a Watcher run."""
 
 STAGES: Final[tuple[StageName, ...]] = ("adapt", "answers")
 """The stages a ``full`` job runs, in order: the CV adaptation, then the drafted answers (3.8)."""
 FULL: Final[JobScope] = "full"
 ANSWERS_ONLY: Final[JobScope] = "answers"
+MANUAL: Final[JobTrigger] = "manual"
+AUTO: Final[JobTrigger] = "auto"
 SCOPE_STAGES: Final[dict[JobScope, tuple[StageName, ...]]] = {
     FULL: STAGES,
     ANSWERS_ONLY: ("answers",),
@@ -51,6 +57,7 @@ RUNNING: Final[EventStatus] = "running"
 MAX_ANNOTATION_LENGTH: Final = 2000
 RESUMED_ANNOTATION: Final = "Resumed after a restart"
 WAITING_ANNOTATION: Final = "Waiting for the models"
+JOINED_ANNOTATION: Final = "Joined by your request: this job is yours now"
 CLIPPED: Final = "…"
 
 
@@ -92,6 +99,10 @@ class JobSummary(BaseModel):
         answers_result: How the answers stage ended; ``None`` when it did not run. The job's
             own result stays the CV adaptation's, so a drafting failure never hides the package.
         answers_reason: Why the answers stage did not end ``ok``; ``None`` otherwise.
+        cost_capped: The cost cap refused one of the job's calls, in any stage (story 9.4): a
+            structured mark, never read from a reason.
+        adapt_rejected: Every CV adaptation attempt failed a blocking gate, the rejection stored
+            (story 9.4): the job generated, with no version kept.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -107,6 +118,8 @@ class JobSummary(BaseModel):
     answer_flags_new: int = Field(default=0, ge=0)
     answers_result: JobResult | None = None
     answers_reason: str | None = None
+    cost_capped: bool = False
+    adapt_rejected: bool = False
 
     def merged(self, later: "JobSummary") -> "JobSummary":
         """This summary with the counts ``later`` sets (its non-default fields) over it."""
@@ -151,6 +164,13 @@ class Job(BaseModel):
         force: Call the models even for inputs already generated.
         scope: ``full`` (the CV, then the answers) or ``answers`` (the answers only, story 9.2).
         resumed: It was requeued after a restart; it runs as asked, ``force`` included.
+        actor: Who started it (story 9.4): ``bruno``, or ``system`` for an automatic job.
+        trigger: ``manual`` on Bruno's action, ``auto`` when the scheduled run queued it.
+        text_hash: The hash of the Offer's text when it was created
+            (:func:`propulse.domain.scorable.text_hash`), so an automatic job never runs twice
+            for the same text; ``None`` on a job stored before story 9.4.
+        joined_at: When Bruno joined this automatic job in flight; from then on it counts
+            as his (its owner, its priority, the tags and the cap); ``None`` otherwise.
         status: Where it stands.
         result: How it ended, once ``finished``: its first stage's status (the CV
             adaptation's for a ``full`` job, the answers stage's for an ``answers`` one).
@@ -168,6 +188,10 @@ class Job(BaseModel):
     force: bool = False
     scope: JobScope = FULL
     resumed: bool = False
+    actor: JobActor = "bruno"
+    trigger: JobTrigger = MANUAL
+    text_hash: str | None = None
+    joined_at: str | None = None
     status: JobStatus
     result: JobResult | None = None
     reason: str | None = None
@@ -179,6 +203,16 @@ class Job(BaseModel):
     def in_flight(self) -> bool:
         """Whether the job is ``queued`` or ``running``."""
         return self.status in IN_FLIGHT
+
+    @property
+    def automatic(self) -> bool:
+        """Whether the scheduled run queued it and Bruno has not joined it (story 9.4)."""
+        return self.trigger == AUTO and self.joined_at is None
+
+    @property
+    def owner(self) -> JobActor:
+        """Whose job it counts as: Bruno's once he joined it, else its actor's."""
+        return "bruno" if self.joined_at is not None else self.actor
 
 
 class JobSnapshot(BaseModel):
@@ -229,6 +263,9 @@ class JobStarted(BaseModel):
             forced.
         scope: The scope of the job answered: the one asked when created, else the scope of
             the job already in flight (story 9.2).
+        joined: The job answered was an automatic one in flight, now Bruno's (story 9.4).
+        queued_after: His request differs from it (``force``, or another scope): it runs
+            right after that job ends (story 9.4).
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -238,3 +275,5 @@ class JobStarted(BaseModel):
     display_no: int
     force_ignored: bool = False
     scope: JobScope = FULL
+    joined: bool = False
+    queued_after: bool = False

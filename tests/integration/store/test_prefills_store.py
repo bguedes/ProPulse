@@ -174,7 +174,7 @@ def test_the_downgrade_drops_an_empty_table(migrated: Engine) -> None:
     with migrated.begin() as connection:
         command.downgrade(migration_config(connection), "0034")
     assert "prefills" not in inspect(migrated).get_table_names()
-    assert run_migrations(migrated) == ("0034", "0037")
+    assert run_migrations(migrated) == ("0034", "0038")
 
 
 def _key() -> FormKey:
